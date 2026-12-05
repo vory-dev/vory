@@ -353,6 +353,9 @@ struct ChatListView: View {
             // (the Duo closed and opened, a way back from another app): an empty slot at the bar's leading edge, with the
             // bot circle and the title a slot further in.
             .pullRefresh { await refresh() }
+            // ⌘⇧P pins a chat from the thread (#816); the pin belongs here too, so the key
+            // posts the same notification the Mac's ⌘R posts on the other side of this #if.
+            .onReceive(NotificationCenter.default.publisher(for: .refreshChats)) { _ in Task { await refresh() } }
             // The list's pull state, for the morph bar's title capsule to host the wheel (the
             // other roots publish theirs from TabRoot; the Chats page has no TabRoot).
             .onPreferenceChange(PullRefreshKey.self) { r in Task { @MainActor in model.pullStates[.chats] = r.state } }

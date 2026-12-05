@@ -2263,7 +2263,8 @@ extension ChatStyle { static let headerShowsTitle = "chatHeaderShowsTitle" }
 enum ChatStyle {
     static let showToolCalls = "chat.showToolCalls"
     /// The on-screen keyboard's Return sends (as it did before 1.4) instead of adding a line; off
-    /// by default. A hardware keyboard's Return sends and Shift-Return adds a line either way.
+    /// by default. A hardware keyboard is not governed by it: its Return sends or steers the
+    /// running turn, Shift-Return queues, Option-Return adds a line, ⌘-Return sends (#816).
     static let returnSends = "chat.returnSends"
     /// A send puts the on-screen keyboard away (#350); off by default, so a quick follow-up needs no tap. The demo's
     /// and the tour's chats put it away either way (`ComposerFocusRule`).
