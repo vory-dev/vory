@@ -886,7 +886,7 @@ struct AppearanceView: View {
                 Toggle("Close keyboard after sending", isOn: $closeKeyboardAfterSend)
                     .accessibilityIdentifier("settings.closeKeyboardAfterSend")
             } header: { Text("Composer") } footer: {
-                Text("Return key sends: off, the on-screen keyboard's Return adds a line, as in Messages, and the arrow sends; on, Return sends. On a hardware keyboard Return sends and Shift-Return adds a line either way; ⌘-Return sends too. Close keyboard after sending: on, the keyboard goes down when a message goes; off, it stays up for the next one. A tap in the chat closes it either way.")
+                Text("Return key sends: off, the on-screen keyboard's Return adds a line, as in Messages, and the arrow sends; on, Return sends. A hardware keyboard keeps its own rules either way: Return sends — or steers the reply in progress — Shift-Return queues the message behind it, Option-Return adds a line, and ⌘-Return sends too. Close keyboard after sending: on, the keyboard goes down when a message goes; off, it stays up for the next one; with a hardware keyboard attached the caret stays in the field either way. A tap in the chat closes it either way.")
             }
             if !model.isDuo {
                 Section {

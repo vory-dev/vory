@@ -55,6 +55,17 @@ struct ComposerView: View {
     #else
     private let closeKeyboardAfterSend = false
     #endif
+    /// The Close-keyboard-after-sending Setting puts a keyboard away only where there is one to
+    /// put away. With a hardware keyboard attached it would just take the field's focus and stop
+    /// the typing (#816: hardware Return leaves the caret in the field; the same doctrine as
+    /// KeyboardCloseRule's).
+    private var putsKeyboardAway: Bool {
+        #if os(iOS)
+        closeKeyboardAfterSend && !KeyboardCloseRule.hardwareKeyboard
+        #else
+        closeKeyboardAfterSend
+        #endif
+    }
     /// Settings › Voice › Hold the mic to: Start voice mode. The Mac's mic is a click and keeps it.
     /// A drag is over the card (the Mac): the outline says it will take the drop.
     @State private var dropTargeted = false
@@ -697,6 +708,11 @@ struct ComposerView: View {
                          onPasteData: { data, name, type in stagePasted(data, name: name, type: type) },
                          onArrow: { moveSelection($0) || recallHistory($0) },
                          onReturn: { takeOnReturn() },
+                         // Hardware Return steers while a turn runs (#816) — words only: a quote,
+                         // a staged file or an edit being redone goes by the send path, which owns
+                         // them (steer would drop them).
+                         canSteer: { chat.isRunning && quote.isEmpty && chat.staged.isEmpty && chat.editingID == nil },
+                         onSteer: { let t = text; text = ""; Task { if let back = await chat.steer(t) { text = back } } },
                          returnSends: returnSends,
                          menuOpen: !menuItems.isEmpty || menuLoading,
                          onTab: { completeOnTab() },
@@ -1474,7 +1490,7 @@ struct ComposerView: View {
         text = ""
         // The app's chats keep the cursor for the next message unless Close keyboard after sending is on (#350); the
         // tour's and the demo's put the keyboard away either way.
-        focused = ComposerFocusRule.afterSend(placeKeepsFocus: focusesAfterSend, closeAfterSending: closeKeyboardAfterSend)
+        focused = ComposerFocusRule.afterSend(placeKeepsFocus: focusesAfterSend, closeAfterSending: putsKeyboardAway)
         historyCursor = nil
         NotificationCenter.default.post(name: .hermesMessageSent, object: chat)
         if let prefill = await chat.send(t) { text = prefill }
@@ -1487,7 +1503,7 @@ struct ComposerView: View {
         let outcome = await chat.resend(text)
         guard outcome == .sent else { chat.banner = outcome.message; return }
         text = ""
-        focused = ComposerFocusRule.afterSend(placeKeepsFocus: focusesAfterSend, closeAfterSending: closeKeyboardAfterSend)
+        focused = ComposerFocusRule.afterSend(placeKeepsFocus: focusesAfterSend, closeAfterSending: putsKeyboardAway)
         historyCursor = nil
         NotificationCenter.default.post(name: .hermesMessageSent, object: chat)
     }
