@@ -64,6 +64,8 @@ struct SettingsView: View {
     var body: some View {
         DuoTabNavigationStack(tab: .settings) {
             SettingsList {
+                // Why the tab's badge is lit, with what to do (#824): first, so the page says what the badge does.
+                if search.isEmpty { SettingsAttentionSection() }
                 // A gateway of the person's own only (#494): dismissed in the demo, it never showed for theirs.
                 if search.isEmpty, !setupCardDone, model.runtime.map({ !$0.isEphemeral }) == true, model.push.registeredAt == nil {
                     Section {

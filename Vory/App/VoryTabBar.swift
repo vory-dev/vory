@@ -387,16 +387,16 @@ struct VoryTabBar: View {
         }
     }
 
-    /// Chats counts waiting cards; Settings flags a gateway that needs a restart, or a companion
-    /// update waiting under Software Update.
+    /// Chats counts waiting cards; Settings counts the reasons listed at the top of its page (#824):
+    /// a gateway that needs a restart, and a Companion update waiting under Software Update.
     private func badge(for tab: AppModel.AppTab) -> CountBadge? {
         switch tab {
         case .chats:
             let n = model.runtime?.needsAttention.count ?? 0
             return n > 0 ? CountBadge(n) : nil
         case .settings:
-            if model.runtime?.restartRequired != nil { return CountBadge(1) }
-            return model.companionUpdateAvailable ? CountBadge(1) : nil
+            let n = SettingsAttention.reasons(for: model).count
+            return n > 0 ? CountBadge(n) : nil
         default:
             return nil
         }
