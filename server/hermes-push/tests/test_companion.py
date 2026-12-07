@@ -563,9 +563,9 @@ class Rest:
 
         urllib.request.urlopen = urlopen
         test.addCleanup(setattr, urllib.request, "urlopen", real)
-        real_conn = hermes_push.Gateway._connection
-        hermes_push.Gateway._connection = lambda self: UrllibConnection(self._origin())
-        test.addCleanup(setattr, hermes_push.Gateway, "_connection", real_conn)
+        real_conn = hermes_push.Gateway._open_connection
+        hermes_push.Gateway._open_connection = lambda self: UrllibConnection(self._origin())
+        test.addCleanup(setattr, hermes_push.Gateway, "_open_connection", real_conn)
 
 
 def takes(token: str):
@@ -1030,6 +1030,69 @@ class GatewayUnderAPathTests(OwnHome, unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as caught:
             gw._http("GET", "/api/missing")
         self.assertEqual(caught.exception.filename, url + "/hermes/api/missing")
+
+
+class OneAskAtATimeTests(OwnHome, unittest.TestCase):
+    """The kept connection carries one ask at a time. The relay loop, connect()'s ticket thread and
+    the executor that fetches a reply's thread (whose 1.4 s cap can walk away from an ask still
+    reading) all ask. A second ask while the first still reads goes out on a connection of its
+    own, and a close() while a reply comes in lets that reply finish, then drops the connection."""
+
+    def gateway(self):
+        import threading
+        self.started, self.release = threading.Event(), threading.Event()
+
+        def answer(method, path, n):
+            if path == "/api/slow":
+                self.started.set()
+                self.release.wait(5)
+            return 200, {}, json.dumps({"path": path}).encode()
+
+        seen, url = serve_rest(self, answer)
+        self.own_home({"HERMES_PUSH_GATEWAY_URL": url})
+        gw = hermes_push.Gateway()
+        self.addCleanup(gw._drop_connection)
+        self.addCleanup(self.release.set)
+        return seen, gw
+
+    def slow_in_background(self, gw):
+        import threading
+        out: dict = {}
+
+        def ask() -> None:
+            try:
+                out["reply"] = gw._http("GET", "/api/slow")
+            except Exception as exc:  # noqa: BLE001
+                out["error"] = exc
+
+        thread = threading.Thread(target=ask, daemon=True)
+        thread.start()
+        self.assertTrue(self.started.wait(5), "the slow ask never reached the server")
+        return thread, out
+
+    def test_a_second_ask_while_one_reads_gets_its_own_connection(self) -> None:
+        seen, gw = self.gateway()
+        thread, out = self.slow_in_background(gw)
+        self.assertEqual(gw._http("GET", "/api/fast"), {"path": "/api/fast"})
+        self.release.set()
+        thread.join(5)
+        self.assertEqual(out.get("reply"), {"path": "/api/slow"}, "the slow ask got another ask's reply")
+        self.assertEqual(seen["connections"], 2, "the second ask did not get a connection of its own")
+        self.assertEqual(gw._http("GET", "/api/after"), {"path": "/api/after"})
+        self.assertEqual(seen["connections"], 2, "the kept connection was not kept for the next ask")
+
+    def test_a_close_while_a_reply_comes_in_lets_it_finish(self) -> None:
+        seen, gw = self.gateway()
+        thread, out = self.slow_in_background(gw)
+        asyncio.run(gw.close())
+        self.assertTrue(gw._close_after, "close() did not leave the drop to the ask holding the connection")
+        self.release.set()
+        thread.join(5)
+        self.assertEqual(out.get("reply"), {"path": "/api/slow"}, "close() broke the reply it came during")
+        self.assertIsNone(gw._conn, "the connection close() asked to drop outlived its reply")
+        self.assertFalse(gw._close_after)
+        self.assertEqual(gw._http("GET", "/api/after"), {"path": "/api/after"})
+        self.assertEqual(seen["connections"], 2, "the next ask did not open a fresh connection")
 
 
 class OneKeptAliveConnectionTests(OwnHome, unittest.TestCase):

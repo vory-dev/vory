@@ -41,6 +41,7 @@ import os
 import ssl
 import subprocess
 import sys
+import threading
 import time
 import re
 import urllib.parse
@@ -603,6 +604,10 @@ class Gateway:
         self.ws = None
         #: The one kept-alive REST connection (see _connection). None until the first request.
         self._conn: http.client.HTTPConnection | None = None
+        #: Held by the request using _conn, from its send to its reply's last byte (see _send).
+        self._lock = threading.Lock()
+        #: close() came while _conn was mid-reply: the request holding it drops it when done.
+        self._close_after = False
         #: Whether the gateway took client.capabilities (None until connected): an older Hermes
         #: does not know it, and runs on without it (#400).
         self.server_requests: bool | None = None
@@ -651,26 +656,54 @@ class Gateway:
         parts = urllib.parse.urlsplit(self.url)
         return f"{parts.scheme}://{parts.netloc}"
 
+    def _open_connection(self) -> http.client.HTTPConnection:
+        """A new connection to the gateway's host. http.client connects on its first request."""
+        parts = urllib.parse.urlsplit(self.url)
+        host = parts.hostname or "127.0.0.1"
+        if (parts.scheme or "http") == "https":
+            return http.client.HTTPSConnection(host, parts.port or 443, timeout=20)
+        return http.client.HTTPConnection(host, parts.port or 80, timeout=20)
+
     def _connection(self) -> http.client.HTTPConnection:
         """The one keep-alive connection to the gateway: opened on first use, kept for the next
         request. The companion's REST asks come in bursts a second apart; a fresh connection per
-        ask made the dashboard accept and tear down hundreds of sockets an hour for it alone."""
+        ask made the dashboard accept and tear down hundreds of sockets an hour for it alone.
+        Only with self._lock held."""
         if self._conn is None:
-            parts = urllib.parse.urlsplit(self.url)
-            host = parts.hostname or "127.0.0.1"
-            if (parts.scheme or "http") == "https":
-                self._conn = http.client.HTTPSConnection(host, parts.port or 443, timeout=20)
-            else:
-                self._conn = http.client.HTTPConnection(host, parts.port or 80, timeout=20)
+            self._conn = self._open_connection()
         return self._conn
 
-    def _drop_connection(self) -> None:
-        conn, self._conn = self._conn, None
+    @staticmethod
+    def _close_quietly(conn: http.client.HTTPConnection | None) -> None:
         if conn is not None:
             try:
                 conn.close()
             except OSError:
                 pass
+
+    def _discard_held(self) -> None:
+        """Drop the kept connection. Only with self._lock held."""
+        conn, self._conn = self._conn, None
+        self._close_after = False
+        self._close_quietly(conn)
+
+    def _drop_connection(self) -> None:
+        """Drop the kept connection: now when it's free, or, while a reply is still coming in on
+        it, by the request that holds it, once that reply is read. Its socket is never closed
+        under the thread reading from it."""
+        if not self._lock.acquire(blocking=False):
+            self._close_after = True
+            return
+        try:
+            self._discard_held()
+        finally:
+            self._lock.release()
+
+    @staticmethod
+    def _exchange(conn: http.client.HTTPConnection, method: str, target: str, headers: dict, body: bytes | None):
+        conn.request(method, target, body=body, headers=headers)
+        resp = conn.getresponse()
+        return resp, resp.read()
 
     def _send(self, method: str, target: str, headers: dict, body: bytes | None, _hops: int = 0) -> dict:
         """One request over the kept-alive connection, answering with the parsed JSON exactly as
@@ -678,22 +711,41 @@ class Gateway:
         `target` is the whole request target (see _target), the configured URL's path included.
         A connection the gateway closed while it sat idle answers nothing to the first try; that one
         is retried on a fresh connection, which is the price of keep-alive and paid only when the
-        request got no answer at all (so nothing is ever sent twice)."""
+        request got no answer at all (so nothing is ever sent twice).
+
+        Three threads ask: the relay loop, connect()'s ticket thread, and the executor that fetches
+        a reply's thread, whose 1.4 s cap can leave its ask still reading. A request holds the
+        kept connection from its send to its reply's last byte. One that finds it busy goes out
+        on a connection of its own, closed when its reply is in and never retried, so two replies
+        never share one socket."""
         # The origin, not self.url: the target already carries the configured path.
         url = self._origin() + target
-        reused = self._conn is not None
-        for attempt in (1, 2):
+        if self._lock.acquire(blocking=False):
             try:
-                conn = self._connection()
-                conn.request(method, target, body=body, headers=headers)
-                resp = conn.getresponse()
-                raw = resp.read()
-                break
+                if self._close_after:
+                    self._discard_held()   # a close() came while the last holder was finishing
+                reused = self._conn is not None
+                for attempt in (1, 2):
+                    try:
+                        resp, raw = self._exchange(self._connection(), method, target, headers, body)
+                        break
+                    except (http.client.HTTPException, OSError) as exc:
+                        self._discard_held()
+                        if attempt == 1 and reused:
+                            continue
+                        raise urllib.error.URLError(exc) from exc
+                if self._close_after:
+                    self._discard_held()   # close() came while this reply was read
+            finally:
+                self._lock.release()
+        else:
+            conn = self._open_connection()
+            try:
+                resp, raw = self._exchange(conn, method, target, headers, body)
             except (http.client.HTTPException, OSError) as exc:
-                self._drop_connection()
-                if attempt == 1 and reused:
-                    continue
                 raise urllib.error.URLError(exc) from exc
+            finally:
+                self._close_quietly(conn)
         if resp.status in (301, 302, 303, 307, 308) and _hops < 5:
             loc = resp.getheader("Location")
             if loc:
