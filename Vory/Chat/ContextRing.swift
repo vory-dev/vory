@@ -234,15 +234,19 @@ struct ContextRingGlyph: View {
 /// Uses `Label<Text, Image>` with `ContextRingImage` so SwiftUI lowers it to a native
 /// `UIBarButtonItem` (zero `customView`) in its own trailing `ToolbarItem` alongside More's
 /// `ToolbarItem`, and anchors the context popover directly to the bar item (adapting to a
-/// fitted sheet on compact layouts).
+/// fitted sheet on compact layouts). On the vertical strip a ring held through a mid-transition
+/// usage gap draws `heldPercent`, the chat's last known percent, so its image, spoken label and
+/// large content title never read 0 percent while the chat has no live percent.
 struct DuoContextToolbarButton: View {
     var chat: ChatSession
+    var heldPercent: Int? = nil
     @Binding var isPresented: Bool
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     var body: some View {
-        let percent = chat.usage?.computedContextPercent ?? 0
+        // The strip only declares this item with a percent to draw (live, or held); 0 is a fallback.
+        let percent = chat.usage?.computedContextPercent ?? heldPercent ?? 0
         let spoken = ContextRingStyle.accessibilityLabel(for: percent)
         let shortTitle = ContextRingStyle.largeContentTitle(for: percent)
         let ringImage = ContextRingImage.image(

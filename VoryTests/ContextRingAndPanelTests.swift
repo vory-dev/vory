@@ -136,8 +136,23 @@ import UIKit
         #expect(DuoStripTrailingGate.showsContextRing(
             barsVertical: true, hasUsage: true, transitionSettled: true, hadUsageAtTransitionStart: true
         ))
-        #expect(!DuoStripTrailingGate.showsContextRing(
+        // Usage dropping mid-push no longer removes the ring frame 0 showed: the set stays fixed both
+        // ways while unsettled, and the held ring draws the last known percent.
+        #expect(DuoStripTrailingGate.showsContextRing(
             barsVertical: true, hasUsage: false, transitionSettled: false, hadUsageAtTransitionStart: true
+        ))
+        // With no live percent and no last known percent there is nothing to draw, so it is not held.
+        #expect(!DuoStripTrailingGate.showsContextRing(
+            barsVertical: true, hasUsage: false, transitionSettled: false, hadUsageAtTransitionStart: true,
+            heldPercentKnown: false
+        ))
+        #expect(DuoStripTrailingGate.showsContextRing(
+            barsVertical: true, hasUsage: true, transitionSettled: false, hadUsageAtTransitionStart: true,
+            heldPercentKnown: false
+        ))
+        // Once settled, a cleared usage removes the ring.
+        #expect(!DuoStripTrailingGate.showsContextRing(
+            barsVertical: true, hasUsage: false, transitionSettled: true, hadUsageAtTransitionStart: true
         ))
 
         // Vertical strip, composed/cold chat (no usage at start): stays [More] even if usage lands mid-push,
@@ -159,6 +174,46 @@ import UIKit
         #expect(DuoStripTrailingGate.showsContextRing(
             barsVertical: true, hasUsage: true, transitionSettled: true, hadUsageAtTransitionStart: true, disappearTransitionActive: true
         ))
+        #expect(DuoStripTrailingGate.showsContextRing(
+            barsVertical: true, hasUsage: false, transitionSettled: true, hadUsageAtTransitionStart: true, disappearTransitionActive: true
+        ))
+    }
+
+    @Test func duoStripKnownUsageKeepsTheLastPercentThroughAUsageGap() {
+        var known = DuoStripTrailingGate.KnownUsage()
+        #expect(!known.hasUsage)
+        #expect(known.lastPercent == nil)
+        known.record(percent: 42)
+        #expect(known.hasUsage)
+        #expect(known.lastPercent == 42)
+        known.record(percent: nil)
+        #expect(!known.hasUsage)
+        #expect(known.lastPercent == 42)
+        known.record(percent: 57)
+        #expect(known.hasUsage)
+        #expect(known.lastPercent == 57)
+        // A chat never seen with a percent has none to hold.
+        var never = DuoStripTrailingGate.KnownUsage()
+        never.record(percent: nil)
+        #expect(!never.hasUsage)
+        #expect(never.lastPercent == nil)
+    }
+
+    @Test func duoStripKnownUsageKeysFollowTheRouteForFrameZeroAndTheDrawnChatForTheHeldPercent() {
+        let both = DuoStripTrailingGate.knownUsageKeys(routeStoredID: "route", drawnStoredID: "drawn")
+        #expect(both.frameZero == "route")
+        #expect(both.heldPercent == "drawn")
+        // No drawn chat: the held percent has no key, and never falls back to the route's.
+        let noDrawn = DuoStripTrailingGate.knownUsageKeys(routeStoredID: "route", drawnStoredID: nil)
+        #expect(noDrawn.frameZero == "route")
+        #expect(noDrawn.heldPercent == nil)
+        // An empty stored id (a chat not yet saved) has no key either way.
+        let empty = DuoStripTrailingGate.knownUsageKeys(routeStoredID: "", drawnStoredID: "")
+        #expect(empty.frameZero == nil)
+        #expect(empty.heldPercent == nil)
+        let noRoute = DuoStripTrailingGate.knownUsageKeys(routeStoredID: nil, drawnStoredID: "drawn")
+        #expect(noRoute.frameZero == nil)
+        #expect(noRoute.heldPercent == "drawn")
     }
 
     @Test func duoStripTransitionStateSettlesOnlyAfterCompletionAndHandlesCancelledSwipeAndPopBack() {
@@ -315,6 +370,45 @@ import UIKit
         var horiz = DuoStripTrailingGate.VerticalUsageState()
         let horizBump = horiz.recordObservedUsage(hasUsage: true, barsVertical: false, settled: true)
         #expect(!horizBump)
+
+        // 6. Warm chat whose usage drops mid-push: frame 0 mounted [ring, More], and the ring stays
+        //    through the push (the cache now reads no usage, but the frame-0 decision stands), then
+        //    the settle catches up and removes it.
+        var drop = DuoStripTrailingGate.VerticalUsageState()
+        let dropFrame0 = drop.showsContextRingInBody(settled: false, cachedKnownHasUsage: true)
+        #expect(dropFrame0)
+        drop.recordTransitionStart(hasUsage: true)
+        let dropMidPushBump = drop.recordObservedUsage(hasUsage: false, barsVertical: true, settled: false)
+        #expect(!dropMidPushBump)
+        let dropDuringPush = drop.showsContextRingInBody(settled: false, cachedKnownHasUsage: false)
+        #expect(dropDuringPush)
+        // With no last known percent to draw, the ring is not held.
+        var dropNoPercent = drop
+        let dropNoPercentDuringPush = dropNoPercent.showsContextRingInBody(
+            settled: false, cachedKnownHasUsage: false, heldPercentKnown: false
+        )
+        #expect(!dropNoPercentDuringPush)
+        drop.noteSettlementChanged(settled: true, currentHasUsage: false)
+        let dropAtSettle = drop.showsContextRingInBody(settled: true, cachedKnownHasUsage: false)
+        #expect(!dropAtSettle)
+
+        // 7. Held ring during a disappear transition: usage clears mid-swipe, the ring stays while
+        //    the swipe is in flight, and a canceled swipe catches up and removes it.
+        var held = DuoStripTrailingGate.VerticalUsageState()
+        held.recordTransitionStart(hasUsage: true)
+        held.noteSettlementChanged(settled: true, currentHasUsage: true)
+        let heldSettledBefore = held.showsContextRingInBody(settled: true, cachedKnownHasUsage: true)
+        #expect(heldSettledBefore)
+        held.disappearTransitionActive = true
+        let heldMidBump = held.recordObservedUsage(hasUsage: false, barsVertical: true, settled: true)
+        #expect(!heldMidBump)
+        let heldDuringDisappear = held.showsContextRingInBody(settled: true, cachedKnownHasUsage: false)
+        #expect(heldDuringDisappear)
+        held.disappearTransitionActive = false
+        let heldNeedsRefresh = held.consumeCancelledDisappearRefresh(currentHasUsage: false)
+        #expect(heldNeedsRefresh)
+        let heldAfterCancel = held.showsContextRingInBody(settled: true, cachedKnownHasUsage: false)
+        #expect(!heldAfterCancel)
     }
 
     @Test func presentationUsesPopoverOnlyWhenAnchoredOnWideOrMac() {
