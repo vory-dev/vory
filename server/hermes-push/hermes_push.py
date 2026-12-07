@@ -20,7 +20,11 @@ Configuration (environment variables, all HERMES_PUSH_*):
   HERMES_PUSH_APNS_TOPIC           the app's bundle id (default com.vorantx.vory)
   HERMES_PUSH_APNS_SANDBOX         1 for development builds (default: follow each device's apns_environment)
   HERMES_PUSH_DEVICES_DIR          default <HERMES_HOME>/push/devices
-  HERMES_PUSH_POLL_SECONDS         session discovery / test-request interval (default 3)
+  HERMES_PUSH_POLL_SECONDS         beat for the time-based checks: Live Activities, answered approvals, bot chats
+                                   and the app's test request; and for session discovery until the gateway's
+                                   first sessions.changed (default 3)
+  HERMES_PUSH_DISCOVERY_SECONDS    backstop for session discovery, which normally rides the gateway's
+                                   sessions.changed event (default 60)
   HERMES_PUSH_FINISH_EXPAND        1 to make the finish expand the Dynamic Island with an alert (default: the
                                    card just switches to "Finished" and the reply arrives as a notification)
   HERMES_PUSH_FINISH_ISLAND        seconds the finished card stays in the Dynamic Island (default 30)
@@ -54,6 +58,19 @@ try:
     import websockets
 except ImportError as exc:  # pragma: no cover
     sys.exit(f"missing dependency: {exc}. Run with the Hermes venv python or `pip install websockets pyjwt cryptography`.")
+
+
+def _ws_direct() -> dict:
+    """websockets.connect()'s argument that keeps the socket off any proxy in the environment, so
+    the companion reaches the gateway directly for every ask, as _send does for REST. websockets 15
+    and later use such a proxy by default (proxy=None turns that off); older versions take no proxy
+    argument and always connect directly. The version is read from the package's own string."""
+    try:
+        major = int(str(getattr(websockets, "__version__", "0")).split(".", 1)[0])
+    except ValueError:
+        return {}
+    return {"proxy": None} if major >= 15 else {}
+
 
 log = logging.getLogger("hermes-push")
 
@@ -710,9 +727,13 @@ class Gateway:
         resp = conn.getresponse()
         return resp, resp.read()
 
-    def _send(self, method: str, target: str, headers: dict, body: bytes | None, _hops: int = 0) -> dict:
+    def _send(self, method: str, target: str, headers: dict, body: bytes | None, _hops: int = 0, *,
+              fresh: bool = False) -> dict:
         """One request over the kept-alive connection, answering with the parsed JSON exactly as
-        urlopen did: a redirect is followed, an error status raised as urllib's HTTPError.
+        urlopen did: a redirect is followed, an error status raised as urllib's HTTPError. A redirect
+        to another scheme or host is refused, so every ask stays on the configured gateway.
+        `fresh` sends it on a connection of its own instead, closed when its reply is in and never
+        retried, its redirects too: refresh() uses it, as a POST that carries the refresh token.
         `target` is the whole request target (see _target), the configured URL's path included.
         A connection the gateway closed while it sat idle answers nothing to the first try. That
         is the price of keep-alive, and a GET pays it with one retry on a fresh connection; a
@@ -727,7 +748,7 @@ class Gateway:
         never share one socket."""
         # The origin, not self.url: the target already carries the configured path.
         url = self._origin() + target
-        if self._lock.acquire(blocking=False):
+        if not fresh and self._lock.acquire(blocking=False):
             try:
                 if self._close_after:
                     self._discard_held()   # a close() came while the last holder was finishing
@@ -765,7 +786,7 @@ class Gateway:
                 if resp.status in (301, 302, 303):
                     method, body = "GET", None
                 return self._send(method, parts.path + (f"?{parts.query}" if parts.query else ""),
-                                  headers, body, _hops + 1)
+                                  headers, body, _hops + 1, fresh=fresh)
         if 200 <= resp.status < 300:
             return json.loads(raw.decode())
         raise urllib.error.HTTPError(url, resp.status, resp.reason or "", resp.headers, io.BytesIO(raw))
@@ -792,14 +813,15 @@ class Gateway:
 
     def refresh(self) -> bool:
         """Rotate the bearer through /auth/native/refresh; the new refresh token is written back
-        to the config file so the next restart still works."""
-        import urllib.request
-        req = urllib.request.Request(self.url + "/auth/native/refresh", method="POST",
-                                     headers={k: v for k, v in self.headers.items() if k != "Authorization"} | {"Content-Type": "application/json"},
-                                     data=json.dumps({"refresh_token": self.refresh_token}).encode())
+        to the config file so the next restart still works. It goes out like every other ask (see
+        _send): straight to the configured gateway, under its path, never through a proxy, and a
+        redirect to another scheme or host is refused, so the refresh token never leaves for one.
+        A POST, so on a fresh connection of its own (fresh=True): never on the kept one, which
+        the gateway may have closed while it sat idle, since a POST is never sent twice."""
+        headers = {k: v for k, v in self.headers.items() if k != "Authorization"} | {"Content-Type": "application/json"}
         try:
-            with urllib.request.urlopen(req, timeout=20) as r:
-                data = json.loads(r.read().decode())
+            data = self._send("POST", self._target("/auth/native/refresh"), headers,
+                              json.dumps({"refresh_token": self.refresh_token}).encode(), fresh=True)
         except Exception as exc:  # noqa: BLE001
             log.warning("token refresh failed: %s", _scrub(exc))
             return False
@@ -848,7 +870,7 @@ class Gateway:
         try:
             ready, how = await asyncio.to_thread(self._ws_for, self.url)
             kwargs = {"additional_headers": {k: v for k, v in self.headers.items() if not k.startswith("Authorization") and k != "X-Hermes-Session-Token"},
-                      "max_size": 64 * 1024 * 1024}
+                      "max_size": 64 * 1024 * 1024, **_ws_direct()}
             # A hung upgrade (tunnel, half-open socket) must not freeze the relay without a heartbeat.
             self.ws = await asyncio.wait_for(websockets.connect(ready, **kwargs), timeout=30)
         except Exception as exc:  # noqa: BLE001

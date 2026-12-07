@@ -772,6 +772,40 @@ class MigratedGatewayTests(OwnHome, unittest.IsolatedAsyncioTestCase):
         self.assertIn("Cloudflare blocked it: the companion needs the Access service token", str(caught.exception))
         self.assertNotIn("connection refused", str(caught.exception))
 
+    # 18
+    async def test_the_socket_ignores_a_proxy_in_the_environment(self) -> None:
+        """The companion reaches the gateway directly. websockets 15 and later take a proxy from the
+        environment by default; here that proxy is a closed local port, so a socket that used it
+        would never open. The checks before the connect show the proxy would be picked for this URL."""
+        import urllib.request
+        if int(websockets.__version__.split(".", 1)[0]) < 15:
+            self.skipTest(f"websockets {websockets.__version__} takes no proxy from the environment: nothing to test")
+        names = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+                 "http_proxy", "https_proxy", "all_proxy", "no_proxy")
+        saved = {k: os.environ.get(k) for k in names}
+
+        def restore() -> None:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+        self.addCleanup(restore)
+        for k in names:
+            os.environ.pop(k, None)
+        dead = "http://127.0.0.1:9"
+        for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+            os.environ[k] = dead
+        port, fake = await self.serve(accepts=None)
+        # What websockets' own lookup (uri.get_proxy) reads: loopback isn't bypassed, and the
+        # https entry, which a ws:// URI takes when no ws or socks entry is set, is the dead proxy.
+        self.assertFalse(urllib.request.proxy_bypass(f"127.0.0.1:{port}"), "loopback bypassed the proxy: nothing to test")
+        self.assertEqual(urllib.request.getproxies().get("https"), dead, "the dead proxy isn't in force: nothing to test")
+        self.own_home({"HERMES_PUSH_GATEWAY_URL": f"http://127.0.0.1:{port}", "HERMES_PUSH_GATEWAY_TOKEN": "direct-token"})
+        await self.connected(self.gateway())
+        self.assertEqual(fake.tokens, ["direct-token"], "the socket didn't reach the gateway directly")
+
     def relay(self, home_conf: dict[str, str] | None = None):
         self.own_home(home_conf or {"HERMES_PUSH_GATEWAY_URL": "http://127.0.0.1:9", "HERMES_PUSH_GATEWAY_TOKEN": "t"})
         relay = hermes_push.Relay()
@@ -946,10 +980,11 @@ def serve_rest(test: unittest.TestCase, answer, *, close_after_first: bool = Fal
     `answer(method, path, n)` gives (status, headers, body) for the server's n-th request, counted
     from 1. With `close_after_first`, each connection is closed after its first reply without a
     word, as a gateway that drops an idle keep-alive connection does. Returns (seen, url): `seen`
-    holds every (method, path) the server read under "requests", and the connections it took."""
+    holds every (method, path) the server read under "requests", the same with each request's
+    headers and body under "details", and the connections it took."""
     import http.server
     import threading
-    seen = {"requests": [], "connections": 0}
+    seen = {"requests": [], "details": [], "connections": 0}
     lock = threading.Lock()
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -962,10 +997,10 @@ def serve_rest(test: unittest.TestCase, answer, *, close_after_first: bool = Fal
 
         def reply(self):
             length = int(self.headers.get("Content-Length") or 0)
-            if length:
-                self.rfile.read(length)
+            raw = self.rfile.read(length) if length else b""
             with lock:
                 seen["requests"].append((self.command, self.path))
+                seen["details"].append((self.command, self.path, dict(self.headers.items()), raw))
                 n = len(seen["requests"])
             status, headers, body = answer(self.command, self.path, n)
             self.send_response(status)
@@ -1188,6 +1223,63 @@ class OneKeptAliveConnectionTests(OwnHome, unittest.TestCase):
             gw._http("GET", "/api/status")
         self.assertNotIsInstance(caught.exception, urllib.error.HTTPError)
         self.assertEqual(len(seen["requests"]), 2, "the timed-out ask was sent again")
+
+
+class RefreshGoesStraightTests(OwnHome, unittest.TestCase):
+    """refresh() goes out like every other ask: to the configured gateway under its path, on a
+    connection of its own (a POST is never put on the kept one, which an idle close can kill), with
+    its headers as before (no Authorization, the refresh token only in the body), and a redirect to
+    another host or scheme is refused, so the refresh token never follows one."""
+
+    def gateway(self, answer, suffix: str = ""):
+        seen, url = serve_rest(self, answer)
+        home = self.own_home({"HERMES_PUSH_GATEWAY_URL": url + suffix, "HERMES_PUSH_GATEWAY_BEARER": "old-bearer",
+                              "HERMES_PUSH_GATEWAY_REFRESH_TOKEN": "old-refresh"})
+        gw = hermes_push.Gateway()
+        self.addCleanup(gw._drop_connection)
+        return seen, url, gw, home
+
+    def test_refresh_refuses_a_redirect_to_another_host(self) -> None:
+        def answer(method, path, n):
+            port = urllib.parse.urlsplit(url).port
+            return 307, {"Location": f"http://localhost:{port}/auth/native/refresh"}, b""
+
+        seen, url, gw, _ = self.gateway(answer)
+        self.assertFalse(gw.refresh(), "a refresh redirected to another host was followed")
+        self.assertEqual(seen["requests"], [("POST", "/auth/native/refresh")], "the refresh token went to the other host")
+        self.assertEqual(gw.bearer, "old-bearer")
+
+    def test_refresh_refuses_a_redirect_from_http_to_https(self) -> None:
+        def answer(method, path, n):
+            return 301, {"Location": url.replace("http://", "https://", 1) + "/auth/native/refresh"}, b""
+
+        seen, url, gw, _ = self.gateway(answer)
+        self.assertFalse(gw.refresh(), "a refresh redirected from http to https was followed")
+        self.assertEqual(seen["requests"], [("POST", "/auth/native/refresh")])
+        self.assertEqual(gw.bearer, "old-bearer")
+
+    def test_refresh_goes_on_its_own_connection_with_its_headers(self) -> None:
+        def answer(method, path, n):
+            if path.endswith("/auth/native/refresh"):
+                return 200, {}, json.dumps({"access_token": "new-bearer", "refresh_token": "new-refresh"}).encode()
+            return 200, {}, b'{"ok": true}'
+
+        seen, _, gw, home = self.gateway(answer, "/hermes")
+        self.assertEqual(gw._http("GET", "/api/status"), {"ok": True})
+        kept = gw._conn
+        self.assertIsNotNone(kept, "the first ask's connection was not kept")
+        self.assertTrue(gw.refresh())
+        self.assertIs(gw._conn, kept, "the refresh took or dropped the kept connection")
+        self.assertEqual(seen["connections"], 2, "the refresh did not go out on a connection of its own")
+        method, path, headers, body = seen["details"][-1]
+        self.assertEqual((method, path), ("POST", "/hermes/auth/native/refresh"))
+        self.assertNotIn("authorization", {k.lower() for k in headers}, "the refresh sent the old bearer")
+        self.assertEqual(json.loads(body), {"refresh_token": "old-refresh"})
+        self.assertEqual((gw.bearer, gw.refresh_token), ("new-bearer", "new-refresh"))
+        self.assertEqual(gw.headers["Authorization"], "Bearer new-bearer")
+        conf = (home / "push" / "hermes-push.conf").read_text(encoding="utf-8")
+        self.assertIn("HERMES_PUSH_GATEWAY_BEARER=new-bearer", conf)
+        self.assertIn("HERMES_PUSH_GATEWAY_REFRESH_TOKEN=new-refresh", conf)
 
 
 class DozingDiscoveryTests(OwnHome, unittest.IsolatedAsyncioTestCase):
