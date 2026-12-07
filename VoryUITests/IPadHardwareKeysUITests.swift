@@ -17,7 +17,9 @@ import XCTest
 ///   shortcut buttons, which must not reach the audit at all. Every other finding is noted, and the two the composer's
 ///   own audit knows (#482's reasoning hit region, the 0x0 "Potentially inaccessible text") are noted as known.
 /// Each test that starts the mock's long turn waits until no turn runs first and stops its own turn in a teardown.
-/// Notes are XCTContext activities, so they reach xcodebuild's log.
+/// Each test notes what it saw once its checks have passed (ARROWS, STEER, CMDN, PIN, AUDIT, TEARDOWN), so the log
+/// shows each event happened, not only that nothing failed. Notes are XCTContext activities, so they reach xcodebuild's
+/// log.
 @MainActor
 final class IPadHardwareKeysUITests: XCTestCase {
     private var app: XCUIApplication!
@@ -125,9 +127,10 @@ final class IPadHardwareKeysUITests: XCTestCase {
         guard let app, app.state == .runningForeground else { return }
         let field = app.textViews.matching(identifier: "composer.text").firstMatch
         if field.exists { field.tap(); clear(field) }
-        if stopButton.exists { stopButton.tap() }
+        let tapped = stopButton.exists
+        if tapped { stopButton.tap() }
         let gone = waitUntil(10) { !self.stopButton.exists }
-        Self.note("TEARDOWN the long turn \(gone ? "stopped" : "still showed Stop after 10 s")")
+        Self.note("TEARDOWN \(tapped ? "Stop tapped" : "no Stop showing"); the long turn \(gone ? "stopped" : "still showed Stop after 10 s")")
     }
 
     /// The row's leading swipe: its actions, as labels, then closed again by a tap on the row.
@@ -149,6 +152,7 @@ final class IPadHardwareKeysUITests: XCTestCase {
         field.tap()
         field.typeKey(XCUIKeyboardKey.upArrow.rawValue, modifierFlags: [])
         XCTAssertTrue(waitUntil(3) { self.value(field) == words }, "Up didn't recall the steered words: '\(value(field))'")
+        Self.note("STEER steered '\(words)': a steer row, nothing queued, and Up recalled it")
         clear(field)
     }
 
@@ -199,6 +203,7 @@ final class IPadHardwareKeysUITests: XCTestCase {
         XCTAssertTrue(waitUntil(3) { self.value(field) == sent }, "Up in an empty field didn't recall '\(sent)': '\(value(field))'")
         field.typeKey(XCUIKeyboardKey.downArrow.rawValue, modifierFlags: [])
         XCTAssertTrue(waitUntil(3) { self.value(field).isEmpty }, "Down past the newest entry didn't empty the field")
+        Self.note("ARROWS recall: Up in the empty field gave '\(sent)', Down past it emptied the field")
     }
 
     // MARK: Steer
@@ -243,12 +248,14 @@ final class IPadHardwareKeysUITests: XCTestCase {
         try launch()
         let field = openChat()
         XCTAssertTrue(waitUntil(10) { self.userRows > 0 }, "the chat showed none of its messages")
+        let before = userRows
         field.typeKey("n", modifierFlags: .command)
         XCTAssertTrue(waitUntil(10) { self.userRows == 0 }, "Cmd-N didn't open a fresh chat (\(userRows) messages still shown)")
         let fresh = app.focusComposer(timeout: 10)
         XCTAssertTrue(fresh.exists, "no composer in the fresh chat")
         XCTAssertEqual(value(fresh), "", "the fresh chat's field isn't empty")
         XCTAssertTrue(row(Self.chat).exists, "the list went with Cmd-N")
+        Self.note("CMDN a fresh chat: \(before) messages before Cmd-N, \(userRows) after, its field empty, the list still there")
     }
 
     func testCommandShiftPPinsAndUnpinsTheOpenChat() throws {
