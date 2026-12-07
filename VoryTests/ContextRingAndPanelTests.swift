@@ -4,6 +4,7 @@ import Testing
 @testable import Vory
 @testable import VoryCore
 #if os(iOS)
+import SwiftUI
 import UIKit
 #endif
 
@@ -487,6 +488,36 @@ import UIKit
     }
 
     #if os(iOS)
+    @MainActor @Test func duoContextButtonDrawsTheHeldPercentInItsImageSpokenLabelAndLargeContentTitle() {
+        let held = 42
+        let drawn = DuoContextToolbarButton.drawnPercent(live: nil, held: held)
+        #expect(drawn == held)
+        // The body builds all three from the drawn percent; each must carry the held percent, not 0.
+        #expect(ContextRingStyle.accessibilityLabel(for: drawn) == "Context 42 percent used")
+        #expect(ContextRingStyle.largeContentTitle(for: drawn) == "Context 42%")
+        for scheme in [ColorScheme.light, .dark] {
+            for highContrast in [false, true] {
+                let isDark = scheme == .dark
+                let image = ContextRingImage.image(percent: drawn, scheme: scheme, highContrast: highContrast)
+                let atHeld = ContextRingImage.render(percent: held, isDark: isDark, highContrast: highContrast)
+                let atZero = ContextRingImage.render(percent: 0, isDark: isDark, highContrast: highContrast)
+                #expect(image.pngData() != nil)
+                #expect(image.pngData() == atHeld.pngData())
+                #expect(image.pngData() != atZero.pngData())
+            }
+        }
+    }
+
+    @Test func duoContextButtonDrawsTheLivePercentOverTheHeldPercent() {
+        #expect(DuoContextToolbarButton.drawnPercent(live: 9, held: 42) == 9)
+        #expect(DuoContextToolbarButton.drawnPercent(live: 0, held: 42) == 0)
+        #expect(DuoContextToolbarButton.drawnPercent(live: 57, held: nil) == 57)
+    }
+
+    @Test func duoContextButtonDrawsZeroWithNoLiveOrHeldPercent() {
+        #expect(DuoContextToolbarButton.drawnPercent(live: nil, held: nil) == 0)
+    }
+
     @MainActor @Test func stripRingImageRendersOriginalCanvasForAllThresholds() {
         for pct in [0, 9, 80, 95, 100] {
             for isDark in [false, true] {

@@ -244,9 +244,15 @@ struct DuoContextToolbarButton: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
+    /// The one percent the button draws: the live percent, else the held percent, else 0. The
+    /// image, the spoken label and the large content title all take this value.
+    nonisolated static func drawnPercent(live: Int?, held: Int?) -> Int {
+        live ?? held ?? 0
+    }
+
     var body: some View {
         // The strip only declares this item with a percent to draw (live, or held); 0 is a fallback.
-        let percent = chat.usage?.computedContextPercent ?? heldPercent ?? 0
+        let percent = Self.drawnPercent(live: chat.usage?.computedContextPercent, held: heldPercent)
         let spoken = ContextRingStyle.accessibilityLabel(for: percent)
         let shortTitle = ContextRingStyle.largeContentTitle(for: percent)
         let ringImage = ContextRingImage.image(
