@@ -516,7 +516,14 @@ struct ComposerView: View {
                 HStack {
                     Text("Agent is working. Send queues the message.").font(.caption2).foregroundStyle(.secondary)
                     Spacer()
-                    Button("Steer now") { steerNow() }.font(.caption2)
+                    Button { steerNow() } label: {
+                        Text("Steer now").font(.caption2)
+                            #if os(iOS)
+                            // A 44 pt high target, the audit's smallest, the words their usual size (as the banner's
+                            // close button): at caption size alone it was 13.5 pt high and a tap could miss it.
+                            .frame(minHeight: 44).contentShape(.rect)
+                            #endif
+                    }
                 }
                 .padding(.horizontal, 8)
             }

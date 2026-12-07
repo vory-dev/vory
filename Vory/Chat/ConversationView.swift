@@ -745,6 +745,7 @@ struct BottomDock: View {
                 if let banner = chat.banner {
                     HStack {
                         Text(banner).font(.footnote).lineLimit(3)
+                            .accessibilityIdentifier("chat.banner")
                             .padding(.vertical, 12)
                         Spacer()
                         // A 44 pt square to hit, the glyph its usual size: the audit's smallest target, as Cancel editing's.

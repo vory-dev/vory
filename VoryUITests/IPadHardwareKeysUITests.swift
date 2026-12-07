@@ -9,8 +9,10 @@ import XCTest
 ///   (a letter typed after Up lands before the end, one typed after Down lands after it) and history does not replace the
 ///   words. An empty field still recalls the last message sent, and Down past it empties the field.
 /// - A hardware Return while a turn runs steers the words into it. The runner has not been seen to deliver a hardware
-///   Return to the app in the simulator (the arrows and Tab arrive), so when the words stay in the field the test is
-///   skipped by name, never passed. Steer now, which shares the steer with the Return, is checked in its own test.
+///   Return to the app in the simulator (the arrows and Tab arrive), so when the field never reads empty, keeps the words
+///   and shows no banner, the test is skipped by name, never passed; a banner (a failed steer) fails it. Steer now, which
+///   shares the steer with the Return, is checked in its own test. Both note what the field and the banner showed when
+///   the words stayed.
 /// - Cmd-N opens a fresh chat. Cmd-Shift-P pins the open chat and a second press unpins it (the row's swipe says which).
 /// - The accessibility audit on the root (the list, no chat open) and on the composer (words in it, then a turn running
 ///   with Steer now showing). A finding on what #818 touched fails: the field, Send, Steer now, and the root's hidden
@@ -103,6 +105,26 @@ final class IPadHardwareKeysUITests: XCTestCase {
             pause(0.25)
         }
         return condition()
+    }
+
+    /// After an input that should steer, the field read as often as the runner can for `timeout`: whether it read empty
+    /// at any read (the composer empties it before the steer goes out, and puts the words back when the steer fails),
+    /// what it holds at the end, and the chat's banner if one shows (a failed steer is said there). A clear shorter than
+    /// one read can still be missed, so "never read empty" is what was seen, not proof the input didn't land.
+    private func watchField(_ field: XCUIElement, for timeout: TimeInterval = 3) -> (emptied: Bool, now: String, banner: String) {
+        var emptied = false
+        let end = Date().addingTimeInterval(timeout)
+        repeat {
+            if value(field).isEmpty { emptied = true }
+            pause(0.05)
+        } while Date() < end
+        let now = value(field)
+        let banner = app.staticTexts.matching(identifier: "chat.banner").firstMatch
+        return (emptied || now.isEmpty, now, banner.exists ? banner.label : "")
+    }
+
+    private static func said(_ seen: (emptied: Bool, now: String, banner: String)) -> String {
+        "the field \(seen.emptied ? "read empty, then" : "never read empty and") holds '\(seen.now)'; banner '\(seen.banner)'"
     }
 
     /// The reply's Stop: shown while a turn runs and the field is empty.
@@ -218,13 +240,15 @@ final class IPadHardwareKeysUITests: XCTestCase {
         let held = value(field)
         XCTAssertTrue(app.buttons["Steer now"].waitForExistence(timeout: 5), "no Steer now: the turn isn't running")
         field.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
-        _ = waitUntil(3) { self.value(field) != held }
-        let now = value(field)
-        if now == held {
-            Self.note("STEER the hardware Return didn't reach the app: not covered by this run")
-            throw XCTSkip("the runner's hardware Return didn't reach the app (the field kept its words)")
+        let seen = watchField(field)
+        // Only a field that never read empty, still holds the words and shows no banner is skipped: a steer that failed
+        // says so in the banner, and that is a failure, not a skip.
+        if !seen.emptied, seen.now == held, seen.banner.isEmpty {
+            Self.note("STEER the hardware Return: \(Self.said(seen)): not covered by this run")
+            throw XCTSkip("after the hardware Return \(Self.said(seen)): the Return may not have reached the app")
         }
-        XCTAssertEqual(now, "", "a hardware Return during a turn changed the field without steering: '\(now)'")
+        if !seen.now.isEmpty { Self.note("STEER the hardware Return left words: \(Self.said(seen))") }
+        XCTAssertEqual(seen.now, "", "a hardware Return during a turn didn't steer: \(Self.said(seen))")
         assertSteered(held, field: field)
     }
 
@@ -237,8 +261,11 @@ final class IPadHardwareKeysUITests: XCTestCase {
         let held = value(field)
         let steerNow = app.buttons["Steer now"]
         XCTAssertTrue(steerNow.waitForExistence(timeout: 5), "no Steer now: the turn isn't running")
+        Self.note("STEER Steer now at \(steerNow.frame)")
         steerNow.tap()
-        XCTAssertTrue(waitUntil(3) { self.value(field).isEmpty }, "Steer now left the words in the field")
+        let seen = watchField(field)
+        if !seen.now.isEmpty { Self.note("STEER Steer now left words: \(Self.said(seen))") }
+        XCTAssertTrue(seen.now.isEmpty, "Steer now left the words in the field: \(Self.said(seen))")
         assertSteered(held, field: field)
     }
 
