@@ -641,6 +641,16 @@ class Gateway:
             self._said_webapp = True
         return webapp
 
+    def _target(self, path: str) -> str:
+        """The request target for an API path. The configured URL's own path goes first, so a gateway
+        served under a prefix (https://host/hermes) is asked at /hermes/api/..., not at /api/..."""
+        return urllib.parse.urlsplit(self.url).path.rstrip("/") + path
+
+    def _origin(self) -> str:
+        """The configured URL's scheme and host, which a request target is joined to."""
+        parts = urllib.parse.urlsplit(self.url)
+        return f"{parts.scheme}://{parts.netloc}"
+
     def _connection(self) -> http.client.HTTPConnection:
         """The one keep-alive connection to the gateway: opened on first use, kept for the next
         request. The companion's REST asks come in bursts a second apart; a fresh connection per
@@ -662,18 +672,20 @@ class Gateway:
             except OSError:
                 pass
 
-    def _send(self, method: str, path: str, headers: dict, body: bytes | None, _hops: int = 0) -> dict:
+    def _send(self, method: str, target: str, headers: dict, body: bytes | None, _hops: int = 0) -> dict:
         """One request over the kept-alive connection, answering with the parsed JSON exactly as
         urlopen did — a redirect is followed, an error status raised as urllib's HTTPError.
+        `target` is the whole request target (see _target), the configured URL's path included.
         A connection the gateway closed while it sat idle answers nothing to the first try; that one
         is retried on a fresh connection, which is the price of keep-alive and paid only when the
         request got no answer at all (so nothing is ever sent twice)."""
-        url = self.url + path
+        # The origin, not self.url: the target already carries the configured path.
+        url = self._origin() + target
         reused = self._conn is not None
         for attempt in (1, 2):
             try:
                 conn = self._connection()
-                conn.request(method, path, body=body, headers=headers)
+                conn.request(method, target, body=body, headers=headers)
                 resp = conn.getresponse()
                 raw = resp.read()
                 break
@@ -706,7 +718,7 @@ class Gateway:
             headers["X-Hermes-Session-Token"] = self._session_token()
         data = json.dumps(body).encode() if body is not None else None
         try:
-            return self._send(method, path, headers, data)
+            return self._send(method, self._target(path), headers, data)
         except urllib.error.HTTPError as exc:
             if exc.code == 401 and _retry and self.refresh_token and self.refresh():
                 return self._http(method, path, body, _retry=False)

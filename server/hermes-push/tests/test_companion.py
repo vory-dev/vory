@@ -564,7 +564,7 @@ class Rest:
         urllib.request.urlopen = urlopen
         test.addCleanup(setattr, urllib.request, "urlopen", real)
         real_conn = hermes_push.Gateway._connection
-        hermes_push.Gateway._connection = lambda self: UrllibConnection(self.url)
+        hermes_push.Gateway._connection = lambda self: UrllibConnection(self._origin())
         test.addCleanup(setattr, hermes_push.Gateway, "_connection", real_conn)
 
 
@@ -939,6 +939,97 @@ class MigratedGatewayTests(OwnHome, unittest.IsolatedAsyncioTestCase):
         self.assertFalse(gw.token_refused)
         self.assertEqual(gw._http("GET", "/api/status"), {"ok": True})
         self.assertEqual(reads[0], 0, "the Webapp token's file was read after the conf change")
+
+
+def serve_rest(test: unittest.TestCase, answer, *, close_after_first: bool = False):
+    """A local HTTP/1.1 server that keeps its connections alive, for the companion's real REST path.
+    `answer(method, path, n)` gives (status, headers, body) for the server's n-th request, counted
+    from 1. With `close_after_first`, each connection is closed after its first reply without a
+    word, as a gateway that drops an idle keep-alive connection does. Returns (seen, url): `seen`
+    holds every (method, path) the server read under "requests", and the connections it took."""
+    import http.server
+    import threading
+    seen = {"requests": [], "connections": 0}
+    lock = threading.Lock()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def setup(self):
+            with lock:
+                seen["connections"] += 1
+            super().setup()
+
+        def reply(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            if length:
+                self.rfile.read(length)
+            with lock:
+                seen["requests"].append((self.command, self.path))
+                n = len(seen["requests"])
+            status, headers, body = answer(self.command, self.path, n)
+            self.send_response(status)
+            for k, v in headers.items():
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            if close_after_first:
+                self.close_connection = True
+
+        do_GET = do_POST = reply
+
+        def log_message(self, format, *a) -> None:  # noqa: A002
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
+    test.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
+    return seen, f"http://127.0.0.1:{srv.server_address[1]}"
+
+
+class GatewayUnderAPathTests(OwnHome, unittest.TestCase):
+    """A gateway served under a path (https://host/hermes) is asked there: every ask keeps the
+    configured path, a relative redirect inside it is not given the path twice, and an error names
+    the URL that was asked, once."""
+
+    @staticmethod
+    def answer(method, path, n):
+        if path.endswith("/api/old"):
+            return 302, {"Location": "new"}, b""
+        if path.endswith("/missing"):
+            return 404, {}, b"{}"
+        return 200, {}, json.dumps({"path": path}).encode()
+
+    def gateway(self, suffix: str = ""):
+        seen, url = serve_rest(self, self.answer)
+        self.own_home({"HERMES_PUSH_GATEWAY_URL": url + suffix})
+        gw = hermes_push.Gateway()
+        self.addCleanup(gw._drop_connection)
+        return seen, url, gw
+
+    def test_a_url_with_a_path_keeps_it(self) -> None:
+        _, _, gw = self.gateway("/hermes")
+        self.assertEqual(gw._http("GET", "/api/status"), {"path": "/hermes/api/status"})
+
+    def test_a_url_with_a_trailing_slash_keeps_one(self) -> None:
+        _, _, gw = self.gateway("/hermes/")
+        self.assertEqual(gw._http("GET", "/api/status"), {"path": "/hermes/api/status"})
+
+    def test_a_url_without_a_path(self) -> None:
+        _, _, gw = self.gateway()
+        self.assertEqual(gw._http("GET", "/api/status"), {"path": "/api/status"})
+
+    def test_a_relative_redirect_is_not_given_the_path_twice(self) -> None:
+        seen, _, gw = self.gateway("/hermes")
+        self.assertEqual(gw._http("GET", "/api/old"), {"path": "/hermes/api/new"})
+        self.assertEqual([p for _, p in seen["requests"]], ["/hermes/api/old", "/hermes/api/new"])
+
+    def test_an_error_names_the_url_once(self) -> None:
+        _, url, gw = self.gateway("/hermes")
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            gw._http("GET", "/api/missing")
+        self.assertEqual(caught.exception.filename, url + "/hermes/api/missing")
 
 
 class OneKeptAliveConnectionTests(OwnHome, unittest.TestCase):
