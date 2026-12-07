@@ -69,7 +69,7 @@ struct ChatListView: View {
     private var prefs: ChatListPrefs { ChatListPrefs.shared }
     /// One reload per window (see `LoadCoalescer`). Every background trigger asks for a load;
     /// the window folds a burst into one (#819: the seven triggers used to read every bot's
-    /// chats and projects each on its own — one capture held 13 GETs within half a second, and
+    /// chats and projects each on its own: one capture held 13 GETs within half a second, and
     /// a reconnect fires several triggers at once).
     @State private var listLoads = LoadCoalescer()
     @State private var sessions: [StoredSession] = []
@@ -367,25 +367,23 @@ struct ChatListView: View {
             #endif
             // One load per window for all of these (LoadCoalescer): a reconnect fires the socket,
             // sign-in and bot-list triggers at once, and #819 measured bursts of thirteen list
-            // GETs within half a second — folded, the list reads the gateway once per moment
+            // GETs within half a second. Folded, the list reads the gateway once per moment
             // instead of once per trigger.
             .task(id: listLoads.tick) {
+                // Once per tick: this body runs again whenever the list appears, with the same tick, and the list
+                // appearing asks through the keyed call below instead. Tick 0 is before any load was signaled.
                 let generation = listLoads.tick
+                guard listLoads.claim(generation) else { return }
                 defer { listLoads.finishRun(generation: generation) }
                 await load()
             }
-            // Another gateway, or another bot picked: a running load answers a question nobody is
-            // asking any more, so it is cancelled and a fresh one starts at once.
-            .task(id: runtime?.connection.id) { listLoads.restart() }
-            .task(id: runtime?.selectedProfile) { listLoads.restart() }
-            // All bots, and Archived shown or hidden: the list asks for archived chats only while they're shown
-            // (`listQuery`). One task for both: another modifier put this chain past the type checker.
-            // These change what the list asks for, so they replace the running load rather than queue.
-            .task(id: "\(prefs.allBots)-\(prefs.showArchived)") { listLoads.restart() }
-            // The bots arriving (an empty list too) or changing, a rename included: All bots lists
-            // each one's chats. This replaces the running load: while the bots are unknown the
-            // list cannot ask for anything (`canList`), so the running load answers nothing.
-            .onChange(of: loadedBotNames) { _, _ in listLoads.restart() }
+            // What the list shows: the gateway, the bot, All bots, Archived shown or hidden (the list asks for
+            // archived chats only while they're shown, `listQuery`), and the bots once they arrive or change, a
+            // rename included. A change replaces the running load, which answers a question nobody asks any more.
+            // The same key again (this body runs anew whenever the list appears, after Back or on a return to its
+            // tab) is only a request, so the window holds. One task for all of them: more modifiers made this
+            // chain too much for the compiler.
+            .task(id: listKey) { listLoads.keyed(listKey) }
             // The socket coming up is when the gateway becomes reachable; do not wait for a pull.
             .onChange(of: runtime?.socketState) { _, s in if case .open? = s { listLoads.request() } }
             .onReceive(NotificationCenter.default.publisher(for: .hermesSessionsChanged)) { _ in listLoads.request() }
@@ -1192,6 +1190,13 @@ struct ChatListView: View {
         return runtime.profiles.map(\.name)
     }
 
+    /// What the list shows, as one key for `LoadCoalescer.keyed(_:)`: the gateway, the selected bot, All bots,
+    /// Archived, and the bots' names once they have arrived ("-" before).
+    private var listKey: String {
+        [runtime?.connection.id.uuidString ?? "", runtime?.selectedProfile ?? "", "\(prefs.allBots)", "\(prefs.showArchived)",
+         loadedBotNames?.joined(separator: ",") ?? "-"].joined(separator: "|")
+    }
+
     /// Whether the gateway can be asked for the list: with All bots, only once the gateway has
     /// answered for its bots (an empty answer counts: such a gateway lists no chats).
     static func canList(allBots: Bool, botsLoaded: Bool) -> Bool { !allBots || botsLoaded }
@@ -1223,11 +1228,11 @@ struct ChatListView: View {
         // loads once the bots arrive (the `profiles` trigger above).
         guard Self.canList(allBots: prefs.allBots, botsLoaded: runtime.profilesLoaded) else { return }
         loading = sessions.isEmpty; defer { loading = false }
-        Task {
-            await runtime.projects.refresh()
-            // Projects are per bot: with every bot's chats listed, each bot's are read too.
-            if prefs.allBots { await runtime.projects.refreshOthers(runtime.profiles.map(\.name)) }
-        }
+        // The projects with the rows, as part of this load: read beside them and awaited at the end, so a load that
+        // is canceled (another bot, the list gone) stops asking too. The store's own reads are shared and
+        // coalesced; this only asks for them.
+        let allBots = prefs.allBots
+        async let projectsRead: Void = Self.readProjects(runtime, allBots: allBots)
         do {
             var all: [StoredSession] = []
             if prefs.allBots {
@@ -1355,6 +1360,13 @@ struct ChatListView: View {
                 await load(attempt: attempt + 1)
             }
         }
+        await projectsRead
+    }
+
+    /// The selected bot's projects, and with All bots every other bot's too (projects are per bot).
+    @MainActor private static func readProjects(_ runtime: GatewayRuntime, allBots: Bool) async {
+        await runtime.projects.refresh()
+        if allBots { await runtime.projects.refreshOthers(runtime.profiles.map(\.name)) }
     }
 
     private func search(_ q: String) async {
