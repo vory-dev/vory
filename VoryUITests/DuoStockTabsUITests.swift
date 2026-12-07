@@ -14,7 +14,7 @@ import XCTest
 ///      - Verifies Compose long-press menu (`New chat with ...`, `Voice mode`, `New chat with options…`, `Tap Default`)
 ///        and toggles Tap Default cleanly.
 ///      - Exercises Search from the strip and dismisses it via case-insensitive `'close'` / `'cancel'` (verifying keyboard
-///        dismissal before tapping tabs — fixing the probe test's `StockTabsProbeUITests:292` failure), then switches
+///        dismissal before tapping tabs, fixing the probe test's `StockTabsProbeUITests:292` failure), then switches
 ///        through Home, Bots, Settings and back to Chats.
 ///      - Checks VoiceOver order (`-vory-ax-oracle` -> `debug.voiceover`): Search, Bot, Compose, Filter and all 4 tabs
 ///        each reachable once.
@@ -158,7 +158,7 @@ final class DuoStockTabsUITests: XCTestCase {
         throw XCTSkip("VOID: \(reason)")
     }
 
-    private func launchDemo(look: String, launchTab: String = "chats", tabLayout: String = "dashboard,chats,bots,settings", geometryProbe: Bool = true, stripImageProbe: Bool = false, popProbe: Bool = false, motionProbe: Bool = false) {
+    private func launchDemo(look: String, launchTab: String = "chats", tabLayout: String = "dashboard,chats,bots,settings", geometryProbe: Bool = true, stripImageProbe: Bool = false, popProbe: Bool = false, motionProbe: Bool = false, usageMidPushDelay: String? = nil) {
         let env = ProcessInfo.processInfo.environment
         let bundle = (env["HERMES_E2E_BUNDLE"] ?? env["VORY_E2E_BUNDLE"]).flatMap { $0.isEmpty ? nil : $0 }
         app = bundle.map { XCUIApplication(bundleIdentifier: $0) } ?? XCUIApplication()
@@ -184,6 +184,9 @@ final class DuoStockTabsUITests: XCTestCase {
         }
         if motionProbe {
             args.append("-vory-motion-probe")
+        }
+        if let usageMidPushDelay, !usageMidPushDelay.isEmpty {
+            args.append(contentsOf: ["-vory-usage-mid-push", usageMidPushDelay])
         }
         app.launchArguments = args
         app.launch()
@@ -226,6 +229,7 @@ final class DuoStockTabsUITests: XCTestCase {
         XCTAssertEqual(uikitCompose.count, 1, "\(stage): UIKit strip Compose must be present once, got \(uikitCompose)")
         XCTAssertFalse(stockChatBack.exists, "\(stage): stock BackButton must be absent after returning to Chats")
         XCTAssertFalse(byID("chat.back").exists, "\(stage): chat.back must be absent after returning to Chats")
+        XCTAssertFalse(byID("chat.context").exists, "\(stage): chat.context must be absent after returning to Chats")
         XCTAssertFalse(byID("chat.more").exists, "\(stage): chat.more must be absent after returning to Chats")
     }
 
@@ -917,12 +921,13 @@ final class DuoStockTabsUITests: XCTestCase {
         return out
     }
 
+    @discardableResult
     private func assertMotionRecord(
         caseName: String,
         logLabel: String,
         look: String,
         expectTabBar: Bool
-    ) throws {
+    ) throws -> (end: Double, barLayout: Double?) {
         var rec: [String: String]?
         var allRecords: [String: [String: String]] = [:]
         let deadline = Date().addingTimeInterval(2.0)
@@ -942,10 +947,12 @@ final class DuoStockTabsUITests: XCTestCase {
         let tabBarStr = found["tabbar"] ?? (expectTabBar ? "missing" : "hidden")
         let startEpochPart = found["startEpoch"].map { " startEpoch=\($0)" } ?? ""
         print("STOCKTABS_CODE MOTION \(look) \(logLabel) start=\(startStr) end=\(endStr) items=\(itemsStr) tabbar=\(tabBarStr)\(startEpochPart)")
+        var barLayoutVal: Double? = nil
         if caseName == "push" {
             let detail = allRecords["push-detail"]
             let navItemSetStr = detail?["navItemSet"] ?? "missing"
             let barLayoutStr = detail?["barLayout"] ?? "missing"
+            barLayoutVal = Double(barLayoutStr)
             let pickerGoneStr = detail?["pickerGone"] ?? "missing"
             let pickerSeenStr = detail?["pickerSeen"] ?? "missing"
             let pickerFoundStr = detail?["pickerFound"] ?? "missing"
@@ -1001,6 +1008,7 @@ final class DuoStockTabsUITests: XCTestCase {
             let tabBarVal = try XCTUnwrap(Double(tabBarStr), "\(logLabel) tab bar never arrived: \(found)")
             XCTAssertLessThanOrEqual(tabBarVal, endVal + 0.001, "\(logLabel) tab bar arrived after transition end (\(tabBarVal) > \(endVal))")
         }
+        return (end: endVal, barLayout: barLayoutVal)
     }
 
     private func assertKeyboardExpand(
@@ -1147,6 +1155,7 @@ final class DuoStockTabsUITests: XCTestCase {
         XCTAssertTrue(tabProbe.waitForExistence(timeout: 5), "\(stage): debug.motionprobe.tab missing after pop")
         XCTAssertEqual(tabProbe.value as? String, rawID, "\(stage): model.selectedTab must remain \(rawID)")
         XCTAssertFalse(stockChatBack.exists, "\(stage): stock BackButton must be absent at \(title) root")
+        XCTAssertFalse(byID("chat.context").exists, "\(stage): chat.context must be absent at \(title) root")
         XCTAssertFalse(byID("chat.more").exists, "\(stage): chat.more must be absent at \(title) root")
         XCTAssertFalse(byID("chat.titlePill").exists, "\(stage): chat.titlePill must be absent at \(title) root")
         assertRootStripItemsOnceEach(stage: stage, strip: strip, windowWidth: windowWidth)
@@ -1242,6 +1251,95 @@ final class DuoStockTabsUITests: XCTestCase {
         XCTAssertTrue(tabProbeAfterPush.waitForExistence(timeout: 5), "debug.motionprobe.tab missing while composed chat is open on \(tabTitle)")
         XCTAssertEqual(tabProbeAfterPush.value as? String, rawID, "Selected tab changed when composed chat pushed on \(tabTitle)")
         XCTAssertFalse(app.tabBars.buttons["Home"].firstMatch.isHittable, "Stock tab bar must hide while composed chat is pushed on \(tabTitle)")
+    }
+
+    private func isContextPercentLabel(_ label: String) -> Bool {
+        guard label.hasPrefix("Context "), label.hasSuffix(" percent used") else { return false }
+        let middle = label.dropFirst("Context ".count).dropLast(" percent used".count)
+        return !middle.isEmpty && Int(middle) != nil
+    }
+
+    private func assertComposedContextRingJoined(tabTitle: String, stage: String, look: String, expectedPercent: Int? = nil) {
+        let ring = byID("chat.context")
+        let start = Date()
+        let deadline = start.addingTimeInterval(1.5)
+        let joined = ring.waitForExistence(timeout: 1.5)
+        var label = joined ? ring.label : ""
+        if joined {
+            if let expectedPercent {
+                let targetLabel = "Context \(expectedPercent) percent used"
+                while label != targetLabel, Date() < deadline {
+                    pause(0.05)
+                    label = ring.exists ? ring.label : ""
+                }
+            } else {
+                while !isContextPercentLabel(label), Date() < deadline {
+                    pause(0.05)
+                    label = ring.exists ? ring.label : ""
+                }
+            }
+        }
+        let elapsed = Date().timeIntervalSince(start)
+        print("STOCKTABS_CODE COMPOSE-CONTEXT \(look) \(stage) joined=\(joined) elapsed=\(String(format: "%.3f", elapsed)) label='\(label)'")
+        XCTAssertTrue(
+            joined,
+            "Chat on \(tabTitle) (\(stage)) missing chat.context within 1.5 s after push settled"
+        )
+        if let expectedPercent {
+            let targetLabel = "Context \(expectedPercent) percent used"
+            XCTAssertEqual(
+                label,
+                targetLabel,
+                "Chat on \(tabTitle) (\(stage)) expected chat.context label '\(targetLabel)', got '\(label)'"
+            )
+        } else {
+            XCTAssertTrue(
+                isContextPercentLabel(label),
+                "Chat on \(tabTitle) (\(stage)) unexpected chat.context label '\(label)'"
+            )
+        }
+    }
+
+    private func assertUsageMidPushLanding(
+        stage: String,
+        expectedPush: String,
+        look: String,
+        previousSeq: Int,
+        pushEnd: Double,
+        barLayout: Double?
+    ) throws -> (seq: Int, newPercent: Int) {
+        let el = byID("debug.usagemidpush")
+        XCTAssertTrue(el.waitForExistence(timeout: 5), "\(stage): debug.usagemidpush missing (-vory-usage-mid-push)")
+        let raw = (el.value as? String) ?? "none"
+        let kv = parseKeyValues(raw)
+        let seq = Int(kv["seq"] ?? "0") ?? 0
+        let push = kv["push"] ?? "missing"
+        let atStr = kv["at"] ?? "missing"
+        let chatAtStr = kv["chatAt"] ?? "missing"
+        let oldStr = kv["old"] ?? "missing"
+        let newStr = kv["new"] ?? "missing"
+        let barLayoutStr = barLayout.map { String(format: "%.3f", $0) } ?? "missing"
+        print("USAGE_MID_PUSH landed push=\(stage) at=\(atStr) chatAt=\(chatAtStr) old=\(oldStr) new=\(newStr)")
+        print("STOCKTABS_CODE USAGE_MID_PUSH \(look) \(stage) seq=\(seq) push=\(push) at=\(atStr) chatAt=\(chatAtStr) old=\(oldStr) new=\(newStr) end=\(String(format: "%.3f", pushEnd)) barLayout=\(barLayoutStr)")
+
+        XCTAssertGreaterThan(seq, previousSeq, "\(stage): usage-mid-push hook did not fire for this push (prevSeq=\(previousSeq), raw='\(raw)')")
+        XCTAssertEqual(push, expectedPush, "\(stage): unexpected push name in usage-mid-push readout (raw='\(raw)')")
+        let atVal = try XCTUnwrap(Double(atStr), "\(stage): invalid landing timestamp '\(atStr)' (raw='\(raw)')")
+        let newPct = try XCTUnwrap(Int(newStr), "\(stage): invalid new percent '\(newStr)' (raw='\(raw)')")
+        XCTAssertGreaterThan(atVal, 0, "\(stage): usage-mid-push landed before push start (\(atVal) <= 0)")
+        XCTAssertLessThan(atVal, pushEnd, "\(stage): usage-mid-push landed after push end (\(atVal) >= \(pushEnd))")
+        let barLayoutVal = try XCTUnwrap(barLayout, "\(stage): missing barLayout in push-detail")
+        XCTAssertLessThan(atVal, barLayoutVal, "\(stage): usage-mid-push landed at or after barLayout (\(atVal) >= \(barLayoutVal))")
+        if oldStr != "nil" {
+            let oldPct = try XCTUnwrap(Int(oldStr), "\(stage): invalid old percent '\(oldStr)' (raw='\(raw)')")
+            XCTAssertNotEqual(oldPct, newPct, "\(stage): usage-mid-push did not change percent (\(oldPct) -> \(newPct))")
+            XCTAssertNotEqual(
+                String(oldPct).count,
+                String(newPct).count,
+                "\(stage): usage-mid-push new percent (\(newPct)) must differ in digit count from old (\(oldPct))"
+            )
+        }
+        return (seq: seq, newPercent: newPct)
     }
 
     /// Verifies closed-Duo transition timing, keyboard-locked reply bar expansion, transcript tap-out, and Compose push-on-current-tab:
@@ -1366,6 +1464,7 @@ final class DuoStockTabsUITests: XCTestCase {
                 look: look
             )
             try assertMotionRecord(caseName: "push", logLabel: "push-\(entry.title)", look: look, expectTabBar: false)
+            assertComposedContextRingJoined(tabTitle: entry.title, stage: "push-\(entry.title)", look: look)
             lastKBSeq = try assertKeyboardExpand(label: entry.title, look: look, previousSeq: lastKBSeq)
 
             stockChatBack.tap()
@@ -1392,6 +1491,7 @@ final class DuoStockTabsUITests: XCTestCase {
                 look: look
             )
             try assertMotionRecord(caseName: "push", logLabel: "push-swipe-\(entry.title)", look: look, expectTabBar: false)
+            assertComposedContextRingJoined(tabTitle: entry.title, stage: "push-swipe-\(entry.title)", look: look)
 
             XCTAssertTrue(
                 performSwipeBack(back: stockChatBack, stage: "compose-swipe-\(entry.title)-\(look)"),
@@ -1437,6 +1537,238 @@ final class DuoStockTabsUITests: XCTestCase {
         chatsTab.tap()
         let composedRow = app.buttons.matching(NSPredicate(format: "(label CONTAINS[c] 'Compose back' OR label CONTAINS[c] 'Compose swipe' OR label CONTAINS[c] 'New chat') AND NOT (identifier BEGINSWITH 'chats.')")).firstMatch
         XCTAssertTrue(composedRow.waitForExistence(timeout: 10), "New chat composed from another tab did not appear in Chats")
+    }
+
+    // MARK: - 1d. Closed Duo Usage Landing Mid-Push Stress Test
+
+    private func launchClosedDuoForUsageMidPush(look: String, delay: String, passTag: String) throws {
+        launchDemo(
+            look: look,
+            launchTab: "chats",
+            geometryProbe: true,
+            motionProbe: true,
+            usageMidPushDelay: delay
+        )
+
+        guard byID("geometry.window").waitForExistence(timeout: 30) else {
+            try voidAndSkip("no geometry.window readout")
+        }
+        let packingRow = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Packing list' AND NOT (identifier BEGINSWITH 'chat.')")).firstMatch
+        guard packingRow.waitForExistence(timeout: 30) else {
+            try voidAndSkip("no demo chat row")
+        }
+        XCTAssertTrue(byID("debug.motionprobe").waitForExistence(timeout: 5), "debug.motionprobe missing (-vory-motion-probe)")
+        XCTAssertTrue(byID("debug.usagemidpush").waitForExistence(timeout: 5), "debug.usagemidpush missing (-vory-usage-mid-push)")
+        pause(0.8)
+
+        let winFrame = app.windows.firstMatch.frame
+        let geoText = elementText("geometry.window") ?? ""
+        print("STOCKTABS_CODE POSE closed-usage-mid-push-\(passTag)-\(delay)-\(look) window \(Int(winFrame.width))x\(Int(winFrame.height)) delay=\(delay) geo '\(geoText)'")
+        guard winFrame.width < 550, parseStripRange(geometry: geoText, windowFrame: winFrame) != nil else {
+            try voidAndSkip("not closed Duo pose (\(Int(winFrame.width))x\(Int(winFrame.height)), \(geoText))")
+        }
+    }
+
+    private func runUsageMidPushSequence(look: String, delay: String) throws {
+        defer { app?.terminate() }
+        try launchClosedDuoForUsageMidPush(look: look, delay: delay, passTag: "seq")
+
+        var lastLandingSeq = 0
+
+        // 1. Composed pushes on Home and Bots (keep landing + shift asserts; check 'Context N percent used').
+        let composedTabs: [(title: String, rawID: String, message: String)] = [
+            ("Home", "dashboard", "Usage mid push Home"),
+            ("Bots", "bots", "Usage mid push Bots"),
+        ]
+        for entry in composedTabs {
+            let stage = "usage-mid-push-\(delay)-\(entry.title)"
+            let tabBtn = stockTabButton(entry.title)
+            XCTAssertTrue(tabBtn.waitForExistence(timeout: 5) && tabBtn.isHittable, "\(stage): tab missing")
+            if selectedStockTabTitles() != [entry.title] {
+                tabBtn.tap()
+                pause(0.6)
+            }
+            XCTAssertEqual(selectedStockTabTitles(), [entry.title], "\(stage): failed to select tab")
+
+            openAndSendFromComposeSheet(
+                tabTitle: entry.title,
+                rawID: entry.rawID,
+                message: entry.message,
+                look: look
+            )
+            let timing = try assertMotionRecord(
+                caseName: "push",
+                logLabel: stage,
+                look: look,
+                expectTabBar: false
+            )
+            let landing = try assertUsageMidPushLanding(
+                stage: stage,
+                expectedPush: entry.title,
+                look: look,
+                previousSeq: lastLandingSeq,
+                pushEnd: timing.end,
+                barLayout: timing.barLayout
+            )
+            lastLandingSeq = landing.seq
+            assertComposedContextRingJoined(
+                tabTitle: entry.title,
+                stage: stage,
+                look: look,
+                expectedPercent: nil
+            )
+
+            stockChatBack.tap()
+            XCTAssertTrue(stockChatBack.waitForNonExistence(timeout: 10), "\(stage): Back did not pop chat")
+            pause(0.6)
+        }
+
+        // 2. Push of an existing warm chat from Chats (already in runtime registry with usage so
+        //    the context ring is present from frame 0 and redraws to a different digit count mid-push;
+        //    keep the exact new-percent label assert here only).
+        let chatsStage = "usage-mid-push-\(delay)-Chats"
+        let chatsTab = stockTabButton("Chats")
+        XCTAssertTrue(chatsTab.waitForExistence(timeout: 5) && chatsTab.isHittable, "\(chatsStage): Chats tab missing")
+        chatsTab.tap()
+        pause(0.6)
+        XCTAssertEqual(selectedStockTabTitles(), ["Chats"], "\(chatsStage): failed to select Chats tab")
+
+        let warmRow = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Usage mid push Home' AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'chats.')")).firstMatch
+        XCTAssertTrue(warmRow.waitForExistence(timeout: 15), "\(chatsStage): warm chat 'Usage mid push Home' did not appear in Chats")
+        pause(0.6)
+
+        warmRow.tap()
+        let back = stockChatBack
+        let more = byID("chat.more")
+        let pill = byID("chat.titlePill")
+        XCTAssertTrue(back.waitForExistence(timeout: 15), "\(chatsStage): stock BackButton missing")
+        XCTAssertTrue(more.waitForExistence(timeout: 10), "\(chatsStage): chat.more missing")
+        XCTAssertTrue(pill.waitForExistence(timeout: 10), "\(chatsStage): chat.titlePill missing")
+        pause(0.6)
+
+        let chatsTiming = try assertMotionRecord(
+            caseName: "push",
+            logLabel: chatsStage,
+            look: look,
+            expectTabBar: false
+        )
+        let chatsLanding = try assertUsageMidPushLanding(
+            stage: chatsStage,
+            expectedPush: "Chats",
+            look: look,
+            previousSeq: lastLandingSeq,
+            pushEnd: chatsTiming.end,
+            barLayout: chatsTiming.barLayout
+        )
+        assertComposedContextRingJoined(
+            tabTitle: "Chats",
+            stage: chatsStage,
+            look: look,
+            expectedPercent: chatsLanding.newPercent
+        )
+
+        back.tap()
+        XCTAssertTrue(back.waitForNonExistence(timeout: 10), "\(chatsStage): Back did not pop chat")
+    }
+
+    private func runUsageMidPushArrival(
+        look: String,
+        delay: String,
+        rowMatch: String,
+        rowName: String
+    ) throws {
+        defer { app?.terminate() }
+        try launchClosedDuoForUsageMidPush(look: look, delay: delay, passTag: "arrival")
+
+        let stage = "usage-mid-push-\(delay)-Arrival"
+        XCTAssertEqual(selectedStockTabTitles(), ["Chats"], "\(stage): expected Chats tab right after relaunch")
+        print("STOCKTABS_CODE ARRIVAL-ROW \(look) \(stage) row='\(rowName)'")
+        let arrivalRow = app.buttons.matching(
+            NSPredicate(
+                format: "label CONTAINS[c] %@ AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'chats.')",
+                rowMatch
+            )
+        ).firstMatch
+        XCTAssertTrue(arrivalRow.waitForExistence(timeout: 15), "\(stage): unopened stored demo chat '\(rowName)' missing in Chats")
+        pause(0.4)
+
+        arrivalRow.tap()
+        let back = stockChatBack
+        let more = byID("chat.more")
+        let pill = byID("chat.titlePill")
+        XCTAssertTrue(back.waitForExistence(timeout: 15), "\(stage): stock BackButton missing")
+        XCTAssertTrue(more.waitForExistence(timeout: 10), "\(stage): chat.more missing")
+        XCTAssertTrue(pill.waitForExistence(timeout: 10), "\(stage): chat.titlePill missing")
+        pause(0.6)
+
+        let timing = try assertMotionRecord(
+            caseName: "push",
+            logLabel: stage,
+            look: look,
+            expectTabBar: false
+        )
+        _ = try assertUsageMidPushLanding(
+            stage: stage,
+            expectedPush: "Chats",
+            look: look,
+            previousSeq: 0,
+            pushEnd: timing.end,
+            barLayout: timing.barLayout
+        )
+        assertComposedContextRingJoined(
+            tabTitle: "Chats",
+            stage: stage,
+            look: look,
+            expectedPercent: nil
+        )
+
+        back.tap()
+        XCTAssertTrue(back.waitForNonExistence(timeout: 10), "\(stage): Back did not pop chat")
+    }
+
+    /// Verifies that a `ChatSession.usage` change or arrival landing mid-push (before `barLayout`)
+    /// never shifts Search or Compose on the closed Duo vertical strip:
+    /// - Defaults to two delays (`0.02`, `0.05`), relaunching per pass; overridable via
+    ///   `VORY_USAGE_MID_PUSH_DELAY` (single value or comma-separated list).
+    /// - Sequence passes (`Home` composed, `Bots` composed, `Chats` warm existing) keep landing and
+    ///   shift asserts on all pushes, exact new-percent label assert on the warm `Chats` push only,
+    ///   and `'Context N percent used'` within 1.5 s on composed pushes.
+    /// - Arrival passes (relaunch per delay) push an unopened stored demo chat from `Chats` right
+    ///   after relaunch (`Soil for the raised beds` at `0.02`, `Packing list for the lake weekend`
+    ///   at `0.05`, neither opened in the sequence passes) so frame 0 has no `ChatSession` and no
+    ///   usage, asserting shifts, landing timing, and `'Context N percent used'` within 1.5 s.
+    /// - Prints `chatAt=<seconds from push start>` on both `USAGE_MID_PUSH` lines for every push.
+    func testClosedDuoMotionUsageLandsMidPush() throws {
+        let look = ProcessInfo.processInfo.environment["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"
+        let delays: [String] = {
+            if let raw = ProcessInfo.processInfo.environment["VORY_USAGE_MID_PUSH_DELAY"] {
+                let parts = raw.split(separator: ",")
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                if !parts.isEmpty {
+                    return parts
+                }
+            }
+            return ["0.02", "0.05"]
+        }()
+
+        for delay in delays {
+            try runUsageMidPushSequence(look: look, delay: delay)
+        }
+
+        let arrivalRows: [(match: String, name: String)] = [
+            ("Soil for the raised beds", "Soil for the raised beds"),
+            ("Packing list", "Packing list for the lake weekend"),
+        ]
+        for (idx, delay) in delays.enumerated() {
+            let row = arrivalRows[idx % arrivalRows.count]
+            try runUsageMidPushArrival(
+                look: look,
+                delay: delay,
+                rowMatch: row.match,
+                rowName: row.name
+            )
+        }
     }
 
     // MARK: - 2. Closed Duo with Real Live Activity and Keyboard Up (DEBUG count probe)
@@ -1741,6 +2073,7 @@ final class DuoStockTabsUITests: XCTestCase {
         XCTAssertFalse(byID("debug.motionprobe").exists, "DEBUG debug.motionprobe must be absent during audit")
         XCTAssertFalse(byID("debug.motionprobe.tab").exists, "DEBUG debug.motionprobe.tab must be absent during audit")
         XCTAssertFalse(byID("debug.kbexpand").exists, "DEBUG debug.kbexpand must be absent during audit")
+        XCTAssertFalse(byID("debug.usagemidpush").exists, "DEBUG debug.usagemidpush must be absent during audit")
         guard byID("debug.stripitems").waitForExistence(timeout: 5) else {
             try voidAndSkip("no debug.stripitems readout (-vory-strip-finder)")
         }
@@ -1755,7 +2088,7 @@ final class DuoStockTabsUITests: XCTestCase {
 
         let touchedIDs: Set<String> = [
             "chats.search", "chats.profile", "chats.new", "chats.view",
-            "BackButton", "chat.back", "chat.more", "bots.newBot",
+            "BackButton", "chat.back", "chat.context", "chat.more", "bots.newBot",
             "settings.duoComposeTap", "settings.duoComposeMenu",
             "debug.liveactivity.count",
         ]

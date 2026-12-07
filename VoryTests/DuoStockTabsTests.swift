@@ -76,14 +76,16 @@ import UIKit
     @Test func duoStripItemIdentifiersMatchAcrossRootAndChatTransitions() {
         #expect(!DuoStripItemID.search.isEmpty)
         #expect(!DuoStripItemID.leading.isEmpty)
+        #expect(!DuoStripItemID.context.isEmpty)
         #expect(!DuoStripItemID.trailing.isEmpty)
         #expect(!DuoStripItemID.chatsFilter.isEmpty)
         #expect(Set([
             DuoStripItemID.search,
             DuoStripItemID.leading,
+            DuoStripItemID.context,
             DuoStripItemID.trailing,
             DuoStripItemID.chatsFilter,
-        ]).count == 4)
+        ]).count == 5)
     }
 
     // MARK: - ComposeAction & DuoComposeMenuModel

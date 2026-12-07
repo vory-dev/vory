@@ -56,6 +56,7 @@ enum DuoStripStyle {
 enum DuoStripItemID {
     nonisolated static let search = "duo.strip.search"
     nonisolated static let leading = "duo.strip.leading"
+    nonisolated static let context = "duo.strip.context"
     nonisolated static let trailing = "duo.strip.trailing"
     nonisolated static let chatsFilter = "duo.chats.filter"
 }
@@ -653,6 +654,11 @@ struct DuoTabView<Content: View>: View {
                     .frame(width: 1, height: 1)
                     .allowsHitTesting(false)
             }
+            if DuoUsageMidPushHook.isOn {
+                DuoUsageMidPushHook.Readout()
+                    .frame(width: 1, height: 1)
+                    .allowsHitTesting(false)
+            }
         }
         #endif
     }
@@ -1077,9 +1083,48 @@ struct DuoComposeSheetHost: View {
 /// so both push and interactive swipe-back remain 100% locked to the transition (reverting on canceled swipes).
 struct DuoTabBarHider: UIViewControllerRepresentable {
     var active: Bool
+    var trackSettlement: Bool = false
+    var onAppearanceTransitionStart: (() -> Void)? = nil
+    var onStripSettledChanged: ((Bool) -> Void)? = nil
+    var onDisappearTransitionChanged: ((Bool) -> Void)? = nil
+    var onCancelledDisappearSettled: (() -> Void)? = nil
+    #if DEBUG
+    var onDebugAppearanceStart: (() -> Int?)? = nil
 
-    func makeUIViewController(context: Context) -> Controller { Controller(active: active) }
-    func updateUIViewController(_ c: Controller, context: Context) { c.setActive(active) }
+    func debugOnAppearanceStart(_ handler: @escaping () -> Int?) -> DuoTabBarHider {
+        var copy = self
+        copy.onDebugAppearanceStart = handler
+        return copy
+    }
+    #endif
+
+    func makeUIViewController(context: Context) -> Controller {
+        let controller = Controller(
+            active: active,
+            trackSettlement: trackSettlement,
+            onAppearanceTransitionStart: onAppearanceTransitionStart,
+            onStripSettledChanged: onStripSettledChanged,
+            onDisappearTransitionChanged: onDisappearTransitionChanged,
+            onCancelledDisappearSettled: onCancelledDisappearSettled
+        )
+        #if DEBUG
+        controller.setDebugAppearanceStart(onDebugAppearanceStart)
+        #endif
+        return controller
+    }
+    func updateUIViewController(_ c: Controller, context: Context) {
+        c.setActive(active)
+        c.updateSettlementHandlers(
+            track: trackSettlement,
+            onAppearanceStart: onAppearanceTransitionStart,
+            onSettled: onStripSettledChanged,
+            onDisappearActive: onDisappearTransitionChanged,
+            onCancelledDisappearSettled: onCancelledDisappearSettled
+        )
+        #if DEBUG
+        c.setDebugAppearanceStart(onDebugAppearanceStart)
+        #endif
+    }
     static func dismantleUIViewController(_ c: Controller, coordinator: ()) { c.restoreOnDetach() }
 
     static func nearestNavStackChild(from vc: UIViewController) -> (stackVC: UIViewController, nav: UINavigationController)? {
@@ -1107,9 +1152,47 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
         private var restoreScheduledForCoordinatorID: ObjectIdentifier?
         private weak var coordinatedTBC: UITabBarController?
         private weak var coordinatedNav: UINavigationController?
+        private var trackSettlement: Bool
+        private var onAppearanceTransitionStart: (() -> Void)?
+        private var onStripSettledChanged: ((Bool) -> Void)?
+        private var onDisappearTransitionChanged: ((Bool) -> Void)?
+        private var onCancelledDisappearSettled: (() -> Void)?
+        private var stripTransition = DuoStripTrailingGate.TransitionState()
+        private var appearanceCoordinatorID: ObjectIdentifier?
+        private var disappearCoordinatorID: ObjectIdentifier?
+        private var lastDeliveredSettled = false
+        private var lastDisappearTransitionActive = false
+        private var settleCheckScheduled = false
+        #if DEBUG
+        private var onDebugAppearanceStart: (() -> Int?)?
+        private var debugUsageHookToken: Int?
 
-        init(active: Bool) {
+        func setDebugAppearanceStart(_ handler: (() -> Int?)?) {
+            onDebugAppearanceStart = handler
+        }
+
+        private func cancelDebugUsageHook() {
+            if let token = debugUsageHookToken {
+                DuoUsageMidPushHook.cancelPending(token: token)
+                debugUsageHookToken = nil
+            }
+        }
+        #endif
+
+        init(
+            active: Bool,
+            trackSettlement: Bool = false,
+            onAppearanceTransitionStart: (() -> Void)? = nil,
+            onStripSettledChanged: ((Bool) -> Void)? = nil,
+            onDisappearTransitionChanged: ((Bool) -> Void)? = nil,
+            onCancelledDisappearSettled: (() -> Void)? = nil
+        ) {
             self.active = active
+            self.trackSettlement = trackSettlement
+            self.onAppearanceTransitionStart = onAppearanceTransitionStart
+            self.onStripSettledChanged = onStripSettledChanged
+            self.onDisappearTransitionChanged = onDisappearTransitionChanged
+            self.onCancelledDisappearSettled = onCancelledDisappearSettled
             super.init(nibName: nil, bundle: nil)
         }
         required init?(coder: NSCoder) { nil }
@@ -1130,6 +1213,32 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
             }
         }
 
+        func updateSettlementHandlers(
+            track: Bool,
+            onAppearanceStart: (() -> Void)? = nil,
+            onSettled: ((Bool) -> Void)?,
+            onDisappearActive: ((Bool) -> Void)?,
+            onCancelledDisappearSettled: (() -> Void)?
+        ) {
+            let wasTracking = trackSettlement
+            trackSettlement = track
+            onAppearanceTransitionStart = onAppearanceStart
+            onStripSettledChanged = onSettled
+            onDisappearTransitionChanged = onDisappearActive
+            self.onCancelledDisappearSettled = onCancelledDisappearSettled
+            if !wasTracking, track {
+                if stripTransition.settled != lastDeliveredSettled {
+                    let target = stripTransition.settled
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.trackSettlement, self.stripTransition.settled == target else { return }
+                        self.deliverSettled(target)
+                    }
+                } else if !stripTransition.settled, stripTransition.appeared {
+                    scheduleSettleCheck()
+                }
+            }
+        }
+
         override func willMove(toParent parent: UIViewController?) {
             super.willMove(toParent: parent)
             if let parent {
@@ -1147,6 +1256,7 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
         override func viewWillAppear(_ animated: Bool) {
             super.viewWillAppear(animated)
             applyHidesBottomBar()
+            beginAppearanceTracking()
             guard active, let pair = DuoTabBarHider.nearestNavStackChild(from: self),
                   pair.stackVC !== pair.nav.viewControllers.first,
                   let tbc = pair.nav.tabBarController else { return }
@@ -1180,6 +1290,7 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
             applyHidesBottomBar()
+            noteDidAppearForSettlement()
             guard active, !didCoordinateHide,
                   let pair = DuoTabBarHider.nearestNavStackChild(from: self),
                   pair.stackVC !== pair.nav.viewControllers.first,
@@ -1194,6 +1305,10 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
 
         override func viewWillDisappear(_ animated: Bool) {
             super.viewWillDisappear(animated)
+            #if DEBUG
+            cancelDebugUsageHook()
+            #endif
+            beginDisappearTracking()
             guard didCoordinateHide else { return }
             let pair = DuoTabBarHider.nearestNavStackChild(from: self)
             let nav = pair?.nav ?? navigationController ?? coordinatedNav
@@ -1212,6 +1327,7 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
 
         override func viewDidDisappear(_ animated: Bool) {
             super.viewDidDisappear(animated)
+            scheduleDisappearResetCheck()
             guard didCoordinateHide else { return }
             let pair = DuoTabBarHider.nearestNavStackChild(from: self)
             let stillInStack = pair.map { p in p.nav.viewControllers.contains(where: { $0 === p.stackVC }) } ?? false
@@ -1221,6 +1337,10 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
         }
 
         func restoreOnDetach() {
+            #if DEBUG
+            cancelDebugUsageHook()
+            #endif
+            setDisappearTransitionActive(false)
             guard didCoordinateHide else { return }
             let pair = DuoTabBarHider.nearestNavStackChild(from: self)
             if let pair,
@@ -1293,6 +1413,166 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
                   pair.stackVC !== pair.nav.viewControllers.first else { return }
             if pair.stackVC.hidesBottomBarWhenPushed != active {
                 pair.stackVC.hidesBottomBarWhenPushed = active
+            }
+        }
+
+        private func activeTransitionCoordinator(
+            for pair: (stackVC: UIViewController, nav: UINavigationController)?
+        ) -> (any UIViewControllerTransitionCoordinator)? {
+            pair?.stackVC.transitionCoordinator ?? pair?.nav.transitionCoordinator ?? transitionCoordinator
+        }
+
+        private func isTopInStack(for pair: (stackVC: UIViewController, nav: UINavigationController)?) -> Bool {
+            guard let pair else { return true }
+            return pair.nav.topViewController === pair.stackVC
+        }
+
+        private func isStillInStack(for pair: (stackVC: UIViewController, nav: UINavigationController)?) -> Bool {
+            guard let pair else { return false }
+            return pair.nav.viewControllers.contains(where: { $0 === pair.stackVC })
+        }
+
+        private func setDisappearTransitionActive(_ active: Bool) {
+            guard !active || trackSettlement else { return }
+            guard lastDisappearTransitionActive != active else { return }
+            lastDisappearTransitionActive = active
+            onDisappearTransitionChanged?(active)
+        }
+
+        private func deliverSettled(_ settled: Bool) {
+            guard lastDeliveredSettled != settled else { return }
+            lastDeliveredSettled = settled
+            onStripSettledChanged?(settled)
+        }
+
+        private func beginAppearanceTracking() {
+            let pair = DuoTabBarHider.nearestNavStackChild(from: self)
+            var scheduled = false
+            var isNewAppearance = true
+            #if DEBUG
+            var isNewDebugAppearance = true
+            #endif
+            if let tc = activeTransitionCoordinator(for: pair) {
+                let cid = ObjectIdentifier(tc)
+                if appearanceCoordinatorID == cid {
+                    scheduled = true
+                    isNewAppearance = false
+                    #if DEBUG
+                    isNewDebugAppearance = false
+                    #endif
+                } else {
+                    appearanceCoordinatorID = cid
+                    scheduled = tc.animate(alongsideTransition: nil, completion: { [weak self] ctx in
+                        guard let self else { return }
+                        if self.appearanceCoordinatorID == cid {
+                            self.appearanceCoordinatorID = nil
+                        }
+                        self.stripTransition.appearanceCoordinatorCompleted(cancelled: ctx.isCancelled)
+                        if !ctx.isCancelled {
+                            self.scheduleSettleCheck()
+                        }
+                    })
+                    if !scheduled {
+                        appearanceCoordinatorID = nil
+                    }
+                }
+            }
+            if isNewAppearance, trackSettlement, !stripTransition.settled {
+                onAppearanceTransitionStart?()
+            }
+            #if DEBUG
+            if isNewDebugAppearance, trackSettlement, !stripTransition.settled,
+               let pair, pair.stackVC !== pair.nav.viewControllers.first {
+                cancelDebugUsageHook()
+                debugUsageHookToken = onDebugAppearanceStart?()
+            }
+            #endif
+            stripTransition.willAppear(hasScheduledCoordinator: scheduled)
+        }
+
+        private func noteDidAppearForSettlement() {
+            let pair = DuoTabBarHider.nearestNavStackChild(from: self)
+            if activeTransitionCoordinator(for: pair) == nil {
+                setDisappearTransitionActive(false)
+            }
+            stripTransition.didAppear()
+            scheduleSettleCheck()
+        }
+
+        private func scheduleSettleCheck() {
+            guard !settleCheckScheduled else { return }
+            settleCheckScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.settleCheckScheduled = false
+                let pair = DuoTabBarHider.nearestNavStackChild(from: self)
+                let hasActiveTC = self.activeTransitionCoordinator(for: pair) != nil
+                let top = self.isTopInStack(for: pair)
+                let inWindow = self.viewIfLoaded?.window != nil
+                if self.stripTransition.settleIfReady(
+                    hasActiveCoordinator: hasActiveTC,
+                    isTopInStack: top,
+                    hasWindow: inWindow
+                ), self.trackSettlement {
+                    self.deliverSettled(true)
+                }
+            }
+        }
+
+        private func beginDisappearTracking() {
+            let pair = DuoTabBarHider.nearestNavStackChild(from: self)
+            guard let tc = activeTransitionCoordinator(for: pair) else { return }
+            let cid = ObjectIdentifier(tc)
+            guard disappearCoordinatorID != cid else { return }
+            disappearCoordinatorID = cid
+            let scheduled = tc.animate(alongsideTransition: nil, completion: { [weak self] ctx in
+                guard let self else { return }
+                if self.disappearCoordinatorID == cid {
+                    self.disappearCoordinatorID = nil
+                }
+                self.setDisappearTransitionActive(false)
+                if ctx.isCancelled {
+                    self.scheduleCancelledDisappearRefresh()
+                }
+            })
+            if scheduled {
+                setDisappearTransitionActive(true)
+            } else {
+                disappearCoordinatorID = nil
+            }
+        }
+
+        private func scheduleCancelledDisappearRefresh() {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.trackSettlement, self.stripTransition.settled else { return }
+                let pair = DuoTabBarHider.nearestNavStackChild(from: self)
+                guard self.activeTransitionCoordinator(for: pair) == nil,
+                      self.isTopInStack(for: pair),
+                      self.viewIfLoaded?.window != nil else { return }
+                self.onCancelledDisappearSettled?()
+            }
+        }
+
+        private func scheduleDisappearResetCheck() {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                let pair = DuoTabBarHider.nearestNavStackChild(from: self)
+                let hasActiveTC = self.activeTransitionCoordinator(for: pair) != nil
+                if !hasActiveTC {
+                    self.setDisappearTransitionActive(false)
+                }
+                let stillInStack = self.isStillInStack(for: pair)
+                let top = self.isTopInStack(for: pair)
+                if self.stripTransition.didDisappear(
+                    stillInStack: stillInStack,
+                    isTopInStack: top,
+                    hasActiveCoordinator: hasActiveTC
+                ) {
+                    self.appearanceCoordinatorID = nil
+                    if self.trackSettlement {
+                        self.deliverSettled(false)
+                    }
+                }
             }
         }
     }
@@ -2901,6 +3181,11 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
     private static var trackedCoordinatorID: ObjectIdentifier?
     private static var keyboardRecord = KeyboardExpandRecord()
 
+    static var activePushStartTime: TimeInterval? {
+        guard let tracker = activeTracker, tracker.direction == .push else { return nil }
+        return tracker.startTime
+    }
+
     static func reset() {
         activeTracker?.stop()
         activeTracker = nil
@@ -3263,6 +3548,192 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
         func updateUIView(_ uiView: TabReadoutView, context: Context) {
             uiView.tabRaw = tab.rawValue
         }
+    }
+}
+
+/// DEBUG-only test hook (`-vory-usage-mid-push <seconds>`) that schedules one mid-push `ChatSession.usage`
+/// change after the configured delay from push start on the closed Duo vertical strip, changing the context
+/// percent to a different digit count (e.g. 9 -> 12 or 12 -> 9). Completely excluded from Release builds.
+@MainActor enum DuoUsageMidPushHook {
+    nonisolated static let delaySeconds: TimeInterval? = {
+        let args = ProcessInfo.processInfo.arguments
+        guard let idx = args.firstIndex(of: "-vory-usage-mid-push"),
+              args.indices.contains(idx + 1),
+              let val = Double(args[idx + 1]),
+              val >= 0,
+              val.isFinite else {
+            return nil
+        }
+        return val
+    }()
+    nonisolated static var isOn: Bool { delaySeconds != nil }
+
+    struct LandingRecord: Equatable, Sendable {
+        var seq: Int
+        var push: String
+        var at: TimeInterval
+        var chatAt: TimeInterval
+        var oldPercent: Int?
+        var newPercent: Int
+
+        nonisolated var formatted: String {
+            let oldStr = oldPercent.map(String.init) ?? "nil"
+            return String(
+                format: "seq=%d|push=%@|at=%.3f|chatAt=%.3f|old=%@|new=%d",
+                seq,
+                push,
+                at,
+                chatAt,
+                oldStr,
+                newPercent
+            )
+        }
+    }
+
+    private struct PendingPush {
+        let resolveChat: @MainActor () -> ChatSession?
+        var chatFirstSeenAt: TimeInterval?
+    }
+
+    private static var nextToken = 0
+    private static var pendingPushes: [Int: PendingPush] = [:]
+    private static var landingSeq = 0
+    private static var lastLanding: LandingRecord?
+
+    nonisolated static func nextPercent(from old: Int?) -> Int {
+        guard let old else { return 12 }
+        return old < 10 ? 12 : 9
+    }
+
+    static func cancelPending(token: Int) {
+        pendingPushes.removeValue(forKey: token)
+    }
+
+    @discardableResult
+    static func schedulePushLanding(
+        pushName: String,
+        resolveChat: @escaping @MainActor () -> ChatSession?
+    ) -> Int? {
+        guard let delay = delaySeconds else { return nil }
+        nextToken &+= 1
+        let token = nextToken
+        let pushStart = DuoMotionProbe.activePushStartTime ?? CACurrentMediaTime()
+        let elapsed = max(0, CACurrentMediaTime() - pushStart)
+        let firstSeen: TimeInterval? = resolveChat() != nil ? elapsed : nil
+        pendingPushes[token] = PendingPush(resolveChat: resolveChat, chatFirstSeenAt: firstSeen)
+        let remaining = max(0, delay - elapsed)
+        if firstSeen == nil, remaining > 0.005 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.005) {
+                MainActor.assumeIsolated {
+                    Self.pollChatArrival(token: token, pushStart: pushStart, delay: delay)
+                }
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + remaining) {
+            MainActor.assumeIsolated {
+                Self.attemptLanding(token: token, pushName: pushName, pushStart: pushStart)
+            }
+        }
+        return token
+    }
+
+    private static func pollChatArrival(
+        token: Int,
+        pushStart: TimeInterval,
+        delay: TimeInterval
+    ) {
+        guard var pending = pendingPushes[token], pending.chatFirstSeenAt == nil else { return }
+        let at = max(0, CACurrentMediaTime() - pushStart)
+        if pending.resolveChat() != nil {
+            pending.chatFirstSeenAt = at
+            pendingPushes[token] = pending
+            return
+        }
+        if at + 0.005 < delay {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.005) {
+                MainActor.assumeIsolated {
+                    Self.pollChatArrival(token: token, pushStart: pushStart, delay: delay)
+                }
+            }
+        }
+    }
+
+    private static func attemptLanding(
+        token: Int,
+        pushName: String,
+        pushStart: TimeInterval
+    ) {
+        guard let pending = pendingPushes[token] else { return }
+        let now = CACurrentMediaTime()
+        let at = max(0, now - pushStart)
+        guard let chat = pending.resolveChat() else {
+            // Composed pushes and unopened stored chats create their ChatSession asynchronously in
+            // open(); retry briefly so a short delay lands as soon as the chat exists during the push.
+            if at < 1.5 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.005) {
+                    MainActor.assumeIsolated {
+                        Self.attemptLanding(token: token, pushName: pushName, pushStart: pushStart)
+                    }
+                }
+            } else {
+                pendingPushes.removeValue(forKey: token)
+            }
+            return
+        }
+        let chatAt = pending.chatFirstSeenAt ?? at
+        pendingPushes.removeValue(forKey: token)
+
+        let oldPct = chat.usage?.computedContextPercent
+        let newPct = nextPercent(from: oldPct)
+        var updated = chat.usage ?? Usage(
+            model: chat.modelName.isEmpty ? "demo/assistant" : chat.modelName,
+            contextUsed: newPct * 2_000,
+            contextMax: 200_000,
+            contextPercent: newPct,
+            contextEstimated: false
+        )
+        let maxTokens = max(updated.contextMax ?? 200_000, 100_000)
+        updated.contextMax = maxTokens
+        updated.contextUsed = maxTokens * newPct / 100
+        updated.contextPercent = newPct
+        chat.usage = updated
+
+        landingSeq += 1
+        lastLanding = LandingRecord(
+            seq: landingSeq,
+            push: pushName,
+            at: at,
+            chatAt: chatAt,
+            oldPercent: oldPct,
+            newPercent: newPct
+        )
+        let oldStr = oldPct.map(String.init) ?? "nil"
+        print("USAGE_MID_PUSH landed push=\(pushName) at=\(String(format: "%.3f", at)) chatAt=\(String(format: "%.3f", chatAt)) old=\(oldStr) new=\(newPct)")
+    }
+
+    static func readout() -> String {
+        lastLanding?.formatted ?? "none"
+    }
+
+    final class ReadoutView: UIView {
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            accessibilityRespondsToUserInteraction = false
+        }
+        required init?(coder: NSCoder) { nil }
+        override var isAccessibilityElement: Bool { get { true } set {} }
+        override var accessibilityIdentifier: String? { get { "debug.usagemidpush" } set {} }
+        override var accessibilityLabel: String? { get { "Debug usage mid push" } set {} }
+        override var accessibilityValue: String? {
+            get { DuoUsageMidPushHook.readout() }
+            set {}
+        }
+    }
+
+    struct Readout: UIViewRepresentable {
+        func makeUIView(context: Context) -> ReadoutView { ReadoutView() }
+        func updateUIView(_ uiView: ReadoutView, context: Context) {}
     }
 }
 #endif

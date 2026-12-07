@@ -178,12 +178,18 @@ struct ComposerView: View {
                                       focused: ReplyBarKeyboardMotion.effectiveFocused(isDuo: duoReplyBar, focused: focused, keyboardExpanded: keyboardExpanded),
                                       textEmpty: text.isEmpty,
                                       staged: !chat.staged.isEmpty, quoted: !quote.isEmpty, editing: chat.editingID != nil,
-                                      listOpen: !menuItems.isEmpty || menuLoading || !mentionSuggestions.isEmpty,
+                                      listOpen: !menuItems.isEmpty || menuLoading || !mentionSuggestions.isEmpty || showContextSheet,
                                       longTextOffer: longTextOffer, holdNote: holdNote != nil,
                                       dictating: dictation.isListening || dictation.isTranscribing))
         #else
         false
         #endif
+    }
+
+    /// True where the context usage ring stays in the message bar (iPad and Mac); false on
+    /// every iPhone and Duo pose, where the ring sits beside More in the top bar or side strip.
+    private var showsContextRingInComposer: Bool {
+        ContextRingPlacement.current == .messageBar
     }
 
     /// "@" at the start of the word being typed lists the bots; a pick puts "@name " in its place.
@@ -799,7 +805,9 @@ struct ComposerView: View {
                     modelChip
                 }
                 Spacer(minLength: 0)
-                contextRing
+                if showsContextRingInComposer {
+                    contextRing
+                }
                 trailingControl.layoutPriority(1)
             }
             // The controls stop growing at XXXL, as the top bar's do and the system's bars: at the
@@ -887,7 +895,9 @@ struct ComposerView: View {
                         modelChip
                     }
                     Spacer(minLength: 0)
-                    contextRing
+                    if showsContextRingInComposer {
+                        contextRing
+                    }
                     trailingControl.layoutPriority(1)
                 }
                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
@@ -1279,19 +1289,12 @@ struct ComposerView: View {
     /// size and a fixed gap from the button; the model chip truncates before it does.
     @ViewBuilder private var contextRing: some View {
         if let pct = chat.usage?.computedContextPercent {
-            let fill = CGFloat(min(100, max(0, pct))) / 100
-            let tint: Color = pct >= 95 ? .red : pct >= 80 ? .orange : Color.primary.opacity(0.55)
-            Button { showContextSheet = true } label: {
+            let labelTint = ContextRingStyle.labelTint(for: pct)
+            Button { showAttach = false; showContextSheet = true } label: {
                 HStack(spacing: 5) {
-                    ZStack {
-                        Circle().stroke(Color.primary.opacity(0.12), lineWidth: 2.5)
-                        Circle().trim(from: 0, to: fill)
-                            .stroke(tint, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                    }
-                    .frame(width: 15, height: 15)
+                    ContextRingGlyph(percent: pct)
                     Text(contextAsTokens ? Self.tokensLabel(chat.usage) : "\(pct)%").font(.caption.weight(.medium)).monospacedDigit()
-                        .foregroundStyle(pct >= 80 ? tint : Color.secondary)
+                        .foregroundStyle(labelTint)
                 }
                 .fixedSize()
                 .padding(.trailing, 4)
@@ -1299,16 +1302,18 @@ struct ComposerView: View {
                 // 16 pt strip (the audit's "hit area is too small").
                 .frame(minHeight: 36)
                 .contentShape(.rect)
+                // The numbers change as the turn runs and never animate: no motion in the bar while
+                // typing, and nothing of it moves with the + panel or the keyboard.
+                .transaction { $0.animation = nil }
             }
             .buttonStyle(.plain)
             .layoutPriority(1)
-            // The numbers change as the turn runs and never animate: no motion in the bar while
-            // typing, and nothing of it moves with the + panel or the keyboard.
-            .transaction { $0.animation = nil }
-            .accessibilityLabel("Context \(pct) percent used")
-            .accessibilityShowsLargeContentViewer { Label("Context \(pct)%", systemImage: "circle.dashed") }
+            .accessibilityLabel(ContextRingStyle.accessibilityLabel(for: pct))
+            .accessibilityShowsLargeContentViewer { Label(ContextRingStyle.largeContentTitle(for: pct), systemImage: "circle.dashed") }
             .accessibilityIdentifier("composer.context")
-            .sheet(isPresented: $showContextSheet) { ContextBreakdownSheet(chat: chat).sheetFrame().withAppModel().modelConfirmationCover() }
+            .popover(isPresented: $showContextSheet, attachmentAnchor: .rect(.bounds)) {
+                ContextBreakdownSheet(chat: chat, asPopover: true).withAppModel().modelConfirmationCover()
+            }
         }
     }
 

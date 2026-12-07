@@ -1,0 +1,648 @@
+import UIKit
+import XCTest
+
+/// UI tests for the bar-mounted context usage ring (`chat.context`), composer fallback on iPad
+/// (`composer.context`), and the rounded-card context usage panel (`context.panel`) across
+/// closed Duo, open/sideways Duo, standard iPhone, and iPad in light and dark appearance.
+@MainActor
+final class ContextRingPanelUITests: XCTestCase {
+    private var app: XCUIApplication!
+
+    private var look: String {
+        ProcessInfo.processInfo.environment["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"
+    }
+
+    private func pause(_ seconds: Double) {
+        RunLoop.current.run(until: Date().addingTimeInterval(seconds))
+    }
+
+    private func byID(_ id: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    private var stockChatBack: XCUIElement {
+        app.buttons.matching(identifier: "BackButton").firstMatch
+    }
+
+    private func elementText(_ id: String) -> String? {
+        let el = byID(id)
+        guard el.exists else { return nil }
+        if !el.label.isEmpty { return el.label }
+        return el.value as? String
+    }
+
+    private func formatRect(_ r: CGRect) -> String {
+        String(format: "(%.1f,%.1f,%.1f,%.1f)", r.minX, r.minY, r.width, r.height)
+    }
+
+    private func attachStill(_ name: String) {
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
+    private func launchDemo(
+        look: String,
+        geometryProbe: Bool = true,
+        sizeCategory: String? = nil
+    ) {
+        let env = ProcessInfo.processInfo.environment
+        let bundle = (env["HERMES_E2E_BUNDLE"] ?? env["VORY_E2E_BUNDLE"]).flatMap { $0.isEmpty ? nil : $0 }
+        app = bundle.map { XCUIApplication(bundleIdentifier: $0) } ?? XCUIApplication()
+        var args = [
+            "-vory-demo",
+            "-companionPromptShown", "YES",
+            "-launchTab", "chats",
+            "-restore.openChat", "none",
+            "-colorSchemePreference", look,
+            "-vory-strip-finder",
+            "-vory-ax-oracle",
+        ]
+        if geometryProbe {
+            args.append("-vory-geometry-probe")
+        }
+        if let sizeCategory {
+            args += ["-UIPreferredContentSizeCategoryName", sizeCategory]
+        }
+        app.launchArguments = args
+        app.launch()
+    }
+
+    private func parseStripRange(geometry: String, windowFrame: CGRect) -> (minX: CGFloat, maxX: CGFloat)? {
+        let onTrailing = geometry.contains("bar trailing")
+        let onLeading = geometry.contains("bar leading")
+        guard onTrailing || onLeading else { return nil }
+        var leftInset: CGFloat = 0
+        var rightInset: CGFloat = 0
+        for token in geometry.split(separator: " ") {
+            if token.hasPrefix("l"), let v = Double(token.dropFirst()) { leftInset = CGFloat(v) }
+            if token.hasPrefix("r"), let v = Double(token.dropFirst()) { rightInset = CGFloat(v) }
+        }
+        let stripWidth = onTrailing ? rightInset : leftInset
+        guard stripWidth >= 60 else { return nil }
+        return onTrailing ? (windowFrame.maxX - stripWidth, windowFrame.maxX) : (windowFrame.minX, windowFrame.minX + stripWidth)
+    }
+
+    private func voiceOverStops() -> [(label: String, frame: CGRect)]? {
+        let oracle = byID("debug.voiceover")
+        guard oracle.waitForExistence(timeout: 5) else { return nil }
+        return ((oracle.value as? String) ?? "").split(separator: "\n").compactMap { line in
+            guard let bar = line.lastIndex(of: "|") else { return nil }
+            let n = line[line.index(after: bar)...].split(separator: ",").compactMap { Double($0) }
+            guard n.count == 4 else { return nil }
+            return (String(line[..<bar]), CGRect(x: n[0], y: n[1], width: n[2], height: n[3]))
+        }
+    }
+
+    private func waitGone(_ el: XCUIElement, timeout: TimeInterval = 5) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if !el.exists { return true }
+            pause(0.1)
+        }
+        return !el.exists
+    }
+
+    private func openDemoChat() throws {
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Packing list' AND NOT (identifier BEGINSWITH 'chat.')")).firstMatch
+        guard row.waitForExistence(timeout: 30) else {
+            throw XCTSkip("No demo chat row found")
+        }
+        row.tap()
+        let titlePill = byID("chat.titlePill")
+        XCTAssertTrue(titlePill.waitForExistence(timeout: 20), "Demo chat header did not appear")
+        pause(1.0)
+    }
+
+    private func assertContextRingLabel(_ ring: XCUIElement, stage: String) {
+        XCTAssertTrue(
+            ring.label.hasPrefix("Context ") && ring.label.hasSuffix(" percent used"),
+            "\(stage): expected label 'Context N percent used', got '\(ring.label)'"
+        )
+    }
+
+    private func assertPanelLoadedAndControls(
+        stage: String,
+        expectPopover: Bool,
+        winFrame: CGRect,
+        stripWidth: CGFloat = 0,
+        exerciseRefresh: Bool = true
+    ) {
+        let panel = byID("context.panel")
+        XCTAssertTrue(panel.waitForExistence(timeout: 10), "\(stage): context.panel did not open")
+        pause(0.8)
+
+        let close = app.buttons["context.close"].firstMatch
+        let refresh = app.buttons["context.refresh"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 5) && close.isHittable, "\(stage): context.close missing or not hittable")
+        XCTAssertTrue(refresh.exists && refresh.isHittable, "\(stage): context.refresh missing or not hittable")
+        XCTAssertFalse(byID("context.info").exists, "\(stage): Info button must not exist in context panel")
+        XCTAssertFalse(byID("context.infoCard").exists, "\(stage): How context works card must not exist in context panel")
+
+        XCTAssertGreaterThanOrEqual(close.frame.width, 43.5, "\(stage): close width too small \(formatRect(close.frame))")
+        XCTAssertGreaterThanOrEqual(close.frame.height, 43.5, "\(stage): close height too small \(formatRect(close.frame))")
+        XCTAssertGreaterThanOrEqual(refresh.frame.width, 43.5, "\(stage): refresh width too small \(formatRect(refresh.frame))")
+        XCTAssertGreaterThanOrEqual(refresh.frame.height, 43.5, "\(stage): refresh height too small \(formatRect(refresh.frame))")
+        XCTAssertLessThan(close.frame.maxX, refresh.frame.minX, "\(stage): close should lead refresh")
+        XCTAssertLessThanOrEqual(abs(close.frame.midY - refresh.frame.midY), 8, "\(stage): close and refresh misaligned")
+
+        if expectPopover {
+            XCTAssertLessThan(panel.frame.width, winFrame.width - 100, "\(stage): expected floating popover, got \(formatRect(panel.frame)) in \(formatRect(winFrame))")
+            XCTAssertLessThanOrEqual(panel.frame.width, 384, "\(stage): popover wider than expected \(formatRect(panel.frame))")
+        } else {
+            // Closed Duo insets sheet content clear of the 84 pt trailing status/strip column.
+            let usableWidth = winFrame.width - stripWidth
+            let minSheetWidth = winFrame.width < 550 ? usableWidth - 32 : min(usableWidth - 32, 500)
+            XCTAssertGreaterThanOrEqual(panel.frame.width, minSheetWidth, "\(stage): expected fitted sheet, got \(formatRect(panel.frame)) in \(formatRect(winFrame)) (strip \(Int(stripWidth)))")
+            if winFrame.width < 550 {
+                XCTAssertGreaterThanOrEqual(panel.frame.maxY, winFrame.maxY - 24, "\(stage): expected bottom-anchored sheet, got \(formatRect(panel.frame)) in \(formatRect(winFrame))")
+                XCTAssertLessThanOrEqual(panel.frame.minX, 24, "\(stage): expected full-width sheet leading edge, got \(formatRect(panel.frame)) in \(formatRect(winFrame))")
+            }
+        }
+
+        let summary = byID("context.summaryCard")
+        let categories = byID("context.categoriesCard")
+        let session = byID("context.sessionCard")
+        XCTAssertTrue(summary.waitForExistence(timeout: 10), "\(stage): context.summaryCard missing")
+        XCTAssertTrue(categories.waitForExistence(timeout: 10), "\(stage): context.categoriesCard missing")
+        XCTAssertTrue(session.exists, "\(stage): context.sessionCard missing")
+        XCTAssertTrue(
+            summary.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'tokens'")).firstMatch.exists,
+            "\(stage): summary card missing token count"
+        )
+        XCTAssertTrue(
+            categories.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'What fills it' OR label CONTAINS 'System prompt'")).firstMatch.exists,
+            "\(stage): categories card missing breakdown content"
+        )
+
+        if exerciseRefresh {
+            refresh.tap()
+            pause(0.6)
+            XCTAssertTrue(summary.exists && categories.exists, "\(stage): cards missing after refresh")
+        }
+    }
+
+    private func closePanel(stage: String) {
+        let close = app.buttons["context.close"].firstMatch
+        XCTAssertTrue(close.exists && close.isHittable, "\(stage): context.close not hittable to dismiss")
+        close.tap()
+        XCTAssertTrue(waitGone(byID("context.panel"), timeout: 6), "\(stage): context.panel did not dismiss")
+        pause(0.4)
+    }
+
+    private func openContextFromMoreMenu(stage: String) {
+        let more = byID("chat.more")
+        XCTAssertTrue(more.waitForExistence(timeout: 8) && more.isHittable, "\(stage): chat.more not hittable")
+        more.tap()
+        let item = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Context usage'")).firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 6), "\(stage): Context usage missing from More menu")
+        item.tap()
+    }
+
+    private static let sheetChromeTapSide: CGFloat = 48
+
+    private struct ScaledPanelBounds: Sendable {
+        let panelFrame: CGRect
+        let scale: CGFloat
+
+        nonisolated func containsWithScaleSlack(_ frame: CGRect) -> Bool {
+            let dx = frame.minX - panelFrame.minX
+            let dy = frame.minY - panelFrame.minY
+            let distance = (dx * dx + dy * dy).squareRoot()
+            let slack = (1 - scale) * distance + 2
+            return panelFrame.insetBy(dx: -slack, dy: -slack).contains(frame)
+        }
+    }
+
+    private func measuredPanelScale(
+        panelFrame: CGRect,
+        winFrame: CGRect,
+        closeFrame: CGRect
+    ) -> CGFloat? {
+        let panelNarrower = winFrame.width > 0 && panelFrame.width > 0 && (winFrame.width - panelFrame.width) >= 12
+        guard panelNarrower, closeFrame.width > 0, closeFrame.height > 0 else { return nil }
+        let scale = closeFrame.width / Self.sheetChromeTapSide
+        let heightScale = closeFrame.height / Self.sheetChromeTapSide
+        guard scale > 0, scale < 0.99, heightScale < 0.99 else { return nil }
+        return scale
+    }
+
+    private func auditElements(
+        stage: String,
+        ignoredScaledPanel: ScaledPanelBounds? = nil,
+        panelBottomEdge: CGFloat? = nil,
+        predicate: @escaping (XCUIElement?, String, String, CGRect?) -> Bool
+    ) throws {
+        var flagged: [String] = []
+        // Frames of text inside a scaled sheet and the panel's own frame disagree by the scale,
+        // growing with distance from the panel's origin. Ignore only .textClipped inside that
+        // scale-derived margin; every other issue type, element, and unscaled presentation fails.
+        try app.performAccessibilityAudit { issue in
+            let el = issue.element
+            let id = el?.identifier ?? ""
+            let label = el?.label ?? ""
+            let f = el?.frame
+            if let scaledPanel = ignoredScaledPanel,
+               issue.auditType == .textClipped,
+               let frame = f,
+               !frame.isEmpty,
+               scaledPanel.containsWithScaleSlack(frame) {
+                print("CONTEXT_AUDIT \(stage) [IGNORED-SCALE] | \(issue.auditType) '\(issue.compactDescription)' label '\(label)' frame \(self.formatRect(frame))")
+                return true
+            }
+            // A row cut by the sheet's bottom edge sits under the system scroll edge effect, so its
+            // contrast reads low until it is scrolled into view. Only .contrast on a row that crosses
+            // that edge is skipped; rows wholly inside the panel are still checked.
+            if let bottom = panelBottomEdge,
+               issue.auditType == .contrast,
+               let frame = f,
+               !frame.isEmpty,
+               frame.minY < bottom,
+               frame.maxY > bottom {
+                print("CONTEXT_AUDIT \(stage) [EDGE] | \(issue.auditType) '\(issue.compactDescription)' label '\(label)' frame \(self.formatRect(frame))")
+                return true
+            }
+            let line = "\(issue.auditType) '\(issue.compactDescription)' id '\(id)' label '\(label)' frame \(f.map { self.formatRect($0) } ?? "-")"
+            let touched = predicate(el, id, label, f)
+            print("CONTEXT_AUDIT \(stage) [\(touched ? "TOUCHED" : "OTHER")] | \(line)")
+            if touched { flagged.append(line) }
+            return true
+        }
+        XCTAssertTrue(flagged.isEmpty, "\(stage): accessibility audit flagged touched elements: \(flagged)")
+    }
+
+    private func auditPanel(stage: String, panel: XCUIElement, winFrame: CGRect) throws {
+        let panelFrame = panel.frame
+        XCTAssertTrue(panel.exists && !panelFrame.isEmpty, "\(stage): context.panel missing or empty")
+        let close = app.buttons["context.close"].firstMatch
+        let closeFrame = close.exists ? close.frame : .zero
+        let refresh = app.buttons["context.refresh"].firstMatch
+        let refreshFrame = refresh.exists ? refresh.frame : .zero
+        let scale = measuredPanelScale(
+            panelFrame: panelFrame,
+            winFrame: winFrame,
+            closeFrame: closeFrame
+        )
+        let reportedScale = scale ?? (closeFrame.width > 0 ? closeFrame.width / Self.sheetChromeTapSide : 0)
+        print("CONTEXT_FRAMES \(stage) panel \(formatRect(panelFrame)) close \(formatRect(closeFrame)) refresh \(formatRect(refreshFrame)) scale \(String(format: "%.4f", reportedScale))")
+        let scaledPanel = scale.map { ScaledPanelBounds(panelFrame: panelFrame, scale: $0) }
+        let panelBounds = panelFrame.insetBy(dx: -2, dy: -2)
+        try auditElements(
+            stage: stage,
+            ignoredScaledPanel: scaledPanel,
+            panelBottomEdge: panelFrame.maxY
+        ) { _, id, _, frame in
+            if id.hasPrefix("context.") { return true }
+            if let f = frame, !f.isEmpty, panelBounds.intersects(f) { return true }
+            return false
+        }
+    }
+
+    // MARK: - 1. Closed iPhone Duo side strip
+
+    func testClosedDuoStripRingAndPanel() throws {
+        let currentLook = look
+        launchDemo(look: currentLook, geometryProbe: true)
+        defer { app.terminate() }
+
+        guard byID("geometry.window").waitForExistence(timeout: 30) else {
+            throw XCTSkip("No geometry.window readout")
+        }
+        XCTAssertFalse(byID("chat.context").exists, "Closed Duo Chats list must not show chat.context")
+        try openDemoChat()
+
+        let winFrame = app.windows.firstMatch.frame
+        let geoText = elementText("geometry.window") ?? ""
+        guard winFrame.width < 550, let strip = parseStripRange(geometry: geoText, windowFrame: winFrame) else {
+            throw XCTSkip("Not closed Duo pose (\(Int(winFrame.width))x\(Int(winFrame.height)), \(geoText))")
+        }
+        let stripWidth = strip.maxX - strip.minX
+
+        let back = stockChatBack
+        let ring = byID("chat.context")
+        let more = byID("chat.more")
+        XCTAssertTrue(back.waitForExistence(timeout: 10), "Closed Duo missing stock BackButton")
+        XCTAssertTrue(ring.waitForExistence(timeout: 10), "Closed Duo missing chat.context in strip")
+        XCTAssertTrue(more.waitForExistence(timeout: 10), "Closed Duo missing chat.more in strip")
+        XCTAssertGreaterThanOrEqual(ring.frame.midX, strip.minX - 2, "chat.context must stand in side strip")
+        XCTAssertGreaterThanOrEqual(more.frame.midX, strip.minX - 2, "chat.more must stand in side strip")
+        XCTAssertLessThanOrEqual(back.frame.maxY, ring.frame.minY + 1, "Back must stand above chat.context")
+        XCTAssertLessThanOrEqual(ring.frame.maxY, more.frame.minY + 1, "chat.context must stand above chat.more")
+        assertContextRingLabel(ring, stage: "closed-duo-\(currentLook)")
+
+        // Focusing the composer must not produce a duplicate composer.context ring on closed Duo.
+        _ = app.focusComposer(timeout: 15)
+        pause(0.5)
+        XCTAssertFalse(byID("composer.context").exists, "Closed Duo must not show composer.context in message bar")
+        attachStill("context-closed-duo-strip-\(currentLook)")
+
+        // VoiceOver order: Back before Context ring before More.
+        if let stops = voiceOverStops() {
+            let bIdx = stops.firstIndex { $0.frame.midX >= strip.minX - 2 && ($0.label == "Back" || $0.label == "Chats") }
+            let cIdx = stops.firstIndex { $0.label.hasPrefix("Context ") && $0.label.hasSuffix(" percent used") }
+            let mIdx = stops.firstIndex { $0.label == "Chat options" }
+            if let bIdx, let cIdx, let mIdx {
+                XCTAssertLessThan(bIdx, cIdx, "VoiceOver must read Back before Context ring")
+                XCTAssertLessThan(cIdx, mIdx, "VoiceOver must read Context ring before Chat options")
+            }
+        }
+
+        // Tap the strip ring -> fitted bottom sheet.
+        XCTAssertTrue(ring.isHittable, "chat.context must be hittable in closed Duo strip")
+        ring.tap()
+        assertPanelLoadedAndControls(stage: "closed-duo-ring-\(currentLook)", expectPopover: false, winFrame: winFrame, stripWidth: stripWidth)
+        attachStill("context-closed-duo-panel-\(currentLook)")
+        closePanel(stage: "closed-duo-ring-\(currentLook)")
+
+        // More > Context usage -> same panel as a sheet.
+        openContextFromMoreMenu(stage: "closed-duo-menu-\(currentLook)")
+        assertPanelLoadedAndControls(stage: "closed-duo-menu-\(currentLook)", expectPopover: false, winFrame: winFrame, stripWidth: stripWidth, exerciseRefresh: false)
+        closePanel(stage: "closed-duo-menu-\(currentLook)")
+
+        // More > New Chat switches cleanly to the new chat (DemoGateway returns 9% usage on
+        // session.create/session.usage; nil-usage ring hiding is covered in unit tests).
+        more.tap()
+        let newChatItem = app.buttons.matching(NSPredicate(format: "label == 'New Chat' AND identifier != 'chats.new'")).firstMatch
+        XCTAssertTrue(newChatItem.waitForExistence(timeout: 5), "Closed Duo More menu missing New Chat")
+        newChatItem.tap()
+        let newChatTitle = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'chat.titlePill' AND label CONTAINS[c] 'New chat'")).firstMatch
+        XCTAssertTrue(newChatTitle.waitForExistence(timeout: 10), "Closed Duo did not switch to New chat")
+        XCTAssertTrue(byID("chat.more").exists, "chat.more must remain in strip after New Chat")
+    }
+
+    // MARK: - 2. Open Duo upright and sideways/book
+
+    /// Runs in whatever pose the simulator starts in (the test cannot pose the simulator itself)
+    /// and skips with a plain reason whenever the window is not in an open or sideways Duo pose.
+    func testOpenAndSidewaysDuoRingAndPanel() throws {
+        let currentLook = look
+        guard UIDevice.current.userInterfaceIdiom == .phone else {
+            throw XCTSkip("Simulator is not an iPhone Duo in an open or sideways pose (non-phone idiom)")
+        }
+        launchDemo(look: currentLook, geometryProbe: true)
+        defer { app.terminate() }
+
+        guard byID("geometry.window").waitForExistence(timeout: 30) else {
+            throw XCTSkip("No geometry.window readout; cannot verify open or sideways Duo pose")
+        }
+        pause(0.5)
+        let win = app.windows.firstMatch
+        guard win.exists else {
+            throw XCTSkip("No application window available; cannot verify open or sideways Duo pose")
+        }
+        let winFrame = win.frame
+        guard winFrame.width > 0, winFrame.height > 0 else {
+            throw XCTSkip("Window frame did not settle (\(Int(winFrame.width))x\(Int(winFrame.height))); cannot verify open or sideways Duo pose")
+        }
+        let geoText = elementText("geometry.window") ?? ""
+        let strip = parseStripRange(geometry: geoText, windowFrame: winFrame)
+        let isClosedDuo = strip != nil && winFrame.width < 550 && winFrame.height > winFrame.width
+        let isSidewaysDuo = strip != nil && winFrame.width > winFrame.height
+        let isOpenUprightDuo = strip == nil && winFrame.width >= 600 && winFrame.width < 720 && winFrame.height > winFrame.width
+        print("CONTEXT_RING POSE open-or-sideways-\(currentLook) | window=\(Int(winFrame.width))x\(Int(winFrame.height)) geometry='\(geoText)'")
+        guard isSidewaysDuo || isOpenUprightDuo else {
+            if isClosedDuo {
+                throw XCTSkip("Simulator is in closed Duo pose (\(Int(winFrame.width))x\(Int(winFrame.height))), not an open or sideways Duo pose")
+            }
+            throw XCTSkip("Simulator is not in an open or sideways Duo pose (got \(Int(winFrame.width))x\(Int(winFrame.height)), \(geoText))")
+        }
+
+        try openDemoChat()
+        let ring = byID("chat.context")
+        let more = byID("chat.more")
+        XCTAssertTrue(ring.waitForExistence(timeout: 10), "Open/sideways Duo missing chat.context")
+        XCTAssertTrue(more.waitForExistence(timeout: 10), "Open/sideways Duo missing chat.more")
+        assertContextRingLabel(ring, stage: isSidewaysDuo ? "side-duo-\(currentLook)" : "open-duo-\(currentLook)")
+
+        if let strip, isSidewaysDuo {
+            XCTAssertGreaterThanOrEqual(ring.frame.midX, strip.minX - 2, "Sideways Duo chat.context must sit in vertical strip")
+            XCTAssertLessThanOrEqual(ring.frame.maxY, more.frame.minY + 1, "Sideways Duo chat.context must sit above chat.more")
+        } else {
+            XCTAssertLessThan(ring.frame.minY, 150, "Open Duo upright chat.context must sit in top bar")
+            XCTAssertLessThanOrEqual(ring.frame.maxX, more.frame.minX + 4, "Open Duo upright chat.context must sit left of chat.more")
+            XCTAssertLessThanOrEqual(abs(ring.frame.midY - more.frame.midY), 6, "Open Duo upright ring and More must align")
+        }
+
+        _ = app.focusComposer(timeout: 15)
+        pause(0.5)
+        XCTAssertFalse(byID("composer.context").exists, "Open/sideways Duo must not show composer.context")
+        attachStill("context-\(isSidewaysDuo ? "side" : "open")-duo-bar-\(currentLook)")
+
+        ring.tap()
+        assertPanelLoadedAndControls(
+            stage: "\(isSidewaysDuo ? "side" : "open")-duo-ring-\(currentLook)",
+            expectPopover: true,
+            winFrame: winFrame
+        )
+        attachStill("context-\(isSidewaysDuo ? "side" : "open")-duo-panel-\(currentLook)")
+        closePanel(stage: "\(isSidewaysDuo ? "side" : "open")-duo-ring-\(currentLook)")
+
+        openContextFromMoreMenu(stage: "\(isSidewaysDuo ? "side" : "open")-duo-menu-\(currentLook)")
+        assertPanelLoadedAndControls(
+            stage: "\(isSidewaysDuo ? "side" : "open")-duo-menu-\(currentLook)",
+            expectPopover: false,
+            winFrame: winFrame,
+            stripWidth: strip.map { $0.maxX - $0.minX } ?? 0,
+            exerciseRefresh: false
+        )
+        closePanel(stage: "\(isSidewaysDuo ? "side" : "open")-duo-menu-\(currentLook)")
+    }
+
+    // MARK: - 3. Standard iPhone (17 Pro) top bar
+
+    func testStandardPhoneTopBarRingAndPanel() throws {
+        let currentLook = look
+        launchDemo(look: currentLook, geometryProbe: true)
+        defer { app.terminate() }
+
+        guard byID("geometry.window").waitForExistence(timeout: 30) else {
+            throw XCTSkip("No geometry.window readout")
+        }
+        let winFrame = app.windows.firstMatch.frame
+        let geoText = elementText("geometry.window") ?? ""
+        guard geoText.contains("bar bottom"), winFrame.width < 550 else {
+            throw XCTSkip("Not standard iPhone pose (\(Int(winFrame.width))x\(Int(winFrame.height)), \(geoText))")
+        }
+
+        XCTAssertFalse(byID("chat.context").exists, "17 Pro Chats list must not show chat.context")
+        try openDemoChat()
+
+        let back = byID("chat.back")
+        let titlePill = byID("chat.titlePill")
+        let ring = byID("chat.context")
+        let more = byID("chat.more")
+        XCTAssertTrue(back.waitForExistence(timeout: 10), "17 Pro missing chat.back")
+        XCTAssertTrue(titlePill.waitForExistence(timeout: 10), "17 Pro missing chat.titlePill")
+        XCTAssertTrue(ring.waitForExistence(timeout: 10), "17 Pro missing chat.context in top bar")
+        XCTAssertTrue(more.waitForExistence(timeout: 10), "17 Pro missing chat.more in top bar")
+        XCTAssertLessThan(ring.frame.minY, 150, "17 Pro chat.context must sit in top bar")
+        XCTAssertGreaterThanOrEqual(ring.frame.width, 43.5, "17 Pro chat.context tap width must be >= 44 pt")
+        XCTAssertGreaterThanOrEqual(ring.frame.height, 43.5, "17 Pro chat.context tap height must be >= 44 pt")
+        XCTAssertLessThanOrEqual(ring.frame.maxX, more.frame.minX + 2, "17 Pro chat.context must sit left of chat.more in shared capsule")
+        XCTAssertLessThanOrEqual(abs(ring.frame.midY - more.frame.midY), 4, "17 Pro chat.context and chat.more must share top row")
+        let titleCenterOffset = abs(titlePill.frame.midX - winFrame.midX)
+        print("CONTEXT_RING TITLE_CENTER 17pro-\(currentLook) | pill=\(formatRect(titlePill.frame)) winMidX=\(String(format: "%.1f", winFrame.midX)) offset=\(String(format: "%.2f", titleCenterOffset))")
+        XCTAssertLessThanOrEqual(
+            titleCenterOffset,
+            1.0,
+            "17 Pro chat.titlePill center offset \(String(format: "%.2f", titleCenterOffset)) pt exceeds 1 pt (\(formatRect(titlePill.frame)) in \(formatRect(winFrame)))"
+        )
+        assertContextRingLabel(ring, stage: "17pro-\(currentLook)")
+
+        // Focusing composer must not show composer.context on standard iPhone.
+        _ = app.focusComposer(timeout: 15)
+        pause(0.5)
+        XCTAssertFalse(byID("composer.context").exists, "17 Pro must not show composer.context in message bar")
+        attachStill("context-17pro-bar-\(currentLook)")
+
+        ring.tap()
+        assertPanelLoadedAndControls(stage: "17pro-ring-\(currentLook)", expectPopover: false, winFrame: winFrame)
+        attachStill("context-17pro-panel-\(currentLook)")
+        closePanel(stage: "17pro-ring-\(currentLook)")
+
+        openContextFromMoreMenu(stage: "17pro-menu-\(currentLook)")
+        assertPanelLoadedAndControls(stage: "17pro-menu-\(currentLook)", expectPopover: false, winFrame: winFrame, exerciseRefresh: false)
+        closePanel(stage: "17pro-menu-\(currentLook)")
+
+        // More > New Chat updates the morph bar to the new chat (DemoGateway returns 9% usage on
+        // session.create/session.usage; nil-usage ring hiding is covered in unit tests).
+        more.tap()
+        let newChatItem = app.buttons.matching(NSPredicate(format: "label == 'New Chat' AND identifier != 'chats.new'")).firstMatch
+        XCTAssertTrue(newChatItem.waitForExistence(timeout: 5), "17 Pro More menu missing New Chat")
+        newChatItem.tap()
+        let newChatTitle = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'chat.titlePill' AND label CONTAINS[c] 'New chat'")).firstMatch
+        XCTAssertTrue(newChatTitle.waitForExistence(timeout: 10), "17 Pro morph bar did not switch to New chat")
+        pause(0.5)
+        let newChatCenterOffset = abs(newChatTitle.frame.midX - winFrame.midX)
+        print("CONTEXT_RING TITLE_CENTER 17pro-newchat-\(currentLook) | pill=\(formatRect(newChatTitle.frame)) winMidX=\(String(format: "%.1f", winFrame.midX)) offset=\(String(format: "%.2f", newChatCenterOffset))")
+        XCTAssertLessThanOrEqual(
+            newChatCenterOffset,
+            1.0,
+            "17 Pro New chat titlePill center offset \(String(format: "%.2f", newChatCenterOffset)) pt exceeds 1 pt (\(formatRect(newChatTitle.frame)) in \(formatRect(winFrame)))"
+        )
+        XCTAssertTrue(byID("chat.more").exists, "17 Pro chat.more must remain after New Chat")
+    }
+
+    // MARK: - 4. iPad keeps ring in message bar and opens floating popover
+
+    func testIPadComposerRingPopoverAndNoCollapse() throws {
+        let currentLook = look
+        guard UIDevice.current.userInterfaceIdiom == .pad else {
+            throw XCTSkip("iPad-only test")
+        }
+        launchDemo(look: currentLook, geometryProbe: true)
+        defer { app.terminate() }
+
+        try openDemoChat()
+        let winFrame = app.windows.firstMatch.frame
+        let composer = app.focusComposer(timeout: 20)
+        XCTAssertTrue(composer.exists, "iPad composer did not focus")
+        pause(0.6)
+
+        let ring = app.buttons["composer.context"].firstMatch
+        XCTAssertTrue(ring.waitForExistence(timeout: 15), "iPad must keep composer.context in message bar")
+        XCTAssertFalse(byID("chat.context").exists, "iPad must not move ring to chat.context")
+        assertContextRingLabel(ring, stage: "ipad-\(currentLook)")
+
+        ring.tap()
+        assertPanelLoadedAndControls(stage: "ipad-ring-\(currentLook)", expectPopover: true, winFrame: winFrame)
+        XCTAssertFalse(byID("composer.pill").exists, "iPad composer must not collapse to pill under open context popover")
+        attachStill("context-ipad-panel-\(currentLook)")
+        closePanel(stage: "ipad-ring-\(currentLook)")
+
+        openContextFromMoreMenu(stage: "ipad-menu-\(currentLook)")
+        let panel = byID("context.panel")
+        XCTAssertTrue(panel.waitForExistence(timeout: 10), "iPad More > Context usage did not open panel")
+        closePanel(stage: "ipad-menu-\(currentLook)")
+    }
+
+    // MARK: - 5. Accessibility audit of touched screens (light & dark, no geometry probe)
+
+    func testContextAccessibilityAudit() throws {
+        let currentLook = look
+        launchDemo(look: currentLook, geometryProbe: false)
+        defer { app.terminate() }
+
+        try openDemoChat()
+        let winFrame = app.windows.firstMatch.frame
+        XCTAssertFalse(byID("geometry.window").exists, "DEBUG geometry.window must be absent during audit")
+        XCTAssertFalse(byID("geometry.regions").exists, "DEBUG geometry.regions must be absent during audit")
+
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        let ring: XCUIElement
+        if isPad {
+            _ = app.focusComposer(timeout: 20)
+            pause(0.5)
+            ring = app.buttons["composer.context"].firstMatch
+        } else {
+            ring = byID("chat.context")
+        }
+        XCTAssertTrue(ring.waitForExistence(timeout: 15), "Context ring missing before audit")
+
+        let touchedBarIDs: Set<String> = ["BackButton", "chat.back", "chat.context", "chat.more", "composer.context"]
+        let ringFrame = ring.frame
+        try auditElements(stage: "chat-\(currentLook)") { _, id, label, frame in
+            if touchedBarIDs.contains(id) { return true }
+            if label.hasPrefix("Context ") && label.hasSuffix(" percent used") { return true }
+            if let f = frame, !f.isEmpty, ringFrame.insetBy(dx: -2, dy: -2).contains(f) { return true }
+            return false
+        }
+
+        ring.tap()
+        let panel = byID("context.panel")
+        XCTAssertTrue(panel.waitForExistence(timeout: 10), "Context panel did not open for audit")
+        pause(0.8)
+        attachStill("context-audit-panel-\(currentLook)")
+
+        try auditPanel(stage: "panel-ring-\(currentLook)", panel: panel, winFrame: winFrame)
+        closePanel(stage: "audit-ring-\(currentLook)")
+
+        openContextFromMoreMenu(stage: "audit-menu-\(currentLook)")
+        XCTAssertTrue(panel.waitForExistence(timeout: 10), "Context sheet from More menu did not open for audit")
+        pause(0.8)
+        try auditPanel(stage: "panel-menu-\(currentLook)", panel: panel, winFrame: winFrame)
+        closePanel(stage: "audit-menu-\(currentLook)")
+    }
+
+    // MARK: - 6. Accessibility XXXL Dynamic Type
+
+    func testContextPanelAtAccessibilityXXXL() throws {
+        launchDemo(look: "light", geometryProbe: false, sizeCategory: "UICTContentSizeCategoryAccessibilityXXXL")
+        defer { app.terminate() }
+
+        try openDemoChat()
+        let winFrame = app.windows.firstMatch.frame
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        let ring: XCUIElement
+        if isPad {
+            _ = app.focusComposer(timeout: 20)
+            pause(0.5)
+            ring = app.buttons["composer.context"].firstMatch
+        } else {
+            ring = byID("chat.context")
+        }
+        XCTAssertTrue(ring.waitForExistence(timeout: 15) && ring.isHittable, "Context ring not reachable at Accessibility XXXL")
+
+        ring.tap()
+        let panel = byID("context.panel")
+        XCTAssertTrue(panel.waitForExistence(timeout: 10), "Context panel did not open at Accessibility XXXL")
+        pause(0.8)
+        attachStill("context-panel-ax5")
+
+        let close = app.buttons["context.close"].firstMatch
+        let refresh = app.buttons["context.refresh"].firstMatch
+        XCTAssertTrue(close.exists && close.isHittable, "context.close missing at Accessibility XXXL")
+        XCTAssertTrue(refresh.exists && refresh.isHittable, "context.refresh missing at Accessibility XXXL")
+        XCTAssertFalse(byID("context.info").exists, "Info button must not exist at Accessibility XXXL")
+        XCTAssertGreaterThanOrEqual(close.frame.width, 43.5, "close width too small at Accessibility XXXL")
+        XCTAssertGreaterThanOrEqual(close.frame.height, 43.5, "close height too small at Accessibility XXXL")
+        XCTAssertGreaterThanOrEqual(refresh.frame.width, 43.5, "refresh width too small at Accessibility XXXL")
+        XCTAssertGreaterThanOrEqual(refresh.frame.height, 43.5, "refresh height too small at Accessibility XXXL")
+        XCTAssertFalse(close.frame.intersects(refresh.frame), "close and refresh overlap at Accessibility XXXL")
+        XCTAssertLessThanOrEqual(panel.frame.maxX, winFrame.maxX + 2, "context.panel overflows window at Accessibility XXXL")
+
+        try auditPanel(stage: "panel-ax5", panel: panel, winFrame: winFrame)
+        closePanel(stage: "panel-ax5")
+    }
+}

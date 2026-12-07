@@ -533,6 +533,12 @@ struct MorphTopBar: View {
     @State private var listFrames: [MorphSlot: CGRect] = [:]
     /// Where a slot last was, so a page without it can fade its capsule out in place.
     @State private var lastListFrames: [MorphSlot: CGRect] = [:]
+    /// Context panel presented from the top bar's context ring (`chat.context`).
+    @State private var showContextPopover = false
+
+    private func showsBarContextRing(for chat: ChatSession) -> Bool {
+        ContextRingPlacement.current == .topBar && chat.usage?.computedContextPercent != nil
+    }
 
     /// The bar's progress as drawn this frame (`MorphProgress`): frames, opacities and which
     /// set is mounted follow it, so a push or a pop that starts mid-flight carries on from the
@@ -644,6 +650,9 @@ struct MorphTopBar: View {
             // its compose) took the bar, and after its Back the chat's bar stayed over the page
             // (#386). On another tab a chat gets the page's own Back.
             if id != nil, model.chatsPathOpen, model.selectedTab == .chats, let c = model.visibleChat, state.chat !== c { state.push(c) }
+        }
+        .onChange(of: state.chat?.runtimeID) { _, _ in
+            showContextPopover = false
         }
     }
 
@@ -779,17 +788,35 @@ struct MorphTopBar: View {
                 .accessibilityAction { model.chatRequest = .init(.profile) }
                 .accessibilityIdentifier("chat.titlePill")
         case .trail:
-            Menu {
-                ChatMenuItems(chat: chat, onProfile: { model.chatRequest = .init(.profile) }, onRename: { model.chatRequest = .init(.rename) },
-                              onContext: { model.chatRequest = .init(.context) }, onNewChat: { model.chatRequest = .init(.newChat) }, onClose: { model.chatRequest = .init(.close) })
-            } label: {
-                Image(systemName: "ellipsis").font(.title3.weight(.semibold)).frame(width: 44, height: 44).contentShape(.circle)
+            if ContextRingPlacement.current == .topBar, let pct = chat.usage?.computedContextPercent {
+                HStack(spacing: 0) {
+                    BarContextRingButton(
+                        chat: chat,
+                        percent: pct,
+                        isPresented: $showContextPopover,
+                        uncappedDynamicTypeSize: typeSize,
+                        useMorphPress: true
+                    )
+                    chatMoreMenu(chat)
+                }
+                .frame(height: 44)
+            } else {
+                chatMoreMenu(chat)
             }
-            .menuStyle(.button).buttonStyle(MorphPressStyle(kind: .circle))
-            .accessibilityLabel("Chat options")
-            .accessibilityShowsLargeContentViewer { Label("Chat options", systemImage: "ellipsis") }
-            .accessibilityIdentifier("chat.more")
         }
+    }
+
+    private func chatMoreMenu(_ chat: ChatSession) -> some View {
+        Menu {
+            ChatMenuItems(chat: chat, onProfile: { model.chatRequest = .init(.profile) }, onRename: { model.chatRequest = .init(.rename) },
+                          onContext: { model.chatRequest = .init(.context) }, onNewChat: { model.chatRequest = .init(.newChat) }, onClose: { model.chatRequest = .init(.close) })
+        } label: {
+            Image(systemName: "ellipsis").font(.title3.weight(.semibold)).frame(width: 44, height: 44).contentShape(.rect)
+        }
+        .menuStyle(.button).buttonStyle(MorphPressStyle(kind: .circle))
+        .accessibilityLabel("Chat options")
+        .accessibilityShowsLargeContentViewer { Label("Chat options", systemImage: "ellipsis") }
+        .accessibilityIdentifier("chat.more")
     }
 
     /// The Chats list's Select mode, while it is the page on show (#408).
@@ -1061,12 +1088,19 @@ struct MorphTopBar: View {
     private func seatedChatLayout(_ chat: ChatSession) -> some View {
         // The chat's row sits a little lower than the list's: the seated face rises over the
         // pill's top, and at the list's height it went up under the Dynamic Island.
-        HStack(spacing: 12) {
-            Color.clear.frame(width: 44, height: 44).measured(.lead, into: $chatFrames)
-            Spacer(minLength: 0)
-            pillText(chat).measured(.mid, into: $chatFrames)
-            Spacer(minLength: 0)
-            Color.clear.frame(width: 44, height: 44).measured(.trail, into: $chatFrames)
+        let leadWidth: CGFloat = 44
+        let trailWidth: CGFloat = showsBarContextRing(for: chat) ? ContextRingStyle.barButtonSide * 2 : leadWidth
+        let sideWidth = max(leadWidth, trailWidth)
+        return HStack(spacing: 12) {
+            Color.clear.frame(width: leadWidth, height: 44)
+                .measured(.lead, into: $chatFrames)
+                .frame(width: sideWidth, alignment: .leading)
+            pillText(chat)
+                .measured(.mid, into: $chatFrames)
+                .frame(maxWidth: .infinity)
+            Color.clear.frame(width: trailWidth, height: 44)
+                .measured(.trail, into: $chatFrames)
+                .frame(width: sideWidth, alignment: .trailing)
         }
         .padding(.top, 18)
     }

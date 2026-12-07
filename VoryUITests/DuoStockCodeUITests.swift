@@ -262,15 +262,18 @@ final class DuoStockCodeUITests: XCTestCase {
             "\(stage): expected 1 UIKit stock BackButton item in strip, got \(rawUIKit)"
         )
         XCTAssertEqual(uikitLines.filter { $0.contains("|chat.back|") }.count, 0, "\(stage): custom chat.back must be absent on closed Duo, got \(rawUIKit)")
+        XCTAssertEqual(uikitLines.filter { $0.contains("|chat.context|") || $0.hasPrefix("Context ") }.count, 1, "\(stage): expected 1 UIKit Context ring item in strip, got \(rawUIKit)")
         XCTAssertEqual(uikitLines.filter { $0.contains("|chat.more|") || $0.hasPrefix("Chat options|") }.count, 1, "\(stage): expected 1 UIKit More item in strip, got \(rawUIKit)")
 
         let buttons = stripButtons(stripRange: strip, windowWidth: windowWidth)
         let backs = buttons.filter { $0.id == "BackButton" }
         let customBacks = buttons.filter { $0.id == "chat.back" }
+        let contexts = buttons.filter { isContext(id: $0.id, label: $0.label) }
         let mores = buttons.filter { $0.id == "chat.more" || $0.label == "Chat options" }
-        print("DUOSTOCK_CODE BTN \(stage) | backs=\(backs.count) mores=\(mores.count) total=\(buttons.count)")
+        print("DUOSTOCK_CODE BTN \(stage) | backs=\(backs.count) contexts=\(contexts.count) mores=\(mores.count) total=\(buttons.count)")
         XCTAssertEqual(backs.count, 1, "\(stage): expected exactly 1 stock BackButton in strip, got \(backs)")
         XCTAssertTrue(customBacks.isEmpty, "\(stage): custom chat.back must be absent in strip, got \(customBacks)")
+        XCTAssertEqual(contexts.count, 1, "\(stage): expected exactly 1 Context ring button in strip, got \(contexts)")
         XCTAssertEqual(mores.count, 1, "\(stage): expected exactly 1 More button in strip, got \(mores)")
         if let b = backs.first, let m = mores.first {
             XCTAssertFalse(b.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "\(stage): XCUITest snapshot BackButton.label must be non-empty")
@@ -280,6 +283,10 @@ final class DuoStockCodeUITests: XCTestCase {
             XCTAssertTrue(isStockBackLabel(xcBackLabel), "\(stage): XCUITest BackButton.label must be 'Back' or 'Chats', got '\(xcBackLabel)'")
             XCTAssertEqual(m.label, "Chat options", "\(stage): VoiceOver label for More")
             XCTAssertLessThanOrEqual(b.frame.maxY, m.frame.minY, "\(stage): Back \(formatRect(b.frame)) must stand above More \(formatRect(m.frame))")
+            if let c = contexts.first {
+                XCTAssertLessThanOrEqual(b.frame.maxY, c.frame.minY + 1, "\(stage): Back \(formatRect(b.frame)) must stand above Context \(formatRect(c.frame))")
+                XCTAssertLessThanOrEqual(c.frame.maxY, m.frame.minY + 1, "\(stage): Context \(formatRect(c.frame)) must stand above More \(formatRect(m.frame))")
+            }
         }
     }
 
@@ -302,9 +309,10 @@ final class DuoStockCodeUITests: XCTestCase {
             try voidAndSkip("not closed Duo pose (\(Int(winFrame.width))x\(Int(winFrame.height)), \(geoText))")
         }
 
-        // Before opening a chat: neither BackButton, chat.back nor chat.more should exist.
+        // Before opening a chat: neither BackButton, chat.back, chat.context nor chat.more should exist.
         XCTAssertFalse(stockChatBack.exists, "stock BackButton must be absent on Chats list")
         XCTAssertFalse(byID("chat.back").exists, "chat.back must be absent on Chats list")
+        XCTAssertFalse(byID("chat.context").exists, "chat.context must be absent on Chats list")
         XCTAssertFalse(byID("chat.more").exists, "chat.more must be absent on Chats list")
 
         row.tap()
@@ -312,7 +320,9 @@ final class DuoStockCodeUITests: XCTestCase {
         XCTAssertTrue(pill.waitForExistence(timeout: 20), "Custom top chat header missing")
         XCTAssertTrue(stockChatBack.waitForExistence(timeout: 10), "Stock UIKit BackButton missing")
         XCTAssertFalse(byID("chat.back").exists, "Closed Duo must use UIKit's stock BackButton, not custom chat.back")
+        XCTAssertTrue(byID("chat.context").waitForExistence(timeout: 10), "Stock chat.context missing")
         XCTAssertTrue(byID("chat.more").waitForExistence(timeout: 10), "Stock chat.more missing")
+        XCTAssertFalse(byID("composer.context").exists, "Closed Duo must not show composer.context in message bar")
         pause(1.5)
 
         // State 1: keyboard down.
@@ -368,6 +378,7 @@ final class DuoStockCodeUITests: XCTestCase {
         pause(0.8)
         XCTAssertFalse(stockChatBack.exists, "stock BackButton must be absent after popping to list")
         XCTAssertFalse(byID("chat.back").exists, "chat.back must be absent after popping to list")
+        XCTAssertFalse(byID("chat.context").exists, "chat.context must be absent after popping to list")
         XCTAssertFalse(byID("chat.more").exists, "chat.more must be absent after popping to list")
     }
 
@@ -453,6 +464,8 @@ final class DuoStockCodeUITests: XCTestCase {
         attachStill("duostock-code-audit-\(deviceTag)-\(look)")
 
         let backFrame = back.exists ? back.frame : nil
+        let contextEl = byID("chat.context")
+        let contextFrame = contextEl.exists ? contextEl.frame : nil
         let moreFrame = more.exists ? more.frame : nil
         let uikitFrames = uikitItems.map(\.frame)
         let uikitIDs = Set(uikitItems.map(\.id).filter { !$0.isEmpty })
@@ -467,21 +480,22 @@ final class DuoStockCodeUITests: XCTestCase {
                 return (winFrame.minX, maxX)
             }
         }()
-        let addedIDs: Set<String> = ["BackButton", "chat.back", "chat.more", "debug.liveactivity.count"]
+        let addedIDs: Set<String> = ["BackButton", "chat.back", "chat.context", "chat.more", "debug.liveactivity.count"]
         let buttonTypes: Set<XCUIElement.ElementType> = [.button, .menuButton, .popUpButton]
 
         func isTouchedElement(id: String, label: String, frame: CGRect?, type: XCUIElement.ElementType?) -> Bool {
             if addedIDs.contains(id) || uikitIDs.contains(id) { return true }
             let isButton = type.map { buttonTypes.contains($0) } ?? false
-            let matchesBarLabel = isBack(id: id, label: label) || isMoreOrOverflow(id: id, label: label)
+            let matchesBarLabel = isBack(id: id, label: label) || isContext(id: id, label: label) || isMoreOrOverflow(id: id, label: label)
             if isButton && matchesBarLabel { return true }
             if let f = frame, !f.isEmpty {
                 // Any element (including icon/label children) inside a UIKit side-strip control on Duo.
                 if uikitFrames.contains(where: { $0.insetBy(dx: -2, dy: -2).contains(f) }) { return true }
                 // Any button or labeled bar control standing in UIKit's side strip on Duo.
                 if let band = stripBand, f.midX >= band.minX, f.midX <= band.maxX, isButton || matchesBarLabel { return true }
-                // Direct match on chat.back or chat.more frame (matching origin + size, not scrolled transcript text behind them).
+                // Direct match on chat.back, chat.context, or chat.more frame (matching origin + size, not scrolled transcript text behind them).
                 if let bf = backFrame, nearFrame(f, bf) || (isButton && bf.insetBy(dx: -2, dy: -2).contains(f)) { return true }
+                if let cf = contextFrame, nearFrame(f, cf) || (isButton && cf.insetBy(dx: -2, dy: -2).contains(f)) { return true }
                 if let mf = moreFrame, nearFrame(f, mf) || (isButton && mf.insetBy(dx: -2, dy: -2).contains(f)) { return true }
             }
             return false
@@ -519,6 +533,12 @@ final class DuoStockCodeUITests: XCTestCase {
         let lowLabel = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let lowID = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return lowLabel == "back" || lowLabel == "chats" || lowID == "backbutton"
+    }
+
+    private func isContext(id: String, label: String) -> Bool {
+        if id == "chat.context" { return true }
+        let lowLabel = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lowLabel.hasPrefix("context ") && lowLabel.hasSuffix(" percent used")
     }
 
     private func isMoreOrOverflow(id: String, label: String) -> Bool {
@@ -656,23 +676,28 @@ final class DuoStockCodeUITests: XCTestCase {
         let buttons = stripButtons(stripRange: strip, windowWidth: winFrame.width)
         let uikitBacks = uikitItems.filter { isBack(id: $0.id, label: $0.label) }
         let uikitNonBacks = uikitItems.filter { !isBack(id: $0.id, label: $0.label) }
+        let uikitContexts = uikitNonBacks.filter { isContext(id: $0.id, label: $0.label) }
+        let uikitMoresOrOverflow = uikitNonBacks.filter { !isContext(id: $0.id, label: $0.label) }
         let snapBacks = buttons.filter { isBack(id: $0.id, label: $0.label) }
+        let snapContexts = buttons.filter { isContext(id: $0.id, label: $0.label) }
         let snapMores = buttons.filter { isMoreOrOverflow(id: $0.id, label: $0.label) }
-        let uikitExtraMores = uikitNonBacks.filter { item in !snapMores.contains { nearFrame($0.frame, item.frame) } }
+        let uikitExtraMores = uikitMoresOrOverflow.filter { item in !snapMores.contains { nearFrame($0.frame, item.frame) } }
         let totalMores = snapMores.count + uikitExtraMores.count
-        print("DUOSTOCK_CODE LA-BTN \(stage) | uikitBacks=\(uikitBacks.count) uikitNonBacks=\(uikitNonBacks.count) snapBacks=\(snapBacks.count) snapMores=\(snapMores.count) totalMores=\(totalMores)")
+        print("DUOSTOCK_CODE LA-BTN \(stage) | uikitBacks=\(uikitBacks.count) uikitContexts=\(uikitContexts.count) uikitMores=\(uikitMoresOrOverflow.count) snapBacks=\(snapBacks.count) snapContexts=\(snapContexts.count) snapMores=\(snapMores.count) totalMores=\(totalMores)")
         attachStill("duostock-code-\(stage)")
 
         XCTAssertEqual(uikitBacks.count, 1, "\(stage): expected 1 UIKit Back item in strip, got \(uikitBacks) (raw: \(uikitRaw))")
         XCTAssertEqual(snapBacks.count, 1, "\(stage): expected 1 Back button in strip, got \(snapBacks)")
-        XCTAssertEqual(uikitNonBacks.count, 1, "\(stage): expected 1 More/overflow UIKit item in strip (no duplicate More), got \(uikitNonBacks) (raw: \(uikitRaw))")
+        XCTAssertLessThanOrEqual(uikitContexts.count, 1, "\(stage): expected at most 1 UIKit Context ring item in strip, got \(uikitContexts) (raw: \(uikitRaw))")
+        XCTAssertLessThanOrEqual(snapContexts.count, 1, "\(stage): expected at most 1 Context ring button in strip, got \(snapContexts)")
+        XCTAssertEqual(uikitMoresOrOverflow.count, 1, "\(stage): expected 1 More/overflow UIKit item in strip (no duplicate More), got \(uikitMoresOrOverflow) (raw: \(uikitRaw))")
         XCTAssertEqual(totalMores, 1, "\(stage): expected exactly 1 More/overflow button in strip (no duplicate More), got \(totalMores) (snapMores=\(snapMores), uikitExtra=\(uikitExtraMores))")
 
         // Prove both Back and More/overflow are reachable once each in the VoiceOver order (Back before More/overflow).
         let stops = try XCTUnwrap(voiceOverStops(), "no VoiceOver oracle (-vory-ax-oracle)")
         let inStrip: (CGRect) -> Bool = { $0.midX >= strip.minX - 2 && $0.midX <= strip.maxX + 2 }
         let backFrame = snapBacks.first?.frame ?? uikitBacks.first?.frame
-        let moreFrame = snapMores.first?.frame ?? uikitNonBacks.first?.frame
+        let moreFrame = snapMores.first?.frame ?? uikitMoresOrOverflow.first?.frame
         let backIndices = stops.indices.filter { idx in
             let stop = stops[idx]
             return inStrip(stop.frame) && (isStockBackLabel(stop.label) || (backFrame.map { nearFrame(stop.frame, $0) } ?? false))
