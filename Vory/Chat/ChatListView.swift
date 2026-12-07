@@ -347,8 +347,8 @@ struct ChatListView: View {
         listWithSheets
             #if os(macOS)
             .refreshable { await refresh() }
-            // Chat › Refresh Chats (⌘R).
-            .onReceive(NotificationCenter.default.publisher(for: .refreshChats)) { _ in Task { await refresh() } }
+            // Chat > Refresh Chats (Cmd-R). A held key repeats: `refreshFromKey()` keeps it to one load per window.
+            .onReceive(NotificationCenter.default.publisher(for: .refreshChats)) { _ in Task { await refreshFromKey() } }
             #else
             // Vory's own pull-to-refresh, the wheel beside the title (PageChrome.swift): the
             // system's pull spinner drew inside the search drawer (2026-10-10).
@@ -358,9 +358,9 @@ struct ChatListView: View {
             // (the Duo closed and opened, a way back from another app): an empty slot at the bar's leading edge, with the
             // bot circle and the title a slot further in.
             .pullRefresh { await refresh() }
-            // ⌘⇧P pins a chat from the thread (#816); the pin belongs here too, so the key
-            // posts the same notification the Mac's ⌘R posts on the other side of this #if.
-            .onReceive(NotificationCenter.default.publisher(for: .refreshChats)) { _ in Task { await refresh() } }
+            // Cmd-R on a hardware keyboard refreshes the list: the same notification the Mac's Cmd-R posts on the
+            // other side of this #if. A held key repeats: `refreshFromKey()` keeps it to one load per window.
+            .onReceive(NotificationCenter.default.publisher(for: .refreshChats)) { _ in Task { await refreshFromKey() } }
             // The list's pull state, for the morph bar's title capsule to host the wheel (the
             // other roots publish theirs from TabRoot; the Chats page has no TabRoot).
             .onPreferenceChange(PullRefreshKey.self) { r in Task { @MainActor in model.pullStates[.chats] = r.state } }
@@ -1172,6 +1172,16 @@ struct ChatListView: View {
     private func refresh() async {
         if let runtime, !runtime.profilesLoaded { await runtime.loadProfiles() }
         await loadNow()
+    }
+
+    /// Refresh Chats from the keyboard (Cmd-R). A held key repeats many times a second: a load at once only when
+    /// none is running and the last by hand began a window ago (`beginManualFromKey()`), otherwise folded as a
+    /// request into the window.
+    private func refreshFromKey() async {
+        if let runtime, !runtime.profilesLoaded { await runtime.loadProfiles() }
+        guard let generation = listLoads.beginManualFromKey() else { return }
+        defer { listLoads.finishManual(generation: generation) }
+        await load()
     }
 
     /// Reload at once, skipping the window: the person did something and wants to see it (a pull,
