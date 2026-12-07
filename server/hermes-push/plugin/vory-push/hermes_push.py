@@ -69,8 +69,12 @@ except Exception:  # noqa: BLE001
 
 # Seconds a probe that found nothing shields an id. A kanban worker's own session and a `local-`
 # run live in no profile's store, and a probe sweep asked every profile for them on every single
-# discovery — sixteen requests per id per pass, forever.
+# discovery: sixteen requests per id per pass, forever.
 PROBE_MISS_SECONDS = 600.0
+
+# The least time between two discovery passes a sessions.changed asks for: a streaming turn's
+# burst of notices is one pass, not a chase.
+DISCOVERY_FLOOR_SECONDS = 2.0
 
 
 _CONF_PATH: Path | None = None
@@ -708,7 +712,7 @@ class Gateway:
 
     def _send(self, method: str, target: str, headers: dict, body: bytes | None, _hops: int = 0) -> dict:
         """One request over the kept-alive connection, answering with the parsed JSON exactly as
-        urlopen did — a redirect is followed, an error status raised as urllib's HTTPError.
+        urlopen did: a redirect is followed, an error status raised as urllib's HTTPError.
         `target` is the whole request target (see _target), the configured URL's path included.
         A connection the gateway closed while it sat idle answers nothing to the first try. That
         is the price of keep-alive, and a GET pays it with one retry on a fresh connection; a
@@ -960,16 +964,21 @@ class Relay:
         self.last_test: dict = {}                # last_test_nonce / last_test_devices / last_test_at, for the heartbeat
         self.last_la: dict = {}                  # what the last Live Activity push was and what the relay said
         #: Session discovery rides the gateway's own word: a `sessions.changed` says its session
-        #: list moved, and a pass runs then (floored to the poll beat, so a streaming turn's burst
-        #: is one pass, not a chase). This is the backstop for an event that never arrived — the
-        #: cadence used to be the poll itself: three seconds, all day, and no new chat waits a
-        #: minute to be mirrored that the phone is not already watching.
+        #: list moved, and a pass runs then (floored at DISCOVERY_FLOOR_SECONDS, so a streaming
+        #: turn's burst is one pass, not a chase). This is the backstop for an event that never
+        #: arrived. The cadence used to be the poll itself: three seconds, all day, and no new chat
+        #: waits a minute to be mirrored that the phone is not already watching.
         self.discover_every = float(env("HERMES_PUSH_DISCOVERY_SECONDS", "60"))
         self._discover_due = False
+        #: Whether this gateway has sent a sessions.changed yet. Until it has, discovery keeps the
+        #: poll beat: an older gateway never sends one, and the backstop alone would leave a new
+        #: chat a minute unmirrored.
+        self._heard_changes = False
         #: Last-resort probe answers, per stored id: the profile a probe found it in (an old chat
-        #: past the full list's recent limit, a chat its profile stopped listing), and ids no
-        #: store lists, which no profile is asked about again until the shield ages out.
-        self._probed_hits: dict[str, str] = {}
+        #: past the full list's recent limit, a chat its profile stopped listing) with when, and
+        #: ids no store lists, which no profile is asked about again until the shield ages out.
+        #: Both age out after PROBE_MISS_SECONDS.
+        self._probed_hits: dict[str, tuple[str, float]] = {}
         self._probe_miss: dict[str, float] = {}
         #: The last discovery's live list and profiles, and when a message.complete last forced a
         #: list refresh for an unattached stored id (see _attach_shielded).
@@ -1373,7 +1382,7 @@ class Relay:
     def _probe_shielded(self, stored: str) -> bool:
         """True while a failed probe still shields the id: no store had it PROBE_MISS_SECONDS ago.
         A kanban worker's own session and a `local-` run are never kept by a store, so asking the
-        whole server about them again minutes later answers the same nothing — and discovery would
+        whole server about them again minutes later answers the same nothing, and discovery would
         pay a request per profile for the same dead end forever, as it once did."""
         at = self._probe_miss.get(stored)
         return at is not None and time.time() - at < PROBE_MISS_SECONDS
@@ -1383,6 +1392,25 @@ class Relay:
         now = time.time()
         self._probe_miss = {k: v for k, v in self._probe_miss.items() if now - v < PROBE_MISS_SECONDS}
         self._probe_miss[stored] = now
+
+    def _probed_hit(self, stored: str) -> str | None:
+        """The profile a probe found the id in, while that answer is under PROBE_MISS_SECONDS old.
+        A chat can move stores: an old answer is asked again, not trusted forever."""
+        hit = self._probed_hits.get(stored)
+        if hit is None:
+            return None
+        if time.time() - hit[1] >= PROBE_MISS_SECONDS:
+            del self._probed_hits[stored]
+            return None
+        return hit[0]
+
+    def _remember_probe_hit(self, stored: str, pname: str) -> None:
+        """Remember where a probe found the id, and let the other answers age out on the way."""
+        now = time.time()
+        self._probed_hits = {k: v for k, v in self._probed_hits.items() if now - v[1] < PROBE_MISS_SECONDS}
+        if len(self._probed_hits) >= 256:
+            self._probed_hits.clear()
+        self._probed_hits[stored] = (pname, now)
 
     def _note_bot_chats(self, listed: list) -> None:
         """Each profile's Bot Chat from profiles.list (`canonical_session`)."""
@@ -1434,17 +1462,17 @@ class Relay:
                 # approval.pending, none of which attach.
                 # The phone files its Live Activity token under the STORED id (the gateway's session_key).
                 stored = s.get("session_key") or s.get("stored_session_id") or sid
-                # Which bot: the tagged all-profiles list, and only when it misses — an old chat past
-                # the list's recent limit, a chat its profile stopped listing — a probe of the stores
+                # Which bot: the tagged all-profiles list, and only when it misses (an old chat past
+                # the list's recent limit, a chat its profile stopped listing) a probe of the stores
                 # (see _profile_by_probe). Never a guess: resuming with the wrong profile moves the
                 # chat into that store. One id per pass: the workers and local runs a busy board
                 # keeps live take turns at the last-resort asks minutes apart, instead of every
                 # profile answering for every one of them on every pass. And the asking is remembered
-                # either way — an id every store refused is not asked again for PROBE_MISS_SECONDS,
-                # a store that had it is not asked again about it.
+                # either way: an id every store refused is not asked again for PROBE_MISS_SECONDS,
+                # and a store that had it is not asked again about it for as long.
                 pname = self.session_profile.get(stored)
                 if pname is None:
-                    pname = self._probed_hits.get(stored)
+                    pname = self._probed_hit(stored)
                 elif stored in self._probed_hits:
                     del self._probed_hits[stored]  # the list's word outranks a past probe
                 if pname is None and not probed_this_pass and not self._probe_shielded(stored):
@@ -1454,9 +1482,7 @@ class Relay:
                     if pname is None:
                         self._remember_probe_miss(stored)
                     else:
-                        if len(self._probed_hits) > 256:
-                            self._probed_hits.clear()
-                        self._probed_hits[stored] = pname
+                        self._remember_probe_hit(stored, pname)
                 if pname is None:
                     if len([p for p in profiles if p]) <= 1:
                         pname = next((p for p in profiles if p), None) or "default"
@@ -1725,11 +1751,13 @@ class Relay:
                 last_discovery = 0.0
                 while True:
                     # Discovery rides the gateway's own notice that a session store moved
-                    # (on_event sets the flag; the server floors that notice at two seconds).
-                    # discover_every only backstops a dropped notice — the attach path needs no
+                    # (on_event sets the flag), at most one pass per DISCOVERY_FLOOR_SECONDS.
+                    # discover_every only backstops a dropped notice; the attach path needs no
                     # more urgency than that, and the gateway used to eat a discovery every few
-                    # seconds regardless of whether anything had moved.
-                    if self._discover_due or time.time() - last_discovery > self.discover_every:
+                    # seconds regardless of whether anything had moved. Until the gateway has
+                    # sent a first sessions.changed, the poll beat stays the cadence: an older
+                    # gateway never sends one.
+                    if self._discovery_now(time.time() - last_discovery):
                         if code_changed():
                             raise CodeChanged()
                         if conf_mtime() != self._conf_loaded:
@@ -1754,10 +1782,8 @@ class Relay:
                         last_poll = time.time()
                         self._status(connected=True, gateway=self.gw.public_url, transport=self.gw.transport, attached=len(self.attached), devices=len(load_devices(self.gw.url)))
                     try:
-                        wait = self.poll
-                        if not self._discover_due:
-                            # Wake for the discovery backstop too, when it comes first.
-                            wait = min(wait, max(0.0, self.discover_every - (time.time() - last_discovery)))
+                        # Wake for the next discovery too, when it comes first.
+                        wait = min(self.poll, self._discovery_in(time.time() - last_discovery))
                         ev = await asyncio.wait_for(self.gw.events.get(), timeout=wait)
                     except asyncio.TimeoutError:
                         continue
@@ -1801,6 +1827,21 @@ class Relay:
                         break
                 backoff = min(30, backoff * 2)
 
+    def _discovery_every(self) -> float:
+        """The backstop between discovery passes: discover_every once the gateway has sent a
+        sessions.changed, the poll beat until then."""
+        return self.discover_every if self._heard_changes else self.poll
+
+    def _discovery_now(self, since: float) -> bool:
+        """Whether a discovery pass runs now, `since` seconds after the last one: one a
+        sessions.changed asked for, past the floor, or the backstop's."""
+        return (self._discover_due and since >= DISCOVERY_FLOOR_SECONDS) or since > self._discovery_every()
+
+    def _discovery_in(self, since: float) -> float:
+        """Seconds until the next discovery pass, `since` seconds after the last one."""
+        due_in = DISCOVERY_FLOOR_SECONDS if self._discover_due else self._discovery_every()
+        return max(0.0, due_in - since)
+
     async def _reload_config(self) -> None:
         await self.gw.close()
         _CONF.clear()
@@ -1810,6 +1851,7 @@ class Relay:
             try:
                 self.gw = Gateway()
                 self.apns = APNs()
+                self._heard_changes = False   # the new URL may be an older gateway
                 return
             except SystemExit as exc:
                 self._status(connected=False, gateway="", transport="", error=f"config incomplete: {exc}")
@@ -1957,6 +1999,7 @@ class Relay:
             return
         if kind == "sessions.changed":
             self._discover_due = True  # discover on the next pass, not on the backstop's clock
+            self._heard_changes = True
             asyncio.create_task(self.check_bot_chats())
             return
         if kind == "message.complete" and not a and sid:

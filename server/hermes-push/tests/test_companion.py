@@ -505,7 +505,7 @@ class Answer:
 
 class UrllibConnection:
     """An `http.client.HTTPConnection` stood in for, sending through the `urllib.request.urlopen`
-    of the moment — Rest's or a test's own — so a faked URL answer still answers while the
+    of the moment (Rest's or a test's own), so a faked URL answer still answers while the
     companion's real keep-alive path runs over it: the same connection asked twice, a request
     that got nothing retried once on a fresh connection, error statuses raised as urllib's."""
 
@@ -1100,7 +1100,7 @@ class OneKeptAliveConnectionTests(OwnHome, unittest.TestCase):
     """The companion's REST asks go out over one kept-alive connection. They arrive in bursts a
     second apart, and a fresh connection per ask made a busy dashboard accept and tear down
     hundreds of sockets an hour for this companion alone. A local HTTP server counts what it sees:
-    two asks, one connection — and when the gateway closes an idle connection under the companion,
+    two asks, one connection. When the gateway closes an idle connection under the companion,
     a GET is retried once on a fresh one, never twice answered. A POST and a timed-out ask are not
     retried."""
 
@@ -1191,8 +1191,8 @@ class OneKeptAliveConnectionTests(OwnHome, unittest.TestCase):
 
 
 class DozingDiscoveryTests(OwnHome, unittest.IsolatedAsyncioTestCase):
-    """Discovery dozes until the gateway says something moved. A live session no store keeps — a
-    kanban worker's own session, a `local-` run — used to cost a probe of every profile on every
+    """Discovery dozes until the gateway says something moved. A live session no store keeps (a
+    kanban worker's own session, a `local-` run) used to cost a probe of every profile on every
     pass, around the clock, because the nothing they answer was never remembered. The dead ends
     are now remembered, the hits are too, and a `sessions.changed` is what wakes discovery."""
 
@@ -1264,7 +1264,7 @@ class DozingDiscoveryTests(OwnHome, unittest.IsolatedAsyncioTestCase):
         relay = self.relay(gw)
         await relay.discover()
         self.assertEqual(relay.attached.get("run-9", {}).get("profile"), "beta")
-        self.assertEqual(relay._probed_hits.get(stored), "beta")
+        self.assertEqual(relay._probed_hit(stored), "beta")
         relay.attached.clear()          # the next pass must place it from the remembered answer alone
         asked = len(gw.http)
         await relay.discover()
@@ -1272,13 +1272,46 @@ class DozingDiscoveryTests(OwnHome, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.probes(gw, stored)), 2, "the profiles were asked again about a known hit")
         self.assertEqual(len(gw.http), asked, "placing a known session cost the gateway requests")
 
+    async def test_a_probe_answer_ages_out(self) -> None:
+        stored = "old-chat-that-may-move"
+        gw = self.Gw(["alpha", "beta"], [{"id": "run-10", "session_key": stored}], stores={"beta": stored})
+        relay = self.relay(gw)
+        await relay.discover()
+        self.assertEqual(len(self.probes(gw, stored)), 2)
+        pname, at = relay._probed_hits[stored]
+        relay._probed_hits[stored] = (pname, at - hermes_push.PROBE_MISS_SECONDS - 1)
+        relay.attached.clear()
+        await relay.discover()
+        self.assertEqual(len(self.probes(gw, stored)), 4, "an old probe answer was trusted past its age")
+        self.assertEqual(relay._probed_hit(stored), "beta")
+
+    def test_the_poll_beat_holds_until_the_first_sessions_changed(self) -> None:
+        relay = self.relay(self.Gw(["alpha"], []))
+        relay.poll, relay.discover_every = 3.0, 60.0
+        self.assertTrue(relay._discovery_now(3.5), "an older gateway's new chats waited for the backstop")
+        self.assertAlmostEqual(relay._discovery_in(1.0), 2.0)
+        relay._heard_changes = True
+        self.assertFalse(relay._discovery_now(3.5))
+        self.assertTrue(relay._discovery_now(60.5))
+        self.assertAlmostEqual(relay._discovery_in(1.0), 59.0)
+
+    def test_passes_a_sessions_changed_asks_for_are_floored(self) -> None:
+        relay = self.relay(self.Gw(["alpha"], []))
+        relay.poll, relay.discover_every, relay._heard_changes = 3.0, 60.0, True
+        relay._discover_due = True
+        self.assertFalse(relay._discovery_now(0.5), "a burst of notices chased discovery")
+        self.assertAlmostEqual(relay._discovery_in(0.5), hermes_push.DISCOVERY_FLOOR_SECONDS - 0.5)
+        self.assertTrue(relay._discovery_now(hermes_push.DISCOVERY_FLOOR_SECONDS))
+
     async def test_a_sessions_changed_earns_a_discovery_pass(self) -> None:
         gw = self.Gw(["alpha"], [])
         relay = self.relay(gw)
         relay.on_event({"type": "approval.request", "session_id": "s", "payload": {"prompt_id": "p"}})
         self.assertFalse(relay._discover_due, "an ordinary event demands a discovery pass")
+        self.assertFalse(relay._heard_changes)
         relay.on_event({"type": "sessions.changed", "payload": {}})
         self.assertTrue(relay._discover_due, "a sessions.changed did not call for discovery")
+        self.assertTrue(relay._heard_changes, "the gateway's first sessions.changed was not noted")
         await asyncio.sleep(0)          # let the bot-chat look the event started run down
 
     @staticmethod
