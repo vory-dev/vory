@@ -151,7 +151,7 @@ import Testing
         let clock = TestClock(), fake = FakeGateway()
         let s = await store(fake, clock)
         for p in ["b", "c"] {
-            fake.lists[p] = ["projects": [["id": "\(p)1", "name": "One"]], "active_id": nil]
+            fake.lists[p] = ["projects": [["id": .string("\(p)1"), "name": "One"]], "active_id": nil]
             fake.trees[p] = tree([("\(p)1", ["\(p)-chat"], nil)])
         }
         await s.refreshOthers(["a", "b"])
