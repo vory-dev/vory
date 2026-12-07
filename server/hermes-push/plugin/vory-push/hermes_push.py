@@ -44,6 +44,7 @@ import sys
 import threading
 import time
 import re
+import socket
 import urllib.parse
 import uuid
 from pathlib import Path
@@ -709,9 +710,11 @@ class Gateway:
         """One request over the kept-alive connection, answering with the parsed JSON exactly as
         urlopen did — a redirect is followed, an error status raised as urllib's HTTPError.
         `target` is the whole request target (see _target), the configured URL's path included.
-        A connection the gateway closed while it sat idle answers nothing to the first try; that one
-        is retried on a fresh connection, which is the price of keep-alive and paid only when the
-        request got no answer at all (so nothing is ever sent twice).
+        A connection the gateway closed while it sat idle answers nothing to the first try. That
+        is the price of keep-alive, and a GET pays it with one retry on a fresh connection; a
+        timeout is not retried, so it is never doubled. Nothing else is: the one ask that is not
+        a GET is the ws-ticket POST, made inside connect() just after close() dropped the kept
+        connection, so it always goes out on a fresh one, and no POST is ever sent twice.
 
         Three threads ask: the relay loop, connect()'s ticket thread, and the executor that fetches
         a reply's thread, whose 1.4 s cap can leave its ask still reading. A request holds the
@@ -731,7 +734,8 @@ class Gateway:
                         break
                     except (http.client.HTTPException, OSError) as exc:
                         self._discard_held()
-                        if attempt == 1 and reused:
+                        if attempt == 1 and reused and method == "GET" \
+                                and not isinstance(exc, (TimeoutError, socket.timeout)):
                             continue
                         raise urllib.error.URLError(exc) from exc
                 if self._close_after:

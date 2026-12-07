@@ -983,6 +983,7 @@ def serve_rest(test: unittest.TestCase, answer, *, close_after_first: bool = Fal
             pass
 
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    srv.handle_error = lambda request, address: None   # a reply to an ask that gave up: no traceback
     threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
     test.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
     return seen, f"http://127.0.0.1:{srv.server_address[1]}"
@@ -1100,15 +1101,16 @@ class OneKeptAliveConnectionTests(OwnHome, unittest.TestCase):
     second apart, and a fresh connection per ask made a busy dashboard accept and tear down
     hundreds of sockets an hour for this companion alone. A local HTTP server counts what it sees:
     two asks, one connection — and when the gateway closes an idle connection under the companion,
-    the ask is retried once on a fresh one, never twice answered."""
+    a GET is retried once on a fresh one, never twice answered. A POST and a timed-out ask are not
+    retried."""
 
-    def serve(self, close_each: bool = False):
+    def serve(self):
         import http.server
         import threading
         counts = {"connections": 0, "requests": 0}
 
         class Handler(http.server.BaseHTTPRequestHandler):
-            protocol_version = "HTTP/1.0" if close_each else "HTTP/1.1"
+            protocol_version = "HTTP/1.1"
 
             def setup(self):
                 counts["connections"] += 1
@@ -1142,19 +1144,50 @@ class OneKeptAliveConnectionTests(OwnHome, unittest.TestCase):
         finally:
             gw._drop_connection()
 
-    def test_a_connection_the_gateway_closed_is_retried_once(self) -> None:
-        counts, url = self.serve(close_each=True)   # the server drops the connection after each answer
+    def kept_then_dropped(self, answer=None):
+        """A gateway that keeps the first connection alive by its headers, then closes it idle."""
+        seen, url = serve_rest(self, answer or (lambda m, p, n: (200, {}, b'{"ok": true}')), close_after_first=True)
         self.own_home({"HERMES_PUSH_GATEWAY_URL": url})
         gw = hermes_push.Gateway()
-        try:
-            self.assertEqual(gw._http("GET", "/api/status"), {"ok": True})
-            time.sleep(0.05)
-            self.assertEqual(gw._http("GET", "/api/status"), {"ok": True},
-                             "the ask died with the connection it was reused onto")
-            self.assertEqual(counts["requests"], 2, "the second ask went out twice, or never went out")
-            self.assertGreaterEqual(counts["connections"], 2)
-        finally:
-            gw._drop_connection()
+        self.addCleanup(gw._drop_connection)
+        self.assertEqual(gw._http("GET", "/api/status"), {"ok": True})
+        self.assertIsNotNone(gw._conn, "the first ask's connection was not kept")
+        time.sleep(0.1)     # the server closes the idle connection under the companion
+        return seen, gw
+
+    def test_a_get_on_a_connection_the_gateway_closed_is_retried_once(self) -> None:
+        seen, gw = self.kept_then_dropped()
+        kept = gw._conn
+        self.assertEqual(gw._http("GET", "/api/status"), {"ok": True},
+                         "the ask died with the connection it was reused onto")
+        self.assertEqual(len(seen["requests"]), 2, "the second ask went out twice, or never went out")
+        self.assertEqual(seen["connections"], 2)
+        self.assertIsNot(gw._conn, kept, "the dead connection was kept")
+
+    def test_a_post_on_a_connection_the_gateway_closed_is_not_sent_again(self) -> None:
+        seen, gw = self.kept_then_dropped()
+        with self.assertRaises(urllib.error.URLError) as caught:
+            gw._http("POST", "/api/thing", {})
+        self.assertNotIsInstance(caught.exception, urllib.error.HTTPError)
+        self.assertEqual(seen["requests"], [("GET", "/api/status")], "the POST was sent again on a fresh connection")
+        self.assertIsNone(gw._conn)
+
+    def test_a_timeout_is_not_retried(self) -> None:
+        def answer(method, path, n):
+            if n == 2:
+                time.sleep(1.0)
+            return 200, {}, b'{"ok": true}'
+
+        seen, url = serve_rest(self, answer)
+        self.own_home({"HERMES_PUSH_GATEWAY_URL": url})
+        gw = hermes_push.Gateway()
+        self.addCleanup(gw._drop_connection)
+        self.assertEqual(gw._http("GET", "/api/status"), {"ok": True})
+        gw._conn.sock.settimeout(0.2)
+        with self.assertRaises(urllib.error.URLError) as caught:
+            gw._http("GET", "/api/status")
+        self.assertNotIsInstance(caught.exception, urllib.error.HTTPError)
+        self.assertEqual(len(seen["requests"]), 2, "the timed-out ask was sent again")
 
 
 class DozingDiscoveryTests(OwnHome, unittest.IsolatedAsyncioTestCase):
