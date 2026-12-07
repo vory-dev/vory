@@ -2,10 +2,10 @@ import Foundation
 import Testing
 @testable import Vory
 
-/// What Return does in the composer (#816). The on-screen keyboard keeps its old rules — a line,
+/// What Return does in the composer (#816). The on-screen keyboard keeps its old rules: a line,
 /// or a send when the Return key setting says so, and the chooser's item before both. The hardware
 /// keyboard has its own, whichever the setting is: Return sends, or steers the turn in progress;
-/// Shift-Return queues behind it; Option-Return adds the line; ⌘-Return sends. A bare hardware
+/// Shift-Return queues behind it; Option-Return adds the line; Cmd-Return sends. A bare hardware
 /// Return with the chooser open takes the item before any of that.
 @Suite struct ComposerReturnTests {
     typealias R = ComposerReturnRule
@@ -24,16 +24,16 @@ import Testing
     }
 
     /// The hardware keyboard, whichever the setting and whichever the turn's state: Shift queues,
-    /// Option is the line, ⌘ sends; a bare Return sends while idle and steers while a turn runs.
+    /// Option is the line, Cmd sends; a bare Return sends while idle and steers while a turn runs.
     @Test func theHardwareKeysOf816() {
         for returnSends in [false, true] {
             // Idle: Return sends; Shift queues (waiting behind a turn that is not there yet is
-            // today's send path either way); Option adds the line; ⌘ sends.
+            // today's send path either way); Option adds the line; Cmd sends.
             #expect(R.action(hardware: true, shift: false, option: false, command: false, pickerOpen: false, running: false, returnSends: returnSends) == .send)
             #expect(R.action(hardware: true, shift: true, option: false, command: false, pickerOpen: false, running: false, returnSends: returnSends) == .queue)
             #expect(R.action(hardware: true, shift: false, option: true, command: false, pickerOpen: false, running: false, returnSends: returnSends) == .newline)
             #expect(R.action(hardware: true, shift: false, option: false, command: true, pickerOpen: false, running: false, returnSends: returnSends) == .send)
-            // A turn running: Return steers into it, Shift still queues behind it, ⌘ sends anyway.
+            // A turn running: Return steers into it, Shift still queues behind it, Cmd sends anyway.
             #expect(R.action(hardware: true, shift: false, option: false, command: false, pickerOpen: false, running: true, returnSends: returnSends) == .steer)
             #expect(R.action(hardware: true, shift: true, option: false, command: false, pickerOpen: false, running: true, returnSends: returnSends) == .queue)
             #expect(R.action(hardware: true, shift: false, option: false, command: true, pickerOpen: false, running: true, returnSends: returnSends) == .send)
@@ -44,7 +44,7 @@ import Testing
         }
     }
 
-    /// A bare Return takes the chooser's item first; every modifier skips the chooser, as before —
+    /// A bare Return takes the chooser's item first; every modifier skips the chooser, as before,
     /// on either keyboard.
     @Test func theOpenChooserIsTakenByABareReturnOnly() {
         for running in [false, true] {
@@ -59,20 +59,39 @@ import Testing
     }
 }
 
-/// Hardware Up/Down move the caret one line, in the same column (#816): the target sits a line
-/// beyond the caret's rect at the caret's own x; the field reads it back as the nearest text
-/// position, which clamps to the first and last lines on its own.
-@Suite struct ComposerCaretRuleTests {
-    @Test func oneLineBeyondAtTheCaretsColumn() {
-        let caret = CGRect(x: 40, y: 100, width: 2, height: 20)
-        #expect(ComposerCaretRule.target(caret: caret, lineHeight: 20, up: true) == CGPoint(x: 41, y: 90))
-        #expect(ComposerCaretRule.target(caret: caret, lineHeight: 20, up: false) == CGPoint(x: 41, y: 130))
+/// When a hardware Return steers the running turn (#816): plain words in the chat's own
+/// composer only. Everything the send path owns goes by it, and so does everything while idle.
+@Suite struct ComposerSteerRuleTests {
+    private func steers(running: Bool = true, newMessage: Bool = false, text: String = "keep it short", quote: String = "",
+                        staged: Bool = false, editing: Bool = false) -> Bool {
+        ComposerSteerRule.canSteer(running: running, newMessage: newMessage, text: text, quote: quote, staged: staged, editing: editing)
     }
 
-    /// A taller caret (a bigger type size) moves by its own height: the target is one line
-    /// beyond it, wherever the lines fall.
-    @Test func aTallerLineMovesTheSameDistance() {
-        let caret = CGRect(x: 0, y: 0, width: 1, height: 34)
-        #expect(ComposerCaretRule.target(caret: caret, lineHeight: 34, up: false) == CGPoint(x: 0.5, y: 51))
+    @Test func plainWordsWhileATurnRunsSteer() {
+        #expect(steers())
+        #expect(steers(text: "a / in the middle is still words"))
+    }
+
+    @Test func nothingSteersWhileIdle() {
+        #expect(!steers(running: false))
+    }
+
+    /// A slash command is run (or sent) by the send path, never steered in as words, even with
+    /// blanks before it.
+    @Test func aSlashCommandIsNeverSteered() {
+        #expect(!steers(text: "/model"))
+        #expect(!steers(text: "  /stop"))
+    }
+
+    /// The New Message sheet's words start a chat of their own.
+    @Test func theNewMessageSheetNeverSteers() {
+        #expect(!steers(newMessage: true))
+    }
+
+    /// A quote, a staged file or an edit being redone belongs to the send path (a steer would drop it).
+    @Test func whatTheSendPathOwnsIsNeverSteered() {
+        #expect(!steers(quote: "an earlier answer"))
+        #expect(!steers(staged: true))
+        #expect(!steers(editing: true))
     }
 }

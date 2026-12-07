@@ -516,7 +516,7 @@ struct ComposerView: View {
                 HStack {
                     Text("Agent is working. Send queues the message.").font(.caption2).foregroundStyle(.secondary)
                     Spacer()
-                    Button("Steer now") { let t = text; text = ""; Task { if let back = await chat.steer(t) { text = back } } }.font(.caption2)
+                    Button("Steer now") { steerNow() }.font(.caption2)
                 }
                 .padding(.horizontal, 8)
             }
@@ -692,7 +692,15 @@ struct ComposerView: View {
                          onSend: { Task { await send() } },
                          onPasteData: { data, name, type in stagePasted(data, name: name, type: type) },
                          onArrow: { moveSelection($0) || recallHistory($0) },
+                         arrowWanted: { arrowTaken($0) },
                          onReturn: { takeOnReturn() },
+                         // Hardware Return steers while a turn runs (#816), plain words only (see
+                         // ComposerSteerRule).
+                         canSteer: {
+                             ComposerSteerRule.canSteer(running: chat.isRunning, newMessage: newMessage != nil, text: text, quote: quote,
+                                                        staged: !chat.staged.isEmpty, editing: chat.editingID != nil)
+                         },
+                         onSteer: { steerNow() },
                          returnSends: returnSends,
                          menuOpen: !menuItems.isEmpty || menuLoading,
                          onTab: { completeOnTab() },
@@ -708,11 +716,6 @@ struct ComposerView: View {
                          onPasteData: { data, name, type in stagePasted(data, name: name, type: type) },
                          onArrow: { moveSelection($0) || recallHistory($0) },
                          onReturn: { takeOnReturn() },
-                         // Hardware Return steers while a turn runs (#816) — words only: a quote,
-                         // a staged file or an edit being redone goes by the send path, which owns
-                         // them (steer would drop them).
-                         canSteer: { chat.isRunning && quote.isEmpty && chat.staged.isEmpty && chat.editingID == nil },
-                         onSteer: { let t = text; text = ""; Task { if let back = await chat.steer(t) { text = back } } },
                          returnSends: returnSends,
                          menuOpen: !menuItems.isEmpty || menuLoading,
                          onTab: { completeOnTab() },
@@ -1506,6 +1509,32 @@ struct ComposerView: View {
         focused = ComposerFocusRule.afterSend(placeKeepsFocus: focusesAfterSend, closeAfterSending: putsKeyboardAway)
         historyCursor = nil
         NotificationCenter.default.post(name: .hermesMessageSent, object: chat)
+    }
+
+    /// Steer now, from the pill or a hardware Return (#816): the field's words into the running
+    /// turn. They join history recall as a sent message's words do. A steer that fell back to a
+    /// send has added them already, so they are added only when history doesn't end with them
+    /// (the same words steered twice in a row are kept once). A steer that failed puts them back
+    /// in the field instead.
+    private func steerNow() {
+        let t = text
+        text = ""
+        historyCursor = nil
+        Task {
+            if let back = await chat.steer(t) { text = back; return }
+            let words = t.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !words.isEmpty, chat.composerHistory.last != words { chat.composerHistory.append(words) }
+        }
+    }
+
+    /// Whether Up or Down is the composer's now, as `moveSelection` and `recallHistory` would
+    /// take it: the chooser is open, or history recall can step (an empty field, or one showing a
+    /// recalled message). Otherwise the field's own navigation moves the caret (#816).
+    private func arrowTaken(_ delta: Int) -> Bool {
+        if openMenuContext != nil, SlashMenu.move(markedIndex, by: delta, count: menuItems.count) != nil { return true }
+        let h = chat.composerHistory
+        guard !h.isEmpty, text.isEmpty || historyCursor != nil else { return false }
+        return (historyCursor ?? h.count) + delta >= 0
     }
 
     private func recallHistory(_ delta: Int) -> Bool {
