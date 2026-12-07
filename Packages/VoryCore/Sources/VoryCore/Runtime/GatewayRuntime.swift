@@ -747,12 +747,16 @@ public final class GatewayRuntime {
             // Away, the lists are read again once on the way back (see `owedListRefresh`).
             guard !isAway else { owedListRefresh = true; break }
             // The grouping is asked for here, not only by the chat list's reload: the Projects tab's
-            // counts and a chat's Project menu read it while no list is showing. The store joins
-            // requests made just after a read begins and keeps tree reads at least `treeFloor`
-            // apart, so a burst of broadcasts costs at most one `projects.tree` per floor.
+            // counts and a chat's Project menu read it while no list is showing. The store answers
+            // each broadcast with a read that begins after it (a trailing one while a read runs) and
+            // keeps tree reads at least `treeFloor` apart, so a burst of broadcasts costs at most one
+            // `projects.tree` per floor.
             NotificationCenter.default.post(name: .hermesSessionsChanged, object: nil)
             projects.requestTree()
         case "projects.changed":
+            // A project made, renamed or removed can change the grouping too: as for `sessions.changed`, a tree read
+            // begins after this broadcast, and the refresh's load shares that read, not an older one.
+            projects.requestTree()
             Task { await projects.refresh() }
         case "cron.changed":
             NotificationCenter.default.post(name: .hermesCronChanged, object: nil)

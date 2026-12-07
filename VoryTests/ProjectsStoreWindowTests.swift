@@ -232,11 +232,11 @@ import Testing
         await clock.advance(3)
         s.requestTree()                               // a read begins (held)
         await clock.advance(0.1)
-        s.requestTree()                               // 0.1 s after it began: joins it
+        s.requestTree()                               // 0.1 s after it began: a trailing read, never a join
         fake.release()
         await clock.settle()
         await clock.advance(3)
-        #expect(fake.treeCalls == first + 2)
+        #expect(fake.treeCalls == first + 3)
     }
 
     @Test func aCutProjectGetsOneWideReadPerWindowAndAMoveOutStaysOut() async {

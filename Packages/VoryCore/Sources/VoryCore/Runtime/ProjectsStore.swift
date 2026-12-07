@@ -121,16 +121,25 @@ public final class ProjectsStore {
 
     // MARK: The selected bot's grouping
 
-    /// A request this soon after a tree read began joins that read instead of asking again: the triggers of one
-    /// moment (the gateway's `sessions.changed`, the list's load it sets off) share one read.
-    static let treeJoin: TimeInterval = 0.3
+    /// A load (`refreshTree`) this soon after a tree read began takes that read as its answer, running or finished,
+    /// when no change was announced after it began and it didn't fail (`sharedTree`). The chat list's load asks after
+    /// its `projects.list`, set off by the same `sessions.changed` that began the read: about 0.31 s after the read
+    /// began on the mock gateway, past the 0.3 s join this replaces and after the read had finished, so each broadcast
+    /// cost a second read at the floor. 1 s leaves room for a slower gateway's `projects.list` and is half of
+    /// `treeFloor`.
+    static let treeShare: TimeInterval = 1
     /// The least time between two tree reads that nobody needed at once. A tree read is the gateway's heavy call
     /// (it looks into each chat's folder), and `sessions.changed` comes in bursts while a reply streams.
     static let treeFloor: TimeInterval = 2
 
     @ObservationIgnored private var treeRunning = false
-    /// A request came after the running read began (and too late to join it): one trailing read answers it.
+    /// A request came after the running read began and that read doesn't answer it: one trailing read does.
     @ObservationIgnored private var treeWanted = false
+    /// A `requestTree` came after the last read began, so that read doesn't answer it: loads don't share the last read
+    /// until one begins after it.
+    @ObservationIgnored private var treeAskedSinceStart = false
+    /// The last read failed: loads don't share it, so the next one asks again, after the floor.
+    @ObservationIgnored private var treeReadFailed = false
     @ObservationIgnored private var treeLastStart = Date.distantPast
     /// Reads begun and finished, by number. A request waits for the read numbered to answer it.
     @ObservationIgnored private var treeStarted = 0
@@ -141,14 +150,35 @@ public final class ProjectsStore {
     /// Reads numbered this or lower began before a move's rows were shown, and don't apply (`noteMoved`).
     @ObservationIgnored private var treeApplyAfter = 0
 
-    /// Asks for the grouping again without waiting: the gateway's `sessions.changed`, the way back from away.
-    public func requestTree() { _ = treeTarget(fresh: false) }
+    /// Something changed on the gateway (its `sessions.changed` or `projects.changed`, the lists owed on the way back
+    /// from away): asks for the grouping again without waiting. A read this call begins answers it; one already
+    /// begun, or a trailing one, leaves the last read not answering it, so loads don't share that read.
+    public func requestTree() {
+        let started = treeStarted
+        if treeRunning, gateway != nil, available == true {
+            // The read under way began before this change, so it never answers it: one trailing read does, after the
+            // floor, however many changes come during the read.
+            treeWanted = true
+        } else {
+            _ = treeTarget(fresh: false)
+        }
+        if treeStarted == started { treeAskedSinceStart = true }
+    }
 
-    /// Re-reads the grouping and returns once a read that answers this call has finished: one that began just now,
-    /// or else the next, after the floor.
-    public func refreshTree() async { await waitForTree(treeTarget(fresh: false), fresh: false) }
+    /// Re-reads the grouping for a load and returns once a read that answers this call has finished: the last read
+    /// when it may be shared (`sharedTree`), else one that began just now, or else the next, after the floor.
+    public func refreshTree() async { await waitForTree(sharedTree() ?? treeTarget(fresh: false), fresh: false) }
 
-    /// After a move: returns once a read that began after this call has finished, read at once, past the join and
+    /// The last read, running or finished, when a load may take it as its answer: it began under `treeShare` ago, no
+    /// `requestTree` came after it began, and it didn't fail. Every change announced so far then has a read that began
+    /// after it, so sharing drops none; a caller that knows of a change of its own asks with `requestTree` first.
+    private func sharedTree() -> Int? {
+        guard gateway != nil, available == true, !treeAskedSinceStart, !treeReadFailed,
+              now().timeIntervalSince(treeLastStart) < Self.treeShare else { return nil }
+        return treeStarted
+    }
+
+    /// After a move: returns once a read that began after this call has finished, read at once, never shared and past
     /// the floor. A read already under way began before the move and may not show it.
     func refreshTreeFresh() async { await waitForTree(treeTarget(fresh: true), fresh: true) }
 
@@ -158,7 +188,6 @@ public final class ProjectsStore {
         guard gateway != nil, available == true else { return nil }
         let t = now()
         if treeRunning {
-            if !fresh, t.timeIntervalSince(treeLastStart) < Self.treeJoin { return treeStarted }
             treeWanted = true
             return treeStarted + 1
         }
@@ -182,6 +211,8 @@ public final class ProjectsStore {
         treeStarted += 1
         treeLastStart = now()
         treeWanted = false
+        treeAskedSinceStart = false
+        treeReadFailed = false
     }
 
     /// The reads run in the store's own task: a caller that goes away (a list load canceled) doesn't stop a read
@@ -259,7 +290,11 @@ public final class ProjectsStore {
 
     private func readOwnTree() async {
         let number = treeStarted
-        guard let gateway, available == true, let m = await readTree(profile: nil, key: gateway.selectedProfile() ?? "") else { return }
+        guard let gateway, available == true else { return }
+        guard let m = await readTree(profile: nil, key: gateway.selectedProfile() ?? "") else {
+            treeReadFailed = true
+            return
+        }
         // A read begun before a move's rows were shown would put the moved chats back where they were.
         guard number > treeApplyAfter else { return }
         membership = m
