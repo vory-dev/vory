@@ -4052,9 +4052,14 @@ class Gateway:
             # words ("queued": the agent adds them as their own user row after its current tool calls, nothing streamed)
             # and keeps them on the inflight turn for a resume ("corrections").
             text = str(p.get("text") or "").strip()
+            s = self.sessions.get(p.get("session_id", ""))
+            # Every steer request, before its answer: the words, the session as sent, and how it is answered (taken,
+            # rejected, or the error code). It starts "[mock] " so the taken line below stays the only "session.steer ".
+            outcome = ("error 4002" if not text else "error 4006" if s is None
+                       else "rejected" if not s.running or FAULT["mode"] == "steer-rejected" else "taken")
+            print(f"[mock] steer request {text!r} session={p.get('session_id', '')!r}: {outcome}", flush=True)
             if not text:
                 return err(4002, "text is required")
-            s = self.sessions.get(p.get("session_id", ""))
             if s is None:
                 return {"jsonrpc": "2.0", "id": rid, "error": {"code": 4006, "message": "unknown session"}}
             if not s.running or FAULT["mode"] == "steer-rejected":
