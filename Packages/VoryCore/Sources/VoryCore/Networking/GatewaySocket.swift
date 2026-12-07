@@ -82,6 +82,9 @@ public actor GatewaySocket {
 
     private var task: (any GatewayFramePipe)?
     private var receiveLoop: Task<Void, Never>?
+    /// When a frame of any kind last arrived. A gateway still answering calls made before a ping is alive, even
+    /// when the ping waits behind them (`checkAlive`).
+    private var lastInbound: ContinuousClock.Instant?
     private var heartbeat: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
     /// The re-attach hook of the last reconnect, which runs beside the connect loop (#641). A newer one, or a disconnect,
@@ -526,10 +529,36 @@ public actor GatewaySocket {
     /// for the next heartbeat to find out: every resume and send would queue on the dead
     /// socket until then and fail together when it was finally torn down ("Reconnected, but
     /// the chat could not be re-attached", a tester coming back after a while).
-    public func checkAlive(timeout: Double = 5) async {
-        guard task != nil, state == .open else { return }
-        do { _ = try await call("ping", params: [:], timeout: timeout) }
-        catch { connectionLost(reason: "no answer to a ping after coming back") }
+    ///
+    /// Silence through `timeout` is a lost connection: a socket that died while the app was away hears nothing at
+    /// all. But a gateway that sent anything after the check began is alive and busy, answering in turn calls made
+    /// before the ping (a chat list reloading on the way back measured pings over 6 s), so the ping then gets up to
+    /// `busyLimit`, the heartbeat's own limit. A frame from before the check began doesn't count. One ping, whose
+    /// place in the gateway's queue is kept; a watchdog at `timeout` ends the check early only on silence. A check
+    /// that is itself canceled, or whose socket is gone by the time its ping fails, loses nothing.
+    public func checkAlive(timeout: Double = 5, busyLimit: Double = 20) async {
+        guard let pipe = task, state == .open else { return }
+        let began = ContinuousClock.now
+        let watchdog = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(timeout))
+            guard !Task.isCancelled else { return }
+            await self?.lostIfSilent(since: began, on: pipe)
+        }
+        defer { watchdog.cancel() }
+        do { _ = try await call("ping", params: [:], timeout: max(timeout, busyLimit)) }
+        catch {
+            // Only this check's socket is lost here. The watchdog's loss tears it down and fails this ping, and by
+            // the time this runs the reconnect may have opened a new socket, which must be left alone.
+            guard !Task.isCancelled, task === pipe, state == .open else { return }
+            connectionLost(reason: "no answer to a ping after coming back")
+        }
+    }
+
+    /// The watchdog of `checkAlive`: nothing heard on this socket since the check began is a lost connection.
+    private func lostIfSilent(since began: ContinuousClock.Instant, on pipe: any GatewayFramePipe) {
+        guard task === pipe, state == .open else { return }
+        if let heard = lastInbound, heard > began { return }
+        connectionLost(reason: "no answer to a ping after coming back")
     }
 
     private func connectionLost(reason: String) {
@@ -550,6 +579,7 @@ public actor GatewaySocket {
         while !Task.isCancelled, task === t {
             do {
                 let text = try await t.receive()
+                lastInbound = .now
                 for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
                     handle(InboundFrame.parse(String(line)))
                 }
