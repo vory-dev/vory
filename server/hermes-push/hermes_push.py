@@ -971,6 +971,11 @@ class Relay:
         #: store lists, which no profile is asked about again until the shield ages out.
         self._probed_hits: dict[str, str] = {}
         self._probe_miss: dict[str, float] = {}
+        #: The last discovery's live list and profiles, and when a message.complete last forced a
+        #: list refresh for an unattached stored id (see _attach_shielded).
+        self._last_live: list = []
+        self._last_profiles: list = [None]
+        self._attach_refresh_at: dict[str, float] = {}
 
     def _status(self, **fields) -> None:
         # Whether the gateway takes client.capabilities, for the app's Companion settings (#400).
@@ -1405,6 +1410,7 @@ class Relay:
             log.debug("active_list failed: %s", exc)
             live = []
             self._live_ok = False
+        self._last_live, self._last_profiles = live, profiles
         # What is running, straight from the gateway's list and under both of a session's ids,
         # whether or not this companion tracks it yet: the reaper goes by this.
         self._live_running = set()
@@ -1457,43 +1463,76 @@ class Relay:
                     else:
                         log.info("not mirroring %s: no profile lists it yet", stored[:12])
                         continue
-                params = {"profile": pname}
-                self.attached[sid] = {"stored": stored, "title": s.get("title") or "Hermes", "profile": pname,
-                                      "bot": self.labels.get(pname, pname), "source": s.get("source") or "",
-                                      "status": s.get("status") or ""}
-                log.info("tracking %s (%s, profile %s)", self.attached[sid]["title"], stored[:12], self.attached[sid]["profile"])
-                # The gateway sends a session's events (message.delta, tool.start, session.usage,
-                # message.complete, approval requests) ONLY to the clients attached to it. A
-                # `session.resume` on a LIVE session attaches this socket ALONGSIDE the phone (a
-                # fan-out), unlike `session.activate`, which rebinds the slot and used to steal the
-                # phone's approval cards. `omit_messages` skips the transcript read.
-                try:
-                    r = await asyncio.wait_for(self.gw.call("session.resume", {**params, "session_id": stored, "cols": 80, "omit_messages": True}), timeout=8)
-                    self.attached[sid]["mirrored"] = True
-                    self._note_la("mirror " + stored[:12], True)
-                    # The gateway's own word on the bot beats every list.
-                    real = ((r or {}).get("info") or {}).get("profile_name") if isinstance(r, dict) else None
-                    if real and real != pname:
-                        self.attached[sid]["profile"] = real
-                        self.attached[sid]["bot"] = self.labels.get(real, real)
-                        self.session_profile[stored] = real
-                except Exception as exc:  # noqa: BLE001
-                    log.warning("could not mirror %s: %s (updates will lag until the next poll)", stored[:12], describe_error(exc))
-                    if "not found" in str(exc).lower():
-                        # A one-off run the gateway never kept (a scheduled task): nothing to mirror,
-                        # and nothing wrong. Not shown as a failed push in the app.
-                        log.debug("mirror %s: session not kept by the gateway", stored[:12])
-                    else:
-                        self._note_la("mirror " + stored[:12], False, str(exc)[:80])
-                try:
-                    pend = await asyncio.wait_for(self.gw.call("approval.pending", {**params, "session_id": sid}), timeout=3)
-                except Exception:  # noqa: BLE001
-                    pend = {}
-                if isinstance(pend, dict):
-                    items = pend.get("pending") or pend.get("approvals") or ([pend] if pend.get("request_id") else [])
-                    for pa in items:
-                        if isinstance(pa, dict) and pa.get("request_id"):
-                            self.handle_request(sid, "queue-" + str(pa.get("request_id")), "approval", pa)
+                await self._attach(sid, s, stored, pname)
+
+    async def _attach(self, sid: str, s: dict, stored: str, pname: str) -> None:
+        """Track one live session under its runtime id `sid` and mirror it in profile `pname`:
+        the live list's row `s`, stored under `stored`."""
+        params = {"profile": pname}
+        self.attached[sid] = {"stored": stored, "title": s.get("title") or "Hermes", "profile": pname,
+                              "bot": self.labels.get(pname, pname), "source": s.get("source") or "",
+                              "status": s.get("status") or ""}
+        log.info("tracking %s (%s, profile %s)", self.attached[sid]["title"], stored[:12], self.attached[sid]["profile"])
+        # The gateway sends a session's events (message.delta, tool.start, session.usage,
+        # message.complete, approval requests) ONLY to the clients attached to it. A
+        # `session.resume` on a LIVE session attaches this socket ALONGSIDE the phone (a
+        # fan-out), unlike `session.activate`, which rebinds the slot and used to steal the
+        # phone's approval cards. `omit_messages` skips the transcript read.
+        try:
+            r = await asyncio.wait_for(self.gw.call("session.resume", {**params, "session_id": stored, "cols": 80, "omit_messages": True}), timeout=8)
+            self.attached[sid]["mirrored"] = True
+            self._note_la("mirror " + stored[:12], True)
+            # The gateway's own word on the bot beats every list.
+            real = ((r or {}).get("info") or {}).get("profile_name") if isinstance(r, dict) else None
+            if real and real != pname:
+                self.attached[sid]["profile"] = real
+                self.attached[sid]["bot"] = self.labels.get(real, real)
+                self.session_profile[stored] = real
+        except Exception as exc:  # noqa: BLE001
+            log.warning("could not mirror %s: %s (updates will lag until the next poll)", stored[:12], describe_error(exc))
+            if "not found" in str(exc).lower():
+                # A one-off run the gateway never kept (a scheduled task): nothing to mirror,
+                # and nothing wrong. Not shown as a failed push in the app.
+                log.debug("mirror %s: session not kept by the gateway", stored[:12])
+            else:
+                self._note_la("mirror " + stored[:12], False, str(exc)[:80])
+        try:
+            pend = await asyncio.wait_for(self.gw.call("approval.pending", {**params, "session_id": sid}), timeout=3)
+        except Exception:  # noqa: BLE001
+            pend = {}
+        if isinstance(pend, dict):
+            items = pend.get("pending") or pend.get("approvals") or ([pend] if pend.get("request_id") else [])
+            for pa in items:
+                if isinstance(pa, dict) and pa.get("request_id"):
+                    self.handle_request(sid, "queue-" + str(pa.get("request_id")), "approval", pa)
+
+    async def _attach_shielded(self, sid: str) -> str | None:
+        """Attach the live session a message.complete names, when discovery left it unattached:
+        a new chat whose first pass found no store with it, so a probe miss now shields it. Its
+        live row is found by any of its three ids. One forced refresh of the all-profiles list
+        is made for it, past the shield, at most once a minute per stored id; the per-profile
+        probe stays shielded. So a worker no store keeps costs at most one list ask a minute,
+        and a new chat the list has caught up with still gets its first alert. Returns the
+        runtime id it was attached under, or None."""
+        s = next((x for x in self._last_live if isinstance(x, dict)
+                  and sid in (x.get("id"), x.get("session_key"), x.get("stored_session_id"))), None)
+        if s is None or not s.get("id"):
+            return None
+        rid = s["id"]
+        if rid in self.attached:
+            return rid
+        stored = s.get("session_key") or s.get("stored_session_id") or rid
+        now = time.time()
+        if now - self._attach_refresh_at.get(stored, 0.0) < 60:
+            return None
+        self._attach_refresh_at = {k: v for k, v in self._attach_refresh_at.items() if now - v < 60}
+        self._attach_refresh_at[stored] = now
+        self._refresh_session_profiles(self._last_profiles, force=True)
+        pname = self.session_profile.get(stored)
+        if pname is None:
+            return None
+        await self._attach(rid, s, stored, pname)
+        return rid
 
     def attached_all_idle(self) -> bool:
         """True when no tracked session reports a running status (the live list's `status`)."""
@@ -1847,7 +1886,17 @@ class Relay:
         return out[-3:]
 
     async def _attach_then_handle(self, sid: str, ev: dict) -> None:
+        """A message.complete for a session nothing attached yet. A discovery pass places a chat
+        that started since the last one. One a probe miss shields is attached for its own id
+        (see _attach_shielded), so its first alert still goes out."""
         await self.discover()
+        if sid not in self.attached:
+            rid = await self._attach_shielded(sid)
+            if rid is None:
+                return
+            if rid != sid:
+                ev = {**ev, "session_id": rid}
+            sid = rid
         if sid in self.attached:
             self.on_event(ev)
 

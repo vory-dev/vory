@@ -1197,11 +1197,13 @@ class DozingDiscoveryTests(OwnHome, unittest.IsolatedAsyncioTestCase):
     are now remembered, the hits are too, and a `sessions.changed` is what wakes discovery."""
 
     class Gw:
-        """The RPCs and REST a discovery pass asks, scripted: no session the aggregate list names,
-        stores holding only what `stores` says, and every other ask answered 404."""
+        """The RPCs and REST a discovery pass asks, scripted: the aggregate list naming only what
+        `listed` says (stored id to profile; nothing at first), stores holding only what `stores`
+        says, and every other ask answered 404."""
 
         def __init__(self, profiles, live, stores=None) -> None:
             self.profiles, self.live, self.stores = profiles, live, stores or {}
+            self.listed: dict[str, str] = {}
             self.http: list[str] = []
 
         async def call(self, method, params):
@@ -1214,7 +1216,7 @@ class DozingDiscoveryTests(OwnHome, unittest.IsolatedAsyncioTestCase):
         def _http(self, method, path, body=None, *, _retry=True):
             self.http.append(path)
             if path.startswith("/api/profiles/sessions"):
-                return {"sessions": []}
+                return {"sessions": [{"id": k, "profile": v} for k, v in self.listed.items()]}
             head, _, query = path[len("/api/sessions/"):].partition("?")
             stored = urllib.parse.unquote(head)
             if self.stores.get(urllib.parse.parse_qs(query).get("profile", [""])[0]) == stored:
@@ -1278,3 +1280,50 @@ class DozingDiscoveryTests(OwnHome, unittest.IsolatedAsyncioTestCase):
         relay.on_event({"type": "sessions.changed", "payload": {}})
         self.assertTrue(relay._discover_due, "a sessions.changed did not call for discovery")
         await asyncio.sleep(0)          # let the bot-chat look the event started run down
+
+    @staticmethod
+    def lists(gw) -> int:
+        return len([p for p in gw.http if p.startswith("/api/profiles/sessions")])
+
+    @staticmethod
+    def complete(sid: str) -> dict:
+        return {"type": "message.complete", "session_id": sid, "payload": {"text": "Done."}}
+
+    def finishes(self, relay) -> list:
+        finished: list = []
+
+        async def finish(sid, a, p) -> None:
+            finished.append((sid, a.get("profile")))
+
+        relay._finish_turn = finish
+        return finished
+
+    async def test_a_shielded_new_chat_still_gets_its_first_alert(self) -> None:
+        stored = "new-chat-the-list-was-late-for"
+        gw = self.Gw(["alpha", "beta"], [{"id": "run-1", "session_key": stored}])
+        relay = self.relay(gw)
+        finished = self.finishes(relay)
+        await relay.discover()          # the list doesn't have it yet: a probe miss shields it
+        self.assertTrue(relay._probe_shielded(stored))
+        gw.listed[stored] = "beta"      # then the list catches up, and the turn ends
+        await relay._attach_then_handle("run-1", self.complete("run-1"))
+        await asyncio.sleep(0)
+        self.assertEqual(relay.attached.get("run-1", {}).get("profile"), "beta", "the shielded chat was not attached")
+        self.assertEqual(finished, [("run-1", "beta")], "the chat's first alert never went out")
+        self.assertEqual(len(self.probes(gw, stored)), 2, "a shielded id was probed per profile")
+
+    async def test_a_shielded_worker_costs_one_list_ask_a_minute(self) -> None:
+        stored = "local-worker0003beef0000"
+        gw = self.Gw(["alpha", "beta"], [{"id": "run-2", "session_key": stored}])
+        relay = self.relay(gw)
+        finished = self.finishes(relay)
+        await relay.discover()
+        before = self.lists(gw)
+        for _ in range(3):
+            await relay._attach_then_handle("run-2", self.complete("run-2"))
+        self.assertEqual(self.lists(gw), before + 1, "a shielded worker's turns cost more than one list ask a minute")
+        self.assertEqual(len(self.probes(gw, stored)), 2, "a shielded worker was probed per profile")
+        self.assertEqual(finished, [])
+        relay._attach_refresh_at[stored] -= 61
+        await relay._attach_then_handle("run-2", self.complete("run-2"))
+        self.assertEqual(self.lists(gw), before + 2, "a minute on, the list was not asked again")
