@@ -176,10 +176,10 @@ struct ContextRingGlyph: View {
 
     static func render(percent: Int, isDark: Bool, highContrast: Bool = false) -> UIImage {
         let clamped = ContextRingStyle.clampedPercent(percent)
-        let traits = UITraitCollection(traitsFrom: [
-            UITraitCollection(userInterfaceStyle: isDark ? .dark : .light),
-            UITraitCollection(accessibilityContrast: highContrast ? .high : .normal),
-        ])
+        let traits = UITraitCollection(mutations: { mutable in
+            mutable.userInterfaceStyle = isDark ? .dark : .light
+            mutable.accessibilityContrast = highContrast ? .high : .normal
+        })
         let trackAlpha: CGFloat = highContrast ? 0.24 : 0.12
         let quietAlpha: CGFloat = highContrast ? 0.85 : 0.55
         let trackColor = UIColor.label.resolvedColor(with: traits).withAlphaComponent(trackAlpha)
