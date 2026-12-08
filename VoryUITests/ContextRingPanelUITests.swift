@@ -799,13 +799,25 @@ final class ContextRingPanelUITests: XCTestCase {
         XCTAssertEqual(ring.label, expected, "\(stage): the ring's label")
     }
 
+    /// The Back on screen, by its element: UIKit's stock Back (`BackButton`) first, else the wide bar's own
+    /// (`chat.back`). The first of them that exists and is hittable, or nil when the layout shows no Back.
+    private func backElementOnScreen() -> (id: String, frame: CGRect)? {
+        for id in ["BackButton", "chat.back"] {
+            let all = app.descendants(matching: .any).matching(identifier: id).allElementsBoundByIndex
+            if let element = all.first(where: { element in element.exists && element.isHittable }) {
+                return (id, element.frame)
+            }
+        }
+        return nil
+    }
+
     private func runMockCell(_ pose: MockPose) throws {
         let mock = try mockContext()
         let currentLook = look
         launchMock(mock, look: currentLook, geometryProbe: true)
         defer { app.terminate() }
         let stage = "mock-\(mock.mode)-\(pose.rawValue)-\(currentLook)"
-        let (winFrame, strip) = try provePose(pose)
+        let (winFrame, _) = try provePose(pose)
         try openMockChat(stage: stage, coldFrameCheck: pose.isDuo)
 
         let isBar = pose != .iPad
@@ -845,16 +857,25 @@ final class ContextRingPanelUITests: XCTestCase {
         let cIdx = stops.firstIndex { stop in stop.label == mock.expectedLabel }
         XCTAssertNotNil(cIdx, "\(stage): the ring's VoiceOver stop is missing from \(stopLabels)")
         if isBar {
-            let bIdx = stops.firstIndex { stop in
-                guard stop.label == "Back" || stop.label == "Chats" else { return false }
-                guard let strip else { return true }
-                return stop.frame.midX >= strip.minX - 2
+            // Back is found by its element, never by its label: the stock Back reads "Chats" over the list. Its stop is
+            // the one centered on it. A wide layout with the list beside has no Back, and then only the ring before
+            // Chat options is required.
+            let back = backElementOnScreen()
+            let bIdx: Int? = back.flatMap { back in
+                stops.firstIndex { stop in
+                    hypot(stop.frame.midX - back.frame.midX, stop.frame.midY - back.frame.midY) <= 4
+                }
             }
             let mIdx = stops.firstIndex { stop in stop.label == "Chat options" }
-            XCTAssertNotNil(bIdx, "\(stage): the Back stop is missing from \(stopLabels)")
+            print("CONTEXT_MOCK STOPS \(stage) | back \(back?.id ?? "none") | stops \(stopLabels)")
             XCTAssertNotNil(mIdx, "\(stage): the Chat options stop is missing from \(stopLabels)")
-            if let bIdx, let cIdx, let mIdx {
-                XCTAssertLessThan(bIdx, cIdx, "\(stage): VoiceOver must read Back before the ring")
+            if let back {
+                XCTAssertNotNil(bIdx, "\(stage): no VoiceOver stop is centered on \(back.id) in \(stopLabels)")
+                if let bIdx, let cIdx {
+                    XCTAssertLessThan(bIdx, cIdx, "\(stage): VoiceOver must read Back before the ring")
+                }
+            }
+            if let cIdx, let mIdx {
                 XCTAssertLessThan(cIdx, mIdx, "\(stage): VoiceOver must read the ring before Chat options")
             }
         }

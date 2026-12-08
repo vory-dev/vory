@@ -49,9 +49,10 @@ public final class ContextBreakdownRefresher {
 
     /// Asks for a fresh breakdown and waits until the call that covers this request ends. Returns that call's error,
     /// or nil when it succeeded or the gateway doesn't serve the call. A canceled caller stops waiting and gets
-    /// `CancellationError`; the call itself goes on.
+    /// `CancellationError`; the call itself goes on. A caller already canceled starts no call and owes none.
     @discardableResult
     public func refresh() async -> Error? {
+        if Task.isCancelled { return CancellationError() }
         guard let call = request() else { return nil }
         let id = nextWaiterID
         nextWaiterID += 1

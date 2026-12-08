@@ -98,6 +98,10 @@ import Testing
         var all: [ContextBreakdown] = []
     }
 
+    @MainActor private final class Returned {
+        var value = false
+    }
+
     private func refresher(_ held: HeldFetch, _ delivered: Delivered) -> ContextBreakdownRefresher {
         ContextBreakdownRefresher(fetch: { try await held.fetch() }, deliver: { delivered.all.append($0) })
     }
@@ -137,11 +141,19 @@ import Testing
         r.trigger()
         await until { held.waitingCount == 1 }
         // Asked while the first call runs: only the trailing call covers it.
-        let waiter = Task { await r.refresh() }
+        let returned = Returned()
+        let waiter = Task { () -> Error? in
+            let failure = await r.refresh()
+            returned.value = true
+            return failure
+        }
         await settle()
         held.answer(.success(Self.breakdown(37)))
         await until { held.calls == 2 && held.waitingCount == 1 }
         #expect(delivered.all == [Self.breakdown(37)])
+        // The first call's end doesn't end this wait: it is still waiting on the trailing call.
+        await settle()
+        #expect(!returned.value)
         held.answer(.success(Self.breakdown(41)))
         let failure = await waiter.value
         #expect(failure == nil)
@@ -177,6 +189,21 @@ import Testing
         #expect(await r.refresh() == nil)
         await settle()
         #expect(held.calls == 1)
+        #expect(delivered.all.isEmpty)
+    }
+
+    @Test func aRefreshFromACanceledTaskStartsNothing() async {
+        let held = HeldFetch(), delivered = Delivered()
+        let r = refresher(held, delivered)
+        // Canceled before its body runs: the test holds the main actor until it awaits the task.
+        let waiter = Task { await r.refresh() }
+        waiter.cancel()
+        let failure = await waiter.value
+        #expect(failure is CancellationError)
+        await settle()
+        #expect(r.callsStarted == 0)
+        #expect(!r.isFetching)
+        #expect(held.calls == 0)
         #expect(delivered.all.isEmpty)
     }
 
