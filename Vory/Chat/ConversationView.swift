@@ -154,6 +154,16 @@ struct ConversationView: View {
     }
 
     #if os(iOS)
+    /// Whether the context ring item is in the trailing set. On the vertical strip (the Duo closed, or open on its
+    /// side), a ring item that is in the trailing set on the push's first frame drops both the ring and More from the
+    /// strip, so there the ring joins only once the push settles. `duoStripSettled` is tracked only while
+    /// `model.tabBarVertical` (`trackSettlement` in `duoTabBarHider`), so in the open upright pose it never turns true:
+    /// gating on it alone would hide the ring for good there. Off the vertical strip the ring stays from frame 0.
+    /// Opening upright delivers false (`updateSettlementHandlers`), so folding back to the strip with this chat open
+    /// also brings the ring in one turn after the strip forms. Reset it only through the hider: a reset here alone
+    /// would leave the hider's last delivered value true, and the ring would not come back on the strip.
+    private var ringItemDeclared: Bool { !model.tabBarVertical || duoStripSettled }
+
     private var duoStripKnownUsageKeys: (frameZero: String?, heldPercent: String?) {
         DuoStripTrailingGate.knownUsageKeys(routeStoredID: route.storedID, drawnStoredID: resolvedChat?.storedID)
     }
@@ -393,17 +403,22 @@ struct ConversationView: View {
                         }
                     }
                 }
-                // Declared whenever the Duo is, as More is: the trailing set is [ring, More] from frame 0 of every push
-                // and pop, so it never changes mid-transition. Before the chat resolves the ring is unknown and
-                // disabled. The held percent fills only the transition's gap; once settled the live fill is drawn.
-                ToolbarItem(id: DuoStripItemID.context, placement: .topBarTrailing) {
-                    DuoContextToolbarButton(
-                        chat: resolvedChat,
-                        heldPercent: duoStripSettled ? nil : duoStripHeldPercent,
-                        isPresented: $showBarContextPopover
-                    )
+                // Upright, the ring is declared from frame 0 beside More, so that trailing set never changes
+                // mid-transition. On the vertical strip it joins only once the push settles (`ringItemDeclared`), and
+                // More stands alone until then. A pop keeps it, since nothing marks the strip unsettled while the page
+                // leaves the stack. Before the chat resolves the ring is unknown and disabled. The held percent is nil
+                // whenever the ring is drawn: upright `duoStripHeldPercent` is always nil, and on the strip the ring
+                // exists only once settled. So the held-percent path draws nothing in any pose; it is left in place.
+                if ringItemDeclared {
+                    ToolbarItem(id: DuoStripItemID.context, placement: .topBarTrailing) {
+                        DuoContextToolbarButton(
+                            chat: resolvedChat,
+                            heldPercent: duoStripSettled ? nil : duoStripHeldPercent,
+                            isPresented: $showBarContextPopover
+                        )
+                    }
+                    .duoAxisVerticalPreferred(model.tabBarVertical)
                 }
-                .duoAxisVerticalPreferred(model.tabBarVertical)
                 ToolbarItem(id: DuoStripItemID.trailing, placement: .topBarTrailing) {
                     DuoMoreToolbarButton(disabled: false) {
                         if let activeChat = resolvedChat {

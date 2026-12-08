@@ -752,7 +752,9 @@ final class ContextRingPanelUITests: XCTestCase {
     }
 
     /// Reads the trailing items as early as it can after the push. A chat not open yet has no chat at frame 0: if that
-    /// state is caught, the ring must already be there, disabled, with More beside it. Not catching it isn't a pass.
+    /// state is caught, the ring must already be there, disabled, with More beside it. On the vertical strip (the Duo
+    /// closed, or open on its side) the ring joins only after the push settles, so there the cold state is caught only
+    /// if the chat is still unresolved at the settle. Not catching it isn't a pass.
     private func checkColdFrame(stage: String) {
         let ring = byID("chat.context")
         let more = byID("chat.more")

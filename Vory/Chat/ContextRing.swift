@@ -318,10 +318,11 @@ struct ContextRingGlyph: View {
 /// `ToolbarItem`, and anchors the context popover directly to the bar item (adapting to a
 /// fitted sheet on compact layouts).
 ///
-/// The item is declared whenever the Duo is, so the trailing set never changes during a push. Before the chat
-/// resolves (`chat` nil) it draws the unknown ring, disabled, and neither its action nor its popover does anything.
-/// While a transition is in flight the caller passes `heldPercent`, the chat's last known percent, which fills a
-/// gap in the live fill; once settled the caller passes nil, so the button draws the live fill, else unknown.
+/// Upright, the item is declared from a push's first frame beside More. On the vertical strip the caller declares it
+/// only once the push settles (`ringItemDeclared` in `ConversationView`). Before the chat resolves (`chat` nil) it
+/// draws the unknown ring, disabled, and neither its action nor its popover does anything. The caller passes
+/// `heldPercent` only while unsettled on the vertical strip, where the item isn't declared, so in practice it is nil
+/// and the button draws the live fill, else unknown.
 struct DuoContextToolbarButton: View {
     var chat: ChatSession?
     var heldPercent: Int? = nil

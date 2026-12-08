@@ -1623,9 +1623,10 @@ final class DuoStockTabsUITests: XCTestCase {
             pause(0.6)
         }
 
-        // 2. Push of an existing warm chat from Chats (already in runtime registry with usage so
-        //    the context ring is present from frame 0 and redraws to a different digit count mid-push;
-        //    keep the exact new-percent label assert here only).
+        // 2. Push of an existing warm chat from Chats (already in runtime registry with usage, and the
+        //    usage lands mid-push with a different digit count). On the closed strip the ring joins once
+        //    the push settles, so this checks the landed percent on the ring after it joins; keep the
+        //    exact new-percent label assert here only.
         let chatsStage = "usage-mid-push-\(delay)-Chats"
         let chatsTab = stockTabButton("Chats")
         XCTAssertTrue(chatsTab.waitForExistence(timeout: 5) && chatsTab.isHittable, "\(chatsStage): Chats tab missing")

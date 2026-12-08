@@ -1236,6 +1236,15 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
                 } else if !stripTransition.settled, stripTransition.appeared {
                     scheduleSettleCheck()
                 }
+            } else if wasTracking, !track, lastDeliveredSettled {
+                // Tracking stops (the Duo opens upright): deliver false, so the page's state and lastDeliveredSettled
+                // agree. When tracking starts again on the side strip, the true above is delivered one turn later and
+                // the ring joins after the strip has formed, never on its first frame. Async, as the true is, since
+                // this runs inside the view's update; skipped if tracking is back on by then.
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !self.trackSettlement else { return }
+                    self.deliverSettled(false)
+                }
             }
         }
 
