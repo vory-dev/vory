@@ -329,35 +329,25 @@ enum ContextPanelLayout {
         min(max(height, minSheetHeight), maxSheetHeight)
     }
 
-    /// Usage summary from the loaded breakdown, or from `Usage` while the breakdown is loading.
+    /// The usage summary, built from the chat's fill: the same figures the ring draws, with the same precedence (the
+    /// usage, then a breakdown with a window, else nil). Only the model name comes from the breakdown, else the usage,
+    /// else the chat's own model.
     nonisolated static func summary(
+        fill: ContextFill,
         breakdown: ContextBreakdown?,
         usage: Usage?,
         fallbackModel: String = ""
     ) -> Summary? {
-        if let b = breakdown {
-            let model = (b.model?.isEmpty == false ? b.model : nil)
-                ?? (usage?.model?.isEmpty == false ? usage?.model : nil)
-                ?? (fallbackModel.isEmpty ? nil : fallbackModel)
-            return Summary(
-                used: b.contextUsed,
-                maximum: b.contextMax,
-                percent: b.contextPercent,
-                model: model,
-                estimated: usage?.contextEstimated == true
-            )
-        }
-        guard let u = usage, let pct = u.computedContextPercent else { return nil }
-        let maximum = u.contextMax ?? 0
-        let used = u.contextUsed ?? u.total ?? 0
-        let model = (u.model?.isEmpty == false ? u.model : nil)
+        guard case .known(let percent, let used, let maximum, let estimated) = fill else { return nil }
+        let model = (breakdown?.model?.isEmpty == false ? breakdown?.model : nil)
+            ?? (usage?.model?.isEmpty == false ? usage?.model : nil)
             ?? (fallbackModel.isEmpty ? nil : fallbackModel)
         return Summary(
             used: used,
             maximum: maximum,
-            percent: pct,
+            percent: percent,
             model: model,
-            estimated: u.contextEstimated == true
+            estimated: estimated
         )
     }
 
@@ -387,7 +377,8 @@ struct ContextBreakdownSheet: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     #endif
-    @State private var breakdown: ContextBreakdown?
+    /// The chat's own last breakdown, the one the ring reads too.
+    private var breakdown: ContextBreakdown? { chat.contextBreakdownSnapshot }
     @State private var error: String?
     @State private var loading = false
     @State private var headerHeight: CGFloat = 60
@@ -532,11 +523,21 @@ struct ContextBreakdownSheet: View {
     private var cards: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let summary = ContextPanelLayout.summary(
+                fill: chat.contextFill,
                 breakdown: breakdown,
                 usage: chat.usage,
                 fallbackModel: chat.modelName
             ) {
                 summaryCard(summary)
+            } else if !loading {
+                // No figure from any source: said plainly, in place of the summary.
+                sectionCard(id: "context.unavailable") {
+                    panelTextRow {
+                        Text("Context usage isn't available yet.")
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+                    }
+                }
             }
             categoriesSection
             sessionSection
@@ -814,13 +815,10 @@ struct ContextBreakdownSheet: View {
         loading = true
         defer { loading = false }
         error = nil
-        await chat.loadUsage()
-        do {
-            breakdown = try await chat.contextBreakdown()
-        } catch {
-            guard !Task.isCancelled else { return }
-            self.error = error.localizedDescription
-        }
+        // A gateway that doesn't serve the breakdown returns no error here: the unavailable card says enough.
+        let failure = await chat.refreshUsageAndContext()
+        guard !Task.isCancelled, let failure, !(failure is CancellationError) else { return }
+        self.error = failure.localizedDescription
     }
 
     private func barFallbackTint(_ pct: Int) -> Color {

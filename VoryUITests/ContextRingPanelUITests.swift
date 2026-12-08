@@ -340,7 +340,7 @@ final class ContextRingPanelUITests: XCTestCase {
         // VoiceOver order: Back before Context ring before More.
         if let stops = voiceOverStops() {
             let bIdx = stops.firstIndex { $0.frame.midX >= strip.minX - 2 && ($0.label == "Back" || $0.label == "Chats") }
-            let cIdx = stops.firstIndex { $0.label.hasPrefix("Context ") && $0.label.hasSuffix(" percent used") }
+            let cIdx = stops.firstIndex { ($0.label.hasPrefix("Context ") && $0.label.hasSuffix(" percent used")) || $0.label == "Context usage unknown" }
             let mIdx = stops.firstIndex { $0.label == "Chat options" }
             if let bIdx, let cIdx, let mIdx {
                 XCTAssertLessThan(bIdx, cIdx, "VoiceOver must read Back before Context ring")
@@ -585,6 +585,7 @@ final class ContextRingPanelUITests: XCTestCase {
         try auditElements(stage: "chat-\(currentLook)") { _, id, label, frame in
             if touchedBarIDs.contains(id) { return true }
             if label.hasPrefix("Context ") && label.hasSuffix(" percent used") { return true }
+            if label == "Context usage unknown" { return true }
             if let f = frame, !f.isEmpty, ringFrame.insetBy(dx: -2, dy: -2).contains(f) { return true }
             return false
         }
@@ -644,5 +645,307 @@ final class ContextRingPanelUITests: XCTestCase {
 
         try auditPanel(stage: "panel-ax5", panel: panel, winFrame: winFrame)
         closePanel(stage: "panel-ax5")
+    }
+
+    // MARK: - 7. Against the mock gateway: the ring before the first turn, on a resumed chat
+
+    /// What the runner started the mock with, and the one label the ring must then read. The runner passes these
+    /// through `TEST_RUNNER_`; with no gateway the cell skips, which the runner counts as NOT TESTED, never a pass.
+    private struct MockContext {
+        let url: String
+        let token: String
+        /// `breakdown-only`, `none` or `usage`, as `VORY_E2E_CONTEXT_MODE` says.
+        let mode: String
+        let breakdownPercent: Int
+        let usagePercent: Int
+
+        var expectedLabel: String {
+            switch mode {
+            case "breakdown-only": return "Context about \(breakdownPercent) percent used"
+            case "usage": return "Context \(usagePercent) percent used"
+            default: return "Context usage unknown"
+            }
+        }
+    }
+
+    private enum MockPose: String {
+        case closedDuo = "closed-duo"
+        case sidewaysDuo = "side-duo"
+        case uprightDuo = "upright-duo"
+        case standardPhone = "17pro"
+        case iPad = "ipad"
+
+        var isDuo: Bool { self == .closedDuo || self == .sidewaysDuo || self == .uprightDuo }
+    }
+
+    /// The mock's first stored chat: opened from the list, it is a resumed chat.
+    private static let mockChatTitle = "Disk cleanup on the log host"
+
+    private func mockContext() throws -> MockContext {
+        let e = ProcessInfo.processInfo.environment
+        guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty, !token.isEmpty else {
+            throw XCTSkip("NOT TESTED: no mock gateway (HERMES_E2E_URL and HERMES_E2E_TOKEN unset)")
+        }
+        let mode = e["VORY_E2E_CONTEXT_MODE"] ?? ""
+        guard ["breakdown-only", "none", "usage"].contains(mode) else {
+            throw XCTSkip("NOT TESTED: VORY_E2E_CONTEXT_MODE must be breakdown-only, none or usage (got '\(mode)')")
+        }
+        return MockContext(url: url, token: token, mode: mode,
+                           breakdownPercent: Int(e["MOCK_BREAKDOWN_PERCENT"] ?? "") ?? 37,
+                           usagePercent: Int(e["MOCK_USAGE_PERCENT"] ?? "") ?? 23)
+    }
+
+    /// `launchDemo`'s arguments, pointed at the mock gateway in place of the built in demo.
+    private func launchMock(_ mock: MockContext, look: String, geometryProbe: Bool) {
+        let env = ProcessInfo.processInfo.environment
+        let bundle = (env["HERMES_E2E_BUNDLE"] ?? env["VORY_E2E_BUNDLE"]).flatMap { $0.isEmpty ? nil : $0 }
+        app = bundle.map { XCUIApplication(bundleIdentifier: $0) } ?? XCUIApplication()
+        var args = [
+            "-vory-demo-gateway", mock.url, mock.token, "Workshop",
+            "-companionPromptShown", "YES",
+            "-launchTab", "chats",
+            "-restore.openChat", "none",
+            "-colorSchemePreference", look,
+            "-vory-strip-finder",
+            "-vory-ax-oracle",
+        ]
+        if geometryProbe {
+            args.append("-vory-geometry-probe")
+        }
+        app.launchArguments = args
+        app.launch()
+    }
+
+    /// The pose, proven by the app's own readout before the chat opens; any other pose skips with the readout it got,
+    /// reported as NOT TESTED.
+    private func provePose(_ pose: MockPose) throws -> (winFrame: CGRect, strip: (minX: CGFloat, maxX: CGFloat)?) {
+        let idiom = UIDevice.current.userInterfaceIdiom
+        guard pose == .iPad ? idiom == .pad : idiom == .phone else {
+            throw XCTSkip("NOT TESTED: \(pose.rawValue) needs \(pose == .iPad ? "an iPad" : "an iPhone") simulator")
+        }
+        guard byID("geometry.window").waitForExistence(timeout: 30) else {
+            throw XCTSkip("NOT TESTED: no geometry.window readout for \(pose.rawValue)")
+        }
+        pause(0.5)
+        let winFrame = app.windows.firstMatch.frame
+        let geoText = elementText("geometry.window") ?? ""
+        let strip = parseStripRange(geometry: geoText, windowFrame: winFrame)
+        let readout = "\(Int(winFrame.width))x\(Int(winFrame.height)), \(geoText)"
+        print("CONTEXT_MOCK POSE \(pose.rawValue) | \(readout)")
+        let matches: Bool
+        switch pose {
+        case .closedDuo:
+            matches = strip != nil && winFrame.width < 550 && winFrame.height > winFrame.width
+        case .sidewaysDuo:
+            matches = strip != nil && winFrame.width > winFrame.height
+        case .uprightDuo:
+            matches = strip == nil && Int(winFrame.width.rounded()) == 669 && Int(winFrame.height.rounded()) == 951
+        case .standardPhone:
+            matches = strip == nil && geoText.contains("bar bottom") && winFrame.width < 550
+        case .iPad:
+            matches = true
+        }
+        guard matches else {
+            throw XCTSkip("NOT TESTED: not the \(pose.rawValue) pose (got \(readout))")
+        }
+        return (winFrame, strip)
+    }
+
+    /// Reads the trailing items as early as it can after the push. A chat not open yet has no chat at frame 0: if that
+    /// state is caught, the ring must already be there, disabled, with More beside it. Not catching it isn't a pass.
+    private func checkColdFrame(stage: String) {
+        let ring = byID("chat.context")
+        let more = byID("chat.more")
+        let deadline = Date().addingTimeInterval(1.5)
+        while Date() < deadline {
+            if ring.exists {
+                if !ring.isEnabled {
+                    print("CONTEXT_MOCK COLD \(stage) | caught: chat.context disabled, chat.more \(more.exists ? "present" : "missing")")
+                    XCTAssertTrue(more.exists, "\(stage): the cold frame shows chat.context without chat.more")
+                    return
+                }
+                break
+            }
+            pause(0.05)
+        }
+        print("CONTEXT_MOCK COLD \(stage) | cold frame not caught")
+    }
+
+    private func openMockChat(stage: String, coldFrameCheck: Bool) throws {
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND NOT (identifier BEGINSWITH 'chat.')", Self.mockChatTitle)).firstMatch
+        guard row.waitForExistence(timeout: 30) else {
+            throw XCTSkip("NOT TESTED: \(stage): the mock's chat '\(Self.mockChatTitle)' isn't in the list")
+        }
+        row.tap()
+        if coldFrameCheck { checkColdFrame(stage: stage) }
+        XCTAssertTrue(byID("chat.titlePill").waitForExistence(timeout: 20), "\(stage): the chat's header did not appear")
+        pause(1.0)
+    }
+
+    /// Waits for the ring to read `expected` and to stay there. Logs an unknown label seen on the way (the breakdown
+    /// not landed yet); that isn't required.
+    private func waitForRingLabel(_ ring: XCUIElement, expected: String, stage: String) {
+        var sawUnknown = false
+        let deadline = Date().addingTimeInterval(20)
+        while ring.label != expected && Date() < deadline {
+            if ring.label == "Context usage unknown" { sawUnknown = true }
+            pause(0.25)
+        }
+        if sawUnknown && expected != "Context usage unknown" {
+            print("CONTEXT_MOCK EARLY \(stage) | read 'Context usage unknown' before the figure landed")
+        }
+        pause(2.0)
+        print("CONTEXT_MOCK LABEL \(stage) | '\(ring.label)'")
+        XCTAssertEqual(ring.label, expected, "\(stage): the ring's label")
+    }
+
+    private func runMockCell(_ pose: MockPose) throws {
+        let mock = try mockContext()
+        let currentLook = look
+        launchMock(mock, look: currentLook, geometryProbe: true)
+        defer { app.terminate() }
+        let stage = "mock-\(mock.mode)-\(pose.rawValue)-\(currentLook)"
+        let (winFrame, strip) = try provePose(pose)
+        try openMockChat(stage: stage, coldFrameCheck: pose.isDuo)
+
+        let isBar = pose != .iPad
+        let ringID = isBar ? "chat.context" : "composer.context"
+        let otherID = isBar ? "composer.context" : "chat.context"
+        let ring = byID(ringID)
+        if !isBar && !ring.waitForExistence(timeout: 8) {
+            // The iPad's composer may start as its pill: the ring shows once the composer opens.
+            _ = app.focusComposer(timeout: 20)
+            pause(0.6)
+        }
+        guard ring.waitForExistence(timeout: 15) else {
+            XCTFail("\(stage): \(ringID) missing")
+            return
+        }
+        waitForRingLabel(ring, expected: mock.expectedLabel, stage: stage)
+
+        // A still of the bare composer, before the ring is tapped: it shows the text drawn beside the ring.
+        if pose == .iPad {
+            attachStill("context-mock-\(mock.mode)-ipad-composer-\(currentLook)")
+        }
+
+        // Exactly one ring on screen, with the composer open so a stray message bar ring would show too.
+        if isBar {
+            _ = app.focusComposer(timeout: 15)
+            pause(0.5)
+        }
+        let ringCount = app.descendants(matching: .any).matching(identifier: ringID).count
+        let otherCount = app.descendants(matching: .any).matching(identifier: otherID).count
+        print("CONTEXT_MOCK COUNT \(stage) | \(ringID)=\(ringCount) \(otherID)=\(otherCount)")
+        XCTAssertEqual(ringCount, 1, "\(stage): expected exactly one \(ringID)")
+        XCTAssertEqual(otherCount, 0, "\(stage): expected no \(otherID)")
+
+        // VoiceOver: every stop must be found before its order is checked; a missing one fails the cell.
+        let stops = try XCTUnwrap(voiceOverStops(), "\(stage): no VoiceOver oracle (debug.voiceover)")
+        let stopLabels = stops.map { stop in stop.label }
+        let cIdx = stops.firstIndex { stop in stop.label == mock.expectedLabel }
+        XCTAssertNotNil(cIdx, "\(stage): the ring's VoiceOver stop is missing from \(stopLabels)")
+        if isBar {
+            let bIdx = stops.firstIndex { stop in
+                guard stop.label == "Back" || stop.label == "Chats" else { return false }
+                guard let strip else { return true }
+                return stop.frame.midX >= strip.minX - 2
+            }
+            let mIdx = stops.firstIndex { stop in stop.label == "Chat options" }
+            XCTAssertNotNil(bIdx, "\(stage): the Back stop is missing from \(stopLabels)")
+            XCTAssertNotNil(mIdx, "\(stage): the Chat options stop is missing from \(stopLabels)")
+            if let bIdx, let cIdx, let mIdx {
+                XCTAssertLessThan(bIdx, cIdx, "\(stage): VoiceOver must read Back before the ring")
+                XCTAssertLessThan(cIdx, mIdx, "\(stage): VoiceOver must read the ring before Chat options")
+            }
+        }
+
+        // The panel the ring opens.
+        XCTAssertTrue(ring.isHittable, "\(stage): \(ringID) must be hittable")
+        ring.tap()
+        let panel = byID("context.panel")
+        XCTAssertTrue(panel.waitForExistence(timeout: 10), "\(stage): context.panel did not open")
+        let summary = byID("context.summaryCard")
+        switch mock.mode {
+        case "breakdown-only":
+            XCTAssertTrue(summary.waitForExistence(timeout: 10), "\(stage): context.summaryCard missing")
+            let percent = summary.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "\(mock.breakdownPercent)% used")).firstMatch
+            XCTAssertTrue(percent.waitForExistence(timeout: 5), "\(stage): the summary doesn't read \(mock.breakdownPercent)% used")
+            let note = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Token counts are estimated.")).firstMatch
+            XCTAssertTrue(note.waitForExistence(timeout: 5), "\(stage): the panel doesn't say the counts are estimated")
+        case "none":
+            XCTAssertTrue(byID("context.unavailable").waitForExistence(timeout: 10), "\(stage): context.unavailable missing")
+            pause(1.0)
+            XCTAssertFalse(byID("context.errorCard").exists, "\(stage): no error card expected")
+            XCTAssertFalse(summary.exists, "\(stage): no summary expected with no figure")
+        default:
+            XCTAssertTrue(summary.waitForExistence(timeout: 10), "\(stage): context.summaryCard missing")
+            let percent = summary.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "\(mock.usagePercent)% used")).firstMatch
+            XCTAssertTrue(percent.waitForExistence(timeout: 5), "\(stage): the summary doesn't read \(mock.usagePercent)% used")
+        }
+        print("CONTEXT_MOCK PANEL \(stage) | window \(formatRect(winFrame)) panel \(formatRect(panel.frame))")
+        closePanel(stage: stage)
+    }
+
+    func testMockContextRingClosedDuo() throws { try runMockCell(.closedDuo) }
+
+    func testMockContextRingSidewaysDuo() throws { try runMockCell(.sidewaysDuo) }
+
+    func testMockContextRingUprightDuo() throws { try runMockCell(.uprightDuo) }
+
+    func testMockContextRingStandardPhone() throws { try runMockCell(.standardPhone) }
+
+    func testMockContextRingIPad() throws { try runMockCell(.iPad) }
+
+    /// The audit on the chat screen with the ring known (breakdown-only) or unknown (none), in whatever device and
+    /// pose the run is on; and in the unknown state on a narrow phone (the closed Duo and the 17 Pro), the panel it
+    /// opens with its unavailable card.
+    func testMockContextRingAudit() throws {
+        let mock = try mockContext()
+        guard mock.mode != "usage" else {
+            throw XCTSkip("NOT TESTED by design: the audit runs on the known and unknown states only")
+        }
+        let currentLook = look
+        launchMock(mock, look: currentLook, geometryProbe: false)
+        defer { app.terminate() }
+        let stage = "mock-audit-\(mock.mode)-\(currentLook)"
+        try openMockChat(stage: stage, coldFrameCheck: false)
+        let winFrame = app.windows.firstMatch.frame
+        print("CONTEXT_MOCK POSE \(stage) | window \(Int(winFrame.width))x\(Int(winFrame.height))")
+        XCTAssertFalse(byID("geometry.window").exists, "DEBUG geometry.window must be absent during audit")
+
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        let ring: XCUIElement
+        if isPad {
+            _ = app.focusComposer(timeout: 20)
+            pause(0.5)
+            ring = app.buttons["composer.context"].firstMatch
+        } else {
+            ring = byID("chat.context")
+        }
+        guard ring.waitForExistence(timeout: 15) else {
+            XCTFail("\(stage): context ring missing before audit")
+            return
+        }
+        waitForRingLabel(ring, expected: mock.expectedLabel, stage: stage)
+
+        let touchedBarIDs: Set<String> = ["BackButton", "chat.back", "chat.context", "chat.more", "composer.context"]
+        let ringFrame = ring.frame
+        try auditElements(stage: "\(stage)-chat") { _, id, label, frame in
+            if touchedBarIDs.contains(id) { return true }
+            if label.hasPrefix("Context ") && label.hasSuffix(" percent used") { return true }
+            if label == "Context usage unknown" { return true }
+            if let f = frame, !f.isEmpty, ringFrame.insetBy(dx: -2, dy: -2).contains(f) { return true }
+            return false
+        }
+
+        let narrowPhone = !isPad && winFrame.width < 550 && winFrame.height > winFrame.width
+        guard mock.mode == "none", narrowPhone else { return }
+        ring.tap()
+        let panel = byID("context.panel")
+        XCTAssertTrue(panel.waitForExistence(timeout: 10), "\(stage): context.panel did not open for audit")
+        XCTAssertTrue(byID("context.unavailable").waitForExistence(timeout: 10), "\(stage): context.unavailable missing")
+        pause(0.8)
+        try auditPanel(stage: "\(stage)-panel", panel: panel, winFrame: winFrame)
+        closePanel(stage: "\(stage)-panel")
     }
 }

@@ -170,6 +170,27 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             yield &_usage
         }
     }
+    /// The last context breakdown the gateway gave this chat. Kept when a later fetch fails; replaced by the next one.
+    @ObservationIgnored private var _contextBreakdownSnapshot: ContextBreakdown?
+    public internal(set) var contextBreakdownSnapshot: ContextBreakdown? {
+        get { access(keyPath: \.contextBreakdownSnapshot); return _contextBreakdownSnapshot }
+        set { setTracked(\.contextBreakdownSnapshot, \._contextBreakdownSnapshot, newValue) }
+    }
+    /// How full the context window is: the live usage first, then the last breakdown with a window size, else unknown.
+    public var contextFill: ContextFill { .resolve(usage: usage, breakdown: contextBreakdownSnapshot) }
+    /// Fetches the breakdown one call at a time. Made on first use; it holds this chat only weakly.
+    @ObservationIgnored private var _breakdownRefresher: ContextBreakdownRefresher?
+    private var breakdownRefresher: ContextBreakdownRefresher {
+        if let refresher = _breakdownRefresher { return refresher }
+        let refresher = ContextBreakdownRefresher(fetch: { [weak self] in
+            guard let self else { throw CancellationError() }
+            return try await self.contextBreakdown()
+        }, deliver: { [weak self] breakdown in
+            self?.contextBreakdownSnapshot = breakdown
+        })
+        _breakdownRefresher = refresher
+        return refresher
+    }
     @ObservationIgnored private var _isRunning = false {
         didSet {
             guard isRunning != oldValue else { return }
@@ -536,7 +557,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         let m = modelName.isEmpty ? "no model" : (modelName.split(separator: "/").last.map(String.init) ?? modelName)
         // Model and context first: on a phone the subtitle truncates at the end, and the profile
         // name is the part the user can most afford to lose.
-        if let u = usage, let pct = u.computedContextPercent { return "\(m) · \(pct)% · \(profileName)" }
+        if let pct = contextFill.percent { return "\(m) · \(pct)% · \(profileName)" }
         return "\(m) · \(profileName)"
     }
     public var firstCard: PendingCard? { cards.first }
@@ -588,11 +609,13 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         title = info?.title?.isEmpty == false ? info!.title! : "New chat"
         items = []
         await loadUsage()
+        triggerContextBreakdown()
     }
 
     public func resume() async throws {
         try await resumeFromGateway()
         await loadUsage()
+        triggerContextBreakdown()
     }
 
     /// The session's snapshot (`session.resume`), applied as a list of open questions read no
@@ -1401,6 +1424,25 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     public func contextBreakdown() async throws -> ContextBreakdown {
         try await rpc("session.context_breakdown", ["session_id": .string(runtimeID)]).decode()
     }
+
+    /// Reads the usage again, then waits for a fresh context breakdown. The breakdown's error, if any: none when the
+    /// gateway doesn't serve the breakdown, since there's nothing to fix.
+    @discardableResult
+    public func refreshUsageAndContext() async -> Error? {
+        await loadUsage()
+        guard asksForContextBreakdown else { return nil }
+        return await breakdownRefresher.refresh()
+    }
+
+    /// Asks for a fresh context breakdown without waiting for it: the ring has a figure between turns, before any
+    /// live usage arrives.
+    func triggerContextBreakdown() {
+        guard asksForContextBreakdown else { return }
+        breakdownRefresher.trigger()
+    }
+
+    /// Only a chat the gateway knows has a breakdown to ask for: not a draft, and not one before its attach.
+    private var asksForContextBreakdown: Bool { !isDraft && !runtimeID.isEmpty }
 
     // MARK: Sending
 
@@ -2281,6 +2323,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             break
         }
         await loadUsage()
+        triggerContextBreakdown()
     }
 
     public func setModel(provider: String?, model: String) async throws {
@@ -2305,6 +2348,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         if let w = r["warning"]?.stringValue, !w.trimmingCharacters(in: .whitespaces).isEmpty { banner = w }
         if r["deferred"]?.boolValue == true { banner = "Model change applies at the next turn." }
         await loadUsage()
+        triggerContextBreakdown()
     }
 
     public func setReasoning(_ effort: String) async throws {
@@ -2876,6 +2920,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
                 NotificationCenter.default.post(name: .hermesReplyCompleted, object: nil, userInfo: ["storedID": storedID, "text": spoken])
             }
             if let u = try? p["usage"]?.decode(Usage.self) { usage = u }
+            triggerContextBreakdown()
             if let idx = lastAssistantIndex, let started = turnStartedAt {
                 items[idx].stats = TurnStats.make(outputBefore: outputTokensAtTurnStart, outputAfter: usage?.output,
                                                   streamedCharacters: streamedCharactersThisTurn + (text?.count ?? 0),
@@ -3026,6 +3071,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
                 NotificationCenter.default.post(name: .hermesReplyCompleted, object: nil, userInfo: ["storedID": storedID, "text": spoken])
             }
             if let u = try? p["usage"]?.decode(Usage.self) { usage = u }
+            triggerContextBreakdown()
             if let w = p["warning"]?.stringValue, !w.isEmpty { banner = w }
             // Its timing and its sealed text are not the next turn's.
             turnStartedAt = nil

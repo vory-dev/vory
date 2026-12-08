@@ -537,7 +537,7 @@ struct MorphTopBar: View {
     @State private var showContextPopover = false
 
     private func showsBarContextRing(for chat: ChatSession) -> Bool {
-        ContextRingPlacement.current == .topBar && chat.usage?.computedContextPercent != nil
+        ContextRingPlacement.current == .topBar
     }
 
     /// The bar's progress as drawn this frame (`MorphProgress`): frames, opacities and which
@@ -788,11 +788,11 @@ struct MorphTopBar: View {
                 .accessibilityAction { model.chatRequest = .init(.profile) }
                 .accessibilityIdentifier("chat.titlePill")
         case .trail:
-            if ContextRingPlacement.current == .topBar, let pct = chat.usage?.computedContextPercent {
+            if ContextRingPlacement.current == .topBar {
                 HStack(spacing: 0) {
                     BarContextRingButton(
                         chat: chat,
-                        percent: pct,
+                        fill: chat.contextFill,
                         isPresented: $showContextPopover,
                         uncappedDynamicTypeSize: typeSize,
                         useMorphPress: true

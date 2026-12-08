@@ -154,26 +154,6 @@ struct ConversationView: View {
     }
 
     #if os(iOS)
-    /// Keeps the Duo vertical strip's `.topBarTrailing` item set fixed for the whole push or
-    /// pop-back transition (`[ring, More]` from frame 0 if usage was present at transition start,
-    /// otherwise `[More]` until the transition settles, then the ring joins with the stock bar
-    /// item change). On the vertical strip, reads only the non-observed `pageLifecycle.stripUsage`
-    /// state, `duoStripSettled`, and `duoStripRefreshToken` (never `ChatSession.usage`) so a usage
-    /// change mid-push never re-evaluates `ConversationView.body` or its `.toolbar` builder.
-    /// Horizontal bars (open Duo upright and non-Duo iPhones) keep today's behavior directly.
-    private var duoStripShowsContextRing: Bool {
-        guard model.tabBarVertical else {
-            return resolvedChat?.usage?.computedContextPercent != nil
-        }
-        _ = duoStripRefreshToken
-        let knownHasUsage = duoStripKnownUsageKeys.frameZero.flatMap { DuoStripKnownUsage.hasUsage(for: $0) }
-        return pageLifecycle.stripUsage.showsContextRingInBody(
-            settled: duoStripSettled,
-            cachedKnownHasUsage: knownHasUsage,
-            heldPercentKnown: duoStripHeldPercent != nil
-        )
-    }
-
     private var duoStripKnownUsageKeys: (frameZero: String?, heldPercent: String?) {
         DuoStripTrailingGate.knownUsageKeys(routeStoredID: route.storedID, drawnStoredID: resolvedChat?.storedID)
     }
@@ -187,7 +167,7 @@ struct ConversationView: View {
     }
 
     private func recordUntrackedStripUsage(for session: ChatSession) {
-        let percent = session.usage?.computedContextPercent
+        let percent = session.contextFill.percent
         pageLifecycle.stripUsage.latestHasUsage = percent != nil
         if !session.storedID.isEmpty {
             DuoStripKnownUsage.set(percent: percent, for: session.storedID)
@@ -200,7 +180,7 @@ struct ConversationView: View {
             trackSettlement: model.isDuo && model.tabBarVertical,
             onAppearanceTransitionStart: {
                 let activeChat = resolvedChat
-                let percent = activeChat?.usage?.computedContextPercent
+                let percent = activeChat?.contextFill.percent
                 pageLifecycle.stripUsage.recordTransitionStart(hasUsage: percent != nil)
                 if let sid = activeChat?.storedID, !sid.isEmpty {
                     DuoStripKnownUsage.set(percent: percent, for: sid)
@@ -209,7 +189,7 @@ struct ConversationView: View {
             onStripSettledChanged: { settled in
                 let currentHasUsage: Bool?
                 if settled, let activeChat = resolvedChat {
-                    let percent = activeChat.usage?.computedContextPercent
+                    let percent = activeChat.contextFill.percent
                     if !activeChat.storedID.isEmpty {
                         DuoStripKnownUsage.set(percent: percent, for: activeChat.storedID)
                     }
@@ -230,7 +210,7 @@ struct ConversationView: View {
             },
             onCancelledDisappearSettled: {
                 let activeChat = resolvedChat
-                let percent = activeChat?.usage?.computedContextPercent
+                let percent = activeChat?.contextFill.percent
                 let currentHasUsage = activeChat.map { _ in percent != nil }
                 if let sid = activeChat?.storedID, !sid.isEmpty {
                     DuoStripKnownUsage.set(percent: percent, for: sid)
@@ -413,16 +393,17 @@ struct ConversationView: View {
                         }
                     }
                 }
-                if duoStripShowsContextRing, let activeChat = resolvedChat {
-                    ToolbarItem(id: DuoStripItemID.context, placement: .topBarTrailing) {
-                        DuoContextToolbarButton(
-                            chat: activeChat,
-                            heldPercent: duoStripHeldPercent,
-                            isPresented: $showBarContextPopover
-                        )
-                    }
-                    .duoAxisVerticalPreferred(model.tabBarVertical)
+                // Declared whenever the Duo is, as More is: the trailing set is [ring, More] from frame 0 of every push
+                // and pop, so it never changes mid-transition. Before the chat resolves the ring is unknown and
+                // disabled. The held percent fills only the transition's gap; once settled the live fill is drawn.
+                ToolbarItem(id: DuoStripItemID.context, placement: .topBarTrailing) {
+                    DuoContextToolbarButton(
+                        chat: resolvedChat,
+                        heldPercent: duoStripSettled ? nil : duoStripHeldPercent,
+                        isPresented: $showBarContextPopover
+                    )
                 }
+                .duoAxisVerticalPreferred(model.tabBarVertical)
                 ToolbarItem(id: DuoStripItemID.trailing, placement: .topBarTrailing) {
                     DuoMoreToolbarButton(disabled: false) {
                         if let activeChat = resolvedChat {
@@ -1189,18 +1170,18 @@ private struct DuoStripUsageObserver: View {
     let onSettledHasUsageChanged: () -> Void
 
     var body: some View {
-        let percent = chat.usage?.computedContextPercent
+        let percent = chat.contextFill.percent
         Color.clear
             .frame(width: 0, height: 0)
             .accessibilityHidden(true)
             .onChange(of: percent != nil, initial: true) { _, _ in
-                record(chat.usage?.computedContextPercent, observe: true)
+                record(chat.contextFill.percent, observe: true)
             }
             .onChange(of: percent) { _, now in
                 record(now, observe: false)
             }
             .onChange(of: ObjectIdentifier(chat)) { _, _ in
-                record(chat.usage?.computedContextPercent, observe: true)
+                record(chat.contextFill.percent, observe: true)
             }
     }
 
@@ -1702,9 +1683,9 @@ struct ChatHeader: View {
 
     @ViewBuilder private var headerTrailingActions: some View {
         #if os(iOS)
-        if showsHeaderContextRing, let pct = chat.usage?.computedContextPercent {
+        if showsHeaderContextRing {
             HStack(spacing: 0) {
-                BarContextRingButton(chat: chat, percent: pct, isPresented: $showContextPopover)
+                BarContextRingButton(chat: chat, fill: chat.contextFill, isPresented: $showContextPopover)
                 Menu {
                     ChatMenuItems(chat: chat, onProfile: onProfile, onRename: onRename, onContext: onContext, onNewChat: onNewChat, onClose: onClose)
                 } label: {
@@ -1856,7 +1837,7 @@ struct ChatMenuItems: View {
             ModelMenuContent(chat: chat)
         } label: { MenuLabel("Model: \(chat.modelName.isEmpty ? "none" : (chat.modelName.split(separator: "/").last.map(String.init) ?? chat.modelName))", systemImage: "cpu") }
         ReasoningEffortMenu(chat: chat)
-        Button(action: onContext) { MenuLabel("Context usage\(chat.usage?.computedContextPercent.map { " · \($0)%" } ?? "")", systemImage: "gauge.with.dots.needle.33percent") }
+        Button(action: onContext) { MenuLabel("Context usage\(chat.contextFill.percent.map { " · \($0)%" } ?? "")", systemImage: "gauge.with.dots.needle.33percent") }
         Button(action: onProfile) { MenuLabel("Bot info", systemImage: "person.text.rectangle") }
         Button(action: onRename) { MenuLabel("Rename chat", systemImage: "pencil") }
         Button { HandsFreeSession.shared.start(chat: chat) } label: { MenuLabel("Voice mode", systemImage: "waveform.badge.mic") }
@@ -1872,7 +1853,7 @@ struct ChatMenuItems: View {
         ChatProjectMenu(chat: chat)
         Divider()
         Button(action: onNewChat) { MenuLabel("New Chat", systemImage: "square.and.pencil") }
-        Button { Task { await chat.loadUsage() } } label: { MenuLabel("Refresh usage", systemImage: "arrow.clockwise") }
+        Button { Task { await chat.refreshUsageAndContext() } } label: { MenuLabel("Refresh usage", systemImage: "arrow.clockwise") }
         Divider()
         Button(role: .destructive, action: onClose) { MenuLabel("Close session", systemImage: "xmark.circle") }
     }

@@ -442,16 +442,97 @@ import UIKit
         #expect(ContextPanelLayout.barSegments(from: [ContextCategory(id: "free", label: "Free", tokens: 100)], contextMax: 100).isEmpty)
     }
 
-    @Test func summaryFallsBackToUsageUntilBreakdownLoads() {
+    @Test func summaryIsBuiltFromTheFill() {
         let usage = Usage(model: "demo/model", contextUsed: 18_400, contextMax: 200_000, contextPercent: 9, contextEstimated: true)
-        let beforeLoad = ContextPanelLayout.summary(breakdown: nil, usage: usage, fallbackModel: "fallback/model")
-        #expect(beforeLoad == ContextPanelLayout.Summary(used: 18_400, maximum: 200_000, percent: 9, model: "demo/model", estimated: true))
+        let fromUsage = ContextPanelLayout.summary(
+            fill: .resolve(usage: usage, breakdown: nil), breakdown: nil, usage: usage, fallbackModel: "fallback/model"
+        )
+        #expect(fromUsage == ContextPanelLayout.Summary(used: 18_400, maximum: 200_000, percent: 9, model: "demo/model", estimated: true))
 
-        let breakdown = ContextBreakdown(categories: [], contextMax: 200_000, contextPercent: 12, contextUsed: 24_000, model: "demo/model-v2")
-        let afterLoad = ContextPanelLayout.summary(breakdown: breakdown, usage: usage, fallbackModel: "fallback/model")
-        #expect(afterLoad == ContextPanelLayout.Summary(used: 24_000, maximum: 200_000, percent: 12, model: "demo/model-v2", estimated: true))
+        // A breakdown with no window and no usage (a chat no agent holds): no summary, never "0 percent".
+        let agentless = ContextBreakdown(categories: [], contextMax: 0, contextPercent: 0, contextUsed: 0, contextEstimated: false)
+        #expect(ContextPanelLayout.summary(
+            fill: .resolve(usage: nil, breakdown: agentless), breakdown: agentless, usage: nil, fallbackModel: "fallback/model"
+        ) == nil)
 
-        #expect(ContextPanelLayout.summary(breakdown: nil, usage: nil, fallbackModel: "") == nil)
+        // An estimated breakdown with no usage (a resumed chat before its first call): marked estimated.
+        let estimated = ContextBreakdown(categories: [], contextMax: 200_000, contextPercent: 37, contextUsed: 74_000,
+                                         model: "demo/model-v2", contextEstimated: true)
+        let fromBreakdown = ContextPanelLayout.summary(
+            fill: .resolve(usage: nil, breakdown: estimated), breakdown: estimated, usage: nil, fallbackModel: "fallback/model"
+        )
+        #expect(fromBreakdown == ContextPanelLayout.Summary(used: 74_000, maximum: 200_000, percent: 37, model: "demo/model-v2", estimated: true))
+
+        #expect(ContextPanelLayout.summary(fill: .unknown, breakdown: nil, usage: nil, fallbackModel: "") == nil)
+    }
+
+    /// The panel and the ring show the same figure when the live usage and the held breakdown differ.
+    @Test func summaryAndRingAgreeWhenUsageAndTheBreakdownDiffer() throws {
+        let usage = Usage(model: "demo/model", contextUsed: 82_000, contextMax: 200_000, contextPercent: 41, contextEstimated: false)
+        let snapshot = ContextBreakdown(categories: [], contextMax: 200_000, contextPercent: 37, contextUsed: 74_000,
+                                        model: "demo/model", contextEstimated: true)
+        let fill = ContextFill.resolve(usage: usage, breakdown: snapshot)
+        #expect(fill == .known(percent: 41, used: 82_000, maximum: 200_000, estimated: false))
+        let summary = try #require(ContextPanelLayout.summary(fill: fill, breakdown: snapshot, usage: usage))
+        #expect(summary == ContextPanelLayout.Summary(used: 82_000, maximum: 200_000, percent: 41, model: "demo/model", estimated: false))
+        guard case .known(let percent, let used, let maximum, let estimatedFlag) = fill else {
+            Issue.record("the fill should be known")
+            return
+        }
+        #expect(summary.percent == percent)
+        #expect(summary.used == used)
+        #expect(summary.maximum == maximum)
+        #expect(summary.estimated == estimatedFlag)
+    }
+
+    @Test func ringLabelsAndTitlesForEachFill() {
+        let known = ContextFill.known(percent: 37, used: 74_000, maximum: 200_000, estimated: false)
+        let estimated = ContextFill.known(percent: 37, used: 74_000, maximum: 200_000, estimated: true)
+        let unknown = ContextFill.unknown
+        #expect(ContextRingStyle.accessibilityLabel(for: known) == "Context 37 percent used")
+        #expect(ContextRingStyle.accessibilityLabel(for: estimated) == "Context about 37 percent used")
+        #expect(ContextRingStyle.accessibilityLabel(for: unknown) == "Context usage unknown")
+        #expect(ContextRingStyle.largeContentTitle(for: known) == "Context 37%")
+        #expect(ContextRingStyle.largeContentTitle(for: estimated) == "Context 37%")
+        #expect(ContextRingStyle.largeContentTitle(for: unknown) == "Context")
+    }
+
+    /// A snapshot at 37, estimated, then live usage at 41: the usage takes over at once, and "about" goes.
+    @Test func liveUsageTakesOverFromTheBreakdown() {
+        let snapshot = ContextBreakdown(categories: [], contextMax: 200_000, contextPercent: 37, contextUsed: 74_000, contextEstimated: true)
+        let before = ContextFill.resolve(usage: nil, breakdown: snapshot)
+        #expect(before == .known(percent: 37, used: 74_000, maximum: 200_000, estimated: true))
+        #expect(ContextRingStyle.accessibilityLabel(for: before) == "Context about 37 percent used")
+        let usage = Usage(contextUsed: 82_000, contextMax: 200_000, contextPercent: 41, contextEstimated: false)
+        let after = ContextFill.resolve(usage: usage, breakdown: snapshot)
+        #expect(after == .known(percent: 41, used: 82_000, maximum: 200_000, estimated: false))
+        #expect(ContextRingStyle.accessibilityLabel(for: after) == "Context 41 percent used")
+    }
+
+    @Test func composerTextIsThePercentOrTheTokensAndNoneWhenUnknown() {
+        #expect(ComposerView.tokensLabel(used: 18_400, maximum: 200_000) == "18/200K")
+        #expect(ComposerView.tokensLabel(used: 3_400, maximum: 200_000) == "3.4/200K")
+        #expect(ComposerView.tokensLabel(used: 3_400, maximum: 0) == "")
+        let known = ContextFill.known(percent: 37, used: 74_000, maximum: 200_000, estimated: false)
+        let estimated = ContextFill.known(percent: 37, used: 74_000, maximum: 200_000, estimated: true)
+        #expect(ContextRingStyle.visibleText(fill: known, asTokens: false) == "37%")
+        #expect(ContextRingStyle.visibleText(fill: estimated, asTokens: false) == "37%")
+        #expect(ContextRingStyle.visibleText(fill: known, asTokens: true) == "74/200K")
+        #expect(ContextRingStyle.visibleText(fill: .unknown, asTokens: false) == nil)
+        #expect(ContextRingStyle.visibleText(fill: .unknown, asTokens: true) == nil)
+    }
+
+    /// The case a real gateway makes: the strip settles with no usage, then the first usage arrives.
+    @Test func duoStripSettledWithNoUsageThenUsageArrivesBumpsAndShows() {
+        var state = DuoStripTrailingGate.VerticalUsageState()
+        state.recordTransitionStart(hasUsage: false)
+        state.noteSettlementChanged(settled: true, currentHasUsage: false)
+        let settledEmpty = state.showsContextRingInBody(settled: true, cachedKnownHasUsage: nil)
+        #expect(!settledEmpty)
+        let bump = state.recordObservedUsage(hasUsage: true, barsVertical: true, settled: true)
+        #expect(bump)
+        let afterArrival = state.showsContextRingInBody(settled: true, cachedKnownHasUsage: nil)
+        #expect(afterArrival)
     }
 
     @Test func heightsClampToPopoverAndSheetBounds() {
@@ -490,15 +571,15 @@ import UIKit
     #if os(iOS)
     @MainActor @Test func duoContextButtonDrawsTheHeldPercentInItsImageSpokenLabelAndLargeContentTitle() {
         let held = 42
-        let drawn = DuoContextToolbarButton.drawnPercent(live: nil, held: held)
-        #expect(drawn == held)
-        // The body builds all three from the drawn percent; each must carry the held percent, not 0.
+        let drawn = DuoContextToolbarButton.drawnFill(live: .unknown, held: held)
+        #expect(drawn.percent == held)
+        // The body builds all three from the drawn fill; each must carry the held percent, not 0.
         #expect(ContextRingStyle.accessibilityLabel(for: drawn) == "Context 42 percent used")
         #expect(ContextRingStyle.largeContentTitle(for: drawn) == "Context 42%")
         for scheme in [ColorScheme.light, .dark] {
             for highContrast in [false, true] {
                 let isDark = scheme == .dark
-                let image = ContextRingImage.image(percent: drawn, scheme: scheme, highContrast: highContrast)
+                let image = ContextRingImage.image(fill: drawn, scheme: scheme, highContrast: highContrast)
                 let atHeld = ContextRingImage.render(percent: held, isDark: isDark, highContrast: highContrast)
                 let atZero = ContextRingImage.render(percent: 0, isDark: isDark, highContrast: highContrast)
                 #expect(image.pngData() != nil)
@@ -508,14 +589,34 @@ import UIKit
         }
     }
 
-    @Test func duoContextButtonDrawsTheLivePercentOverTheHeldPercent() {
-        #expect(DuoContextToolbarButton.drawnPercent(live: 9, held: 42) == 9)
-        #expect(DuoContextToolbarButton.drawnPercent(live: 0, held: 42) == 0)
-        #expect(DuoContextToolbarButton.drawnPercent(live: 57, held: nil) == 57)
+    @Test func duoContextButtonDrawsTheLiveFillOverTheHeldPercent() {
+        let live9 = ContextFill.known(percent: 9, used: 18_400, maximum: 200_000, estimated: false)
+        let live0 = ContextFill.known(percent: 0, used: 0, maximum: 200_000, estimated: false)
+        let live57 = ContextFill.known(percent: 57, used: 114_000, maximum: 200_000, estimated: true)
+        #expect(DuoContextToolbarButton.drawnFill(live: live9, held: 42) == live9)
+        #expect(DuoContextToolbarButton.drawnFill(live: live0, held: 42) == live0)
+        #expect(DuoContextToolbarButton.drawnFill(live: live57, held: nil) == live57)
     }
 
-    @Test func duoContextButtonDrawsZeroWithNoLiveOrHeldPercent() {
-        #expect(DuoContextToolbarButton.drawnPercent(live: nil, held: nil) == 0)
+    /// With no live fill and no held percent (settled, or never known), the button draws unknown, never 0.
+    @Test func duoContextButtonDrawsUnknownWithNoLiveOrHeldPercent() {
+        let drawn = DuoContextToolbarButton.drawnFill(live: .unknown, held: nil)
+        #expect(drawn == .unknown)
+        #expect(ContextRingStyle.accessibilityLabel(for: drawn) == "Context usage unknown")
+    }
+
+    @MainActor @Test func unknownRingImageIsOriginalAtTheRingsCanvasAndDiffersFromEveryPercent() {
+        for isDark in [false, true] {
+            for highContrast in [false, true] {
+                let unknown = ContextRingImage.renderUnknown(isDark: isDark, highContrast: highContrast)
+                #expect(unknown.renderingMode == .alwaysOriginal)
+                #expect(unknown.size == ContextRingImage.canvasSize)
+                #expect(unknown.pngData() != nil)
+                #expect(unknown.pngData() != ContextRingImage.render(percent: 0, isDark: isDark, highContrast: highContrast).pngData())
+                let scheme: ColorScheme = isDark ? .dark : .light
+                #expect(ContextRingImage.image(fill: .unknown, scheme: scheme, highContrast: highContrast).pngData() == unknown.pngData())
+            }
+        }
     }
 
     @MainActor @Test func stripRingImageRendersOriginalCanvasForAllThresholds() {

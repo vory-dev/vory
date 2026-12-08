@@ -188,8 +188,9 @@ struct ComposerView: View {
 
     /// True where the context usage ring stays in the message bar (iPad and Mac); false on
     /// every iPhone and Duo pose, where the ring sits beside More in the top bar or side strip.
+    /// Never on a chat that doesn't exist yet (the New Message and Group composers): it has no context to show.
     private var showsContextRingInComposer: Bool {
-        ContextRingPlacement.current == .messageBar
+        ContextRingPlacement.current == .messageBar && !chat.isDraft && newMessage == nil
     }
 
     /// "@" at the start of the word being typed lists the bots; a pick puts "@name " in its place.
@@ -1284,45 +1285,52 @@ struct ComposerView: View {
 
     /// Mic when the field is empty, send otherwise, stop while a turn runs — one 28pt slot.
     /// How full the chat's context is (#325): a ring and the percentage left of the mic or
-    /// send, the same number as … › Context usage, which a tap opens too. Nothing until the
-    /// chat has usage numbers. Quiet until 80 %, orange from there, red from 95 %. Its own
-    /// size and a fixed gap from the button; the model chip truncates before it does.
+    /// send, the same number as More > Context usage, which a tap opens too. Until a figure is
+    /// known it draws the unknown ring with no number, and still opens the panel. Quiet until
+    /// 80 percent, orange from there, red from 95 percent. Its own size and a fixed gap from the
+    /// button; the model chip truncates before it does.
     @ViewBuilder private var contextRing: some View {
-        if let pct = chat.usage?.computedContextPercent {
-            let labelTint = ContextRingStyle.labelTint(for: pct)
-            Button { showAttach = false; showContextSheet = true } label: {
-                HStack(spacing: 5) {
-                    ContextRingGlyph(percent: pct)
-                    Text(contextAsTokens ? Self.tokensLabel(chat.usage) : "\(pct)%").font(.caption.weight(.medium)).monospacedDigit()
+        let fill = chat.contextFill
+        let labelTint = fill.percent.map { ContextRingStyle.labelTint(for: $0) } ?? .primary
+        Button { showAttach = false; showContextSheet = true } label: {
+            HStack(spacing: 5) {
+                ContextRingGlyph(percent: fill.percent)
+                if let text = ContextRingStyle.visibleText(fill: fill, asTokens: contextAsTokens) {
+                    Text(text).font(.caption.weight(.medium)).monospacedDigit()
                         .foregroundStyle(labelTint)
                 }
-                .fixedSize()
-                .padding(.trailing, 4)
-                // The row's height to tap, as the + beside it (36 pt): the ring and its number alone were a
-                // 16 pt strip (the audit's "hit area is too small").
-                .frame(minHeight: 36)
-                .contentShape(.rect)
-                // The numbers change as the turn runs and never animate: no motion in the bar while
-                // typing, and nothing of it moves with the + panel or the keyboard.
-                .transaction { $0.animation = nil }
             }
-            .buttonStyle(.plain)
-            .layoutPriority(1)
-            .accessibilityLabel(ContextRingStyle.accessibilityLabel(for: pct))
-            .accessibilityShowsLargeContentViewer { Label(ContextRingStyle.largeContentTitle(for: pct), systemImage: "circle.dashed") }
-            .accessibilityIdentifier("composer.context")
-            .popover(isPresented: $showContextSheet, attachmentAnchor: .rect(.bounds)) {
-                ContextBreakdownSheet(chat: chat, asPopover: true).withAppModel().modelConfirmationCover()
-            }
+            .fixedSize()
+            .padding(.trailing, 4)
+            // A real area to tap in both states, the unknown ring alone included: 44 pt on iPad, as the audit's
+            // hit region asks, and the + beside it (36 pt) on the Mac.
+            .frame(minWidth: Self.contextRingMinSide, minHeight: Self.contextRingMinSide)
+            .contentShape(.rect)
+            // The numbers change as the turn runs and never animate: no motion in the bar while
+            // typing, and nothing of it moves with the + panel or the keyboard.
+            .transaction { $0.animation = nil }
+        }
+        .buttonStyle(.plain)
+        .layoutPriority(1)
+        .accessibilityLabel(ContextRingStyle.accessibilityLabel(for: fill))
+        .accessibilityShowsLargeContentViewer { Label(ContextRingStyle.largeContentTitle(for: fill), systemImage: "circle.dashed") }
+        .accessibilityIdentifier("composer.context")
+        .popover(isPresented: $showContextSheet, attachmentAnchor: .rect(.bounds)) {
+            ContextBreakdownSheet(chat: chat, asPopover: true).withAppModel().modelConfirmationCover()
         }
     }
 
-    /// "18/200K": the context used and its window, in thousands (one decimal under 10K).
-    static func tokensLabel(_ u: Usage?) -> String {
-        guard let u, let max = u.contextMax, max > 0 else { return "" }
-        let used = u.contextUsed ?? u.total ?? 0
+    #if os(macOS)
+    private static let contextRingMinSide: CGFloat = 36
+    #else
+    private static let contextRingMinSide: CGFloat = 44
+    #endif
+
+    /// "18/200K": the context used and its window, in thousands (one decimal under 10K). Empty with no window.
+    nonisolated static func tokensLabel(used: Int, maximum: Int) -> String {
+        guard maximum > 0 else { return "" }
         func k(_ n: Int) -> String { n < 10_000 ? String(format: "%.1f", Double(n) / 1000) : "\(Int((Double(n) / 1000).rounded()))" }
-        return "\(k(used))/\(k(max))K"
+        return "\(k(used))/\(k(maximum))K"
     }
 
     @ViewBuilder private var trailingControl: some View {

@@ -530,12 +530,27 @@ def reasoning_echo(content: str) -> str:
 # at a high fill, for pictures); None keeps the figure that follows from the output.
 CONTEXT_PERCENT_OVERRIDE = None
 
+# `--context-breakdown-only` and `--context-none`: no usage the mock sends carries a context figure, as Hermes's
+# usage frames carry none until the chat's agent has called the model. Then:
+# - "breakdown-only": session.context_breakdown answers an estimated fill, MOCK_BREAKDOWN_PERCENT (default 37), as a
+#   resumed chat's resident agent does before its first call;
+# - "none": session.context_breakdown answers with no window (context_max 0), as a chat no agent holds gets.
+# None keeps the default: every usage carries its context.
+CONTEXT_MODE = None
+BREAKDOWN_PERCENT = int(os.environ.get("MOCK_BREAKDOWN_PERCENT") or 37)
+CONTEXT_KEYS = ("context_used", "context_max", "context_percent", "context_source", "context_estimated")
+
+
+def context_used_for(output: int) -> int:
+    """The default mode's context figure: 18400 plus four a token of output, or the `--context-percent` fill."""
+    if CONTEXT_PERCENT_OVERRIDE is not None:
+        return int(CONTEXT_MAX * CONTEXT_PERCENT_OVERRIDE / 100)
+    return 18_400 + output * 4
+
 
 def usage(output: int, calls: int = 1) -> dict:
-    used = 18_400 + output * 4
-    if CONTEXT_PERCENT_OVERRIDE is not None:
-        used = int(CONTEXT_MAX * CONTEXT_PERCENT_OVERRIDE / 100)
-    return {
+    used = context_used_for(output)
+    u = {
         "model": MODEL, "input": 17_900, "output": output, "reasoning": 0,
         "total": 17_900 + output, "calls": calls, "compressions": 0,
         "context_used": used, "context_max": CONTEXT_MAX,
@@ -544,6 +559,10 @@ def usage(output: int, calls: int = 1) -> dict:
         "cache_hit_pct": 62, "cache_read": 11_040, "cache_write": 6_860,
         "avg_tps": 48.2, "cost_usd": 0.0231, "cost_status": "estimated",
     }
+    if CONTEXT_MODE is not None:
+        for key in CONTEXT_KEYS:
+            u.pop(key, None)
+    return u
 
 
 def session_info(title: str, running: bool, profile: str) -> dict:
@@ -2700,13 +2719,27 @@ class Gateway:
                 return refused("invalid_params")
             out_tokens = live.output_tokens if live else 0
             u = usage(out_tokens, 1)
-            return ok({"input_tokens": u["input"], "output_tokens": out_tokens, "cache_read_tokens": u["cache_read"],
-                       "cache_write_tokens": u["cache_write"], "prompt_tokens": u["input"], "completion_tokens": out_tokens,
-                       "total_tokens": u["input"] + out_tokens, "reasoning_tokens": 0, "api_calls": 1,
-                       "last_prompt_tokens": u["context_used"], "context_tokens": u["context_used"],
-                       "context_length": CONTEXT_MAX, "config_context_length": None, "context_source": u["context_source"],
-                       "compression_count": 0, "avg_latency_s": 1.4, "tokens_per_s": u["avg_tps"], "last_turn_tokens": out_tokens,
-                       "rate_limit": None, "active_subagents": 0, "model": MODEL, "provider": PROVIDER})
+            # The context as Hermes's session.stats says it: after a real call, the provider's figure; before one, a
+            # window with no last prompt (breakdown-only); with no agent at all, neither (none).
+            if CONTEXT_MODE is None:
+                last_prompt, window, source = context_used_for(out_tokens), CONTEXT_MAX, "provider_usage"
+            elif CONTEXT_MODE == "breakdown-only":
+                last_prompt, window, source = 0, CONTEXT_MAX, None
+            else:
+                last_prompt, window, source = 0, None, None
+            stats = {"input_tokens": u["input"], "output_tokens": out_tokens, "cache_read_tokens": u["cache_read"],
+                     "cache_write_tokens": u["cache_write"], "prompt_tokens": u["input"], "completion_tokens": out_tokens,
+                     "total_tokens": u["input"] + out_tokens, "reasoning_tokens": 0, "api_calls": 1,
+                     "last_prompt_tokens": last_prompt, "context_tokens": last_prompt,
+                     "context_length": window, "config_context_length": None, "context_source": source,
+                     "compression_count": 0, "avg_latency_s": 1.4, "tokens_per_s": u["avg_tps"], "last_turn_tokens": out_tokens,
+                     "rate_limit": None, "active_subagents": 0, "model": MODEL, "provider": PROVIDER}
+            if CONTEXT_MODE == "none":
+                # No agent holds the chat: its counters are all 0.
+                stats.update({"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0,
+                              "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "api_calls": 0,
+                              "last_turn_tokens": 0})
+            return ok(stats)
 
         if method == "session.detach":
             end = p.get("end_reason")
@@ -3826,7 +3859,18 @@ class Gateway:
             return ok(usage(s.output_tokens if s else 0, 1))
         if method == "session.context_breakdown":
             s = self.sessions.get(p.get("session_id", ""))
-            used = usage(s.output_tokens if s else 0)["context_used"]
+            if CONTEXT_MODE == "breakdown-only":
+                # A resident agent before its first call: the window is known, the used tokens estimated.
+                window = CONTEXT_MAX
+                used = CONTEXT_MAX * BREAKDOWN_PERCENT // 100
+                percent, estimated, source = BREAKDOWN_PERCENT, True, "local_estimate"
+            elif CONTEXT_MODE == "none":
+                # No agent: the stored row's zeros, with the categories still from the prompt.
+                window, used, percent, estimated, source = 0, 0, 0, False, "provider_usage"
+            else:
+                window = CONTEXT_MAX
+                used = context_used_for(s.output_tokens if s else 0)
+                percent, estimated, source = int(used / CONTEXT_MAX * 100), False, "models.dev"
             return ok({"categories": [
                 {"id": "system", "label": "System prompt", "tokens": 4_820, "color": "blue"},
                 {"id": "tools", "label": "Tools", "tokens": 6_140, "color": "purple"},
@@ -3834,10 +3878,10 @@ class Gateway:
                 {"id": "memory", "label": "Memory", "tokens": 1_180, "color": "green"},
                 {"id": "mcp", "label": "MCP", "tokens": 940, "color": "indigo"},
                 {"id": "conversation", "label": "Conversation", "tokens": max(0, used - 15_340), "color": "orange"},
-                {"id": "free", "label": "Free", "tokens": CONTEXT_MAX - used, "color": "gray"}],
-                "context_max": CONTEXT_MAX, "context_percent": int(used / CONTEXT_MAX * 100),
-                "context_used": used, "estimated_total": used, "context_estimated": False,
-                "context_source": "models.dev", "model": MODEL, "context_files": []})
+                {"id": "free", "label": "Free", "tokens": max(0, window - used), "color": "gray"}],
+                "context_max": window, "context_percent": percent,
+                "context_used": used, "estimated_total": used, "context_estimated": estimated,
+                "context_source": source, "model": MODEL, "context_files": []})
         if method == "session.workspace.move":
             # Re-home a stored chat: its folder decides which project it is in.
             row = next((r for r in STORED_SESSIONS if r["id"] == p.get("session_key")), None)
@@ -4281,6 +4325,8 @@ async def main() -> None:
     ap.add_argument("--extra-bots", type=int, default=0, metavar="N", help="N more bots, each with a handful of stored chats (a heavy list, for the smoothness checks)")
     ap.add_argument("--extra-models", type=int, default=0, metavar="N", help="N more models across two big providers (a long model list, #401)")
     ap.add_argument("--context-percent", type=int, default=None, metavar="N", help="every session's context this full, 0 to 100 (the message bar's ring at a high fill)")
+    ap.add_argument("--context-breakdown-only", action="store_true", help="no usage carries a context figure; session.context_breakdown answers an estimated fill, MOCK_BREAKDOWN_PERCENT (default 37): a resumed chat before its first model call. Run with --authority")
+    ap.add_argument("--context-none", action="store_true", help="no usage carries a context figure; session.context_breakdown answers with no window: a chat no agent holds. Run with --authority")
     ap.add_argument("--companion", default=None, metavar="VERSION", help="the gateway has this older companion, and Software Update's install over it is served (test only, #635)")
     ap.add_argument("--companion-restart", action="store_true", help="with --companion: the new companion reports in only after a gateway restart")
     args = ap.parse_args()
@@ -4303,6 +4349,8 @@ async def main() -> None:
     bot_names = ["ops", "research", "writer", "builder", "support", "data", "design", "finance", "legal", "qa", "infra", "growth"]
     global CONTEXT_PERCENT_OVERRIDE
     CONTEXT_PERCENT_OVERRIDE = args.context_percent
+    global CONTEXT_MODE
+    CONTEXT_MODE = "none" if args.context_none else ("breakdown-only" if args.context_breakdown_only else None)
     for b in range(args.extra_bots):
         name = bot_names[b % len(bot_names)] + ("" if b < len(bot_names) else str(b // len(bot_names) + 1))
         PROFILES.append(name)
