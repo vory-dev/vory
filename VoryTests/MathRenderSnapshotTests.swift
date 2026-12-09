@@ -5,8 +5,10 @@ import Testing
 @testable import Vory
 
 /// Renders inline maths through the real view layer into PNGs, so a subscript's size and drop
-/// can be looked at rather than guessed. Debug aid: writes to ~/.hermes/cache/scratch/mathrender.
+/// can be looked at rather than guessed. Debug aid, opt-in: it runs only when MATHRENDER_OUTPUT_DIR
+/// names a folder (TEST_RUNNER_MATHRENDER_OUTPUT_DIR through xcodebuild), and writes the PNGs there.
 @Suite struct MathRenderSnapshotTests {
+    static let outputDir: String? = ProcessInfo.processInfo.environment["MATHRENDER_OUTPUT_DIR"].flatMap { $0.isEmpty ? nil : $0 }
 
     static let samples: [(String, String)] = [
         ("manifold", "$(\\mathcal{M}_{\\text{grass}}, g_{\\mu\\nu})$"),
@@ -24,8 +26,8 @@ import Testing
         ("diag-sup-only", "$e^{i\\pi}$ alone"),
     ]
 
-    @Test @MainActor func renderSamplesToDisk() throws {
-        let dir = URL(fileURLWithPath: "/Users/andrew/.hermes/cache/scratch/mathrender", isDirectory: true)
+    @Test(.enabled(if: outputDir != nil, "set MATHRENDER_OUTPUT_DIR to a folder to write the PNGs")) @MainActor func renderSamplesToDisk() throws {
+        let dir = URL(fileURLWithPath: try #require(Self.outputDir), isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
         for (name, source) in Self.samples {
