@@ -88,7 +88,7 @@ struct ChatDetailStack<Placeholder: View>: View {
                 Task { @MainActor [settling, made] in
                     guard settling.wrappedValue else { return }
                     settling.wrappedValue = false
-                    made.wrappedValue += 1
+                    made.wrappedValue = made.wrappedValue + 1
                     #if DEBUG
                     ChatPathProbe.shared.note("detail made again")
                     #endif
