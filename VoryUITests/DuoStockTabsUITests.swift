@@ -1,7 +1,7 @@
 import UIKit
 import XCTest
 
-/// Production UI tests for CODE-STOCKTABS:
+/// Production UI tests for the Duo's stock tabs:
 ///   1. `testClosedDuoStockTabsLayout` (closed Duo, light & dark via `HERMES_E2E_LOOK` -> `-colorSchemePreference`):
 ///      - Verifies vertical strip order top-to-bottom: Search (`chats.search`) -> Bot (`chats.profile`, label `"Bot: <name>"`,
 ///        rendering build 72's bot avatar image, NOT a system symbol) -> Compose (`chats.new`) -> Apple's stock `TabView`
@@ -434,7 +434,7 @@ final class DuoStockTabsUITests: XCTestCase {
         return nil
     }
 
-    /// Uses `app.focusComposer(timeout:)` then waits for `composer.text` to settle as hittable (CODE-DUOSTOCK lesson).
+    /// Uses `app.focusComposer(timeout:)` then waits for `composer.text` to settle as hittable.
     private func focusComposerField(timeout: TimeInterval = 20) -> XCUIElement? {
         let deadline = Date().addingTimeInterval(timeout)
         let query = app.textViews.matching(identifier: "composer.text")

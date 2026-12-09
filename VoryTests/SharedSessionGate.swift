@@ -1,7 +1,7 @@
 import Testing
 
 /// One holder at a time for the process-wide test state: URLSession.shared's registered watches, Keychain.memoryOnly
-/// and its forced statuses, and PushRelay.testURL (PAPER-REDIRECTS r5, 2.7). First come, first served; waiting
+/// and its forced statuses, and PushRelay.testURL. First come, first served; waiting
 /// suspends a task, never a thread. A task that already holds it and asks again fails at once instead of waiting.
 actor SharedSessionGate {
     static let shared = SharedSessionGate()

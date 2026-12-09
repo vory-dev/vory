@@ -2,7 +2,7 @@ import Foundation
 
 /// Which redirects a call that carries a gateway credential may follow: the same host only, never down from https to
 /// http, and no port change except http's 80 to https's 443. Anything else is refused, and the caller gets the 3xx
-/// itself (PAPER-REDIRECTS r5, 3.1).
+/// itself.
 public enum RedirectRule {
     /// `original`: the task's first request. `current`: the response that redirects. `to`: where it points. A nil
     /// original or current fails closed, and the hop must pass against both, so a second hop can't step back down.

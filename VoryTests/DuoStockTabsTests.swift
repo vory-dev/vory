@@ -7,7 +7,7 @@ import SwiftUI
 import UIKit
 #endif
 
-/// Unit tests for CODE-STOCKTABS: Duo pose detection (`DuoPoseRules`), strip ordering,
+/// Unit tests for the Duo's stock tabs: Duo pose detection (`DuoPoseRules`), strip ordering,
 /// `ComposeAction` (including `.voice` and Duo Tap Default), `DuoComposeMenuModel`,
 /// `DuoDeviceMemory` persistence, and `MorphTopBar.active(_:)` gating.
 @Suite(.serialized) struct DuoStockTabsTests {

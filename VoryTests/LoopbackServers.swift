@@ -1,7 +1,7 @@
 import Foundation
 import Network
 
-/// One HTTP request as a loopback server read it: whole, body included (PAPER-REDIRECTS r5, 2.2).
+/// One HTTP request as a loopback server read it: whole, body included.
 struct RecordedRequest: Sendable, CustomStringConvertible {
     let method: String
     /// The request target as sent: the path and, if any, its query.

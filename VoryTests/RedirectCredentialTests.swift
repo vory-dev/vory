@@ -3,7 +3,7 @@ import Network
 import Testing
 @testable import VoryCore
 
-/// Does a gateway credential reach another host when a call is redirected (PAPER-REDIRECTS r5, 2.3 and 2.4)? R, at
+/// Does a gateway credential reach another host when a call is redirected? R, at
 /// 127.0.0.1, answers with the redirect; S, at localhost on both loopbacks, records whatever reaches it. Test values
 /// only. Each case prints a REDIRECT_COUNTS line for the runner: R=0, or a first request without its credential, is
 /// NOT TESTED, and the run stops.

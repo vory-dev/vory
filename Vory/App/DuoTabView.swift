@@ -8,7 +8,7 @@ import UIKit
 #endif
 
 /// Pure, platform-independent rules for the iPhone Duo's stock navigation bars and `TabView`
-/// (CODE-STOCKTABS). Compiled on both iOS and macOS so unit tests share it cleanly.
+/// in every pose. Compiled on both iOS and macOS so unit tests share it cleanly.
 enum DuoPoseRules {
     /// Whether this window belongs to an iPhone Duo in any pose:
     /// - Closed (`466×678`) and open on its side / book (`951×669`): `barsVertical` or `statusStrip`.

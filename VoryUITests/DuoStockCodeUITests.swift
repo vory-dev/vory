@@ -1,6 +1,6 @@
 import XCTest
 
-/// Verification UI tests for CODE-DUOSTOCK (Apple's stock vertical navigation bar items for chat Back and More on the
+/// Verification UI tests for the Duo's stock chat items (Apple's stock vertical navigation bar items for chat Back and More on the
 /// iPhone Duo, keeping Vory's custom top name header on the Duo and keeping `MorphTopBar` unchanged everywhere else).
 ///
 /// Covers:
@@ -18,7 +18,7 @@ import XCTest
 ///        `"Chat options"`), menu & Back work.
 ///   3. `testChatAccessibilityAudit`: `performAccessibilityAudit` on the chat screen (closed Duo light/dark and iPhone 17 Pro),
 ///      launched without `-vory-geometry-probe`, failing only on issues whose element is `chat.back`, `chat.more`,
-///      UIKit's own strip or overflow buttons, or any element CODE-DUOSTOCK adds (logging every other issue without failing).
+///      UIKit's own strip or overflow buttons, or any element the stock chat items add (logging every other issue without failing).
 ///   4. `testClosedDuoLiveActivityKeyboardUp`: closed Duo (light & dark) with a real demo Live Activity (`-vory-demo-slow`,
 ///      `-liveActivitiesEnabled YES`, `-vory-live-activity-count`, VOID if not live within 15 s) and the keyboard up:
 ///      asserts More appears once (either as Vory's item or inside UIKit's own overflow), Back appears once, and both are
@@ -431,7 +431,7 @@ final class DuoStockCodeUITests: XCTestCase {
 
     /// Accessibility audit on the chat screen (runs on closed Duo light/dark and iPhone 17 Pro).
     /// Launches without the DEBUG geometry readout (`-vory-geometry-probe`) and fails only on issues whose
-    /// element is `chat.back`, `chat.more`, UIKit's own strip or overflow buttons, or any element CODE-DUOSTOCK adds;
+    /// element is `chat.back`, `chat.more`, UIKit's own strip or overflow buttons, or any element the stock chat items add;
     /// every other issue is logged with its type, id, label and frame and not failed.
     func testChatAccessibilityAudit() throws {
         let look = ProcessInfo.processInfo.environment["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"

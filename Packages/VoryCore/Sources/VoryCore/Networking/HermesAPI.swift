@@ -421,7 +421,7 @@ public actor HermesAPI {
         ConnectProblem.isAccessSignIn(http.url?.absoluteString) ? .cloudflareAccess(status: http.statusCode) : .htmlResponse(status: http.statusCode)
     }
 
-    /// A redirect that was refused (PAPER-REDIRECTS r5, 3.2): 301, 302, 303, 307 or 308 with a Location. A 300, a 304, or
+    /// A redirect that was refused: 301, 302, 303, 307 or 308 with a Location. A 300, a 304, or
     /// a redirect code with no Location is not one, and goes on as before.
     nonisolated static func isRedirect(_ http: HTTPURLResponse) -> Bool {
         [301, 302, 303, 307, 308].contains(http.statusCode) && !(http.value(forHTTPHeaderField: "Location") ?? "").isEmpty
@@ -461,8 +461,8 @@ public actor HermesAPI {
         return .htmlResponse(status: http.statusCode)
     }
 
-    /// Lets the session go once its calls are done: for a HermesAPI made for one call or one test (PAPER-REDIRECTS r5,
-    /// 3.4). Nothing may be sent through it afterwards.
+    /// Lets the session go once its calls are done: for a HermesAPI made for one call or one test. Nothing may be sent
+    /// through it afterwards.
     public func finish() { urlSession.finishTasksAndInvalidate() }
 
     public nonisolated static func error(for http: HTTPURLResponse, data: Data) -> HermesAPIError {

@@ -3,7 +3,7 @@ import Testing
 @testable import VoryCore
 
 /// The redirect rule's table, and the words for each refusal, on URLs and responses built by hand: nothing connects
-/// (PAPER-REDIRECTS r5, 2.6). Green only: it uses the fix's types.
+/// at all. Green only: it uses the fix's types.
 @Suite struct RedirectRuleTests {
     static let copy2 = "Your gateway redirected to an unencrypted (http) address, so Vory stopped to keep your sign-in private."
     static let copy3 = "Your gateway's sign-in redirected to a different address, so Vory stopped. Check the gateway's address and any proxy in front of it."

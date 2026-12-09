@@ -318,7 +318,7 @@ struct MainTabView: View {
             let useStockDuo = model.isDuo || isDuoLive
             Group {
                 if useStockDuo {
-                    // iPhone Duo in every pose (CODE-STOCKTABS): Apple's stock TabView (vertical at the foot of
+                    // iPhone Duo in every pose: Apple's stock TabView (vertical at the foot of
                     // the side strip when closed or on its side/book; bottom tab bar when open upright) and stock
                     // navigation bars. Never swapped back across pose transitions, and isolated from non-Duo
                     // `tabBarHidden` / `popProgress` state so push and pop animations run uninterrupted.

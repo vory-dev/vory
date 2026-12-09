@@ -454,7 +454,7 @@ struct ChatListView: View {
             }
             #else
             if model.isDuo {
-                // iPhone Duo (CODE-STOCKTABS):
+                // iPhone Duo:
                 // - Vertical strip (top to bottom): Search (pinnedTrailing), Bot (leading), Compose (trailing, verticalPreferred),
                 //   then Apple's stock TabView at the foot.
                 // - Chats horizontal top right: Filter (trailing, horizontalOnly), where Search was in the probe.

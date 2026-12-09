@@ -190,7 +190,7 @@ public final class NativeAuthClient: NSObject {
     }
 
     /// A refused redirect during password sign-in: Access's sign-in, a step down to http, or (anything else) another
-    /// address (PAPER-REDIRECTS r5, 3.2).
+    /// address.
     nonisolated static func signInRedirectError(_ http: HTTPURLResponse) -> Error {
         switch HermesAPI.redirectError(http) {
         case .cloudflareAccess(let status): return HermesAPIError.cloudflareAccess(status: status)
