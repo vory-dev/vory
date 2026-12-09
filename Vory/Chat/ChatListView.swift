@@ -145,7 +145,7 @@ struct ChatListView: View {
     /// Rooms have no archive on the gateway; archived ones are remembered here.
     @State private var pendingRoomDelete: Room?
     private var archivedRooms: Set<String> { Set(prefs.archivedRoomsRaw.split(separator: ",").map(String.init)) }
-    private var filtering: Bool { prefs.pinnedOnly || prefs.needsYouOnly || prefs.liveOnly || prefs.groupsOnly || !prefs.showArchived || !prefs.projectFilter.isEmpty }
+    private var filtering: Bool { prefs.pinnedOnly || prefs.needsYouOnly || prefs.liveOnly || prefs.groupsOnly || !prefs.showArchived || !prefs.showKanban || !prefs.projectFilter.isEmpty }
     /// The profile menu's icons are rendered images; UIKit keeps the built menu, so it is given a
     /// new identity whenever a bot's colour or look changes.
     @Environment(\.colorScheme) private var colorScheme
@@ -359,9 +359,10 @@ struct ChatListView: View {
             #endif
             .task(id: runtime?.connection.id) { await load() }
             .task(id: runtime?.selectedProfile) { await load() }
-            // All bots, and Archived shown or hidden: the list asks for archived chats only while they're shown
-            // (`listQuery`). One task for both: another modifier put this chain past the type checker.
-            .task(id: "\(prefs.allBots)-\(prefs.showArchived)") { await load() }
+            // All bots, Archived shown or hidden, and Kanban shown or hidden: the list asks for archived chats only
+            // while they're shown, and leaves kanban chats off the page while they're hidden (`listQuery`). One task
+            // for both: another modifier put this chain past the type checker.
+            .task(id: "\(prefs.allBots)-\(prefs.showArchived)-\(prefs.showKanban)") { await load() }
             // The bots arriving (an empty list too) or changing, a rename included: All bots lists
             // each one's chats.
             .onChange(of: loadedBotNames) { _, _ in Task { await load() } }
@@ -691,6 +692,8 @@ struct ChatListView: View {
         if prefs.needsYouOnly { out = out.filter { runtime.needsAttention.contains($0.id) } }
         if prefs.liveOnly { out = out.filter { runtime.chatForStored($0.id)?.isRunning ?? false } }
         if !prefs.showArchived { out = out.filter { $0.archived != true } }
+        // The kanban workers' chats, while the filter has them out (#838).
+        if !prefs.showKanban { out = out.filter { !KanbanChats.isKanban($0) } }
         if !prefs.projectFilter.isEmpty {
             let m = runtime.projects.membership
             out = out.filter { prefs.projectFilter == "__none__" ? m[$0.id] == nil : m[$0.id] == prefs.projectFilter }
@@ -1172,11 +1175,13 @@ struct ChatListView: View {
     /// the page's rows aren't spent on chats nobody sees. An older Hermes ignores the parameter and lists every chat;
     /// the filter on the device (`filtered`) still hides the archived ones there. Without the scheduled tasks' chats,
     /// which are asked for apart (`ScheduledChats.query`): on a gateway whose tasks run every few minutes, a page of 100
-    /// held only hours of their runs, and the person's own chats fell off it (#673).
-    nonisolated static func listQuery(limit: Int, showArchived: Bool) -> [URLQueryItem] {
+    /// held only hours of their runs, and the person's own chats fell off it (#673). The kanban workers' chats the same
+    /// way, once the filter has them out: on a busy board the page would hold its dispatches instead (#838). Shown, as
+    /// by default, they come back on the page, and the device's filter has nothing to hide.
+    nonisolated static func listQuery(limit: Int, showArchived: Bool, showKanban: Bool = true) -> [URLQueryItem] {
         [URLQueryItem(name: "order", value: "recent"), URLQueryItem(name: "limit", value: String(limit)),
          URLQueryItem(name: "archived", value: showArchived ? "include" : "exclude"),
-         URLQueryItem(name: "exclude_sources", value: ScheduledChats.source)]
+         URLQueryItem(name: "exclude_sources", value: showKanban ? ScheduledChats.source : "\(ScheduledChats.source),\(KanbanChats.source)")]
     }
 
     private func load(attempt: Int = 0) async {
@@ -1203,6 +1208,7 @@ struct ChatListView: View {
             if prefs.allBots {
                 let profiles = runtime.profiles.map(\.name)
                 let showArchived = prefs.showArchived
+                let showKanban = prefs.showKanban
                 // Each bot's rows in the bots' own order, whichever answered first: a chat the
                 // gateway lists under several bots kept whichever listing arrived first, so its
                 // bot and avatar flipped between loads (2026-10-12: "the bots and chats
@@ -1214,7 +1220,7 @@ struct ChatListView: View {
                             // The bot's chats, and apart from them its scheduled chats with a reply (#673).
                             let rows = try await ScheduledChats.fetch(
                                 chats: {
-                                    let r: SessionListResponse = try await runtime.api.get("/api/sessions", query: Self.listQuery(limit: 50, showArchived: showArchived), profile: p)
+                                    let r: SessionListResponse = try await runtime.api.get("/api/sessions", query: Self.listQuery(limit: 50, showArchived: showArchived, showKanban: showKanban), profile: p)
                                     return r.sessions
                                 },
                                 scheduled: {
@@ -1236,10 +1242,11 @@ struct ChatListView: View {
                 // on which bot is selected by then.
                 let listed = runtime.selectedProfile
                 let showArchived = prefs.showArchived
+                let showKanban = prefs.showKanban
                 // Its chats, and apart from them its scheduled chats with a reply (#673).
                 let rows = try await ScheduledChats.fetch(
                     chats: {
-                        let r: SessionListResponse = try await runtime.api.get("/api/sessions", query: Self.listQuery(limit: 100, showArchived: showArchived), profile: listed)
+                        let r: SessionListResponse = try await runtime.api.get("/api/sessions", query: Self.listQuery(limit: 100, showArchived: showArchived, showKanban: showKanban), profile: listed)
                         return r.sessions
                     },
                     scheduled: {
@@ -1985,7 +1992,7 @@ struct ChatListFilterItems: View {
     @Environment(AppModel.self) private var model
     private var prefs: ChatListPrefs { ChatListPrefs.shared }
     private var runtime: GatewayRuntime? { model.runtime }
-    private var filtering: Bool { prefs.pinnedOnly || prefs.needsYouOnly || prefs.liveOnly || prefs.groupsOnly || !prefs.showArchived || !prefs.projectFilter.isEmpty }
+    private var filtering: Bool { prefs.pinnedOnly || prefs.needsYouOnly || prefs.liveOnly || prefs.groupsOnly || !prefs.showArchived || !prefs.showKanban || !prefs.projectFilter.isEmpty }
     @ViewBuilder var body: some View {
             Section("Show") {
                 Toggle(isOn: Bindable(prefs).pinnedOnly) { MenuLabel("Pinned only", systemImage: "pin") }
@@ -1993,6 +2000,7 @@ struct ChatListFilterItems: View {
                 Toggle(isOn: Bindable(prefs).liveOnly) { MenuLabel("Working now", systemImage: "bolt") }
                 Toggle(isOn: Bindable(prefs).showArchived) { MenuLabel("Archived", systemImage: "archivebox") }
                 Toggle(isOn: Bindable(prefs).groupsOnly) { MenuLabel("Group chats", systemImage: "person.3") }
+                Toggle(isOn: Bindable(prefs).showKanban) { MenuLabel("Kanban chats", systemImage: "rectangle.split.3x1") }
             }
             if let runtime, runtime.projects.available == true {
                 Section("Project") {
@@ -2007,7 +2015,7 @@ struct ChatListFilterItems: View {
             }
             Button { model.chatListRequest = .init(.selectChats) } label: { Label("Select Chats", systemImage: "checkmark.circle") }
             if filtering {
-                Button { prefs.pinnedOnly = false; prefs.needsYouOnly = false; prefs.liveOnly = false; prefs.groupsOnly = false; prefs.showArchived = true; prefs.projectFilter = "" } label: { Label("Clear filters", systemImage: "xmark.circle") }
+                Button { prefs.pinnedOnly = false; prefs.needsYouOnly = false; prefs.liveOnly = false; prefs.groupsOnly = false; prefs.showArchived = true; prefs.showKanban = true; prefs.projectFilter = "" } label: { Label("Clear filters", systemImage: "xmark.circle") }
             }
         }
 }

@@ -19,6 +19,8 @@ final class ChatListPrefs {
     var showArchived: Bool { didSet { if showArchived != oldValue { d.set(showArchived, forKey: "chats.filter.archived") } } }
     var sortKey: String { didSet { if sortKey != oldValue { d.set(sortKey, forKey: "chats.sort") } } }
     var groupsOnly: Bool { didSet { if groupsOnly != oldValue { d.set(groupsOnly, forKey: "chats.filter.groups") } } }
+    /// Kanban workers' chats in the list (#838): shown, as they are today, until the filter opts them out, so an update never hides chats by itself.
+    var showKanban: Bool { didSet { if showKanban != oldValue { d.set(showKanban, forKey: "chats.filter.kanban") } } }
     var projectFilter: String { didSet { if projectFilter != oldValue { keepOwn(projectFilter, "chats.filter.project") } } }
     var byProject: Bool { didSet { if byProject != oldValue { d.set(byProject, forKey: "chats.byProject") } } }
     var collapsedRaw: String { didSet { if collapsedRaw != oldValue { keepOwn(collapsedRaw, "chats.byProject.collapsed") } } }
@@ -75,6 +77,7 @@ final class ChatListPrefs {
         showArchived = d.object(forKey: "chats.filter.archived") as? Bool ?? true
         sortKey = d.object(forKey: "chats.sort") as? String ?? "recent"
         groupsOnly = d.object(forKey: "chats.filter.groups") as? Bool ?? false
+        showKanban = d.object(forKey: "chats.filter.kanban") as? Bool ?? true
         projectFilter = d.object(forKey: "chats.filter.project") as? String ?? ""
         byProject = d.object(forKey: "chats.byProject") as? Bool ?? false
         collapsedRaw = d.object(forKey: "chats.byProject.collapsed") as? String ?? ""
@@ -101,6 +104,7 @@ final class ChatListPrefs {
         let new_showArchived = d.object(forKey: "chats.filter.archived") as? Bool ?? true; if new_showArchived != showArchived { showArchived = new_showArchived }
         let new_sortKey = d.object(forKey: "chats.sort") as? String ?? "recent"; if new_sortKey != sortKey { sortKey = new_sortKey }
         let new_groupsOnly = d.object(forKey: "chats.filter.groups") as? Bool ?? false; if new_groupsOnly != groupsOnly { groupsOnly = new_groupsOnly }
+        let new_showKanban = d.object(forKey: "chats.filter.kanban") as? Bool ?? true; if new_showKanban != showKanban { showKanban = new_showKanban }
         let new_byProject = d.object(forKey: "chats.byProject") as? Bool ?? false; if new_byProject != byProject { byProject = new_byProject }
         let new_scheduledOpen = d.bool(forKey: "chats.scheduled.open"); if new_scheduledOpen != scheduledOpen { scheduledOpen = new_scheduledOpen }
         if !inDemo {
