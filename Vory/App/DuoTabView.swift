@@ -668,14 +668,17 @@ struct DuoTabView<Content: View>: View {
     }
 
     private func badgeCount(for tab: AppModel.AppTab) -> Int {
+        Self.badgeCount(for: tab, chatsWaiting: model.runtime?.needsAttention.count ?? 0,
+                        settingsReasons: SettingsAttention.reasons(for: model))
+    }
+
+    /// The stock tab badge's number: Chats counts waiting cards; Settings counts the reasons listed at the top of its
+    /// page (#824), as the other tab bar does.
+    static func badgeCount(for tab: AppModel.AppTab, chatsWaiting: Int, settingsReasons: [SettingsAttention.Reason]) -> Int {
         switch tab {
-        case .chats:
-            return model.runtime?.needsAttention.count ?? 0
-        case .settings:
-            if model.runtime?.restartRequired != nil { return 1 }
-            return model.companionUpdateAvailable ? 1 : 0
-        default:
-            return 0
+        case .chats: return chatsWaiting
+        case .settings: return settingsReasons.count
+        default: return 0
         }
     }
 }
