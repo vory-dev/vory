@@ -369,6 +369,10 @@ enum ContextPanelLayout {
 struct ContextBreakdownSheet: View {
     var chat: ChatSession
     var asPopover = false
+    /// iOS: whether the view that presents this panel is in a regular-width window, read by that presenter and passed
+    /// in. Inside a presented sheet on the iPad the size class can read compact, so the panel doesn't read it for
+    /// `stockBar`. Only the More sheet passes it (ConversationView); every other presenter leaves it false.
+    var presenterRegularWidth = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -402,6 +406,19 @@ struct ContextBreakdownSheet: View {
         #endif
     }
 
+    /// iOS: true only for the panel the chat's More menu presents as a sheet (`asPopover` false), on an iPad whose
+    /// presenter is in a regular-width window (`presenterRegularWidth`, read by the presenter). That sheet alone draws its
+    /// title over the sheet's own glass with no card behind it; there the system's inline title and toolbar items replace
+    /// the custom header. Every ring path (`asPopover` true, popover or adapted to a sheet), every iPhone and Duo path,
+    /// and a compact-width iPad keep the custom header.
+    private var stockBar: Bool {
+        #if os(iOS)
+        !asPopover && UIDevice.current.userInterfaceIdiom == .pad && presenterRegularWidth
+        #else
+        false
+        #endif
+    }
+
     private var totalHeight: CGFloat { headerHeight + cardsHeight }
 
     private var chromeSide: CGFloat {
@@ -432,7 +449,7 @@ struct ContextBreakdownSheet: View {
 
     var body: some View {
         let accessibilityType = dynamicTypeSize.isAccessibilitySize
-        panelStack
+        content
             .frame(
                 width: isPopover ? ContextPanelLayout.popoverWidth(accessibilityType: accessibilityType) : nil,
                 height: isPopover ? ContextPanelLayout.popoverHeight(forContent: totalHeight, accessibilityType: accessibilityType) : nil
@@ -446,6 +463,40 @@ struct ContextBreakdownSheet: View {
             .presentationDragIndicator(.visible)
             #endif
             .task { await reload() }
+    }
+
+    /// iOS: on the stock bar's sheet (`stockBar`), the cards under a stock inline navigation title, close and refresh
+    /// in the toolbar, so the system draws the title and its controls with its own contrast handling. Every other path,
+    /// the Mac included, keeps `panelStack`.
+    @ViewBuilder private var content: some View {
+        #if os(iOS)
+        if stockBar {
+            NavigationStack {
+                ScrollView {
+                    cards
+                        .padding(.horizontal, 16)
+                        .padding(.top, 4)
+                        .padding(.bottom, 16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardsHeight = $0 }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                // The bar's height, for the fitted detent (`totalHeight`). A zero read (before the bar is laid out)
+                // keeps the last height, so the default 60 stands until the bar is measured.
+                .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { if $0 > 0 { headerHeight = $0 } }
+                .navigationTitle("Context")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { stockCloseButton }
+                    ToolbarItem(placement: .topBarTrailing) { stockRefreshButton }
+                }
+            }
+        } else {
+            panelStack
+        }
+        #else
+        panelStack
+        #endif
     }
 
     private var panelStack: some View {
@@ -469,12 +520,12 @@ struct ContextBreakdownSheet: View {
         let sheetTopPad: CGFloat = accessibilityType ? 26 : 16
         return GlassEffectContainer(spacing: 12) {
             HStack(alignment: accessibilityType ? .top : .center, spacing: 10) {
-                closeButton
+                customCloseButton
                 panelTextRow(isHeader: true) {
                     Text("Context")
                         .font(.headline)
                 }
-                refreshButton
+                customRefreshButton
             }
         }
         .padding(.horizontal, 16 - chromeInset)
@@ -482,7 +533,7 @@ struct ContextBreakdownSheet: View {
         .padding(.bottom, max(4, 8 - chromeInset))
     }
 
-    private var closeButton: some View {
+    private var customCloseButton: some View {
         Button { dismiss() } label: {
             chromeGlyph("xmark")
                 .frame(width: chromeSide, height: chromeSide)
@@ -497,7 +548,7 @@ struct ContextBreakdownSheet: View {
         .accessibilityShowsLargeContentViewer { Label("Close", systemImage: "xmark") }
     }
 
-    private var refreshButton: some View {
+    private var customRefreshButton: some View {
         Button { Task { await reload() } } label: {
             Group {
                 if loading {
@@ -519,6 +570,32 @@ struct ContextBreakdownSheet: View {
         .accessibilityIdentifier("context.refresh")
         .accessibilityShowsLargeContentViewer { Label("Refresh", systemImage: "arrow.clockwise") }
     }
+
+    #if os(iOS)
+    /// The system's own close button: its glyph, its label and its toolbar styling.
+    private var stockCloseButton: some View {
+        Button(role: .close) { dismiss() }
+            .keyboardShortcut(.cancelAction)
+            .accessibilityIdentifier("context.close")
+    }
+
+    /// Refresh has no system role: a plain symbol, styled by the toolbar. The label keeps one size while loading (the
+    /// arrow stays in place, hidden, under the spinner), so the item doesn't resize between states.
+    private var stockRefreshButton: some View {
+        Button { Task { await reload() } } label: {
+            ZStack {
+                Image(systemName: "arrow.clockwise").opacity(loading ? 0 : 1)
+                if loading { ProgressView().controlSize(.small).accessibilityHidden(true) }
+            }
+        }
+        .disabled(loading)
+        .keyboardShortcut("r", modifiers: .command)
+        .help("Refresh context usage")
+        .accessibilityLabel("Refresh context usage")
+        .accessibilityIdentifier("context.refresh")
+        .accessibilityShowsLargeContentViewer { Label("Refresh", systemImage: "arrow.clockwise") }
+    }
+    #endif
 
     private var cards: some View {
         VStack(alignment: .leading, spacing: 12) {
