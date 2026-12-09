@@ -101,8 +101,9 @@ public final class GatewayRuntime {
     private func payOwedRefreshes() {
         if owedListRefresh {
             owedListRefresh = false
+            // No direct `refreshTree()` here either: the reload this notice starts re-reads the
+            // grouping itself, the same doubling as the live `sessions.changed` handler below.
             NotificationCenter.default.post(name: .hermesSessionsChanged, object: nil)
-            Task { await projects.refreshTree() }
         }
         if owedSnapshot { publishSnapshot(refreshSessions: owedSessionsRefresh) }
     }
@@ -745,8 +746,11 @@ public final class GatewayRuntime {
             publishSnapshot(refreshSessions: true)
             // Away, the lists are read again once on the way back (see `owedListRefresh`).
             guard !isAway else { owedListRefresh = true; break }
+            // The list reload this notice starts re-reads the project grouping itself
+            // (`refresh()` fetches the tree). Asking for the tree here as well made two
+            // `projects.tree` calls per broadcast before any coalescing, and every reload
+            // trigger the notice caused asked for them again.
             NotificationCenter.default.post(name: .hermesSessionsChanged, object: nil)
-            Task { await projects.refreshTree() }
         case "projects.changed":
             Task { await projects.refresh() }
         case "cron.changed":

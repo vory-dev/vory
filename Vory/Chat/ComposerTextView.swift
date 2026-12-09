@@ -8,17 +8,32 @@ import Carbon.HIToolbox
 import UniformTypeIdentifiers
 
 /// What a Return in the composer does on the phone and the iPad, one rule for the on-screen
-/// keyboard and a hardware one: Shift-Return adds a line, ⌘-Return sends, a bare Return takes
-/// the open picker's item, else a hardware Return sends and the on-screen Return adds a line,
-/// unless Settings says the Return key sends (as it did before 1.4).
+/// keyboard and a hardware one. Hardware keys, as the issue asks (#816): a bare Return sends,
+/// or, while the agent is working, steers into the running turn; Shift-Return queues the
+/// message behind the turn; Option-Return adds the line (the Mac field's meaning of old);
+/// Cmd-Return sends. The on-screen keyboard keeps its rules untouched: Return adds a line or
+/// sends by the Setting, Shift-Return adds a line. A bare Return takes the open picker's
+/// item before any of it (a typed command is run, not sent).
 enum ComposerReturnRule {
-    enum Action: Equatable { case send, newline, pick }
-    static func action(hardware: Bool, shift: Bool, command: Bool, pickerOpen: Bool, returnSends: Bool) -> Action {
-        if shift { return .newline }
+    enum Action: Equatable { case send, steer, queue, newline, pick }
+    static func action(hardware: Bool, shift: Bool, option: Bool, command: Bool, pickerOpen: Bool, running: Bool, returnSends: Bool) -> Action {
+        if option { return .newline }
+        if shift { return hardware ? .queue : .newline }
         if command { return .send }
         if pickerOpen { return .pick }
-        if hardware { return .send }
+        if hardware { return running ? .steer : .send }
         return returnSends ? .send : .newline
+    }
+}
+
+/// When a hardware Return may steer the running turn instead of queueing behind it (#816): only
+/// plain words in the chat's own composer. A slash command, a quote, a staged file or an edit
+/// being redone goes by the send path, which owns them (a steer would drop them), and the New
+/// Message sheet's words start a chat of their own.
+enum ComposerSteerRule {
+    static func canSteer(running: Bool, newMessage: Bool, text: String, quote: String, staged: Bool, editing: Bool) -> Bool {
+        guard running, !newMessage, quote.isEmpty, !staged, !editing else { return false }
+        return !text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/")
     }
 }
 
@@ -420,9 +435,20 @@ struct ComposerTextView: UIViewRepresentable {
     var onPasteData: @MainActor @Sendable (Data, String, UTType) -> Void = { _, _, _ in }
     /// Hardware Up (-1) / Down (1): history recall. Return true when handled.
     var onArrow: (Int) -> Bool = { _ in false }
+    /// Whether `onArrow` would take that arrow now (the chooser's mark, or history recall). When
+    /// it would not, the arrow is declined and UIKit's own text navigation moves the caret a line,
+    /// in the same column, scrolling the field as it goes (#816).
+    var arrowWanted: (Int) -> Bool = { _ in true }
     /// A bare Return with a picker open (slash commands, mentions): the item (or the composer's
     /// own send of a typed model name). True when used.
     var onReturn: () -> Bool = { false }
+    /// A hardware Return may steer: the agent is working and the field's words are all that
+    /// would go (see ComposerSteerRule; #816). False: a hardware Return sends or queues, it
+    /// never steers.
+    var canSteer: () -> Bool = { false }
+    /// The steer itself: the words go into the running turn; the composer puts them back in
+    /// the field when the gateway won't take them (#816).
+    var onSteer: () -> Void = {}
     /// Settings › Appearance › Return key sends: the on-screen Return sends instead of adding a line.
     var returnSends = false
     /// A chooser is open above the field: a hardware Tab completes its marked item (never runs
@@ -656,13 +682,15 @@ struct ComposerTextView: UIViewRepresentable {
             // A hardware Return the input method took while composing, handed on as a line break
             // once its text is in (Korean does): the hardware rule, as through the key commands.
             if let key = (v as? PasteTextView)?.takeComposedReturn() {
-                if key.shift { return true }
-                hardwareReturn(v, shift: false, command: key.command)
+                // Option-Return's meaning is the line break the field is already inserting.
+                if key.option { return true }
+                hardwareReturn(v, shift: key.shift, option: false, command: key.command)
                 return false
             }
-            switch ComposerReturnRule.action(hardware: false, shift: false, command: false, pickerOpen: false, returnSends: parent.returnSends) {
+            switch ComposerReturnRule.action(hardware: false, shift: false, option: false, command: false, pickerOpen: false, running: false, returnSends: parent.returnSends) {
             case .pick: return !parent.onReturn()
-            case .send:
+            case .steer, .queue, .send:
+                // .steer and .queue belong to the hardware keys; this is the on-screen Return.
                 if parent.onReturn() { return false }
                 if !v.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { parent.onSend() }
                 return false
@@ -672,10 +700,18 @@ struct ComposerTextView: UIViewRepresentable {
             }
         }
 
-        /// A hardware Return: the picker's item, else a send; Shift-Return and ⌘-Return are decided here too.
-        func hardwareReturn(_ v: UITextView, shift: Bool, command: Bool) {
-            switch ComposerReturnRule.action(hardware: true, shift: shift, command: command, pickerOpen: false, returnSends: parent.returnSends) {
+        /// A hardware Return (#816): steer into a running turn, queue, or send; Option-Return adds
+        /// the line, and a bare Return takes the open chooser's item first.
+        func hardwareReturn(_ v: UITextView, shift: Bool, option: Bool, command: Bool) {
+            switch ComposerReturnRule.action(hardware: true, shift: shift, option: option, command: command, pickerOpen: false, running: parent.canSteer(), returnSends: parent.returnSends) {
             case .newline: v.insertText("\n")
+            case .steer:
+                if parent.onReturn() { return }
+                if !v.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { parent.onSteer() }
+            case .queue:
+                // Queue means these words, behind the turn, not the item the chooser marks.
+                // A modifier skips the chooser, so Shift-Return never spends it (#816).
+                if !v.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { parent.onSend() }
             case .pick, .send:
                 if parent.onReturn() { return }
                 if !v.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { parent.onSend() }
@@ -798,6 +834,10 @@ final class PasteTextView: UITextView {
         // UIKit can hold on to the key commands from before the composing began: one found then
         // is declined, and its key goes on to the input method.
         if isComposing, Self.keyActions.contains(action) { return false }
+        // Up and Down the composer has no use for (no chooser open, no history to step) are
+        // declined too: the key goes on to the field, whose own navigation moves the caret (#816).
+        if action == #selector(arrowUp), coordinator?.parent.arrowWanted(-1) == false { return false }
+        if action == #selector(arrowDown), coordinator?.parent.arrowWanted(1) == false { return false }
         return super.canPerformAction(action, withSender: sender)
     }
 
@@ -817,7 +857,7 @@ final class PasteTextView: UITextView {
 
     private static let keyActions: Set<Selector> = [
         #selector(arrowUp), #selector(arrowDown), #selector(returnPressed), #selector(shiftReturnPressed),
-        #selector(commandReturnPressed), #selector(tabPressed), #selector(escapePressed),
+        #selector(optionReturnPressed), #selector(commandReturnPressed), #selector(tabPressed), #selector(escapePressed),
     ]
 
     override var keyCommands: [UIKeyCommand]? {
@@ -826,11 +866,14 @@ final class PasteTextView: UITextView {
         if isComposing { return [] }
         let up = UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: [], action: #selector(arrowUp))
         let down = UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: [], action: #selector(arrowDown))
-        // A hardware keyboard, as on the Mac: Return sends, Shift-Return adds a line, ⌘-Return sends.
+        // A hardware keyboard (#816): Return sends (or steers the running turn), Shift-Return
+        // queues behind it, Option-Return adds the line (what the Mac field's Return does),
+        // Cmd-Return sends too.
         let send = UIKeyCommand(input: "\r", modifierFlags: [], action: #selector(returnPressed))
-        let newline = UIKeyCommand(input: "\r", modifierFlags: .shift, action: #selector(shiftReturnPressed))
+        let queue = UIKeyCommand(input: "\r", modifierFlags: .shift, action: #selector(shiftReturnPressed))
+        let newline = UIKeyCommand(input: "\r", modifierFlags: .alternate, action: #selector(optionReturnPressed))
         let commandSend = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(commandReturnPressed))
-        var commands = [up, down, send, newline, commandSend]
+        var commands = [up, down, send, queue, newline, commandSend]
         // With the chooser open and a hardware keyboard (an iPad's, say): Tab completes the marked
         // item and Escape closes the list, as in the Mac app.
         if coordinator?.parent.menuOpen == true {
@@ -842,22 +885,23 @@ final class PasteTextView: UITextView {
     }
     // Should one be called while composing all the same, it does nothing: nothing is sent,
     // stepped through or picked from under the input method.
-    @objc private func arrowUp() { guard !isComposing else { return }; if coordinator?.parent.onArrow(-1) != true { moveCursor(up: true) } }
-    @objc private func arrowDown() { guard !isComposing else { return }; if coordinator?.parent.onArrow(1) != true { moveCursor(up: false) } }
-    @objc private func returnPressed() { guard !isComposing else { return }; coordinator?.hardwareReturn(self, shift: false, command: false) }
-    @objc private func shiftReturnPressed() { guard !isComposing else { return }; coordinator?.hardwareReturn(self, shift: true, command: false) }
-    @objc private func commandReturnPressed() { guard !isComposing else { return }; coordinator?.hardwareReturn(self, shift: false, command: true) }
+    @objc private func arrowUp() { guard !isComposing else { return }; _ = coordinator?.parent.onArrow(-1) }
+    @objc private func arrowDown() { guard !isComposing else { return }; _ = coordinator?.parent.onArrow(1) }
+    @objc private func returnPressed() { guard !isComposing else { return }; coordinator?.hardwareReturn(self, shift: false, option: false, command: false) }
+    @objc private func shiftReturnPressed() { guard !isComposing else { return }; coordinator?.hardwareReturn(self, shift: true, option: false, command: false) }
+    @objc private func optionReturnPressed() { guard !isComposing else { return }; coordinator?.hardwareReturn(self, shift: false, option: true, command: false) }
+    @objc private func commandReturnPressed() { guard !isComposing else { return }; coordinator?.hardwareReturn(self, shift: false, option: false, command: true) }
     @objc private func tabPressed() { guard !isComposing else { return }; if coordinator?.parent.onTab() != true { insertText("\t") } }
     @objc private func escapePressed() { guard !isComposing else { return }; _ = coordinator?.parent.onEscape() }
 
     /// A hardware Return pressed while composing, until the key comes up: an input method that
     /// hands it on as a line break after taking its text has that break count as this Return.
-    var composedReturn: (shift: Bool, command: Bool)?
+    var composedReturn: (shift: Bool, option: Bool, command: Bool)?
     /// A hardware Tab pressed while composing with the chooser open, the same way: a tab handed
     /// on once the text is in completes the chooser's item.
     var composedTab = false
 
-    func takeComposedReturn() -> (shift: Bool, command: Bool)? {
+    func takeComposedReturn() -> (shift: Bool, option: Bool, command: Bool)? {
         defer { composedReturn = nil }
         return composedReturn
     }
@@ -872,7 +916,7 @@ final class PasteTextView: UITextView {
         if isComposing {
             let keys = presses.compactMap(\.key)
             if let key = keys.first(where: Self.isReturn) {
-                composedReturn = (key.modifierFlags.contains(.shift), key.modifierFlags.contains(.command))
+                composedReturn = (key.modifierFlags.contains(.shift), key.modifierFlags.contains(.alternate), key.modifierFlags.contains(.command))
             }
             if coordinator?.parent.menuOpen == true, keys.contains(where: { Self.isTab($0) && $0.modifierFlags.isDisjoint(with: [.shift, .control, .alternate, .command]) }) {
                 composedTab = true
@@ -897,12 +941,5 @@ final class PasteTextView: UITextView {
     }
     private static func isReturn(_ key: UIKey) -> Bool { key.keyCode == .keyboardReturnOrEnter || key.keyCode == .keypadEnter }
     private static func isTab(_ key: UIKey) -> Bool { key.keyCode == .keyboardTab }
-
-    private func moveCursor(up: Bool) {
-        guard let r = selectedTextRange else { return }
-        if let p = tokenizer.position(from: up ? r.start : r.end, toBoundary: .line, inDirection: UITextDirection.layout(up ? .up : .down)) {
-            selectedTextRange = textRange(from: p, to: p)
-        }
-    }
 }
 #endif

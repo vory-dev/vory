@@ -55,6 +55,17 @@ struct ComposerView: View {
     #else
     private let closeKeyboardAfterSend = false
     #endif
+    /// The Close-keyboard-after-sending Setting puts a keyboard away only where there is one to
+    /// put away. With a hardware keyboard attached it would just take the field's focus and stop
+    /// the typing (#816: hardware Return leaves the caret in the field; the same doctrine as
+    /// KeyboardCloseRule's).
+    private var putsKeyboardAway: Bool {
+        #if os(iOS)
+        closeKeyboardAfterSend && !KeyboardCloseRule.hardwareKeyboard
+        #else
+        closeKeyboardAfterSend
+        #endif
+    }
     /// Settings › Voice › Hold the mic to: Start voice mode. The Mac's mic is a click and keeps it.
     /// A drag is over the card (the Mac): the outline says it will take the drop.
     @State private var dropTargeted = false
@@ -512,7 +523,14 @@ struct ComposerView: View {
                 HStack {
                     Text("Agent is working. Send queues the message.").font(.caption2).foregroundStyle(.secondary)
                     Spacer()
-                    Button("Steer now") { let t = text; text = ""; Task { if let back = await chat.steer(t) { text = back } } }.font(.caption2)
+                    Button { steerNow() } label: {
+                        Text("Steer now").font(.caption2)
+                            #if os(iOS)
+                            // A 44 pt high target, the audit's smallest, the words their usual size (as the banner's
+                            // close button): at caption size alone it was 13.5 pt high and a tap could miss it.
+                            .frame(minHeight: 44).contentShape(.rect)
+                            #endif
+                    }
                 }
                 .padding(.horizontal, 8)
             }
@@ -688,7 +706,15 @@ struct ComposerView: View {
                          onSend: { Task { await send() } },
                          onPasteData: { data, name, type in stagePasted(data, name: name, type: type) },
                          onArrow: { moveSelection($0) || recallHistory($0) },
+                         arrowWanted: { arrowTaken($0) },
                          onReturn: { takeOnReturn() },
+                         // Hardware Return steers while a turn runs (#816), plain words only (see
+                         // ComposerSteerRule).
+                         canSteer: {
+                             ComposerSteerRule.canSteer(running: chat.isRunning, newMessage: newMessage != nil, text: text, quote: quote,
+                                                        staged: !chat.staged.isEmpty, editing: chat.editingID != nil)
+                         },
+                         onSteer: { steerNow() },
                          returnSends: returnSends,
                          menuOpen: !menuItems.isEmpty || menuLoading,
                          onTab: { completeOnTab() },
@@ -1487,7 +1513,7 @@ struct ComposerView: View {
         text = ""
         // The app's chats keep the cursor for the next message unless Close keyboard after sending is on (#350); the
         // tour's and the demo's put the keyboard away either way.
-        focused = ComposerFocusRule.afterSend(placeKeepsFocus: focusesAfterSend, closeAfterSending: closeKeyboardAfterSend)
+        focused = ComposerFocusRule.afterSend(placeKeepsFocus: focusesAfterSend, closeAfterSending: putsKeyboardAway)
         historyCursor = nil
         NotificationCenter.default.post(name: .hermesMessageSent, object: chat)
         if let prefill = await chat.send(t) { text = prefill }
@@ -1500,9 +1526,35 @@ struct ComposerView: View {
         let outcome = await chat.resend(text)
         guard outcome == .sent else { chat.banner = outcome.message; return }
         text = ""
-        focused = ComposerFocusRule.afterSend(placeKeepsFocus: focusesAfterSend, closeAfterSending: closeKeyboardAfterSend)
+        focused = ComposerFocusRule.afterSend(placeKeepsFocus: focusesAfterSend, closeAfterSending: putsKeyboardAway)
         historyCursor = nil
         NotificationCenter.default.post(name: .hermesMessageSent, object: chat)
+    }
+
+    /// Steer now, from the pill or a hardware Return (#816): the field's words into the running
+    /// turn. They join history recall as a sent message's words do. A steer that fell back to a
+    /// send has added them already, so they are added only when history doesn't end with them
+    /// (the same words steered twice in a row are kept once). A steer that failed puts them back
+    /// in the field instead.
+    private func steerNow() {
+        let t = text
+        text = ""
+        historyCursor = nil
+        Task {
+            if let back = await chat.steer(t) { text = back; return }
+            let words = t.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !words.isEmpty, chat.composerHistory.last != words { chat.composerHistory.append(words) }
+        }
+    }
+
+    /// Whether Up or Down is the composer's now, as `moveSelection` and `recallHistory` would
+    /// take it: the chooser is open, or history recall can step (an empty field, or one showing a
+    /// recalled message). Otherwise the field's own navigation moves the caret (#816).
+    private func arrowTaken(_ delta: Int) -> Bool {
+        if openMenuContext != nil, SlashMenu.move(markedIndex, by: delta, count: menuItems.count) != nil { return true }
+        let h = chat.composerHistory
+        guard !h.isEmpty, text.isEmpty || historyCursor != nil else { return false }
+        return (historyCursor ?? h.count) + delta >= 0
     }
 
     private func recallHistory(_ delta: Int) -> Bool {
