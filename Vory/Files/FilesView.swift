@@ -126,7 +126,7 @@ struct FilesView: View {
             }
             .onChange(of: showHidden, initial: true) { _, h in model.filesShowHidden = h }
             .pageToolbar {
-                ToolbarItem(placement: .topBarLeading) { if !MorphTopBar.active(model) { Button { path = nil } label: { Label("Home", systemImage: "house") } } }
+                ToolbarItem(placement: .topBarLeading) { if !MorphTopBar.active(model) { Button { path = nil } label: { Label("Home", systemImage: "house") }.accessibilityIdentifier("files.home") } }
                 ToolbarItem(placement: .primaryAction) {
                     if !MorphTopBar.active(model) {
                     Button { withAnimation { showHidden.toggle() } } label: { Label(showHidden ? "Hide hidden files" : "Show hidden files", systemImage: showHidden ? "eye" : "eye.slash") }
