@@ -970,9 +970,13 @@ struct AppearanceView: View {
                 Text("Wide replies let a reply run to the right edge instead of leaving a margin. Text size is one step down or up from \(DeviceWords.your)'s own text size, in chats only.")
             }
             Section {
-                Button("Clear chat list cache") { SessionCache.clearAll() }
+                Button("Clear cached chats") { SessionCache.clearAll(); TranscriptCache.clearAll() }
+            } footer: {
+                Text("Vory keeps your chat list and recent messages on \(DeviceWords.this) so chats open instantly. Clearing them removes only these copies; your chats stay on the gateway and load again when you open them. A chat that is open now saves again after its next reply.")
+            }
+            Section {
                 Button("Reset to default") { layoutRaw = ""; scheme = "system"; showToolCalls = true; showReasoning = true; showTurnStats = true; showSystemNotes = true; collapseAfterTurn = false; showToolOutput = true; compactTools = false; currentStepOnly = false; wideReplies = false; textSize = "default"; bubbleStyle = "tailed"; botTint = false }
-            } footer: { Text("The Chats tab remembers its last list so it opens instantly; clearing it just forces a fresh fetch.") }
+            }
         }
     }
 }
@@ -990,7 +994,7 @@ struct ResetView: View {
                 Button(role: .destructive) { confirmReset = true } label: { Label("Reset Vory…", systemImage: "arrow.counterclockwise").foregroundStyle(.red) }
                     .accessibilityIdentifier("settings.reset")
             } footer: {
-                Text("Every saved gateway and sign-in, every setting and every bot look is removed from \(DeviceWords.this). Your chats and bots live on the gateway and are not touched. You are asked once more before anything happens.")
+                Text("Every saved gateway and sign-in, every setting, every bot look and the cached chats are removed from \(DeviceWords.this). Your chats and bots live on the gateway and are not touched. You are asked once more before anything happens.")
             }
         }
         // An alert, not an action sheet: its Cancel is on screen on every device (a popover
@@ -1000,7 +1004,7 @@ struct ResetView: View {
             Button("Reset and Erase iCloud Data", role: .destructive) { Task { await model.resetApp(eraseCloud: true) } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Every saved gateway and sign-in, every setting and every bot look is removed from \(DeviceWords.this), and it stops receiving notifications. Your chats and bots live on the gateway and are not touched. What is in iCloud stays, so Restore from iCloud can bring it back, unless you erase that too; your other devices then stop syncing until you turn it on again there.")
+            Text("Every saved gateway and sign-in, every setting, every bot look and the cached chats are removed from \(DeviceWords.this), and it stops receiving notifications. Your chats and bots live on the gateway and are not touched. What is in iCloud stays, so Restore from iCloud can bring it back, unless you erase that too; your other devices then stop syncing until you turn it on again there.")
         }
         .untitledPage()
     }

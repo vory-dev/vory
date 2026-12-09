@@ -130,11 +130,11 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     @ObservationIgnored private var _info: SessionLiveInfo?
     public var info: SessionLiveInfo? {
         get { access(keyPath: \.info); return _info }
-        set { setTracked(\.info, \._info, newValue) }
+        set { setTracked(\.info, \._info, newValue); infoWritten() }
         _modify {
             access(keyPath: \.info)
             let told = willModify(\.info)
-            defer { didModify(\.info, told) }
+            defer { didModify(\.info, told); infoWritten() }
             yield &_info
         }
     }
@@ -162,13 +162,62 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     @ObservationIgnored private var _usage: Usage?
     public var usage: Usage? {
         get { access(keyPath: \.usage); return _usage }
-        set { setTracked(\.usage, \._usage, newValue) }
+        set { setTracked(\.usage, \._usage, newValue); usageWritten() }
         _modify {
             access(keyPath: \.usage)
             let told = willModify(\.usage)
-            defer { didModify(\.usage, told) }
+            defer { didModify(\.usage, told); usageWritten() }
             yield &_usage
         }
+    }
+    /// Moves with every write of `usage`: an answer asked for before a newer write is not taken over it (`loadUsage`).
+    @ObservationIgnored private var usageGeneration = 0
+
+    private func usageWritten() {
+        usageGeneration &+= 1
+        keepFill()
+    }
+
+    /// The fill this device last read for the chat, from its cache, drawn as an estimate until the gateway gives a
+    /// figure (`contextFill`). Set when a stored chat opens; never written back from here.
+    @ObservationIgnored private var _rememberedFill: RememberedFill?
+    public private(set) var rememberedFill: RememberedFill? {
+        get { access(keyPath: \.rememberedFill); return _rememberedFill }
+        set { setTracked(\.rememberedFill, \._rememberedFill, newValue) }
+    }
+    /// What the cache holds for the chat now, as far as this chat knows: the remembered fill, or the last figure it kept.
+    @ObservationIgnored private var keptFill: RememberedFill?
+
+    /// Whether this chat's fill is read from and kept in the cache: a stored chat of a gateway, not the demo's, not a draft.
+    private var keepsFill: Bool { !runtime.isEphemeral && !isDraft && !storedID.isEmpty }
+
+    /// Keeps the figure the gateway gave, when it has a window. One with none keeps what is kept, unless the gateway
+    /// has compressed the chat since: then the kept figure is out of date, and goes.
+    private func keepFill() {
+        guard keepsFill else { return }
+        if case .known(let percent, let used, let maximum, _) = ContextFill.resolve(usage: usage, breakdown: contextBreakdownSnapshot), maximum > 0 {
+            let fill = RememberedFill(percent: percent, used: used, maximum: maximum, model: info?.model ?? cachedModel,
+                                      compressions: usage?.compressions ?? keptFill?.compressions)
+            guard fill != keptFill else { return }
+            keptFill = fill
+            TranscriptCache.saveFill(fill, connection: runtime.connection.id, storedID: storedID, bot: profile)
+        } else if let kept = keptFill, (usage?.compressions ?? 0) > (kept.compressions ?? 0) {
+            forgetFill()
+        }
+    }
+
+    /// The kept figure is out of date (a compression, another model): not drawn, and taken from the cache.
+    private func forgetFill() {
+        rememberedFill = nil
+        keptFill = nil
+        guard keepsFill else { return }
+        TranscriptCache.saveFill(nil, connection: runtime.connection.id, storedID: storedID, bot: profile)
+    }
+
+    /// A model other than the one the kept figure was read under: the figure is out of date.
+    private func infoWritten() {
+        guard let model = info?.model, !model.isEmpty, let kept = keptFill?.model, !kept.isEmpty, kept != model else { return }
+        forgetFill()
     }
     /// The last context breakdown the gateway gave this chat. Kept when a later fetch fails; replaced by the next one.
     @ObservationIgnored private var _contextBreakdownSnapshot: ContextBreakdown?
@@ -176,8 +225,9 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         get { access(keyPath: \.contextBreakdownSnapshot); return _contextBreakdownSnapshot }
         set { setTracked(\.contextBreakdownSnapshot, \._contextBreakdownSnapshot, newValue) }
     }
-    /// How full the context window is: the live usage first, then the last breakdown with a window size, else unknown.
-    public var contextFill: ContextFill { .resolve(usage: usage, breakdown: contextBreakdownSnapshot) }
+    /// How full the context window is: the live usage first, then the last breakdown with a window size, then the fill
+    /// this device last read for the chat (an estimate), else unknown.
+    public var contextFill: ContextFill { .resolve(usage: usage, breakdown: contextBreakdownSnapshot, remembered: rememberedFill) }
     /// Fetches the breakdown one call at a time. Made on first use; it holds this chat only weakly.
     @ObservationIgnored private var _breakdownRefresher: ContextBreakdownRefresher?
     private var breakdownRefresher: ContextBreakdownRefresher {
@@ -187,6 +237,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             return try await self.contextBreakdown()
         }, deliver: { [weak self] breakdown in
             self?.contextBreakdownSnapshot = breakdown
+            self?.keepFill()
         })
         _breakdownRefresher = refresher
         return refresher
@@ -903,6 +954,16 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             // asked again): the bot's default model needs the list.
             if cachedModel == nil, runtime.profiles.isEmpty { Task { [runtime] in await runtime.loadProfiles() } }
         }
+        // The fill this device last read for the chat, drawn as an estimate from the first frame, unless it was read
+        // under another model than the chat's now. Nothing is written from here.
+        if keptFill == nil, keepsFill,
+           let kept = TranscriptCache.loadFill(connection: runtime.connection.id, storedID: storedID, bot: profile) {
+            let model = info?.model ?? cachedModel ?? ""
+            if model.isEmpty || (kept.model ?? "").isEmpty || kept.model == model {
+                keptFill = kept
+                rememberedFill = kept
+            }
+        }
         isResuming = true
         resumeError = nil
         let needsPrefetch = items.isEmpty
@@ -1210,6 +1271,8 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// after the snapshot's.
     private func apply(snapshot r: JSONValue, info snapInfo: SessionLiveInfo?, rows: [TranscriptItem], listedAt: Date, answeredAt: Date, added: [TranscriptItem]) {
         info = snapInfo
+        // The snapshot's own usage has the window when the chat's agent is resident: drawn now, before stats answers.
+        if let u = snapInfo?.usage, (u.contextMax ?? 0) > 0 { usage = u }
         if let t = info?.title, !t.isEmpty { title = t }
         var keptAttachments: [String: [AttachmentPreview]] = [:]
         for it in items { if case .user(let t, let a) = it.kind, !a.isEmpty { keptAttachments[t] = a } }
@@ -1412,13 +1475,21 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     }
 
     public func loadUsage() async {
+        // Taken only if no usage was written while it was asked for (a live tick is newer), and never a figure with no
+        // window over one with a window.
+        let asked = usageGeneration
+        func take(_ u: Usage) {
+            guard usageGeneration == asked else { return }
+            if (u.contextMax ?? 0) <= 0, (usage?.contextMax ?? 0) > 0 { return }
+            usage = u
+        }
         if runtime.sessionAuthority {
             // Hermes's session authority doesn't serve session.usage: the counters come from session.stats, shown as its
             // own status bar shows them (#666). The live session.usage tick is the same on both wires.
-            if let stats = try? await rpc("session.stats", ["session_id": .string(runtimeID)]) { usage = Usage(stats: stats) }
+            if let stats = try? await rpc("session.stats", ["session_id": .string(runtimeID)]) { take(Usage(stats: stats)) }
             return
         }
-        if let u: Usage = try? (await rpc("session.usage", ["session_id": .string(runtimeID)])).decode() { usage = u }
+        if let u: Usage = try? (await rpc("session.usage", ["session_id": .string(runtimeID)])).decode() { take(u) }
     }
 
     public func contextBreakdown() async throws -> ContextBreakdown {
@@ -2951,6 +3022,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             if let i = try? p.decode(SessionLiveInfo.self) {
                 info = runtime.sessionAuthority ? SessionLiveInfo.merging(info, i) : i
                 if let t = i.title, !t.isEmpty { title = t }; if let r = i.running { isRunning = r }
+                if let u = i.usage, (u.contextMax ?? 0) > 0 { usage = u }
             }
             if runtime.sessionAuthority {
                 noteGeneration(p["execution_generation"]?.intValue); noteRevision(p["revision"]?.intValue)

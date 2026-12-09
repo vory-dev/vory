@@ -401,12 +401,15 @@ final class WatchModel {
                 Task {
                     await push.removeRegistration(runtime: rt, deviceFile: leaving.removeDeviceFile, relay: leaving.unregisterFromRelay)
                     await rt.stop()
+                    // Stopped, its chats can't save again: their cached copies go after it too.
+                    TranscriptCache.clear(connection: uuid)
                 }
                 unregistered = leaving.unregisterFromRelay
                 runtime = nil
                 sessions = []
             }
             store.delete(id: uuid)
+            TranscriptCache.clear(connection: uuid)
         }
         // The last gateway went while another was running (or none was): the relay record goes all the same.
         if !removed.isEmpty, leaving.unregisterFromRelay, !unregistered {

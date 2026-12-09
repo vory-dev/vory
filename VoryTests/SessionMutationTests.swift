@@ -175,4 +175,125 @@ final class FakeFenceGateway: @unchecked Sendable {
         // A PATCH of one is the gateway's 404, which the list reads as a stale row.
         await #expect(throws: HermesAPIError.self) { try await SessionMutation.patch(try api(gw), id: "c1", profile: nil, fields: ["pinned": .bool(true)]) }
     }
+
+    // MARK: Deleting a chat and the copy this device keeps of it
+
+    /// Runs `body` with the transcript cache rooted in a new temporary folder for this task alone, required to be the
+    /// root before anything runs. The saves already asked for land before the folder is removed.
+    private func inOwnRoot(_ body: () async throws -> Void) async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer {
+            TranscriptCache.flush()
+            try? FileManager.default.removeItem(at: dir)
+        }
+        try await TranscriptCache.$testRoot.withValue(dir) {
+            try #require(TranscriptCache.root() == dir)
+            try await body()
+        }
+    }
+
+    /// A chat's three cached files: its transcript, its settings and its context fill.
+    private func seedChat(_ connection: UUID, _ storedID: String) {
+        TranscriptCache.save([], connection: connection, storedID: storedID)
+        TranscriptCache.saveInfo(SessionLiveInfo(model: "demo/model"), connection: connection, storedID: storedID)
+        TranscriptCache.saveFill(RememberedFill(percent: 23, used: 46_000, maximum: 200_000, model: "demo/model", compressions: 0),
+                                 connection: connection, storedID: storedID, bot: nil)
+    }
+
+    /// Whether each of the chat's three files is there, found through the cache's own paths.
+    private func present(_ connection: UUID, _ storedID: String) throws -> [Bool] {
+        [try #require(TranscriptCache.url(connection: connection, storedID: storedID)),
+         try #require(TranscriptCache.infoURL(connection: connection, storedID: storedID)),
+         try #require(TranscriptCache.fillURL(connection: connection, storedID: storedID))]
+            .map { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) }
+    }
+
+    private func loads(_ connection: UUID, _ storedID: String) -> Bool {
+        TranscriptCache.load(connection: connection, storedID: storedID) != nil
+            && TranscriptCache.loadInfo(connection: connection, storedID: storedID) != nil
+            && TranscriptCache.loadFill(connection: connection, storedID: storedID) != nil
+    }
+
+    private func deletes(_ gw: FakeFenceGateway) -> Int { gw.edits.filter { $0.method == "DELETE" }.count }
+
+    @Test func aRefusedDeleteKeepsTheCachedChatAndAnAcceptedOneForgetsIt() async throws {
+        try await inOwnRoot {
+            let connection = UUID()
+            seedChat(connection, "c1"); seedChat(connection, "c2")
+            TranscriptCache.flush()
+            // The control: both chats' files are there and load, so an absent file below means the remove ran.
+            #expect(try present(connection, "c1") == [true, true, true])
+            #expect(try present(connection, "c2") == [true, true, true])
+            #expect(loads(connection, "c1") && loads(connection, "c2"))
+
+            let gw = FakeFenceGateway(fenced: true); gw.refusals = ["session_busy"]
+            let client = try api(gw)
+            // Refused on the first try: the gateway's own refusal, not another error, and not retried.
+            do {
+                try await SessionMutation.deleteAndForget(client, id: "c1", profile: nil, connection: connection)
+                Issue.record("session_busy was not refused")
+            } catch {
+                #expect(error is HermesAPIError)
+                #expect(SessionMutation.refusal(error) == .busy)
+            }
+            #expect(deletes(gw) == 1)
+            TranscriptCache.flush()
+            #expect(try present(connection, "c1") == [true, true, true])
+            #expect(loads(connection, "c1"))
+
+            // Taken the second time: c1's copy goes, and c2's stays.
+            try await SessionMutation.deleteAndForget(client, id: "c1", profile: nil, connection: connection)
+            #expect(deletes(gw) == 2)
+            TranscriptCache.flush()
+            #expect(try present(connection, "c1") == [false, false, false])
+            #expect(!loads(connection, "c1"))
+            #expect(try present(connection, "c2") == [true, true, true])
+            #expect(loads(connection, "c2"))
+        }
+    }
+
+    @Test func aChatTheGatewayNoLongerHasIsForgottenToo() async throws {
+        try await inOwnRoot {
+            let connection = UUID()
+            seedChat(connection, "c1")
+            TranscriptCache.flush()
+            #expect(try present(connection, "c1") == [true, true, true])
+            #expect(loads(connection, "c1"))
+
+            let gw = FakeFenceGateway(fenced: true); gw.exists = false
+            try await SessionMutation.deleteAndForget(try api(gw), id: "c1", profile: nil, connection: connection)
+            // The absent path ran: nothing was sent to delete.
+            #expect(gw.edits.isEmpty)
+            TranscriptCache.flush()
+            #expect(try present(connection, "c1") == [false, false, false])
+        }
+    }
+
+    @Test func aFencedNotFoundKeepsTheCachedChat() async throws {
+        // Every other try in here is caught, so the closure says it throws: the #expect(try ...) lines need that.
+        try await inOwnRoot { () async throws in
+            let connection = UUID()
+            seedChat(connection, "c1")
+            TranscriptCache.flush()
+            #expect(try present(connection, "c1") == [true, true, true])
+            #expect(loads(connection, "c1"))
+
+            // A chat the gateway has but can't reach: not deleted, so neither is its copy.
+            let gw = FakeFenceGateway(fenced: true); gw.deleteAnswer = (404, #"{"detail":"not_found"}"#)
+            do {
+                try await SessionMutation.deleteAndForget(try api(gw), id: "c1", profile: nil, connection: connection)
+                Issue.record("a fenced not_found was taken as deleted")
+            } catch {
+                if case HermesAPIError.http(status: let status, detail: _) = error {
+                    #expect(status == 404)
+                } else {
+                    Issue.record("not the gateway's 404: \(error)")
+                }
+            }
+            #expect(deletes(gw) == 1)
+            TranscriptCache.flush()
+            #expect(try present(connection, "c1") == [true, true, true])
+            #expect(loads(connection, "c1"))
+        }
+    }
 }

@@ -82,14 +82,18 @@ import Testing
         return out
     }
 
-    /// Each demo chat's transcript cache file, by path, with when it was last written (none: absent). A copy an older
-    /// build left there (one without the guard) is not this run's: what counts is that nothing writes it now.
+    /// Each demo chat's transcript cache file and context fill file, by path, with when each was last written (none:
+    /// absent). A copy an older build left there (one without the guard) is not this run's: what counts is that nothing
+    /// writes it now.
     private static func cacheStamps() -> [String: Date] {
         var out: [String: Date] = [:]
         for c in DemoContent.chats {
-            guard let u = TranscriptCache.url(connection: GatewayConnection.demoID, storedID: c.id),
-                  let d = (try? FileManager.default.attributesOfItem(atPath: u.path))?[.modificationDate] as? Date else { continue }
-            out[u.path] = d
+            let files = [TranscriptCache.url(connection: GatewayConnection.demoID, storedID: c.id),
+                         TranscriptCache.fillURL(connection: GatewayConnection.demoID, storedID: c.id)].compactMap { $0 }
+            for u in files {
+                guard let d = (try? FileManager.default.attributesOfItem(atPath: u.path))?[.modificationDate] as? Date else { continue }
+                out[u.path] = d
+            }
         }
         return out
     }
@@ -204,6 +208,7 @@ import Testing
         #expect(renamed == renamedBefore, "the demo's rename was recorded")
         #expect(Self.cacheStamps() == cacheBefore, "a demo chat was written to the transcript cache")
         #expect(TranscriptCache.load(connection: GatewayConnection.demoID, storedID: chat.storedID) == nil, "the new chat was cached")
+        #expect(TranscriptCache.loadFill(connection: GatewayConnection.demoID, storedID: chat.storedID) == nil, "the new chat's fill was cached")
         #expect(Self.files(in: Self.sharedMedia) == mediaBefore, "the shared media cache changed")
         let snapshotAfter = WidgetSnapshot.load()
         #expect(snapshotAfter == snapshotBefore, "the widgets' snapshot changed: \(snapshotBefore.map { "\($0.gatewayName) \($0.connectionID) at \($0.updatedAt.timeIntervalSince1970)" } ?? "none") -> \(snapshotAfter.map { "\($0.gatewayName) \($0.connectionID) at \($0.updatedAt.timeIntervalSince1970)" } ?? "none")")

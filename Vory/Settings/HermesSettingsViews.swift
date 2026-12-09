@@ -1070,7 +1070,8 @@ struct SessionsView: View {
         guard let rt else { return }
         // A refusal is said; swallowed, the chat came back with the list as if never deleted (#467).
         var failure: String?
-        do { try await SessionMutation.delete(rt.api, id: s.id, profile: rt.selectedProfile) }
+        if let chat = rt.chatForStored(s.id) { rt.closeChat(chat) }
+        do { try await SessionMutation.deleteAndForget(rt.api, id: s.id, profile: rt.selectedProfile, connection: rt.connection.id) }
         catch { failure = SessionMutation.message(for: error) ?? error.localizedDescription }
         await load()
         if let failure { error = "Could not delete \u{201C}\(s.displayTitle)\u{201D}: \(failure)" }

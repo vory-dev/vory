@@ -411,8 +411,8 @@ final class LiveActivityController: TurnActivityReporting {
                                               avatar: BotAvatarStore.choice(for: chat.profileName).raw)
         let idleVoice = voiceLine != nil && !chat.isRunning
         var state = HermesTurnAttributes.ContentState(phase: idleVoice ? "voice" : "thinking", detail: idleVoice ? (voiceLine ?? "") : "Thinking…",
-                                                       outputTokens: chat.usage?.output ?? 0, contextPercent: chat.usage?.contextPercent, needsAttention: false,
-                                                       startedAt: startedAt, contextUsed: chat.usage?.contextUsed, contextMax: chat.usage?.contextMax)
+                                                       outputTokens: chat.usage?.output ?? 0, contextPercent: chat.usage?.measuredContext.percent, needsAttention: false,
+                                                       startedAt: startedAt, contextUsed: chat.usage?.measuredContext.used, contextMax: chat.usage?.measuredContext.maximum)
         state.voiceMode = voiceLine
         do {
             let a = try Activity.request(attributes: attributes, content: .init(state: state, staleDate: Date().addingTimeInterval(3600)),
@@ -470,8 +470,8 @@ final class LiveActivityController: TurnActivityReporting {
         // Voice mode between turns: the card is the conversation's, not a turn's.
         let idleVoice = voiceLine != nil && !chat.isRunning && !attention
         var state = HermesTurnAttributes.ContentState(phase: idleVoice ? "voice" : phase, detail: idleVoice ? (voiceLine ?? text) : text,
-                                                       outputTokens: chat.usage?.output ?? 0, contextPercent: chat.usage?.contextPercent, needsAttention: attention,
-                                                       startedAt: startedAt, contextUsed: chat.usage?.contextUsed, contextMax: chat.usage?.contextMax)
+                                                       outputTokens: chat.usage?.output ?? 0, contextPercent: chat.usage?.measuredContext.percent, needsAttention: attention,
+                                                       startedAt: startedAt, contextUsed: chat.usage?.measuredContext.used, contextMax: chat.usage?.measuredContext.maximum)
         state.attentionKind = attention ? (inputKind ? "input" : "approval") : nil
         // The approval Approve / Deny here answer, and no other (`AppModel.approvalCard`).
         state.attentionRequest = attention && !inputKind ? (card?.approval?.requestId ?? card?.id) : nil
@@ -510,8 +510,8 @@ final class LiveActivityController: TurnActivityReporting {
         stateTask = nil
         let inFront = UIApplication.shared.applicationState == .active
         let state = HermesTurnAttributes.ContentState(phase: phase, detail: phase == "error" ? "The turn failed" : "Turn finished",
-                                                      outputTokens: chat.usage?.output ?? 0, contextPercent: chat.usage?.contextPercent, needsAttention: false,
-                                                      startedAt: startedAt, endedAt: Date(), contextUsed: chat.usage?.contextUsed, contextMax: chat.usage?.contextMax)
+                                                      outputTokens: chat.usage?.output ?? 0, contextPercent: chat.usage?.measuredContext.percent, needsAttention: false,
+                                                      startedAt: startedAt, endedAt: Date(), contextUsed: chat.usage?.measuredContext.used, contextMax: chat.usage?.measuredContext.maximum)
         var keepToken = false
         var finishing: String?
         if let handle {

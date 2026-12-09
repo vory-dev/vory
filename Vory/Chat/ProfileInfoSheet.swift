@@ -16,6 +16,14 @@ struct ProfileInfoSheet: View {
     /// "All Models…" from the card's Model menu (#401): opened over the card, as the chat under it cannot while it is up.
     @State private var choosingModel = false
 
+    /// The Context row's value, from the fill the ring draws: "N% of MAX", with "About" for an estimate. None when the
+    /// fill is unknown, and the row isn't drawn.
+    nonisolated static func contextRowValue(for fill: ContextFill) -> String? {
+        guard case .known(let percent, _, let maximum, let estimated) = fill else { return nil }
+        let value = "\(percent)% of \(maximum.formatted())"
+        return estimated ? "About \(value)" : value
+    }
+
     var body: some View {
         NavigationStack {
             #if os(iOS)
@@ -238,8 +246,8 @@ struct ProfileCardView: View {
                 }
                 .tint(.primary)
                 .accessibilityIdentifier("profile.model")
-                if let u = chat.usage, let pct = u.computedContextPercent {
-                    LabeledContent("Context", value: "\(pct)% of \((u.contextMax ?? 0).formatted())")
+                if let value = ProfileInfoSheet.contextRowValue(for: chat.contextFill) {
+                    LabeledContent("Context", value: value)
                 }
             } footer: { Text("The name shows in the chat list and the header. The model is this chat's own.") }
         }

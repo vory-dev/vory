@@ -1154,7 +1154,7 @@ struct ChatListView: View {
             if let chat = runtime.chatForStored(s.id) { runtime.closeChat(chat) }
             // A refusal is said, and the chat stays: swallowed, it came back with the next list as if deleted and
             // undeleted by itself (#467, a newer Hermes refusing every delete without its revision).
-            do { try await SessionMutation.delete(runtime.api, id: s.id, profile: s.profile ?? runtime.selectedProfile) }
+            do { try await SessionMutation.deleteAndForget(runtime.api, id: s.id, profile: s.profile ?? runtime.selectedProfile, connection: runtime.connection.id) }
             catch { failed.append((s, error)); droppedIDs.remove(s.id) }
         }
         sessions.removeAll { s in list.contains { l in l.id == s.id } && !failed.contains { $0.0.id == s.id } }
@@ -1662,7 +1662,7 @@ struct ChatListView: View {
         sessions.removeAll { $0.id == s.id }
         // The chat's own bot, not the selected one: with All bots on, rows come from every profile. A refusal is said
         // and the chat comes back at once, not silently with the next list (#467).
-        do { try await SessionMutation.delete(runtime.api, id: s.id, profile: s.profile ?? runtime.selectedProfile) }
+        do { try await SessionMutation.deleteAndForget(runtime.api, id: s.id, profile: s.profile ?? runtime.selectedProfile, connection: runtime.connection.id) }
         catch {
             droppedIDs.remove(s.id)
             actionFailure = ActionFailure(title: "Could not delete \u{201C}\(s.displayTitle)\u{201D}", message: PinSupport.reason(error))

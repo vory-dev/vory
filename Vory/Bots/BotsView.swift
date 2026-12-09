@@ -613,7 +613,7 @@ struct BotDetailView: View {
         if let chat = rt.chatForStored(s.id) { rt.closeChat(chat) }
         // A refusal is said; swallowed, the chat came back with the list as if never deleted (#467).
         var failure: String?
-        do { try await SessionMutation.delete(rt.api, id: s.id, profile: profile.name) }
+        do { try await SessionMutation.deleteAndForget(rt.api, id: s.id, profile: profile.name, connection: rt.connection.id) }
         catch { failure = SessionMutation.message(for: error) ?? error.localizedDescription }
         await load()
         if let failure { error = "Could not delete \u{201C}\(s.displayTitle)\u{201D}: \(failure)" }

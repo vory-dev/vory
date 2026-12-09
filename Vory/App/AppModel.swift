@@ -785,6 +785,7 @@ final class AppModel {
         Keychain.delete(account: WidgetSnapshot.account)
         Keychain.delete(account: "push.nse.last")
         BotAvatarStore.removeAllPhotos()
+        TranscriptCache.clearAll()
         if let domain = Bundle.main.bundleIdentifier { UserDefaults.standard.removePersistentDomain(forName: domain) }
         lock.isEnabled = false
         selectedTab = .chats
@@ -803,6 +804,7 @@ final class AppModel {
         // time): once they are gone, wipe once more so the start really is clean.
         try? await Task.sleep(for: .milliseconds(500))
         if let domain = Bundle.main.bundleIdentifier { UserDefaults.standard.removePersistentDomain(forName: domain) }
+        TranscriptCache.clearAll()
         sync.resumeAfterReset()
     }
 
@@ -814,6 +816,8 @@ final class AppModel {
         store.delete(id: id)
         // Home's last numbers and chats go with their gateway (`HomeCache`, #720).
         HomeCache.forget(connection: id)
+        // And the chats this device kept from it.
+        TranscriptCache.clear(connection: id)
         if let next = store.active { await activate(next) }
         #if os(iOS)
         WatchSync.shared.push(store: store)

@@ -800,6 +800,16 @@ public final class GatewayRuntime {
     public var onSnapshotPublished: (@MainActor (WidgetSnapshot) -> Void)?
     private var recentSessions: [StoredSession] = []
 
+    /// The widget's and the Watch's context figure: a live figure only, never a remembered one, since neither
+    /// can say "about". The first running chat's, else the last chat's.
+    nonisolated static func snapshotContextPercent(runningFirst: ContextFill?, last: ContextFill?) -> Int? {
+        func live(_ f: ContextFill?) -> Int? {
+            if case .known(let percent, _, _, let estimated)? = f, !estimated { return percent }
+            return nil
+        }
+        return live(runningFirst) ?? live(last)
+    }
+
     /// Refreshes the recent-sessions list and writes the widget snapshot. Safe to call often.
     ///
     /// Away with a turn running, it is owed rather than run (see `owedSnapshot`), and runs once
@@ -828,7 +838,7 @@ public final class GatewayRuntime {
                 WidgetSnapshot.Chat(id: s.id, title: s.displayTitle, profile: s.profile ?? selectedProfile ?? "default", lastActive: s.lastActive,
                                     running: chatForStored(s.id)?.isRunning ?? (httpCountsAsOnline && s.isActive == true), needsYou: needsAttention.contains(s.id))
             }
-            let ctx = registry.all.first { $0.isRunning }?.usage?.computedContextPercent ?? registry.all.last?.usage?.computedContextPercent
+            let ctx = Self.snapshotContextPercent(runningFirst: registry.all.first { $0.isRunning }?.contextFill, last: registry.all.last?.contextFill)
             // The overview numbers are written by Home or the widget; a rewrite here keeps them.
             let kept = WidgetSnapshot.load()?.usage
             var snap = WidgetSnapshot(gatewayName: connection.name, connectionID: connection.id.uuidString, profile: selectedProfile ?? "default",
