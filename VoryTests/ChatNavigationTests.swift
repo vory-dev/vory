@@ -45,4 +45,21 @@ import VoryCore
         let roomBack = try JSONDecoder().decode(RoomRoute.self, from: JSONEncoder().encode(room))
         #expect(roomBack == room)
     }
+
+    /// #831: the detail column's stack, made with a chat open, lets a write that empties the path go until it has
+    /// shown a chat. A Back or a close comes once the chat is shown, so it's taken; so is every write that keeps one.
+    @Test func theDetailLetsAnEmptyingWriteGoOnlyWhileItSettles() {
+        #expect(!ChatNavigation.takesDetailWrite(from: 1, to: 0, settling: true))
+        #expect(ChatNavigation.takesDetailWrite(from: 1, to: 0, settling: false))
+        #expect(ChatNavigation.takesDetailWrite(from: 0, to: 0, settling: true))
+        #expect(ChatNavigation.takesDetailWrite(from: 1, to: 1, settling: true))
+        #expect(ChatNavigation.takesDetailWrite(from: 0, to: 1, settling: true))
+        #expect(ChatNavigation.takesDetailWrite(from: 2, to: 1, settling: true))
+    }
+
+    @Test func theDetailSettlesOnlyWhenMadeWithAChatOpen() {
+        #expect(ChatNavigation.settlesAtMount(pathCount: 1))
+        #expect(ChatNavigation.settlesAtMount(pathCount: 2))
+        #expect(!ChatNavigation.settlesAtMount(pathCount: 0))
+    }
 }

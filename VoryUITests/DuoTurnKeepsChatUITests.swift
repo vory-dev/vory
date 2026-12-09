@@ -109,6 +109,15 @@ final class DuoTurnKeepsChatUITests: XCTestCase {
         let words = lines[at].split(separator: " ")
         return "\(words.count > 2 ? String(words[2]) : "?") bump \(bump ? "yes" : "no")"
     }
+    /// After the Duo opened, from the side lines the closed read didn't hold: whether the detail stack let a write that
+    /// emptied the path go ("drop"), was made again, and showed the Packing list ("split shown"). #831's fix.
+    private func settleRead(_ side: String, after closed: String) -> (drop: Bool, again: Bool, shown: Bool) {
+        let seen = Set(closed.split(separator: "\n").map(String.init))
+        let fresh = side.split(separator: "\n").map(String.init).filter { !seen.contains($0) }
+        return (fresh.contains { $0.contains(" detail drop ") },
+                fresh.contains { $0.hasSuffix(" detail made again") },
+                fresh.contains { $0.lowercased().contains(" shown split packing list") })
+    }
     private func printPath(_ stage: String) -> String {
         let p = text("debug.chatpath")
         print("DUO_TURN PATH \(stage)-\(look) | \(p.replacingOccurrences(of: "\n", with: " | "))")
@@ -205,8 +214,38 @@ final class DuoTurnKeepsChatUITests: XCTestCase {
         let newNames = sideNames.isEmpty ? "unknown" : (madeAgain.isEmpty ? "none" : madeAgain.joined(separator: ","))
         print("DUO_FOLD PAGE side-\(look) | closed \(closedNames.joined(separator: ",")) | new \(newNames)")
         print("DUO_FOLD WRITER side-\(look) | \(firstEmptying(side, after: closed))")
+        let settle = settleRead(side, after: closed)
+        print("DUO_FOLD SETTLE side-\(look) | drop \(settle.drop ? "yes" : "no") | made again \(settle.again ? "yes" : "no") | split shown \(settle.shown ? "yes" : "no")")
         assertChatKept("side", side)
         XCTAssertTrue(text("geometry.window").contains("open yes"), "side-\(look): the Chats page reads no chat open")
+        XCTAssertTrue(settle.shown, "side-\(look): the split's detail never showed the Packing list (#831)")
+
+        // A person's Back right after opening: #831's fix must take it, and G needs it. The list must stand beside
+        // the chat (its Hide Sidebar there); hidden, the chat's own Back must show. Either one missing fails.
+        print("DUO_FOLD BACK side-\(look) | before hiding: chat.back exists \(byID("chat.back").exists)")
+        let hide = app.buttons["Hide Sidebar"].firstMatch
+        let hideFound = hide.waitForExistence(timeout: 5)
+        print("DUO_FOLD BACK side-\(look) | Hide Sidebar exists \(hideFound) hittable \(hideFound && hide.isHittable)")
+        guard hideFound, hide.isHittable else {
+            XCTFail("side-\(look): no hittable Hide Sidebar, so the list isn't beside the chat after opening (#831)")
+            return
+        }
+        hide.tap()
+        let back = byID("chat.back")
+        let backFound = back.waitForExistence(timeout: 5)
+        pause(1.0)
+        print("DUO_FOLD BACK side-\(look) | after hiding: chat.back exists \(backFound) hittable \(backFound && back.isHittable)")
+        guard backFound, back.isHittable else {
+            XCTFail("side-\(look): no hittable chat.back with the list hidden (#831)")
+            return
+        }
+        let before = pathCount(text("debug.chatpath"))
+        back.tap()
+        pause(1.5)
+        let after = printPath("side-back")
+        print("DUO_FOLD BACK side-\(look) | tapped: before \(before) | after \(pathCount(after))")
+        XCTAssertEqual(before, "count 1", "side-\(look): the chat wasn't the one open path when its Back was tapped (#831)")
+        XCTAssertEqual(pathCount(after), "count 0", "side-\(look): the chat's Back after opening didn't close it (#831)")
     }
 
     /// After the closed Duo opens onto its side with the chat open: each control standing in the side strip has a

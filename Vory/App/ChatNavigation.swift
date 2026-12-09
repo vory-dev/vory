@@ -41,29 +41,81 @@ enum ChatNavigation {
 
     /// The highlight id of a row, to compare with `selectionID(of:)`.
     static func selectionID(ofRoom roomId: String) -> String { "room:" + roomId }
+
+    /// Whether the detail column's stack takes a write of its path (#831). While it settles (made with a chat open,
+    /// and nothing shown yet), a write that empties a path holding a chat is let go; every other write is taken.
+    static func takesDetailWrite(from old: Int, to new: Int, settling: Bool) -> Bool {
+        !(settling && old > 0 && new == 0)
+    }
+
+    /// Whether a detail stack settles when it's made (#831): only when it's made with a chat open.
+    static func settlesAtMount(pathCount: Int) -> Bool { pathCount > 0 }
 }
 
 /// The detail column's stack: the placeholder until a chat is chosen, and the chat or group
 /// chat the list selected. A chat is identified by its route, so choosing another replaces
 /// the open one instead of updating it in place; no back chevron, the list beside it is the
 /// way between chats.
+///
+/// Made with a chat open (the Chats page going from one column to two, as the Duo opens or turns onto its side), the
+/// stack emptied the path in the moment it went in, before it had shown the chat, and the chat closed (#831). So
+/// until it has shown a chat, a write that empties a path holding a chat is let go, and the stack is made again,
+/// once, on the next turn, from the path the model still holds. A person closes a chat only once it's shown, so a
+/// close is always taken; an emptying write after the stack was made again is taken too, as before.
 struct ChatDetailStack<Placeholder: View>: View {
     @Binding var path: NavigationPath
     @ViewBuilder var placeholder: () -> Placeholder
+    /// Set when the stack is made with a chat open; cleared once it shows a chat or is made again (#831).
+    @State private var settling: Bool
+    /// Bumped to make the stack again after a let-go write (#831).
+    @State private var made = 0
+
+    init(path: Binding<NavigationPath>, @ViewBuilder placeholder: @escaping () -> Placeholder) {
+        _path = path
+        self.placeholder = placeholder
+        _settling = State(initialValue: ChatNavigation.settlesAtMount(pathCount: path.wrappedValue.count))
+    }
+
+    /// The holder's binding, with the settle's let-go; a taken write keeps its own transaction (#831). Its closures
+    /// capture the three wrappers, never `self`, which holds the placeholder's non-Sendable closure.
+    private var settledPath: Binding<NavigationPath> {
+        let path = _path, settling = _settling, made = _made
+        return Binding(get: { path.wrappedValue }, set: { new, transaction in
+            guard ChatNavigation.takesDetailWrite(from: path.wrappedValue.count, to: new.count, settling: settling.wrappedValue) else {
+                #if DEBUG
+                ChatPathProbe.shared.note("detail drop \(path.wrappedValue.count)->\(new.count)")
+                #endif
+                Task { @MainActor [settling, made] in
+                    guard settling.wrappedValue else { return }
+                    settling.wrappedValue = false
+                    made.wrappedValue += 1
+                    #if DEBUG
+                    ChatPathProbe.shared.note("detail made again")
+                    #endif
+                }
+                return
+            }
+            withTransaction(transaction) { path.wrappedValue = new }
+        })
+    }
 
     var body: some View {
-        NavigationStack(path: $path) {
+        let settling = _settling
+        NavigationStack(path: settledPath) {
             placeholder()
                 .navigationDestination(for: ChatRoute.self) { route in
                     ConversationView(route: route).id(route).navigationBarBackButtonHidden(true)
+                        .onAppear { settling.wrappedValue = false }
                         #if DEBUG
                         .onAppear { ChatPathProbe.shared.note("shown split \(route.title ?? "-")") }
                         #endif
                 }
                 .navigationDestination(for: RoomRoute.self) { r in
                     RoomView(room: r.room, initialText: r.initialText).id(r).navigationBarBackButtonHidden(true)
+                        .onAppear { settling.wrappedValue = false }
                 }
         }
+        .id(made)
     }
 }
 
