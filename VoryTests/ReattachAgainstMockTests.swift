@@ -54,18 +54,22 @@ import Testing
 
     /// Not ready for 30 s: the quiet line before 30 s, never the banner, attached again by 40 s.
     @Test func aGatewayNotReadyFor30sShowsOnlyTheLineAndAttachesBy40s() async throws {
+        try await SharedSessionGate.run {
         guard let reads = try await heldArm(hold: 30, watch: 40) else { return }
         #expect(reads.contains { $0.s == .reconnecting && $0.t < 30 }, "no line before 30 s: \(reads)")
         #expect(!reads.contains { $0.s == .failed }, "a banner: \(reads)")
         #expect(reads.last?.s == ReattachShow.none, "not attached again by 40 s: \(reads)")
+        }
     }
 
     /// Not ready for 90 s: the banner with Try again from a minute (not before), attached again by 100 s.
     @Test func aGatewayNotReadyFor90sShowsTryAgainFromAMinuteAndAttachesBy100s() async throws {
+        try await SharedSessionGate.run {
         guard let reads = try await heldArm(hold: 90, watch: 100) else { return }
         let banner = reads.first { $0.s == .failed }
         #expect(banner != nil, "no banner: \(reads)")
         if let banner { #expect(banner.t >= 59, "the banner came before a minute: \(reads)") }
         #expect(reads.last?.s == ReattachShow.none, "not attached again by 100 s: \(reads)")
+        }
     }
 }

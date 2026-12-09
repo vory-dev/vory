@@ -34,6 +34,8 @@ public enum SocketError: LocalizedError, Sendable {
     /// sign-in): `location`, where a redirect pointed or the address it ended at; whether Cloudflare answered; whether
     /// it was a web page.
     case refused(status: Int, location: String?, cloudflare: Bool, html: Bool)
+    /// The upgrade was redirected from wss to plain ws (or https to http) on the gateway's own host: refused.
+    case insecureRedirect(status: Int)
 
     public var errorDescription: String? {
         switch self {
@@ -42,6 +44,7 @@ public enum SocketError: LocalizedError, Sendable {
         case .closed(let code, let reason): return "WebSocket closed (\(code))\(reason.isEmpty ? "" : ": \(reason)")"
         case .cancelled: return "Canceled."
         case .refused(let status, _, let cloudflare, _): return "The gateway's address answered the WebSocket with HTTP \(status)\(cloudflare ? " from Cloudflare" : "")."
+        case .insecureRedirect: return "Your gateway redirected to an unencrypted (http) address, so Vory stopped to keep your sign-in private."
         }
     }
 }
@@ -468,7 +471,7 @@ public actor GatewaySocket {
         cfg.httpShouldSetCookies = false
         cfg.waitsForConnectivity = false
         cfg.timeoutIntervalForRequest = GatewaySocket.statusAskTimeout
-        let session = URLSession(configuration: cfg)
+        let session = URLSession(configuration: cfg, delegate: SameHostRedirects.shared, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         guard let (data, response) = try? await session.data(for: request),
               let http = response as? HTTPURLResponse else { return nil }
@@ -583,10 +586,17 @@ public actor GatewaySocket {
     /// whether Cloudflare sent it and it was a web page.
     nonisolated static func refusal(of response: HTTPURLResponse?) -> SocketError? {
         guard let http = response, http.statusCode != 101, http.statusCode != 0 else { return nil }
+        let pointed = HermesAPI.isRedirect(http) ? HermesAPI.redirectTarget(http) : nil
+        if let pointed, !ConnectProblem.isAccessSignIn(pointed.absoluteString), HermesAPI.isDowngrade(from: http.url, to: pointed) {
+            return .insecureRedirect(status: http.statusCode)
+        }
         let server = (http.value(forHTTPHeaderField: "Server") ?? "").lowercased()
         let cloudflare = server.contains("cloudflare") || http.value(forHTTPHeaderField: "CF-RAY") != nil
         let type = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
-        let location = http.value(forHTTPHeaderField: "Location") ?? http.url?.absoluteString
+        // Where it pointed, or the address that answered, never with its query or fragment: an Access Location can carry
+        // the token back in redirect_url, and the socket's own address carries ?token= or ?ticket=.
+        let target = http.value(forHTTPHeaderField: "Location").flatMap { URL(string: $0, relativeTo: http.url)?.absoluteURL } ?? http.url
+        let location = target.flatMap(HermesAPI.withoutQuery)?.absoluteString
         return .refused(status: http.statusCode, location: location, cloudflare: cloudflare, html: type.contains("text/html"))
     }
 

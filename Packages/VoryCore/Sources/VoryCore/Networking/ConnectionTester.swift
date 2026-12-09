@@ -42,6 +42,7 @@ public enum ConnectionTester {
 
         let signer = RequestSigner(authMode: connection.authMode, secrets: secrets)
         let api = HermesAPI(gateway: connection.gateway, signer: signer)
+        defer { Task { await api.finish() } }
         var version: String?
         var authRequired: Bool?
 
@@ -109,7 +110,7 @@ public enum ConnectionTester {
     public static func probeWebSocket(url: URL, headers: [String: String], timeout: Double = 12) async throws -> String {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.httpShouldSetCookies = false
-        let session = URLSession(configuration: cfg)
+        let session = URLSession(configuration: cfg, delegate: SameHostRedirects.shared, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         var req = URLRequest(url: url)
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }

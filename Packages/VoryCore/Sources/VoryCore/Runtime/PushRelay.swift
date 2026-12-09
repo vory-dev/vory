@@ -81,8 +81,10 @@ public enum PushRelay {
         var req = URLRequest(url: url.appending(path: "v1/register"))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpShouldHandleCookies = false
+        req.cachePolicy = .reloadIgnoringLocalCacheData
         req.httpBody = try JSONEncoder().encode(JSONValue.object(body))
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await URLSession.shared.data(for: req, delegate: SameHostRedirects.shared)
         guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw RelayError.rejected(String(data: data, encoding: .utf8) ?? "")
         }
@@ -95,8 +97,10 @@ public enum PushRelay {
         var req = URLRequest(url: url.appending(path: "v1/register"))
         req.httpMethod = "DELETE"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpShouldHandleCookies = false
+        req.cachePolicy = .reloadIgnoringLocalCacheData
         req.httpBody = try? JSONEncoder().encode(JSONValue.object(["install_id": .string(c.installID), "secret": .string(c.secret)]))
-        _ = try? await URLSession.shared.data(for: req)
+        _ = try? await URLSession.shared.data(for: req, delegate: SameHostRedirects.shared)
     }
 
     /// Opens a payload the gateway encrypted with this install's key: base64(nonce ‖ ciphertext ‖ tag).
