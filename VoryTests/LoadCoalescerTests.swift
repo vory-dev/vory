@@ -62,6 +62,16 @@ import Testing
         let loads = c.tick - first
         // 1 s at a 0.25 s floor: about four loads, never one per request, never a runaway.
         #expect(loads >= 2 && loads <= 7, "got \(loads) loads in one second")
+        // The loop's last request is never lost: it runs, or trails the running load. Answer
+        // loads until none has come for longer than the window, then check the quiet.
+        let loopEnd = c.tick
+        var drained = c.tick
+        var quietSince = Date()
+        while Date().timeIntervalSince(quietSince) < 0.5 {
+            try? await Task.sleep(for: .milliseconds(20))
+            if c.tick > drained { drained = c.tick; answerView(c, generation: drained); quietSince = Date() }
+        }
+        #expect(c.tick - loopEnd <= 1, "one trailing load at most, got \(c.tick - loopEnd)")
         let after = c.tick
         try? await Task.sleep(for: .milliseconds(400))
         #expect(c.tick == after)  // quiet means no loads
