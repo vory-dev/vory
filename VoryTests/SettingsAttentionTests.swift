@@ -18,6 +18,8 @@ struct SettingsAttentionTests {
         #expect(SettingsAttention.reasons(restartRequired: true, companionUpdate: true) == [.restartNeeded, .companionUpdate])
     }
 
+    #if os(iOS)
+    // DuoTabView is iOS-only (the iPhone Duo); VoryMacTests builds this file too.
     // The Duo's stock tab badge counts the same reasons. DuoTabView is generic and its static does not use its content:
     // EmptyView only fills the parameter.
     private static let both: [SettingsAttention.Reason] = [.restartNeeded, .companionUpdate]
@@ -36,4 +38,5 @@ struct SettingsAttentionTests {
     @MainActor @Test func anotherDuoTabHasNoBadge() {
         #expect(DuoTabView<EmptyView>.badgeCount(for: .bots, chatsWaiting: 3, settingsReasons: Self.both) == 0)
     }
+    #endif
 }
