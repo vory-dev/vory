@@ -59,6 +59,12 @@ enum DemoMode {
         // `-vory-demo-bot <name>`: the bot an installed app comes back to (its saved last bot), so
         // the bot list arriving at launch does not change the selection.
         if let i = args.firstIndex(of: "-vory-demo-bot"), args.indices.contains(i + 1) { conn.lastProfile = args[i + 1] }
+        #if DEBUG
+        // `-vory-demo-gateway-id <uuid>`: the gateway keeps this id at every launch (the demo's gateways are re-added
+        // with a new one each time), so what this device keeps for it is found again after a relaunch.
+        if let i = args.firstIndex(of: "-vory-demo-gateway-id"), args.indices.contains(i + 1),
+           let id = UUID(uuidString: args[i + 1]) { conn.id = id }
+        #endif
         try? store.upsert(conn, secrets: GatewaySecrets(sessionToken: g.token))
         store.activeConnectionID = conn.id
     }

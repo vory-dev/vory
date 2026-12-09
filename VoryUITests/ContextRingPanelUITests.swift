@@ -902,7 +902,7 @@ final class ContextRingPanelUITests: XCTestCase {
     }
 
     /// `launchDemo`'s arguments, pointed at the mock gateway in place of the built in demo.
-    private func launchMock(_ mock: MockContext, look: String, geometryProbe: Bool) {
+    private func launchMock(_ mock: MockContext, look: String, geometryProbe: Bool, extra: [String] = []) {
         let env = ProcessInfo.processInfo.environment
         let bundle = (env["HERMES_E2E_BUNDLE"] ?? env["VORY_E2E_BUNDLE"]).flatMap { $0.isEmpty ? nil : $0 }
         app = bundle.map { XCUIApplication(bundleIdentifier: $0) } ?? XCUIApplication()
@@ -918,6 +918,7 @@ final class ContextRingPanelUITests: XCTestCase {
         if geometryProbe {
             args.append("-vory-geometry-probe")
         }
+        args += extra
         app.launchArguments = args
         app.launch()
     }
@@ -979,10 +980,10 @@ final class ContextRingPanelUITests: XCTestCase {
         print("CONTEXT_MOCK COLD \(stage) | cold frame not caught")
     }
 
-    private func openMockChat(stage: String, coldFrameCheck: Bool) throws {
-        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND NOT (identifier BEGINSWITH 'chat.')", Self.mockChatTitle)).firstMatch
+    private func openMockChat(stage: String, coldFrameCheck: Bool, title: String = ContextRingPanelUITests.mockChatTitle) throws {
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND NOT (identifier BEGINSWITH 'chat.')", title)).firstMatch
         guard row.waitForExistence(timeout: 30) else {
-            throw XCTSkip("NOT TESTED: \(stage): the mock's chat '\(Self.mockChatTitle)' isn't in the list")
+            throw XCTSkip("NOT TESTED: \(stage): the mock's chat '\(title)' isn't in the list")
         }
         row.tap()
         if coldFrameCheck { checkColdFrame(stage: stage) }
@@ -1176,5 +1177,147 @@ final class ContextRingPanelUITests: XCTestCase {
         pause(0.8)
         try auditPanel(stage: "\(stage)-panel", panel: panel, winFrame: winFrame)
         closePanel(stage: "\(stage)-panel")
+    }
+
+    // MARK: - 8. Against the mock gateway: the figure a chat was last seen with
+
+    /// The mock's scheduled chat, never opened in the install before this test reaches it: no figure to remember.
+    private static let neverSeenChatTitle = "Weekly dependency audit"
+
+    /// What the mock answered to a context mode switch.
+    private final class MockModeAnswer: @unchecked Sendable {
+        var mode: String?
+    }
+
+    /// Sets the mock's context mode for the reads that follow (`GET /mock/context`), from the test process. Whether the
+    /// mock answered with that mode.
+    private func setMockContextMode(_ mock: MockContext, mode: String) -> Bool {
+        guard var parts = URLComponents(string: mock.url) else { return false }
+        if parts.scheme == "ws" { parts.scheme = "http" } else if parts.scheme == "wss" { parts.scheme = "https" }
+        parts.path = "/mock/context"
+        parts.queryItems = [URLQueryItem(name: "mode", value: mode)]
+        guard let url = parts.url else { return false }
+        let answer = MockModeAnswer()
+        let done = expectation(description: "mock context mode \(mode)")
+        URLSession.shared.dataTask(with: url) { data, response, _ in
+            if (response as? HTTPURLResponse)?.statusCode == 200, let data,
+               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                answer.mode = object["mode"] as? String
+            }
+            done.fulfill()
+        }.resume()
+        wait(for: [done], timeout: 10)
+        return answer.mode == mode
+    }
+
+    /// The ring the chat shows: the bar's, or on the iPad the composer's, which shows once the composer opens.
+    private func mockRing(isPad: Bool) -> XCUIElement {
+        guard isPad else { return byID("chat.context") }
+        _ = app.focusComposer(timeout: 20)
+        pause(0.5)
+        return app.buttons["composer.context"].firstMatch
+    }
+
+    /// The ring's label at the first frame it is there and enabled. The cold frame, before the chat resolves, is
+    /// disabled and not read. Nil if no such frame came.
+    private func firstEnabledLabel(_ ring: XCUIElement, timeout: TimeInterval = 20) -> String? {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if ring.exists && ring.isEnabled { return ring.label }
+            pause(0.05)
+        }
+        return nil
+    }
+
+    /// Opens the mock's chat and reads its ring's label as early as it can: on the bars, the first enabled frame after
+    /// the tap; on the iPad, once the composer has opened.
+    private func openAndReadFirstLabel(title: String, isPad: Bool, stage: String) throws -> (ring: XCUIElement, label: String?) {
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND NOT (identifier BEGINSWITH 'chat.')", title)).firstMatch
+        guard row.waitForExistence(timeout: 30) else {
+            throw XCTSkip("NOT TESTED: \(stage): the mock's chat '\(title)' isn't in the list")
+        }
+        row.tap()
+        if isPad {
+            XCTAssertTrue(byID("chat.titlePill").waitForExistence(timeout: 20), "\(stage): the chat's header did not appear")
+        }
+        let ring = mockRing(isPad: isPad)
+        return (ring, firstEnabledLabel(ring))
+    }
+
+    /// Back to the list, when the layout shows a Back. Whether there was one.
+    private func tapBackIfShown() -> Bool {
+        guard let back = backElementOnScreen() else { return false }
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: back.frame.midX, dy: back.frame.midY)).tap()
+        pause(1.0)
+        return true
+    }
+
+    /// A chat seen with a figure draws "about" that figure when it opens again, from its first enabled frame, in the same
+    /// launch and after a relaunch, while the gateway gives no figure; a chat never seen draws "not known yet". Against
+    /// the mock started in usage mode, in whatever device and pose the run is on.
+    func testMockContextRingRemembered() throws {
+        let mock = try mockContext()
+        guard mock.mode == "usage" else {
+            throw XCTSkip("NOT TESTED by design: the remembered figure is first read in the mock's usage mode")
+        }
+        let currentLook = look
+        // A new gateway id for this run, kept across the relaunch: the folder step 4 reads can hold only what this
+        // run saved, never a figure from an earlier run.
+        let gatewayID = UUID().uuidString
+        let extra = ["-chats.scheduled.open", "YES", "-vory-demo-gateway-id", gatewayID]
+        let stage = "mock-remembered-\(currentLook)"
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        let measured = "Context \(mock.usagePercent) percent used"
+        let remembered = "Context about \(mock.usagePercent) percent used"
+
+        // 1. The figure, read live.
+        launchMock(mock, look: currentLook, geometryProbe: false, extra: extra)
+        defer { app.terminate() }
+        try openMockChat(stage: "\(stage)-first", coldFrameCheck: false)
+        var ring = mockRing(isPad: isPad)
+        guard ring.waitForExistence(timeout: 15) else {
+            XCTFail("\(stage)-first: context ring missing")
+            return
+        }
+        waitForRingLabel(ring, expected: measured, stage: "\(stage)-first")
+        print("RINGLAG first figure \(ring.label)")
+
+        // 2. Back, and from now on the gateway gives no figure.
+        let hadBack = tapBackIfShown()
+        XCTAssertTrue(setMockContextMode(mock, mode: "none"), "\(stage): the mock did not switch to mode none")
+        defer { XCTAssertTrue(setMockContextMode(mock, mode: "usage"), "\(stage): the mock did not switch back to mode usage") }
+        print("RINGLAG mode none")
+
+        // 3. Opened again in the same launch: the chat kept open here still holds its live figure, read nothing again.
+        if hadBack {
+            let reopened = try openAndReadFirstLabel(title: Self.mockChatTitle, isPad: isPad, stage: "\(stage)-reopen")
+            XCTAssertEqual(reopened.label, measured, "\(stage)-reopen: the ring's label at its first enabled frame")
+            print("RINGLAG reopen \(reopened.label ?? "none")")
+            _ = tapBackIfShown()
+        } else {
+            print("RINGLAG reopen not exercised: no Back, the list stands beside the chat")
+        }
+
+        // 4. Relaunched, the mock still giving no figure: only this device's copy can draw it.
+        app.terminate()
+        launchMock(mock, look: currentLook, geometryProbe: false, extra: extra)
+        let relaunched = try openAndReadFirstLabel(title: Self.mockChatTitle, isPad: isPad, stage: "\(stage)-relaunch")
+        ring = relaunched.ring
+        XCTAssertEqual(relaunched.label, remembered, "\(stage)-relaunch: the ring's label at its first enabled frame")
+        // The attach's reads carry no window, so the figure stays.
+        pause(3.0)
+        XCTAssertEqual(ring.label, remembered, "\(stage)-relaunch: the ring's label after the attach's reads")
+        print("RINGLAG relaunch \(ring.label)")
+
+        // 5. A chat never seen in this install.
+        _ = tapBackIfShown()
+        try openMockChat(stage: "\(stage)-never-seen", coldFrameCheck: false, title: Self.neverSeenChatTitle)
+        ring = mockRing(isPad: isPad)
+        guard ring.waitForExistence(timeout: 15) else {
+            XCTFail("\(stage)-never-seen: context ring missing")
+            return
+        }
+        waitForRingLabel(ring, expected: "Context not known yet", stage: "\(stage)-never-seen")
+        print("RINGLAG never seen \(ring.label)")
     }
 }

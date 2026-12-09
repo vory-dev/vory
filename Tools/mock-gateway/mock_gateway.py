@@ -2084,6 +2084,7 @@ async def _fault(request) -> Response | None:
 
 
 async def process_request(connection, request):
+    global CONTEXT_MODE, CONTEXT_PERCENT_OVERRIDE
     base = request.path.split("?")[0]
     if base == "/mock/drop-model":
         q = dict(pair.partition("=")[::2] for pair in request.path.split("?", 1)[1].split("&")) if "?" in request.path else {}
@@ -2094,6 +2095,18 @@ async def process_request(connection, request):
         print(f"[mock] models no longer offered: {sorted(DROPPED_MODELS)}", flush=True)
         body = json.dumps({"dropped": sorted(DROPPED_MODELS)}).encode()
         return Response(200, "OK", Headers([("Content-Type", "application/json"), ("Content-Length", str(len(body)))]), body)
+    if base == "/mock/context":
+        # Test only: the context mode the next reads answer with, set without a restart (the start-up flags' modes).
+        q = dict(pair.partition("=")[::2] for pair in request.path.split("?", 1)[1].split("&")) if "?" in request.path else {}
+        mode = q.get("mode", "")
+        if mode not in ("usage", "breakdown-only", "none"):
+            return _json_response(400, {"error": "mode must be usage, breakdown-only or none"})
+        CONTEXT_MODE = None if mode == "usage" else mode
+        if mode == "usage" and q.get("percent", "").isdigit():
+            CONTEXT_PERCENT_OVERRIDE = int(q["percent"])
+        percent = CONTEXT_PERCENT_OVERRIDE if mode == "usage" else None
+        print(f"[mock] context mode {mode} percent {percent if percent is not None else '-'}", flush=True)
+        return _json_response(200, {"mode": mode, "percent": percent})
     if base == "/mock/fault":
         q = dict(pair.partition("=")[::2] for pair in request.path.split("?", 1)[1].split("&")) if "?" in request.path else {}
         FAULT["mode"] = q.get("mode", "none") or "none"
@@ -3616,6 +3629,11 @@ class Gateway:
 
         rid, method, p = msg.get("id"), msg.get("method", ""), msg.get("params") or {}
         profile = p.get("profile") or "default"
+        if method in ("session.resume", "session.stats", "session.usage", "session.context_breakdown"):
+            # Test only: which chat each context read was for, so a run can count them.
+            rpc_session = self.sessions.get(p.get("session_id", ""))
+            rpc_stored = p.get("session_id", "") if method == "session.resume" else (rpc_session.stored if rpc_session else "")
+            print(f"[mock] rpc {method} stored={rpc_stored or '-'}", flush=True)
 
         def ok(result: dict) -> dict:
             if AUTHORITY and method in ("session.create", "session.resume") and isinstance(result, dict) and result.get("session_id"):
