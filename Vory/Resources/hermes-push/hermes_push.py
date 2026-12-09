@@ -934,6 +934,7 @@ class Gateway:
                     if msg.get("method") == "event":
                         await self.events.put(msg.get("params") or {})
                     elif "id" in msg and isinstance(msg["id"], int) and (fut := self._pending.pop(msg["id"], None)):
+                        if fut.done(): continue  # its call ended (timed out or cancelled) before this answer came
                         if "error" in msg:
                             err = msg["error"] if isinstance(msg["error"], dict) else {"message": str(msg["error"])}
                             fut.set_exception(RPCError(err.get("code"), err.get("message", "rpc error")))
@@ -963,10 +964,21 @@ class Gateway:
 
     async def call(self, method: str, params: dict | None = None, timeout: float = 60) -> dict:
         self._id += 1
+        rid = self._id
         fut = asyncio.get_running_loop().create_future()
-        self._pending[self._id] = fut
-        await self.ws.send(json.dumps({"jsonrpc": "2.0", "id": self._id, "method": method, "params": params or {}}))
-        return await asyncio.wait_for(fut, timeout)
+        self._pending[rid] = fut
+        try:
+            await self.ws.send(json.dumps({"jsonrpc": "2.0", "id": rid, "method": method, "params": params or {}}))
+            return await asyncio.wait_for(fut, timeout)
+        finally:
+            # However the ask ended (an answer, a failed send, a 4401 close, a timeout, the caller's own wait), nothing
+            # waits on it now: out of the table, and an exception the reader set on it is read here, so it is never
+            # reported as unread. A future nobody answered is cancelled.
+            self._pending.pop(rid, None)
+            if fut.done() and not fut.cancelled():
+                fut.exception()
+            else:
+                fut.cancel()
 
 
 # ── relay ─────────────────────────────────────────────────────────────────────────────────────

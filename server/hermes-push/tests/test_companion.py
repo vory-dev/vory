@@ -10,6 +10,7 @@ PyJWT (used only to sign APNs requests) is replaced by an empty module when it i
 from __future__ import annotations
 
 import asyncio
+import gc
 import http.client
 import importlib.util
 import io
@@ -58,6 +59,109 @@ def load_plugin():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+class SendStandIn:
+    """A socket whose send() does what it is told: fail as a 4401 close does, fail plainly, or take the message."""
+
+    def __init__(self, gw, how: str) -> None:
+        self.gw, self.how, self.sent = gw, how, []
+
+    async def send(self, raw: str) -> None:
+        if self.how == "4401":
+            # What the reader does on a 4401 close (it fails every waiting call, then clears the table), then the
+            # send's own failure.
+            for fut in self.gw._pending.values():
+                if not fut.done():
+                    fut.set_exception(ConnectionError("socket closed 4401"))
+            self.gw._pending.clear()
+            raise ConnectionError("closed 4401 during the send")
+        if self.how == "fail":
+            raise ConnectionError("closed during the send")
+        self.sent.append(json.loads(raw))
+
+
+class GatedSocket:
+    """The reader's side: it waits on a gate, then gives the lines it was handed, then ends."""
+
+    close_code = None
+
+    def __init__(self, gate: asyncio.Event, lines: list[str]) -> None:
+        self.gate, self.lines = gate, list(lines)
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self) -> str:
+        await self.gate.wait()
+        if not self.lines:
+            raise StopAsyncIteration
+        return self.lines.pop(0)
+
+
+class CallLeavesNothingTests(unittest.IsolatedAsyncioTestCase):
+    """4401 in 1.0.42: however an ask ends, its future leaves the table, an exception set on it is read, and a late
+    answer for it is ignored without ending the socket's reader."""
+
+    def record_reports(self) -> list[str]:
+        loop = asyncio.get_running_loop()
+        reports: list[str] = []
+        before = loop.get_exception_handler()
+        loop.set_exception_handler(lambda _loop, ctx: reports.append(str(ctx.get("message"))))
+        self.addCleanup(loop.set_exception_handler, before)
+        return reports
+
+    async def test_a_send_failed_by_a_4401_close_leaves_no_unread_exception(self) -> None:
+        reports = self.record_reports()
+        gw = hermes_push.Gateway()
+        gw.ws = SendStandIn(gw, "4401")
+        raised = False
+        try:
+            await gw.call("session.list")
+        except ConnectionError:
+            raised = True
+        self.assertTrue(raised)
+        gc.collect()
+        await asyncio.sleep(0)
+        self.assertEqual(gw._pending, {})
+        self.assertEqual([r for r in reports if "never retrieved" in r], [])
+
+    async def test_a_send_failed_by_another_close_leaves_nothing_pending(self) -> None:
+        gw = hermes_push.Gateway()
+        gw.ws = SendStandIn(gw, "fail")
+        with self.assertRaises(ConnectionError):
+            await gw.call("session.list")
+        self.assertEqual(gw._pending, {})
+
+    async def test_a_late_answer_after_a_cancel_is_ignored_and_the_reader_goes_on(self) -> None:
+        gw = hermes_push.Gateway()
+        gw.ws = SendStandIn(gw, "ok")
+        asking = asyncio.create_task(gw.call("session.list"))
+        for _ in range(20):
+            if gw._pending:
+                break
+            await asyncio.sleep(0)
+        self.assertEqual(len(gw._pending), 1, "the call never got as far as waiting on its answer")
+        rid = next(iter(gw._pending))
+        gate = asyncio.Event()
+        late = json.dumps({"jsonrpc": "2.0", "id": rid, "result": {}})
+        after = json.dumps({"jsonrpc": "2.0", "method": "event", "params": {"type": "after-the-late-answer"}})
+        sock = GatedSocket(gate, [late, after])
+        gw.ws = sock  # the reader's socket is the current one, as in a live relay
+        reading = asyncio.create_task(gw._reader(sock))
+        await asyncio.sleep(0)  # the reader is now waiting on the gate
+        with self.assertNoLogs("hermes-push", level="WARNING"):
+            # Order matters, and is fixed: the gate wakes the reader first; the cancel cancels the future at once
+            # but queues call()'s finally after the reader. So the reader meets the cancelled future still in the
+            # table: the window the reader's done() check closes.
+            gate.set()
+            asking.cancel()
+            await reading
+        with self.assertRaises(asyncio.CancelledError):
+            await asking
+        self.assertEqual(gw.events.get_nowait(), {"type": "after-the-late-answer"})
+        self.assertEqual(gw.events.get_nowait(), {"type": "__closed__"})
+        self.assertEqual(gw._pending, {})
 
 
 class FakeGateway:
