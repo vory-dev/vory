@@ -557,6 +557,117 @@ final class ContextRingPanelUITests: XCTestCase {
         closePanel(stage: "ipad-menu-\(currentLook)")
     }
 
+    /// A note the runner reads from xcodebuild's log (an XCTContext activity), so the log shows each step happened.
+    private static func note(_ line: String) { XCTContext.runActivity(named: line) { _ in } }
+
+    private func fieldValue(_ field: XCUIElement) -> String { (field.value as? String) ?? "" }
+
+    /// iPad: the composer's hardware keys reach the field while the ring's popover is open, and the composer never
+    /// collapses under it. The keys go to the app, not the field, so no tap on the field closes the popover first.
+    /// Up then a typed letter must land before the end of a message that wraps onto several lines (the caret moved). A
+    /// hardware Return is pressed and what it did is noted; the simulator has not been seen to deliver one, so the runner
+    /// judges that note.
+    func testIPadComposerKeysWorkWithTheContextPopoverOpen() throws {
+        let currentLook = look
+        guard UIDevice.current.userInterfaceIdiom == .pad else {
+            XCTFail("iPad-only test run on another device")
+            return
+        }
+        launchDemo(look: currentLook, geometryProbe: false)
+        defer { app.terminate() }
+
+        try openDemoChat()
+        let field = app.focusComposer(timeout: 20)
+        XCTAssertTrue(field.exists, "iPad composer did not focus")
+        // About 270 characters with no new line in it: several lines in the composer on any iPad, and nothing typed
+        // here can send it.
+        let emptyHeight = field.frame.height
+        field.typeText(String(repeating: "the export job reads every row twice before it writes ", count: 5))
+        let typed = fieldValue(field)
+        XCTAssertGreaterThan(typed.count, 200, "the field took too little of the message: '\(typed)'")
+        XCTAssertGreaterThan(field.frame.height, emptyHeight + 20, "the message didn't wrap onto more lines")
+
+        let ring = app.buttons["composer.context"].firstMatch
+        XCTAssertTrue(ring.waitForExistence(timeout: 15), "iPad must keep composer.context in message bar")
+        ring.tap()
+        let panel = byID("context.panel")
+        XCTAssertTrue(panel.waitForExistence(timeout: 10), "the context popover did not open")
+        pause(0.6)
+        Self.note("KEYS popover open over the composer, field holds \(typed.count) characters")
+
+        app.typeKey(XCUIKeyboardKey.upArrow.rawValue, modifierFlags: [])
+        pause(0.4)
+        app.typeText("Q")
+        pause(0.4)
+        let afterUp = fieldValue(field)
+        XCTAssertEqual(afterUp.count, typed.count + 1, "Up then Q with the popover open: '\(afterUp)'")
+        XCTAssertFalse(afterUp.hasSuffix("Q"), "Up didn't move the caret with the popover open: Q went at the end")
+        XCTAssertFalse(byID("composer.pill").exists, "the composer collapsed to its pill under the popover")
+        Self.note("KEYS arrows with the popover open: Q landed before the end, popover \(panel.exists ? "still open" : "closed")")
+
+        let before = fieldValue(field)
+        app.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
+        pause(1.5)
+        let after = fieldValue(field)
+        if after.isEmpty {
+            Self.note("KEYS return delivered: the message was sent")
+        } else if after.count == before.count + 1 {
+            Self.note("KEYS return delivered: a new line in the field")
+        } else if after == before {
+            Self.note("KEYS return not delivered: the field is unchanged")
+        } else {
+            XCTFail("a hardware Return changed the field unexpectedly: '\(before)' to '\(after)'")
+        }
+        XCTAssertFalse(byID("composer.pill").exists, "the composer collapsed to its pill after Return")
+        Self.note("KEYS done in \(currentLook)")
+    }
+
+    /// The Duo, in whatever pose the runner set (closed on the strip, or open upright): Return in the composer does
+    /// what the composer says it does (sends, or a new line), and the composer's own ring never shows while the field
+    /// is focused or typed into. Not a Duo pose fails, never skips.
+    func testDuoComposerSurfaceKeepsReturnWithoutTheComposerRing() throws {
+        let currentLook = look
+        launchDemo(look: currentLook, geometryProbe: true)
+        defer { app.terminate() }
+
+        XCTAssertTrue(byID("geometry.window").waitForExistence(timeout: 30), "no geometry.window readout")
+        try openDemoChat()
+        let winFrame = app.windows.firstMatch.frame
+        let geoText = elementText("geometry.window") ?? ""
+        let closed = winFrame.width < 550 && parseStripRange(geometry: geoText, windowFrame: winFrame) != nil
+        let upright = abs(winFrame.width - 669) < 2 && abs(winFrame.height - 951) < 2
+        guard closed || upright else {
+            XCTFail("not a Duo pose (\(Int(winFrame.width))x\(Int(winFrame.height)), \(geoText))")
+            return
+        }
+        let pose = closed ? "closed" : "upright"
+
+        let field = app.focusComposer(timeout: 20)
+        XCTAssertTrue(field.exists, "the Duo composer did not focus")
+        pause(0.5)
+        XCTAssertFalse(byID("composer.context").exists, "\(pose) Duo shows composer.context with the field focused")
+        field.typeText("a quick check")
+        pause(0.3)
+        XCTAssertFalse(byID("composer.context").exists, "\(pose) Duo shows composer.context while typing")
+        let before = fieldValue(field)
+        XCTAssertEqual(before, "a quick check", "the field took the words as '\(before)'")
+
+        let replies = app.descendants(matching: .any).matching(identifier: "thread.row.user")
+        let rowsBefore = replies.count
+        field.typeText("\n")
+        pause(1.5)
+        let after = fieldValue(field)
+        if after.isEmpty {
+            XCTAssertGreaterThan(replies.count, rowsBefore, "Return emptied the field but no message row came")
+            Self.note("DUOKEYS \(pose) return sent the message")
+        } else {
+            XCTAssertEqual(after, before + "\n", "Return neither sent nor added a new line: '\(after)'")
+            Self.note("DUOKEYS \(pose) return added a new line")
+        }
+        XCTAssertFalse(byID("composer.context").exists, "\(pose) Duo shows composer.context after Return")
+        Self.note("DUOKEYS done \(pose) in \(currentLook)")
+    }
+
     // MARK: - 5. Accessibility audit of touched screens (light & dark, no geometry probe)
 
     func testContextAccessibilityAudit() throws {
