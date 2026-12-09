@@ -7,7 +7,8 @@ import Testing
 /// The store's own answers once it can tell an unreadable list apart, and the Keychain migration's choices.
 @MainActor
 @Suite(.serialized) struct UnreadableGatewaysFixTests {
-    @Test func aReadSaysWhetherTheItemIsThereAbsentOrUnreadable() {
+    @Test func aReadSaysWhetherTheItemIsThereAbsentOrUnreadable() async throws {
+        try await SharedSessionGate.run {
         let memoryWas = Keychain.memoryOnly
         Keychain.memoryOnly = true
         let account = "unreadable-gateways-read-\(UUID().uuidString)"
@@ -20,9 +21,11 @@ import Testing
         #expect(Keychain.get(account: account) == nil)
         Keychain.forcedReadStatus = errSecItemNotFound
         #expect(Keychain.read(account: account) == .absent)
+        }
     }
 
-    @Test func aListReadWhileLockedComesBackWholeOnceItCanBeRead() throws {
+    @Test func aListReadWhileLockedComesBackWholeOnceItCanBeRead() async throws {
+        try await SharedSessionGate.run {
         try UnreadableGatewaysTests.withTwoSaved { saved in
             Keychain.forcedReadStatus = errSecInteractionNotAllowed
             let store = ConnectionStore()
@@ -34,9 +37,11 @@ import Testing
             #expect(store.connections.map(\.id) == saved)
             #expect(store.active?.id == saved.first)
         }
+        }
     }
 
-    @Test func nothingWritesOverAListThatCantBeRead() throws {
+    @Test func nothingWritesOverAListThatCantBeRead() async throws {
+        try await SharedSessionGate.run {
         try UnreadableGatewaysTests.withTwoSaved { saved in
             // Removals other tests in this process made (their stores' deletes) aren't this one's: start from none. The
             // helper puts the key back after.
@@ -50,9 +55,11 @@ import Testing
             Keychain.forcedReadStatus = nil
             #expect(ConnectionStore().connections.map(\.id) == saved)
         }
+        }
     }
 
-    @Test func aGatewayTheyRemoveIsKeptForThePassUntilItTakesIt() throws {
+    @Test func aGatewayTheyRemoveIsKeptForThePassUntilItTakesIt() async throws {
+        try await SharedSessionGate.run {
         try UnreadableGatewaysTests.withTwoSaved { saved in
             // As above: only this test's removals.
             UserDefaults.standard.removeObject(forKey: UnreadableGatewaysTests.removedKey)
@@ -63,9 +70,11 @@ import Testing
             store.forgetRemoved([saved[0]])
             #expect(store.removedHere == [saved[1]])
         }
+        }
     }
 
-    @Test func aListThatCantBeDecodedGoesAsideAndTheStoreStartsEmpty() throws {
+    @Test func aListThatCantBeDecodedGoesAsideAndTheStoreStartsEmpty() async throws {
+        try await SharedSessionGate.run {
         let defaults = UserDefaults.standard
         let knownWas = defaults.object(forKey: GatewaySyncMemory.knownKey)
         defer {
@@ -82,9 +91,11 @@ import Testing
             #expect(Keychain.read(account: "connections.index.undecodable") == .data(bytes))
             #expect(defaults.stringArray(forKey: GatewaySyncMemory.knownKey) == nil)
         }
+        }
     }
 
-    @Test func theMigrationLeavesWhatItCantTellApart() {
+    @Test func theMigrationLeavesWhatItCantTellApart() async throws {
+        try await SharedSessionGate.run {
         let group = "TEAMID.com.vorantx.vory.shared", old = "TEAMID.com.vorantx.vory"
         // An item the Keychain returned without its group: a delete by service and account would match the shared copy.
         #expect(Keychain.migrationStep(oldGroup: nil, group: group, inGroup: .absent) == .leave)
@@ -97,5 +108,6 @@ import Testing
         #expect(Keychain.migrationStep(oldGroup: old, group: group, inGroup: .data(Data([1]))) == .deleteOld)
         // No shared copy yet: copied in first, the old one going only once the copy is written.
         #expect(Keychain.migrationStep(oldGroup: old, group: group, inGroup: .absent) == .copyThenDeleteOld)
+        }
     }
 }

@@ -45,7 +45,8 @@ import Testing
         try body(ids)
     }
 
-    @Test func aGatewayAddedWhileTheListCantBeReadLeavesTheSavedOnes() throws {
+    @Test func aGatewayAddedWhileTheListCantBeReadLeavesTheSavedOnes() async throws {
+        try await SharedSessionGate.run {
         try Self.withTwoSaved { saved in
             Keychain.forcedReadStatus = errSecInteractionNotAllowed
             let locked = ConnectionStore()
@@ -55,9 +56,11 @@ import Testing
             Keychain.forcedReadStatus = nil
             #expect(ConnectionStore().connections.map(\.id) == saved, "the list a locked read couldn't give back was saved over")
         }
+        }
     }
 
-    @Test func aListThatCantBeReadLeavesICloudAndWhatWasPushedAlone() throws {
+    @Test func aListThatCantBeReadLeavesICloudAndWhatWasPushedAlone() async throws {
+        try await SharedSessionGate.run {
         try Self.withTwoSaved { saved in
             let cloud = CloudGatewayTests.Cloud()
             let suite = "unreadable-gateways-\(UUID().uuidString)"
@@ -73,9 +76,11 @@ import Testing
             #expect(cloud.file.deleted.isEmpty)
             #expect(Set(defaults.stringArray(forKey: CloudGateways.knownKey) ?? []) == Set(saved.map(\.uuidString)))
         }
+        }
     }
 
-    @Test func anEmptyListIsNeverTakenForEveryGatewayRemoved() throws {
+    @Test func anEmptyListIsNeverTakenForEveryGatewayRemoved() async throws {
+        try await SharedSessionGate.run {
         let cloud = CloudGatewayTests.Cloud(), phone = CloudGatewayTests.Device(cloud)
         let (g, s) = try Self.gateway("Home", "https://hermes.example.com")
         try phone.store.upsert(g, secrets: s)
@@ -86,9 +91,11 @@ import Testing
         phone.sync()
         #expect(cloud.file.gateways.map(\.connection.id) == [g.id], "an empty list took the gateway out of iCloud")
         #expect(cloud.file.deleted[g.id.uuidString] == nil)
+        }
     }
 
-    @Test func aListThatCantBeDecodedNeverTakesTheOldGatewaysOutOfICloud() throws {
+    @Test func aListThatCantBeDecodedNeverTakesTheOldGatewaysOutOfICloud() async throws {
+        try await SharedSessionGate.run {
         // The pass's memory lives in the standard defaults, where the store reads and forgets it.
         let defaults = UserDefaults.standard
         let keys = [CloudGateways.knownKey, CloudGateways.stampsKey, CloudGateways.seenKey]
@@ -113,6 +120,7 @@ import Testing
             #expect(Set(saved).isSubset(of: Set(cloud.file.gateways.map(\.connection.id))), "the old gateways were taken out of iCloud")
             #expect(saved.allSatisfy { cloud.file.deleted[$0.uuidString] == nil })
             #expect(Set(store.connections.map(\.id)) == Set(saved + [new.id]), "the old gateways didn't come back from iCloud")
+        }
         }
     }
 }

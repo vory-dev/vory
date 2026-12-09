@@ -13,7 +13,8 @@ extension DemoNoTraceTests {
 
         /// The app model's first moment runs the sweep (this host's launch made one), and it runs with the demo in use:
         /// the demo lives in memory, so nothing of the demo's at a launch is this process's, even under `-vory-demo`.
-        @Test func theLaunchSweepRanAtThisLaunchAndRunsUnderARunningDemo() async {
+        @Test func theLaunchSweepRanAtThisLaunchAndRunsUnderARunningDemo() async throws {
+            try await SharedSessionGate.run {
             let model = AppModel.shared
             #expect(DemoLeftovers.sweepsForTests >= 1, "the app model was made without the launch sweep")
             #expect(DemoLeftovers.launchedAt <= Date())
@@ -27,11 +28,13 @@ extension DemoNoTraceTests {
             defer { AppModel.activateStandInForTests = nil }
             await model.endDemo()
             #expect(!model.isInDemo && model.runtime == nil)
+            }
         }
 
         /// The demo's own, by its gateway id: delivered before this launch, or waiting. Not one delivered since, nor another
         /// gateway's, nor one with no gateway at all.
-        @Test func onlyTheDemosNotificationsFromBeforeThisLaunchAreTaken() {
+        @Test func onlyTheDemosNotificationsFromBeforeThisLaunchAreTaken() async throws {
+            try await SharedSessionGate.run {
             let launch = Date(timeIntervalSince1970: 2_000_000_000)
             let other = UUID().uuidString
             let delivered = [
@@ -48,18 +51,22 @@ extension DemoNoTraceTests {
                 DemoLeftovers.Entry(id: "other-waiting", connection: other, date: nil),
             ]
             #expect(DemoLeftovers.notifications(waiting, of: Self.demo, before: nil) == ["demo-waiting"])
+            }
         }
 
         /// The demo's cards only: not another gateway's, nor one from before cards carried their gateway (empty id).
-        @Test func onlyTheDemosCardsAreEnded() {
+        @Test func onlyTheDemosCardsAreEnded() async throws {
+            try await SharedSessionGate.run {
             let cards = [(id: "a", connection: Self.demo), (id: "b", connection: UUID().uuidString), (id: "c", connection: "")]
             #expect(DemoLeftovers.cards(cards, of: Self.demo) == ["a"])
+            }
         }
 
         /// Another gateway picked in the demo (Settings › Gateways, the chat list's Switch gateway, and any other path to
         /// `activate`) goes through Leave demo's clean-up, then to that gateway; outside the demo the same pick doesn't.
         /// The runtime past the guard is the stand-in's: nothing connects, nothing is saved.
         @Test func anotherGatewayPickedInTheDemoLeavesItAsLeaveDemoDoes() async throws {
+            try await SharedSessionGate.run {
             let model = AppModel.shared
             let other = GatewayConnection(name: "other", gateway: try GatewayURL.normalize("https://127.0.0.1:1"), authMode: .sessionToken)
             var handed: [UUID] = []
@@ -87,12 +94,14 @@ extension DemoNoTraceTests {
             await model.activate(other)
             #expect(DemoLeftovers.takenAwayForTests == takenBefore + 1, "a pick outside the demo ran the demo's clean-up")
             #expect(handed == [other.id, other.id])
+            }
         }
 
         /// Leave demo ends a voice session in a demo chat (#392): left running, its scripted loop went on over a runtime
         /// that had stopped, the Mac's voice window stayed up, and its state changes could raise a new card. The app's
         /// own session on the app's own demo, with the scripted voice (no microphone) and a reporter that shows nothing.
         @Test func leavingTheDemoEndsItsVoiceSession() async throws {
+            try await SharedSessionGate.run {
             let model = AppModel.shared, voice = HandsFreeSession.shared
             let timing = voice.demoTiming
             defer {
@@ -114,12 +123,14 @@ extension DemoNoTraceTests {
             await model.endDemo()
             #expect(!model.isInDemo)
             #expect(!voice.isActive, "Leave demo left the demo's voice session up (\(voice.state.title), its chat \(voice.chat?.runtime.connection.name ?? "none"))")
+            }
         }
 
         /// Settings' Notifications toggle in the demo (#392) reaches no relay and saves nothing: off asked the relay to
         /// forget this device, minting its credentials in the Keychain first when there were none, and on registered with
         /// it. With a relay set, so a request to it would be seen; the Keychain's credentials put back as they were.
         @Test func theNotificationsToggleInTheDemoReachesNoRelayAndSavesNothing() async throws {
+            try await SharedSessionGate.run {
             let model = AppModel.shared, push = model.push
             let account = PushRelay.credentialsAccount
             let before = Keychain.get(account: account), relayAt = push.relayRegisteredAt
@@ -143,12 +154,14 @@ extension DemoNoTraceTests {
             #expect(Keychain.get(account: account) == before, "the Notifications toggle in the demo changed the relay's credentials")
             AppModel.activateStandInForTests = { _ in }
             await model.endDemo()
+            }
         }
 
         /// What the demo says is the device's voice (#392), whatever Settings › Voice › Speech says: on the gateway's route
         /// its replies opened a socket of the network's own, to an address that is nowhere. The demo's own runtime, under
         /// this host's setting (read, never written: it syncs).
         @Test func spokenRepliesInTheDemoUseTheDeviceVoice() async throws {
+            try await SharedSessionGate.run {
             let store = ConnectionStore(defaults: UserDefaults(suiteName: "dev.vory.tests.demospeech." + UUID().uuidString)!, connections: [])
             let rt = GatewayRuntime(connection: .demo, store: store, transport: .demo(DemoGateway(pace: .quick)))
             await rt.start()
@@ -156,11 +169,13 @@ extension DemoNoTraceTests {
             engine.attach(rt)
             #expect(engine.route(for: .speak) == .device, "the demo's speech went the gateway's way (Speech: \(VoiceSettings.speech.rawValue), the socket \(rt.socketState.label))")
             await rt.stop()
+            }
         }
 
         /// The route under every setting (#392): the demo's speech is the device's under each one; its words to text, and
         /// a gateway of the person's own, go as before.
-        @Test func theDemosSpeechIsTheDevicesUnderEverySetting() {
+        @Test func theDemosSpeechIsTheDevicesUnderEverySetting() async throws {
+            try await SharedSessionGate.run {
             for setting in SpeechSource.allCases {
                 #expect(VoiceEngine.route(for: .speak, inDemo: true, setting: setting, gatewayConnected: true, gatewayUnableUntil: nil) == .device,
                         "the demo's speech under \(setting.rawValue) went the gateway's way")
@@ -169,11 +184,13 @@ extension DemoNoTraceTests {
                 #expect(VoiceEngine.route(for: .transcribe, inDemo: true, setting: setting, gatewayConnected: true, gatewayUnableUntil: nil)
                         == VoiceRouting.route(for: setting, gatewayConnected: true, gatewayUnableUntil: nil), "the demo's words to text changed under \(setting.rawValue)")
             }
+            }
         }
 
         /// The gateway's speech socket is never opened for the demo (#392): a try is turned down and counted with the
         /// requests the demo's sessions refuse, so a page that reaches for it shows in the no-trace counts.
         @Test func theDemoOpensNoGatewaySpeechSocketAndCountsTheTry() async throws {
+            try await SharedSessionGate.run {
             let store = ConnectionStore(defaults: UserDefaults(suiteName: "dev.vory.tests.demospeech." + UUID().uuidString)!, connections: [])
             let rt = GatewayRuntime(connection: .demo, store: store, transport: .demo(DemoGateway(pace: .quick)))
             await rt.start()
@@ -183,6 +200,7 @@ extension DemoNoTraceTests {
             #expect(!client.isOpen, "the speech socket opened for the demo")
             #expect(DemoURLProtocol.refused == before + 1, "the try wasn't counted (\(DemoURLProtocol.refused - before))")
             await rt.stop()
+            }
         }
     }
 }
