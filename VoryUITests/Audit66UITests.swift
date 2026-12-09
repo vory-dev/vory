@@ -4,14 +4,14 @@ import XCTest
 /// light and dark (the three screens below). Every issue the audit raises is printed ("AUDIT66 ...")
 /// and attached; the test fails only on an issue lying on a control 66 touched, as TabBarGapsUITests'
 /// testTabBarAuditClean does for its bar:
-///   1. Chats on the closed Duo, back from a chat: the tab capsule (the `tab.*` controls and the compose and voice
-///      circles), which the capsule's ride now covers and uncovers with the page.
+///   1. Chats on the closed Duo, back from a chat: the side strip's tab buttons and the compose and voice circles,
+///      which the page's ride now covers and uncovers.
 ///   2. The Board tab's root with its options menu open (#755): `board.options`, `board.new`, and the menu's two items.
 ///   3. The Board pushed from Settings (#435's case, unchanged by 66, re-audited): the bar's Back, `board.options`
 ///      and `board.new`.
 /// 1 runs on the demo (HERMES_E2E_BUNDLE); 2 and 3 on the mock gateway (HERMES_E2E_URL and HERMES_E2E_TOKEN; 3 also its
-/// one-board mode, HERMES_E2E_ARGS with "one-board"). Each skips where its screen isn't: 1 off the closed strip, 2 and 3 on a
-/// wide window (no morph bar).
+/// one-board mode, HERMES_E2E_ARGS with "one-board"). Each skips by name where its screen isn't: 1 off the closed strip, 2
+/// and 3 where there is no morph bar.
 @MainActor
 final class Audit66UITests: XCTestCase {
     private var app: XCUIApplication!
@@ -56,14 +56,20 @@ final class Audit66UITests: XCTestCase {
             try launch(["-companionPromptShown", "YES", "-launchTab", "chats", "-restore.openChat", "none", "-colorSchemePreference", look], mock: false)
             let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND NOT (identifier BEGINSWITH 'chat.')", "Packing list for the lake weekend")).firstMatch
             XCTAssertTrue(row.waitForExistence(timeout: 30), "no demo chat row")
-            let w = app.windows.firstMatch.frame, chats = any("tab.chats")
-            guard w.height > w.width, chats.exists, chats.frame.minX > w.width - 120 else { throw XCTSkip("not the closed Duo's strip") }
+            // The closed Duo upright: the system's side strip with the launch layout's four tabs (no `-tabLayout` here, so
+            // the default four on an install with none stored). Any other read skips by name with what it read.
+            let w = app.windows.firstMatch.frame, fixed = ["Home", "Chats", "Bots", "Settings"]
+            let read = app.sideStrip()
+            guard w.height > w.width, let strip = read, strip.labels.count == 4, strip.labels.sorted() == fixed.sorted() else {
+                throw XCTSkip("NOT TESTED: not the closed Duo's strip: \(read?.readout ?? "no strip read")")
+            }
             row.tap()
-            let back = app.buttons["chat.back"].firstMatch
-            XCTAssertTrue(back.waitForExistence(timeout: 5), "no Back")
+            let back = try XCTUnwrap(app.appBack(timeout: 5), "no Back")
             pause(1.5); back.tap(); pause(1.5)
-            XCTAssertTrue(chats.waitForExistence(timeout: 3) && chats.isHittable, "the capsule isn't back")
-            let parts = ["tab.dashboard", "tab.chats", "tab.status", "tab.settings", "chats.voice", "chats.new"].map { any($0) }.filter { $0.exists }.map(\.frame)
+            let chats = app.appTab("chats", title: "Chats", timeout: 3)
+            XCTAssertTrue(chats?.isHittable == true, "the strip's Chats isn't back")
+            let buttons = (app.sideStrip() ?? strip).buttons
+            let parts = buttons.map(\.frame) + ["chats.voice", "chats.new"].map { any($0) }.filter { $0.exists }.map(\.frame)
             let flagged = try audit("chats-closed-\(look)", touched: parts)
             XCTAssertTrue(flagged.isEmpty, "\(look): the audit flags the capsule: \(flagged)")
             app.terminate()
@@ -75,7 +81,8 @@ final class Audit66UITests: XCTestCase {
         for look in ["light", "dark"] {
             try launch(["-companionPromptShown", "YES", "-launchTab", "kanban", "-colorSchemePreference", look,
                         "-tabLayout", "chats,kanban,settings", "-tabLayout.homeFirstApplied", "YES"], mock: true)
-            if wide { throw XCTSkip("the morph bar is the phone's and the closed Duo's") }
+            try app.requireMorphBar()
+            if wide { throw XCTSkip("NOT TESTED: the morph bar is the phone's (a wide window)") }
             let options = any("board.options"), add = any("board.new")
             XCTAssertTrue(options.waitForExistence(timeout: 15), "no Board options")
             var touched = [options.frame, add.frame]
@@ -95,7 +102,8 @@ final class Audit66UITests: XCTestCase {
         for look in ["light", "dark"] {
             try launch(["-companionPromptShown", "YES", "-launchTab", "settings", "-colorSchemePreference", look,
                         "-tabLayout", "chats,projects,cron,settings", "-tabLayout.homeFirstApplied", "YES"], mock: true)
-            if wide { throw XCTSkip("the morph bar is the phone's and the closed Duo's") }
+            try app.requireMorphBar()
+            if wide { throw XCTSkip("NOT TESTED: the morph bar is the phone's (a wide window)") }
             // As PageOwnButtonsUITests' openSettingsRow: the row clear of the tab bar, the list moved up until it is.
             let row = any("settings.row.kanban")
             XCTAssertTrue(any("settings.row.profile").waitForExistence(timeout: 20), "no Settings rows")

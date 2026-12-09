@@ -37,6 +37,16 @@ final class TabBarGapsUITests: XCTestCase {
     private func any(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
     private func pause(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
     private func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
+
+    /// The checks are the app's own bar's. Skipped by name only on a confirmed system tab bar or the Duo's side strip;
+    /// with no bar read at all the test runs on and fails as before.
+    private func skipOffTheOwnBar() throws {
+        if case .own = app.barRead(timeout: 15) {} else {
+            let w = app.windows.firstMatch.frame, short = Int(min(w.width, w.height))
+            if app.tabBars.firstMatch.exists, short >= 600 { throw XCTSkip("NOT TESTED: the Duo's tab bar is the system's (short side \(short))") }
+            if let s = app.sideStrip() { throw XCTSkip("NOT TESTED: the Duo's side strip (\(s.readout))") }
+        }
+    }
     private func at(_ p: CGPoint) -> XCUICoordinate { app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: p.x, dy: p.y)) }
 
     /// One call to the mock's own controls.
@@ -114,6 +124,9 @@ final class TabBarGapsUITests: XCTestCase {
 
     func testTabBarGapsSwallowTaps() throws {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        // One launch to read the bar before anything is set up; each probe below launches its own.
+        launch(url: url, token: token, tab: "chats")
+        try skipOffTheOwnBar()
         // Group chats on Bots, enough of them to put one under the bar.
         for i in 1...6 { mock(url, "/api/_mock/rooms", ["name": "Gap room \(i)", "handles": ["default", "work"]]) }
         let notBar = NSPredicate(format: "NOT (identifier BEGINSWITH 'tab.') AND NOT (identifier BEGINSWITH 'chats.')")
@@ -180,21 +193,14 @@ final class TabBarGapsUITests: XCTestCase {
     func testTabBarAuditClean() throws {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "chats")
+        try skipOffTheOwnBar()
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup'")).firstMatch.waitForExistence(timeout: 40), "no chat rows")
         pause(2)
         for tab in ["chats", "bots", "dashboard", "settings"] {
             if tab != "chats" { any("tab.\(tab)").tap(); pause(2) }
-            // The bar's shapes and their touch margin, a little over. Down the Duo's strip: its
-            // buttons' frames, the capsule's inset around them and the margin.
-            let parts = ["tab.dashboard", "tab.chats", "tab.bots", "tab.settings", "chats.voice", "chats.new"].map { any($0) }.filter { $0.exists }
-            let vertical = abs(any("tab.chats").frame.midX - any("tab.settings").frame.midX) < 2
-            let bar: CGRect
-            if vertical {
-                bar = parts.dropFirst().reduce(parts[0].frame) { $0.union($1.frame) }.insetBy(dx: -16, dy: -16)
-            } else {
-                let (cap, mic, new) = barShapes()
-                bar = cap.union(mic).union(new).insetBy(dx: -8, dy: -8)
-            }
+            // The bar's shapes and their touch margin, a little over.
+            let (cap, mic, new) = barShapes()
+            let bar = cap.union(mic).union(new).insetBy(dx: -8, dy: -8)
             print("TAB-BAR \(tab) \(bar) window \(app.frame.size)")
             for line in try barTree(bar) { print("TAB-TREE \(tab) \(line)") }
             var flagged: [String] = []

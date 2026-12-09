@@ -2059,6 +2059,9 @@ final class DuoStockTabsUITests: XCTestCase {
         let winFrame = app.windows.firstMatch.frame
         let geoText = elementText("geometry.window") ?? ""
         print("STOCKTABS_CODE POSE phone-\(look) window \(Int(winFrame.width))x\(Int(winFrame.height)) geo '\(geoText)'")
+        // The standard phone's check: requireMorphBar skips, by name, only where the system draws the bars, and fails on
+        // a phone window with no morph bar.
+        try app.requireMorphBar()
         guard geoText.contains("bar bottom") else {
             try voidAndSkip("expected horizontal bar bottom on standard iPhone, got '\(geoText)'")
         }

@@ -77,6 +77,13 @@ final class BarSizeUITests: XCTestCase {
         continueAfterFailure = true
         XCUIDevice.shared.orientation = .portrait
         launch(url: url, token: token)
+        // The app's own bar is the size checked. Skipped by name only on a confirmed system tab bar or the Duo's side
+        // strip; with no bar read at all the test runs on and fails as before.
+        if case .own = app.barRead(timeout: 15) {} else {
+            let w = app.windows.firstMatch.frame, short = Int(min(w.width, w.height))
+            if app.tabBars.firstMatch.exists, short >= 600 { throw XCTSkip("NOT TESTED: the Duo's tab bar is the system's (short side \(short))") }
+            if let s = app.sideStrip() { throw XCTSkip("NOT TESTED: the Duo's side strip (\(s.readout))") }
+        }
         XCTAssertTrue(any("chats.new").waitForExistence(timeout: 40), "the bar did not come")
         pause(2)
         checkSize("portrait")
