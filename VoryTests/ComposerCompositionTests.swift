@@ -311,13 +311,14 @@ import UIKit
     /// item, and Cmd-Return keeps its older habit of asking the chooser first.
     @Test func theQueueKeyNeverSpendsTheChoosersItem() throws {
         let calls = Calls()
-        let (v, _) = composer(calls, text: "/stat", menuOpen: true, takes: true)
+        let (v, c) = composer(calls, text: "/stat", menuOpen: true, takes: true)
         press(v, try #require(command(v, "\r", .shift)))
         #expect(calls.returns == 0 && calls.sends == 1 && v.text == "/stat")
         press(v, try #require(command(v, "\r")))
         #expect(calls.returns == 1 && calls.sends == 1)
         press(v, try #require(command(v, "\r", .command)))
         #expect(calls.returns == 2 && calls.sends == 1)
+        _ = c
     }
 
     /// A Tab with the chooser open, taken by the input method while composing and handed on as a
