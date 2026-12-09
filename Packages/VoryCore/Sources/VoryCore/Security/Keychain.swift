@@ -29,6 +29,9 @@ public enum Keychain {
     nonisolated(unsafe) public static var forcedReadStatus: OSStatus?
     /// Tests only: every synced read answers as if the Keychain had returned this status. Nil reads normally.
     nonisolated(unsafe) public static var forcedSyncedReadStatus: OSStatus?
+    /// #708, tests only: memoryOnly as the launch's migrate found it; nil until it runs. The Mac unit-test host's guard
+    /// sets memoryOnly first, so this reads true there.
+    nonisolated(unsafe) public static var memoryOnlyAtMigrate: Bool?
     nonisolated(unsafe) private static var memory: [String: Data] = [:]
     private static let memoryLock = NSLock()
     /// Reads, writes (a value) or removes (nil) an in-memory item; returns what is there after.
@@ -128,6 +131,7 @@ public enum Keychain {
     /// Runs in a few milliseconds and is a no-op once everything has moved.
     public static func migrateToAccessGroupIfNeeded() {
         #if DEBUG
+        memoryOnlyAtMigrate = memoryOnly
         if memoryOnly { return }
         #endif
         guard let group = accessGroup else { return }

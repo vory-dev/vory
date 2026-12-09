@@ -7,6 +7,10 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
     @MainActor static var model: AppModel? { AppModel.shared }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        #if DEBUG
+        // #708: the unit-test host starts none of the app's own work (the backup, MetricKit, the menus, sleep and wake).
+        if TestHostGuard.proceeded { return }
+        #endif
         UNUserNotificationCenter.current().delegate = self
         LocalNotifier.registerCategories()
         HealthReportsListener.shared.start()   // MetricKit's closes and freezes, kept on the device (#668)

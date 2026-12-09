@@ -4,6 +4,11 @@ import VoryCore
 
 @main
 struct VoryMacApp: App {
+    #if DEBUG
+    /// #708: the first stored property, so the test-host check runs before every other one (the delegate adaptor, the
+    /// shared boards at 9, 34-36) and before init's Keychain work (18-19).
+    private let testHostChecked: Void = VoryMacApp.checkTestHost()
+    #endif
     @NSApplicationDelegateAdaptor(MacAppDelegate.self) private var delegate
     @State private var model: AppModel
     @State private var board = TurnBoard.shared

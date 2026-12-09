@@ -551,10 +551,17 @@ final class AppModel {
     /// The units' stand-in for `activate`'s runtime (#632): set, a gateway past the demo's guard is handed to it and no
     /// runtime starts, so nothing connects and nothing is written. DEBUG only, checked absent from Release at each cut.
     static var activateStandInForTests: ((GatewayConnection) -> Void)?
+    /// #708: activateSavedConnection returned at the unit-test host's guard. DEBUG only.
+    @ObservationIgnored private(set) var savedConnectionSkipped = false
     #endif
 
     func activateSavedConnection() async {
-        guard !Self.isUnitTestHost else { return }
+        guard !Self.isUnitTestHost else {
+            #if DEBUG
+            savedConnectionSkipped = true
+            #endif
+            return
+        }
         if let c = store.active { await activate(c) }
     }
 
