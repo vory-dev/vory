@@ -298,6 +298,63 @@ struct LockScreenView: View {
     }
 }
 
+#if os(iOS)
+/// The iPad hardware keys (#816): hidden buttons carry the Cmd-N and Cmd-Shift-P shortcuts at the app's root, where
+/// they answer from any page. A view of their own, so the chat on screen is read here and MainTabView's body doesn't
+/// depend on it. Zero-sized and clipped, they stay out of the layout, the screen-reader order and the taps; their
+/// titles are what the iPad's list of shortcuts (hold Cmd) shows. The identifiers let tests tell them from the real
+/// New Chat controls, since XCUITest still lists a hidden button.
+private struct HardwareKeys: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        ZStack {
+            Button("New Chat") { model.isDuo ? model.duoStartNewChat() : model.nonDuoStartNewChat() }
+                .keyboardShortcut("n", modifiers: .command)
+                .disabled(model.runtime == nil)
+                .accessibilityIdentifier("keys.newChat")
+            Button("Pin or Unpin Chat") { Task { await togglePin() } }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+                .disabled(model.runtime == nil || model.visibleChatID?.isEmpty != false)
+                .accessibilityIdentifier("keys.pinChat")
+        }
+        .frame(width: 0, height: 0)
+        .clipped()
+        .accessibilityHidden(true)
+    }
+
+    /// Cmd-Shift-P (#816): pin or unpin the chat on screen. The row is read first (the app holds no
+    /// pin state for the open chat, it lives on the list's row, and guessing would unpin one that
+    /// is already pinned), then the same patch the list's row menu sends; the list reloads by
+    /// notification, all its pages being alive in the tab tree. A gateway whose Hermes is too old
+    /// to pin is told so at once, as the row menu does, and a refusal is remembered as there.
+    private func togglePin() async {
+        guard let runtime = model.runtime, let chat = model.visibleChat, !chat.storedID.isEmpty else { return }
+        if PinSupport.refused(runtime.connection.id) { chat.banner = PinSupport.tooOld; return }
+        let profile = chat.profile ?? runtime.selectedProfile
+        let pinned: Bool
+        do {
+            let row: JSONValue = try await runtime.api.get("/api/sessions/\(chat.storedID)", profile: profile)
+            pinned = row["pinned"]?.boolValue ?? ((row["pinned"]?.doubleValue ?? 0) != 0)
+        } catch {
+            chat.banner = "Could not read the chat: \(PinSupport.reason(error))"
+            return
+        }
+        do {
+            try await SessionMutation.patch(runtime.api, id: chat.storedID, profile: profile, fields: ["pinned": .bool(!pinned)])
+            NotificationCenter.default.post(name: .refreshChats, object: nil)
+        } catch {
+            if PinSupport.isOldGatewayRefusal(error) {
+                PinSupport.noteRefused(runtime.connection.id)
+                chat.banner = PinSupport.tooOld
+            } else {
+                chat.banner = "Could not \(pinned ? "unpin" : "pin") the chat: \(PinSupport.reason(error))"
+            }
+        }
+    }
+}
+#endif
+
 struct MainTabView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.windowGeometry) private var windowGeometry
@@ -389,7 +446,7 @@ struct MainTabView: View {
         // iPad hardware keys (#816): hidden buttons carry the Cmd-N and Cmd-Shift-P shortcuts at the
         // app's root, where they answer from any page. The Mac's own menu (VoryMacApp) holds its Cmd-N;
         // these are the iPad's. The buttons answer to the keys, never to a touch.
-        .background { hardwareKeys }
+        .background { HardwareKeys() }
         #endif
         // Stock New Message sheet presented over whichever tab is active without ever changing `selectedTab`.
         // Pushing the started chat waits until `onDismiss` (after sheet dismissal finishes) so transitions never overlap.
@@ -401,56 +458,6 @@ struct MainTabView: View {
             DuoComposeSheetHost(request: request).withAppModel()
         }
     }
-
-    #if os(iOS)
-    /// The hardware-key holders: a keyboardShortcut needs a Button, and a zero-sized clipped one
-    /// keeps it out of the layout, the screen-reader order and the taps. Their titles are what the
-    /// iPad's list of shortcuts (hold Cmd) shows. Cmd-N opens what the compose button opens: the
-    /// Duo's New Message sheet, or the quick chat elsewhere.
-    @ViewBuilder private var hardwareKeys: some View {
-        ZStack {
-            Button("New Chat") { model.isDuo ? model.duoStartNewChat() : model.nonDuoStartNewChat() }
-                .keyboardShortcut("n", modifiers: .command)
-                .disabled(model.runtime == nil)
-            Button("Pin or Unpin Chat") { Task { await togglePin() } }
-                .keyboardShortcut("p", modifiers: [.command, .shift])
-                .disabled(model.runtime == nil || model.visibleChatID?.isEmpty != false)
-        }
-        .frame(width: 0, height: 0)
-        .clipped()
-        .accessibilityHidden(true)
-    }
-
-    /// Cmd-Shift-P (#816): pin or unpin the chat on screen. The row is read first (the app holds no
-    /// pin state for the open chat, it lives on the list's row, and guessing would unpin one that
-    /// is already pinned), then the same patch the list's row menu sends; the list reloads by
-    /// notification, all its pages being alive in the tab tree. A gateway whose Hermes is too old
-    /// to pin is told so at once, as the row menu does, and a refusal is remembered as there.
-    private func togglePin() async {
-        guard let runtime = model.runtime, let chat = model.visibleChat, !chat.storedID.isEmpty else { return }
-        if PinSupport.refused(runtime.connection.id) { chat.banner = PinSupport.tooOld; return }
-        let profile = chat.profile ?? runtime.selectedProfile
-        let pinned: Bool
-        do {
-            let row: JSONValue = try await runtime.api.get("/api/sessions/\(chat.storedID)", profile: profile)
-            pinned = row["pinned"]?.boolValue ?? ((row["pinned"]?.doubleValue ?? 0) != 0)
-        } catch {
-            chat.banner = "Could not read the chat: \(PinSupport.reason(error))"
-            return
-        }
-        do {
-            try await SessionMutation.patch(runtime.api, id: chat.storedID, profile: profile, fields: ["pinned": .bool(!pinned)])
-            NotificationCenter.default.post(name: .refreshChats, object: nil)
-        } catch {
-            if PinSupport.isOldGatewayRefusal(error) {
-                PinSupport.noteRefused(runtime.connection.id)
-                chat.banner = PinSupport.tooOld
-            } else {
-                chat.banner = "Could not \(pinned ? "unpin" : "pin") the chat: \(PinSupport.reason(error))"
-            }
-        }
-    }
-#endif
 
 
     /// The non-Duo compose circle: quick chat with the front/current bot on Chats; long-press / options sheet
