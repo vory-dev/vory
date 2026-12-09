@@ -374,6 +374,9 @@ struct VoryTabBar: View {
         // A tab chosen by hand is where the person wants to be: no going back after a chat.
         model.composeReturnTab = nil
         if tab == model.selectedTab {
+            #if DEBUG
+            ChatPathProbe.shared.note("bar reselect \(tab) atRoot \(model.tabAtRoot[tab].map { $0 ? "yes" : "no" } ?? "unset")")
+            #endif
             if model.tabAtRoot[tab] == false { model.popToRoot[tab, default: 0] += 1 }
             model.tabReselected[tab, default: 0] += 1
             return

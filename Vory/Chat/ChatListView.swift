@@ -278,7 +278,12 @@ struct ChatListView: View {
                 if was, !open { returnFromCompose() }
             }
             .modifier(OwnPathWatch(path: inModelStack || detailPath != nil ? nil : $ownPath))
-            .onChange(of: model.popToRoot[.chats]) { _, _ in path.wrappedValue = NavigationPath() }
+            .onChange(of: model.popToRoot[.chats]) { _, _ in
+                #if DEBUG
+                ChatPathProbe.shared.note("list popToRoot \(detailPath != nil ? "split-list" : inModelStack ? "stack" : "own")")
+                #endif
+                path.wrappedValue = NavigationPath()
+            }
             // A tap on the Chats tab while it is selected also brings the list back to the top.
             .onChange(of: model.tabReselected[.chats]) { _, _ in scrollToTop += 1 }
             .toolbar { chatsToolbar() }

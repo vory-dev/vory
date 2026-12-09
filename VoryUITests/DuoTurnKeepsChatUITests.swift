@@ -1,0 +1,285 @@
+import XCTest
+
+/// #831: a chat stays open when the Chats page switches from one column (the stack) to two (the split view) under it.
+/// #831's own case is the open Duo turned from upright onto its side; the simulator can't hold the open Duo upright
+/// (it reads 951x669 with the bars on the side however it's reached), so that test VOIDs there by shape and is for a
+/// real device. The same switch the simulator can make is the closed Duo opening onto its side: one Open press from
+/// Device Hub, made by the test runner when the test prints its READY line, never by the test. Stills from an open
+/// pose are black on this simulator, so nothing is judged from a still: only the app's readouts (`geometry.window`,
+/// `debug.chatpath`) and the element tree. Each test asserts what #831 asks (one chat open, the same chat shown, no
+/// "select a chat") and not which layout shows it. Light and dark through `HERMES_E2E_LOOK`.
+@MainActor
+final class DuoTurnKeepsChatUITests: XCTestCase {
+    private var app: XCUIApplication!
+
+    private func pause(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
+    private func byID(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
+    private func text(_ id: String) -> String {
+        let e = byID(id)
+        guard e.exists else { return "missing" }
+        return e.label.isEmpty ? ((e.value as? String) ?? "") : e.label
+    }
+    private func void(_ reason: String) throws -> Never {
+        print("DUO_TURN VOID: \(reason)")
+        throw XCTSkip("VOID: \(reason)")
+    }
+    private var look: String { ProcessInfo.processInfo.environment["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light" }
+
+    private func launch(probes: Bool) {
+        let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"].flatMap { $0.isEmpty ? nil : $0 }
+        app = bundle.map { XCUIApplication(bundleIdentifier: $0) } ?? XCUIApplication()
+        var args = ["-vory-demo", "-companionPromptShown", "YES", "-launchTab", "chats", "-restore.openChat", "none",
+                    "-colorSchemePreference", look, "-vory-strip-finder", "-vory-ax-oracle"]
+        if probes { args += ["-vory-geometry-probe", "-vory-path-probe"] }
+        app.launchArguments = args
+        app.launch()
+    }
+
+    /// The window turned to `landscape` (wider than tall) or back. On its side, with the readout on, `wide` agrees.
+    private func waitForShape(landscape: Bool, readout: Bool, timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let f = app.windows.firstMatch.frame
+            if (f.width > f.height) == landscape,
+               !(landscape && readout) || text("geometry.window").contains("wide yes") { return true }
+            pause(0.2)
+        }
+        return false
+    }
+
+    /// The open Duo upright: 600 to 699 pt wide, taller than wide. Anything else is VOID, never a pass.
+    private func requireOpenUpright() throws {
+        let f = app.windows.firstMatch.frame
+        print("DUO_TURN POSE start-\(look) window \(Int(f.width))x\(Int(f.height)) geo '\(text("geometry.window"))'")
+        guard f.width >= 600, f.width < 700, f.width < f.height else {
+            try void("not the open Duo upright (\(Int(f.width))x\(Int(f.height)))")
+        }
+    }
+
+    /// The closed Duo: under 500 pt wide and taller than wide. Anything else is VOID, never a pass, and no READY line
+    /// is printed, so no Open press comes.
+    private func requireClosed() throws {
+        let f = app.windows.firstMatch.frame
+        print("DUO_FOLD POSE start-\(look) window \(Int(f.width))x\(Int(f.height))")
+        guard f.width < 500, f.width < f.height else {
+            try void("not the closed Duo (\(Int(f.width))x\(Int(f.height)))")
+        }
+    }
+
+    /// A chat on the closed Duo, on the Duo's own host: its way back is UIKit's BackButton (the chat's navigation bar
+    /// shows only there). Without it, no READY line, so no Open press.
+    private func requireStockBack() throws {
+        guard app.buttons.matching(identifier: "BackButton").firstMatch.waitForExistence(timeout: 5) else {
+            try void("closed: no stock BackButton with the chat open, so not the Duo's own host")
+        }
+    }
+
+    /// The one line the runner's one Open press waits for. Printed once per run, only after the closed checks passed,
+    /// and flushed, so the runner reads it while the test waits rather than when the test ends.
+    private func cueOpen() { print("DUO_FOLD READY-\(look)"); fflush(nil) }
+
+    private var packingRow: XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Packing list' AND NOT (identifier BEGINSWITH 'chat.')")).firstMatch
+    }
+
+    /// The probe's latest "shown" note, lowercased: the chat a branch showed last, and which branch.
+    private func lastShown(_ probe: String) -> String {
+        probe.split(separator: "\n").last(where: { $0.contains(" shown ") }).map { $0.lowercased() } ?? "none"
+    }
+    private func pathCount(_ probe: String) -> String {
+        String(probe.split(separator: "\n").first ?? "missing")
+    }
+    /// The names in the probe's `page appear` notes, oldest first: one for each state the Chats page was made with.
+    private func pageNames(_ probe: String) -> [String] {
+        probe.split(separator: "\n").compactMap { line in
+            line.range(of: "page appear ").map { String(line[$0.upperBound...]) }
+        }
+    }
+    /// The side's first write that emptied a path holding a chat, after the first `body split` the closed lines didn't
+    /// hold: its holder, and whether a reselect or the list's pop to the root came after the closed read and before it
+    /// ("bump yes"). "none" when no such write came; "unknown" when the side holds no new `body split`.
+    private func firstEmptying(_ side: String, after closed: String) -> String {
+        let seen = Set(closed.split(separator: "\n").map(String.init))
+        let lines = side.split(separator: "\n").map(String.init)
+        guard let split = lines.firstIndex(where: { $0.hasSuffix(" body split") && !seen.contains($0) }) else { return "unknown" }
+        let empties: (String) -> Bool = { $0.contains(" write ") && $0.contains("->0 ") && !$0.contains(" 0->0 ") }
+        guard let at = lines[(split + 1)...].firstIndex(where: empties) else { return "none" }
+        let asks: (String) -> Bool = { !seen.contains($0) && ($0.contains(" popToRoot ") || $0.contains(" reselect ")) }
+        let bump = lines[..<at].contains(where: asks)
+        let words = lines[at].split(separator: " ")
+        return "\(words.count > 2 ? String(words[2]) : "?") bump \(bump ? "yes" : "no")"
+    }
+    private func printPath(_ stage: String) -> String {
+        let p = text("debug.chatpath")
+        print("DUO_TURN PATH \(stage)-\(look) | \(p.replacingOccurrences(of: "\n", with: " | "))")
+        print("DUO_TURN GEO \(stage)-\(look) | \(text("geometry.window")) | BackButton \(app.buttons.matching(identifier: "BackButton").firstMatch.exists)")
+        return p
+    }
+
+    /// What #831 asks of each stage: one chat on the path, the Packing list the chat shown last, no "select a chat".
+    private func assertChatKept(_ stage: String, _ p: String) {
+        XCTAssertEqual(pathCount(p), "count 1", "\(stage)-\(look): the path isn't the one open chat (#831)")
+        XCTAssertTrue(lastShown(p).contains("packing list"), "\(stage)-\(look): the chat shown last isn't the Packing list (\(lastShown(p)))")
+        XCTAssertFalse(byID("chats.noChat").exists, "\(stage)-\(look): the chat closed and the detail asks to select a chat (#831)")
+    }
+
+    /// #831 as reported: the open Duo upright, turned onto its side and back. NOT TESTED on the simulator, where the open
+    /// Duo can't be held upright and this VOIDs by shape (`requireOpenUpright`); for a real device.
+    func testTheOpenChatStaysThroughATurnBothWays() throws {
+        let found = XCUIDevice.shared.orientation
+        launch(probes: true)
+        defer { XCUIDevice.shared.orientation = found; app.terminate() }
+        guard byID("geometry.window").waitForExistence(timeout: 30) else { try void("no geometry.window readout (-vory-geometry-probe)") }
+        guard byID("debug.chatpath").waitForExistence(timeout: 5) else { try void("no debug.chatpath readout (-vory-path-probe)") }
+        try requireOpenUpright()
+
+        // Upright: open the Packing list, by whichever way upright opens a chat.
+        guard packingRow.waitForExistence(timeout: 30) else { try void("no demo chat row") }
+        pause(1.0)
+        packingRow.tap()
+        let opened = Date().addingTimeInterval(15)
+        while Date() < opened, !lastShown(text("debug.chatpath")).contains("packing list") { pause(0.2) }
+        pause(1.0)
+        let upright = printPath("upright")
+        guard lastShown(upright).contains("packing list") else { try void("the chat didn't open upright (\(lastShown(upright)))") }
+        assertChatKept("upright", upright)
+
+        // On its side: two columns, the same chat.
+        XCUIDevice.shared.orientation = .landscapeLeft
+        guard waitForShape(landscape: true, readout: true, timeout: 10) else {
+            try void("the turn onto its side didn't take (\(text("geometry.window")))")
+        }
+        pause(1.5)
+        let side = printPath("side")
+        assertChatKept("side", side)
+        XCTAssertTrue(text("geometry.window").contains("open yes"), "side-\(look): the Chats page reads no chat open")
+
+        // Back upright: the same chat.
+        XCUIDevice.shared.orientation = .portrait
+        guard waitForShape(landscape: false, readout: true, timeout: 10) else {
+            try void("the turn back upright didn't take (\(text("geometry.window")))")
+        }
+        pause(1.5)
+        let again = printPath("upright-again")
+        assertChatKept("upright-again", again)
+        XCTAssertTrue(text("geometry.window").contains("open yes"), "upright-again-\(look): the Chats page reads no chat open")
+    }
+
+    /// #831's switch as the simulator makes it: a chat open on the closed Duo (one column, the stack) stays open when
+    /// the Duo opens onto its side (two columns, the split view). The Open press is the runner's, one per run, made on
+    /// this test's READY line; the test never turns or folds anything. The runner puts the Duo back closed after. It
+    /// prints the page's state names before and after (`DUO_FOLD PAGE`): a new one means the page was made again.
+    func testTheOpenChatStaysWhenTheClosedDuoOpens() throws {
+        launch(probes: true)
+        defer { app.terminate() }
+        guard byID("geometry.window").waitForExistence(timeout: 30) else { try void("no geometry.window readout (-vory-geometry-probe)") }
+        guard byID("debug.chatpath").waitForExistence(timeout: 5) else { try void("no debug.chatpath readout (-vory-path-probe)") }
+        try requireClosed()
+
+        // Closed: open the Packing list, pushed on the stack.
+        guard packingRow.waitForExistence(timeout: 30) else { try void("no demo chat row") }
+        pause(1.0)
+        packingRow.tap()
+        let opened = Date().addingTimeInterval(15)
+        while Date() < opened, !lastShown(text("debug.chatpath")).contains("packing list") { pause(0.2) }
+        pause(1.0)
+        let closed = printPath("closed")
+        guard lastShown(closed).contains("packing list") else { try void("the chat didn't open closed (\(lastShown(closed)))") }
+        try requireStockBack()
+        guard pathCount(closed) == "count 1", !byID("chats.noChat").exists else {
+            try void("closed: the chat isn't the one open path before the press (\(pathCount(closed)))")
+        }
+        let closedNames = pageNames(closed)
+        guard !closedNames.isEmpty else { try void("closed: no page appear note (-vory-path-probe)") }
+        assertChatKept("closed", closed)
+
+        // Open onto its side: the runner's one Open press comes on the READY line. Two columns, the same chat.
+        cueOpen()
+        guard waitForShape(landscape: true, readout: true, timeout: 60) else {
+            try void("the Open press didn't come (\(text("geometry.window")))")
+        }
+        pause(1.5)
+        let side = printPath("side")
+        let sideNames = pageNames(side)
+        let madeAgain = Set(sideNames).subtracting(closedNames).sorted()
+        let newNames = sideNames.isEmpty ? "unknown" : (madeAgain.isEmpty ? "none" : madeAgain.joined(separator: ","))
+        print("DUO_FOLD PAGE side-\(look) | closed \(closedNames.joined(separator: ",")) | new \(newNames)")
+        print("DUO_FOLD WRITER side-\(look) | \(firstEmptying(side, after: closed))")
+        assertChatKept("side", side)
+        XCTAssertTrue(text("geometry.window").contains("open yes"), "side-\(look): the Chats page reads no chat open")
+    }
+
+    /// After the closed Duo opens onto its side with the chat open: each control standing in the side strip has a
+    /// spoken label and is reached once in VoiceOver's order, and the accessibility audit finds nothing on those
+    /// controls. One Open press, on the READY line, as in the fold test. Run without the geometry and path readouts, as
+    /// the other audits are. Focus after opening has no hook: NOT TESTED.
+    func testTheSideStripAfterOpeningIsLabeledReachedOnceAndAudited() throws {
+        launch(probes: false)
+        defer { app.terminate() }
+        guard byID("debug.stripitems").waitForExistence(timeout: 30) else { try void("no debug.stripitems readout (-vory-strip-finder)") }
+        try requireClosed()
+        guard packingRow.waitForExistence(timeout: 30) else { try void("no demo chat row") }
+        pause(1.0)
+        packingRow.tap()
+        guard byID("chat.more").waitForExistence(timeout: 15) else { try void("the chat didn't open closed (no chat.more)") }
+        try requireStockBack()
+        pause(1.0)
+
+        cueOpen()
+        guard waitForShape(landscape: true, readout: false, timeout: 60) else { try void("the Open press didn't come") }
+        pause(1.5)
+        XCTAssertFalse(byID("chats.noChat").exists, "side-\(look): the chat closed (#831)")
+
+        // The strip's items, as `-vory-strip-finder` reports them: "label|id|x,y,w,h", "-" for none.
+        let el = byID("debug.stripitems")
+        let raw = el.exists ? ((el.value as? String) ?? "none: nil value") : "missing"
+        print("DUO_TURN STRIP side-\(look) | \(raw.replacingOccurrences(of: "\n", with: " / "))")
+        var items: [(label: String, id: String)] = []
+        if !(raw.hasPrefix("none") || raw == "missing") {
+            for line in raw.split(separator: "\n") {
+                let parts = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+                guard parts.count == 3 else { continue }
+                items.append((label: parts[0] == "-" ? "" : parts[0], id: parts[1] == "-" ? "" : parts[1]))
+            }
+        }
+        guard !items.isEmpty else { try void("no side-strip items after opening (\(raw))") }
+
+        // VoiceOver's stops, as `-vory-ax-oracle` reports them: "label|x,y,w,h".
+        let oracle = byID("debug.voiceover")
+        guard oracle.waitForExistence(timeout: 5) else { try void("no VoiceOver oracle (-vory-ax-oracle)") }
+        let stops = ((oracle.value as? String) ?? "").split(separator: "\n").compactMap { line -> String? in
+            guard let bar = line.lastIndex(of: "|") else { return nil }
+            return String(line[..<bar])
+        }
+        var checked = 0
+        for item in items {
+            // The finder's label, else the element's own (by its id).
+            let label = (item.label.isEmpty && !item.id.isEmpty ? byID(item.id).label : item.label)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            XCTAssertFalse(label.isEmpty, "side-\(look): strip item '\(item.id)' has no spoken label")
+            if label.isEmpty { continue }
+            checked += 1
+            let reached = stops.filter { $0 == label }.count
+            print("DUO_TURN AX side-\(look) | id '\(item.id)' label '\(label)' reached \(reached)")
+            XCTAssertEqual(reached, 1, "side-\(look): strip item '\(label)' reached \(reached) times in VoiceOver's order")
+        }
+        guard checked > 0 else { try void("no labeled strip item to check") }
+
+        // The audit: fails only on the strip's items and the chat's bar controls; every other issue is logged.
+        let stripIDs = Set(items.map(\.id).filter { !$0.isEmpty })
+        let touched: Set<String> = ["BackButton", "chat.back", "chat.more", "chat.context"]
+        var total = 0
+        var flagged: [String] = []
+        try app.performAccessibilityAudit { issue in
+            total += 1
+            let id = issue.element?.identifier ?? ""
+            let line = "\(issue.auditType) '\(issue.compactDescription)' id '\(id)' label '\(issue.element?.label ?? "")'"
+            let isTouched = stripIDs.contains(id) || touched.contains(id)
+            print("DUO_TURN AUDIT side-\(self.look) [\(isTouched ? "TOUCHED" : "OTHER")] | \(line)")
+            if isTouched { flagged.append(line) }
+            return true
+        }
+        print("DUO_TURN AUDIT-DONE side-\(look) | total=\(total) touched=\(flagged.count)")
+        XCTAssertTrue(flagged.isEmpty, "side-\(look): the audit flagged the strip or the chat's controls: \(flagged)")
+    }
+}

@@ -108,6 +108,12 @@ struct RootView: View {
             if LiveActivityCountProbe.isOn { LiveActivityCountProbe.Readout().frame(width: 1, height: 1).allowsHitTesting(false) }
             // `-vory-pop-probe`: interactive-pop state of the navigation controller holding the open chat, for UI tests.
             if PopProbe.isOn { PopProbe.Readout().frame(width: 1, height: 1).allowsHitTesting(false) }
+            // `-vory-path-probe`: the Chats path's count and what wrote it, for the turn and fold tests (#831).
+            if ChatPathProbe.isOn {
+                Text((["count \(model.chatPath.count)"] + ChatPathProbe.shared.lines).joined(separator: "\n"))
+                    .frame(width: 1, height: 1).allowsHitTesting(false)
+                    .accessibilityIdentifier("debug.chatpath")
+            }
             // `-vory-motion-probe`: push/pop transition and reply-bar/keyboard timing readouts, for UI tests.
             if DuoMotionProbe.isOn {
                 DuoMotionProbe.MotionReadout().frame(width: 1, height: 1).allowsHitTesting(false)

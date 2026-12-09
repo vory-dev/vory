@@ -56,6 +56,9 @@ struct ChatDetailStack<Placeholder: View>: View {
             placeholder()
                 .navigationDestination(for: ChatRoute.self) { route in
                     ConversationView(route: route).id(route).navigationBarBackButtonHidden(true)
+                        #if DEBUG
+                        .onAppear { ChatPathProbe.shared.note("shown split \(route.title ?? "-")") }
+                        #endif
                 }
                 .navigationDestination(for: RoomRoute.self) { r in
                     RoomView(room: r.room, initialText: r.initialText).id(r).navigationBarBackButtonHidden(true)
@@ -63,3 +66,37 @@ struct ChatDetailStack<Placeholder: View>: View {
         }
     }
 }
+
+#if DEBUG
+/// `-vory-path-probe` (#831): what happened to the Chats path, for the turn and fold tests. Each write through the
+/// Chats page's bindings, tagged with the binding's holder ("split-list" and "split-detail": the two columns' list and
+/// detail stack; "stack": one column), each branch the page's body picks, each chat a branch showed, each time the
+/// page or its split view appeared (the page with its state's name), each pop to the root the list was asked for, and
+/// each tap or write of the tab already selected. The last 32, oldest first. Kept in a plain buffer as they happen
+/// (some come from inside a view update) and published to the readout after it. Not in Release.
+@MainActor @Observable final class ChatPathProbe {
+    static let shared = ChatPathProbe()
+    static let isOn = ProcessInfo.processInfo.arguments.contains("-vory-path-probe")
+    private(set) var lines: [String] = []
+    @ObservationIgnored private var buffer: [String] = []
+    @ObservationIgnored private var publishing = false
+    @ObservationIgnored private var lastBody: Bool?
+    @ObservationIgnored private let start = Date()
+
+    func note(_ s: String) {
+        guard Self.isOn else { return }
+        buffer.append(String(format: "%.3f ", Date().timeIntervalSince(start)) + s)
+        if buffer.count > 32 { buffer.removeFirst(buffer.count - 32) }
+        guard !publishing else { return }
+        publishing = true
+        Task { @MainActor in self.publishing = false; self.lines = self.buffer }
+    }
+
+    /// The branch the Chats page's body picked, noted only when it changes.
+    func body(split: Bool) {
+        guard Self.isOn, lastBody != split else { return }
+        lastBody = split
+        note("body \(split ? "split" : "stack")")
+    }
+}
+#endif

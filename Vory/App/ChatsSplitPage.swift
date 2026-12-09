@@ -16,6 +16,12 @@ struct ChatsSplitPage: View {
     @Environment(\.reservedRegions) private var regions
     @State private var columns = NavigationSplitViewVisibility.doubleColumn
     @Environment(\.scenePhase) private var scenePhase
+    #if DEBUG
+    /// `-vory-path-probe` (#831): a name for this page's own state, made once when SwiftUI makes the state. A new name
+    /// in the probe's `page appear` notes means the page was made again, its state with it; the same name means it
+    /// only appeared again.
+    @State private var probeName = String(UUID().uuidString.prefix(6))
+    #endif
     /// The columns as they stood when the scene went into the background wide, kept until it is active again. In the
     /// background the system lays the scene out for its snapshot at its own compact size class (the open Duo on its
     /// side), the split view collapses there, and it came back showing the chat alone, the list column gone (#537). For
@@ -43,13 +49,24 @@ struct ChatsSplitPage: View {
         return (280, atFold ?? min(380, max(280, (w * 0.42).rounded(.down))))
     }
 
-    /// The model's path as a binding: the list selects into it, the detail stack shows it.
-    private var chatPath: Binding<NavigationPath> {
-        Binding(get: { model.chatPath }, set: { model.chatPath = $0 })
+    /// The model's path as a binding: the list selects into it, the detail stack shows it. `writer` names who holds
+    /// this binding ("split-list", "split-detail" or "stack"), for the probe's note on each write; Release ignores it.
+    private func chatPath(_ writer: String) -> Binding<NavigationPath> {
+        #if DEBUG
+        return Binding(get: { model.chatPath }, set: {
+            ChatPathProbe.shared.note("write \(writer) \(model.chatPath.count)->\($0.count) mw \(model.wideLayout ? "yes" : "no")")
+            model.chatPath = $0
+        })
+        #else
+        return Binding(get: { model.chatPath }, set: { model.chatPath = $0 })
+        #endif
     }
 
     var body: some View {
         page
+            #if DEBUG
+            .onAppear { ChatPathProbe.shared.note("page appear \(probeName)") }
+            #endif
             // On the page, not the split branch: the hold goes on the return whichever branch is on screen (58).
             .onChange(of: scenePhase) { _, phase in
                 let next = Self.columnsOnPhase(phase, wide: wide, columns: columns, held: columnsBeforeBackground)
@@ -59,9 +76,12 @@ struct ChatsSplitPage: View {
     }
 
     @ViewBuilder private var page: some View {
+        #if DEBUG
+        let _ = ChatPathProbe.shared.body(split: wide)
+        #endif
         if wide {
             NavigationSplitView(columnVisibility: columnsBinding) {
-                ChatListView(detailPath: chatPath)
+                ChatListView(detailPath: chatPath("split-list"))
                     .onChange(of: model.chatPath.isEmpty, initial: true) { _, empty in
                         model.chatsPathOpen = !empty; model.tabAtRoot[.chats] = empty
                     }
@@ -78,10 +98,13 @@ struct ChatsSplitPage: View {
                     // removal, the split no longer read it and gave the list its own 320 pt (2026-11-01).
                     .navigationSplitViewColumnWidth(min: listWidth.min, ideal: listWidth.ideal, max: 480)
             } detail: {
-                ChatDetailStack(path: chatPath) { NoChatPlaceholder() }
+                ChatDetailStack(path: chatPath("split-detail")) { NoChatPlaceholder() }
             }
             .navigationSplitViewStyle(.balanced)
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: { leading = $0 }
+            #if DEBUG
+            .onAppear { ChatPathProbe.shared.note("split appear") }
+            #endif
         } else {
             // One column (a phone, the closed Duo, the open Duo upright, a narrow window): the
             // list's own stack on the same path. The split view collapsed to one column left
@@ -89,7 +112,7 @@ struct ChatsSplitPage: View {
             // chat's Back, instead of the list. The open chat is `AppModel.chatPath`, the draft
             // `ComposerDrafts` and the cursor and scroll place `ChatViewMemory`, so the switch
             // between the two roots loses nothing the person had.
-            NavigationStack(path: chatPath) {
+            NavigationStack(path: chatPath("stack")) {
                 ChatListView(inModelStack: true)
                     // The bar starts coming back the instant a pop begins (the path empties at
                     // the start of the transition), reported for the list and the bar.
@@ -97,7 +120,12 @@ struct ChatsSplitPage: View {
                         Perf.stamp("pop: path empty=\(empty)")
                         model.chatsPathOpen = !empty; model.tabAtRoot[.chats] = empty
                     }
-                    .navigationDestination(for: ChatRoute.self) { route in ConversationView(route: route).countsChatOnScreen() }
+                    .navigationDestination(for: ChatRoute.self) { route in
+                        ConversationView(route: route).countsChatOnScreen()
+                            #if DEBUG
+                            .onAppear { ChatPathProbe.shared.note("shown stack \(route.title ?? "-")") }
+                            #endif
+                    }
                     .navigationDestination(for: RoomRoute.self) { r in RoomView(room: r.room, initialText: r.initialText).countsChatOnScreen(room: true) }
                     // The bar follows a chat's push and pop in this stack (`MorphState.follow`).
                     .chatsStackProbe()

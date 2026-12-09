@@ -623,6 +623,9 @@ struct DuoTabView<Content: View>: View {
             set: { newTab in
                 if model.composeReturnTab != nil { model.composeReturnTab = nil }
                 if newTab == model.selectedTab {
+                    #if DEBUG
+                    ChatPathProbe.shared.note("tab reselect \(newTab) atRoot \(model.tabAtRoot[newTab].map { $0 ? "yes" : "no" } ?? "unset")")
+                    #endif
                     if model.tabAtRoot[newTab] == false {
                         model.popToRoot[newTab, default: 0] += 1
                     }
