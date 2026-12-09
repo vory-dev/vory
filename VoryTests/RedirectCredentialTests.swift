@@ -163,7 +163,7 @@ import Testing
         }
     }
 
-    /// Not a refused redirect (M4): a 304, and a 302 with no Location. Expected today and after: a decoding error.
+    /// Not a refused redirect: a 304, and a 302 with no Location. Expected today and after: a decoding error.
     @Test(arguments: [304, 302]) func notARedirect(code: Int) async throws {
         try await SharedSessionGate.run {
         let s = try LoopbackHTTP.recorder()
@@ -279,7 +279,7 @@ import Testing
         defer { r.stop(); s.stop() }
         var req = URLRequest(url: URL(string: "ws://127.0.0.1:\(r.port)/api/ws?token=test-session-token")!)
         for (k, v) in Self.access.headers { req.setValue(v, forHTTPHeaderField: k) }
-        let session = HermesAPI.makeSession()          // the session A2 and A3 share their sockets on
+        let session = HermesAPI.makeSession()          // made as the app makes its own
         defer { session.invalidateAndCancel() }
         let pipe = WebSocketPipe(request: req, session: session)
         pipe.resume()

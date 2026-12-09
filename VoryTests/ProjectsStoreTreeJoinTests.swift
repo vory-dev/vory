@@ -152,7 +152,7 @@ import Testing
         #expect(fake.treeCalls == 2)
     }
 
-    /// A3: a broadcast never joins a read under way; it began before the change.
+    /// A broadcast never joins a read under way; it began before the change.
     @Test func aBroadcastDuringARunningReadGetsATrailingReadAtTheFloor() async {
         let clock = TestClock(), fake = Fake()
         let s = await store(fake, clock)              // read 1 at 0
@@ -173,7 +173,7 @@ import Testing
         #expect(s.membership["c1"] == "p1")
     }
 
-    // MARK: `projects.changed` (A2: requestTree, then refresh())
+    // MARK: `projects.changed` (requestTree, then refresh())
 
     @Test func aProjectsChangePastTheFloorIsReadOnceAfterIt() async {
         let clock = TestClock(), fake = Fake()
