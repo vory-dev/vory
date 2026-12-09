@@ -53,10 +53,11 @@ import Testing
         // Userinfo (an empty "@": anEmptyUserIsRefused)
         .hop("http://h/", "http://u:p@h/x", false),
         .hop("http://h/", "http://u@h/x", false),
-        // A trailing dot fails closed
+        // A trailing dot is compared as written
         .hop("http://h./", "http://h/", false),
         .hop("http://h/", "http://h./", false),
-        .hop("http://h./", "http://h./", false),
+        .hop("http://h./", "http://h./", true),
+        .hop("http://h./a", "/login", true, base: "http://h./a"),
         // IPv6
         .hop("http://[::1]:9/a", "http://[::1]:9/b", true),
         .hop("http://[::1]:9/", "http://127.0.0.1:9/", false),
@@ -80,7 +81,7 @@ import Testing
 
     @Test func anEmptyUserIsRefused() {
         guard let to = URL(string: "http://@h/x") else {
-            print("REDIRECT_RULE empty-at: Foundation makes no URL of it, so nothing can point there (NOT TESTED)")
+            Issue.record("REDIRECT_RULE empty-at: Foundation makes no URL of it, so nothing can point there (NOT TESTED)")
             return
         }
         let user = URLComponents(url: to, resolvingAgainstBaseURL: true)?.percentEncodedUser

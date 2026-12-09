@@ -33,7 +33,7 @@ public enum RedirectRule {
             case "https", "wss": scheme = "https"
             default: return nil
             }
-            guard let h = c.percentEncodedHost?.lowercased(), !h.isEmpty, !h.hasSuffix(".") else { return nil }
+            guard let h = c.percentEncodedHost?.lowercased(), !h.isEmpty else { return nil }
             host = h
             port = c.port ?? (scheme == "http" ? 80 : 443)
             hasUserInfo = c.percentEncodedUser != nil || c.percentEncodedPassword != nil || Self.authorityHasAt(url)
