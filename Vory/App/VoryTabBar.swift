@@ -259,6 +259,8 @@ struct VoryTabBar: View {
         // through the bar's gesture.
         .contentShape(.accessibility, Rectangle())
         .accessibilityLabel(tab.title)
+        // The badge's number, as a stock tab bar's badge is read; none without one (#824).
+        .accessibilityValue(badge(for: tab).map { "\($0.count)" } ?? "")
         .accessibilityIdentifier("tab.\(tab.rawValue)")
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : [.isButton])
         .accessibilityAction { select(tab) }
