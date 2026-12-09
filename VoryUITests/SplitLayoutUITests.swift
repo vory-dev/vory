@@ -109,6 +109,8 @@ final class SplitLayoutUITests: XCTestCase {
         let text = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup'")).firstMatch
         XCTAssertTrue(text.waitForExistence(timeout: 40), "the chat list never showed the mock's chats")
         shot("narrow-upright-1-list")
+        let other = "Rewrite the nightly export job"
+        XCTAssertTrue(row(other)?.isHittable == true, "\(other) is not on screen in the list: the check after the chat opens would prove nothing")
         if let r = row("Disk cleanup") { r.tap() } else { text.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
         let stockBack = app.buttons.matching(identifier: "BackButton").firstMatch
         let customBack = app.buttons["chat.back"].firstMatch
@@ -117,7 +119,7 @@ final class SplitLayoutUITests: XCTestCase {
         sleep(2)
         shot("narrow-upright-2-chat")
         XCTAssertLessThan(back.frame.minX, 80, "the chat does not cover the window: Back sits at \(Int(back.frame.minX))")
-        XCTAssertFalse(row("Weekly dependency audit")?.isHittable == true, "the list is still beside (or over) the chat")
+        XCTAssertFalse(row(other)?.isHittable == true, "the list is still beside (or over) the chat")
         let composer = app.textViews["composer.text"].firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
         XCTAssertTrue(composer.isHittable, "the composer is hidden (under the bar?)")
@@ -146,7 +148,7 @@ final class SplitLayoutUITests: XCTestCase {
         sleep(2)
         shot("split-2-list-beside-chat")
         // The list is still there beside the chat, and the tab bar did not step aside.
-        let otherRow = row("Weekly dependency audit") ?? row("Rewrite the nightly export")
+        let otherRow = row("Rewrite the nightly export")
         XCTAssertTrue(otherRow?.isHittable == true, "the chat list is not beside the open chat")
         let compose = app.buttons["chats.new"].firstMatch
         XCTAssertTrue(becomesHittable(compose, timeout: 5), "the tab bar hid although the list is beside the chat")

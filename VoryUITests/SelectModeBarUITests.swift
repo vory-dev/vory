@@ -54,7 +54,7 @@ final class SelectModeBarUITests: XCTestCase {
         pause(2)
 
         // Select from a row's menu: that row is picked.
-        row("Weekly dependency audit").press(forDuration: 1.0)
+        row("Rewrite the nightly export job").press(forDuration: 1.0)
         XCTAssertTrue(app.buttons["Select"].firstMatch.waitForExistence(timeout: 5), "no Select in the row's menu")
         app.buttons["Select"].firstMatch.tap()
         pause(1.5)
@@ -84,7 +84,7 @@ final class SelectModeBarUITests: XCTestCase {
         }
 
         // Nothing picked: the actions wait.
-        row("Weekly dependency audit").tap()
+        row("Rewrite the nightly export job").tap()
         pause(1)
         XCTAssertEqual(app.staticTexts["morph.title"].firstMatch.label, "Select Chats")
         // Off, and said so: a button that is not enabled is read "dimmed" by VoiceOver.
@@ -144,7 +144,7 @@ final class SelectModeBarUITests: XCTestCase {
     func testInSelectModeATapPicksAndALongPressOpensNoMenu() throws {
         continueAfterFailure = true
         try launchOnChats()
-        select(from: "Weekly dependency audit")
+        select(from: "Rewrite the nightly export job")
         let archive = app.buttons["chats.select.archive"].firstMatch
 
         reveal("Backup verification").tap(); pause(1)
@@ -189,7 +189,7 @@ final class SelectModeBarUITests: XCTestCase {
             let label = reveal(picked).label
             XCTAssertTrue(label.hasPrefix("Archived"), "\(picked) was not archived: \(label)")
         }
-        for kept in ["Rotate the API keys", "Backup verification", "Weekly dependency audit", "Rewrite the nightly export job"] {
+        for kept in ["Rotate the API keys", "Backup verification", "Disk cleanup on the log host", "Rewrite the nightly export job"] {
             let label = reveal(kept).label
             XCTAssertFalse(label.hasPrefix("Archived"), "\(kept) was archived with the selection: \(label)")
         }

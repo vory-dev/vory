@@ -109,7 +109,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// for a frame check of what the page shows before its history lands.
     func testColdOpen() throws {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
-        launch(url: url, token: token)
+        launch(url: url, token: token, extra: ["-chats.scheduled.open", "YES"])
         // A fresh install on the phone asks about the local network first; the list waits on it.
         let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"]
         if allow.waitForExistence(timeout: 8) { allow.tap() }

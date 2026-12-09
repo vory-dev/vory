@@ -331,7 +331,7 @@ final class ReconnectFaultUITests: XCTestCase {
         log("away")
         pause(40)
         dropSockets()
-        touch(title: "Weekly dependency audit", preview: "Moved on while you were away")
+        touch(title: "Disk cleanup on the log host", preview: "Moved on while you were away")
         pause(25)
         app.activate()
         log("back")
