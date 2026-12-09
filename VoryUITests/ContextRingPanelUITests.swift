@@ -95,6 +95,18 @@ final class ContextRingPanelUITests: XCTestCase {
         }
     }
 
+    /// #818's hidden key holders must never be a VoiceOver stop: no "Pin or Unpin Chat", and no "New Chat" without size.
+    private func assertHiddenKeysAreNoStops(stage: String) {
+        guard let stops = voiceOverStops() else {
+            XCTFail("\(stage): no VoiceOver oracle (debug.voiceover)")
+            return
+        }
+        let leaked = stops.filter { $0.label == "Pin or Unpin Chat" || ($0.label == "New Chat" && ($0.frame.width < 1 || $0.frame.height < 1)) }
+        print("CONTEXT_RING HIDDEN-KEYS \(stage) | stops=\(stops.count) leaked=\(leaked.count)")
+        XCTAssertFalse(stops.isEmpty, "\(stage): the VoiceOver oracle listed no stops")
+        XCTAssertTrue(leaked.isEmpty, "\(stage): a hidden key holder is a VoiceOver stop: \(leaked)")
+    }
+
     private func waitGone(_ el: XCUIElement, timeout: TimeInterval = 5) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
@@ -422,12 +434,15 @@ final class ContextRingPanelUITests: XCTestCase {
         openContextFromMoreMenu(stage: "closed-duo-menu-\(currentLook)")
         assertPanelLoadedAndControls(stage: "closed-duo-menu-\(currentLook)", expectPopover: false, winFrame: winFrame, stripWidth: stripWidth, exerciseRefresh: false)
         closePanel(stage: "closed-duo-menu-\(currentLook)")
+        assertHiddenKeysAreNoStops(stage: "closed-duo-\(currentLook)")
 
         // More > New Chat switches cleanly to the new chat (DemoGateway returns 9% usage on
         // session.create/session.usage; nil-usage ring hiding is covered in unit tests).
         more.tap()
-        let newChatItem = app.buttons.matching(NSPredicate(format: "label == 'New Chat' AND identifier != 'chats.new'")).firstMatch
+        // The More menu's New Chat, never the strip's compose (chats.new) or a hidden key holder (keys.*, #818).
+        let newChatItem = app.buttons.matching(NSPredicate(format: "label == 'New Chat' AND identifier != 'chats.new' AND NOT (identifier BEGINSWITH 'keys.')")).firstMatch
         XCTAssertTrue(newChatItem.waitForExistence(timeout: 5), "Closed Duo More menu missing New Chat")
+        XCTAssertGreaterThan(newChatItem.frame.width, 1, "Closed Duo: the New Chat picked has no size: \(formatRect(newChatItem.frame))")
         newChatItem.tap()
         let newChatTitle = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'chat.titlePill' AND label CONTAINS[c] 'New chat'")).firstMatch
         XCTAssertTrue(newChatTitle.waitForExistence(timeout: 10), "Closed Duo did not switch to New chat")
@@ -567,12 +582,15 @@ final class ContextRingPanelUITests: XCTestCase {
         openContextFromMoreMenu(stage: "17pro-menu-\(currentLook)")
         assertPanelLoadedAndControls(stage: "17pro-menu-\(currentLook)", expectPopover: false, winFrame: winFrame, exerciseRefresh: false)
         closePanel(stage: "17pro-menu-\(currentLook)")
+        assertHiddenKeysAreNoStops(stage: "17pro-\(currentLook)")
 
         // More > New Chat updates the morph bar to the new chat (DemoGateway returns 9% usage on
         // session.create/session.usage; nil-usage ring hiding is covered in unit tests).
         more.tap()
-        let newChatItem = app.buttons.matching(NSPredicate(format: "label == 'New Chat' AND identifier != 'chats.new'")).firstMatch
+        // The More menu's New Chat, never the strip's compose (chats.new) or a hidden key holder (keys.*, #818).
+        let newChatItem = app.buttons.matching(NSPredicate(format: "label == 'New Chat' AND identifier != 'chats.new' AND NOT (identifier BEGINSWITH 'keys.')")).firstMatch
         XCTAssertTrue(newChatItem.waitForExistence(timeout: 5), "17 Pro More menu missing New Chat")
+        XCTAssertGreaterThan(newChatItem.frame.width, 1, "17 Pro: the New Chat picked has no size: \(formatRect(newChatItem.frame))")
         newChatItem.tap()
         let newChatTitle = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'chat.titlePill' AND label CONTAINS[c] 'New chat'")).firstMatch
         XCTAssertTrue(newChatTitle.waitForExistence(timeout: 10), "17 Pro morph bar did not switch to New chat")
