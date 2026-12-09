@@ -979,6 +979,8 @@ def rest(path: str, query: dict) -> tuple[int, object] | None:
         return 200, {"name": "gateway-restart", "running": running, "exit_code": None if running else 0, "pid": 4243,
                      "lines": ["=== hermes gateway restart ===", "stopping gateway (pid 4242)", "starting gateway"] + ([] if running else ["gateway up (pid 4243)"])}
     if base == "/api/model/options":
+        if RESTART_REQUIRED[0]:
+            return 503, {"detail": "Restart required"}
         return 200, model_options()
     if base == "/api/model/auxiliary":
         return 200, {"main": {"provider": PROVIDER, "model": MODEL}, "tasks": [
@@ -1083,6 +1085,10 @@ COMPANION: dict = {"version": None, "restart": False, "files": {}, "uploaded_at"
 COMPANION_OLD_SCRIPT = b"# vory-push companion: an older build, as the mock serves it\n"
 COMPANION_FILES = ("/plugins/vory-push/plugin.yaml", "/plugins/vory-push/hermes_push.py", "/plugins/vory-push/__init__.py",
                    "/push/status.json")
+# The restart-required skew (#824, test only; off unless --restart-required is given): GET /api/model/options answers
+# a 503 whose detail starts with "Restart required", the words the app checks for (MaintenanceModel.isRestartRequired).
+# It holds for the mock's life.
+RESTART_REQUIRED = [False]
 
 
 def _companion_file(p: str) -> str | None:
@@ -4352,8 +4358,10 @@ async def main() -> None:
     ap.add_argument("--context-none", action="store_true", help="no usage carries a context figure; session.context_breakdown answers with no window: a chat no agent holds. Run with --authority")
     ap.add_argument("--companion", default=None, metavar="VERSION", help="the gateway has this older companion, and Software Update's install over it is served (test only, #635)")
     ap.add_argument("--companion-restart", action="store_true", help="with --companion: the new companion reports in only after a gateway restart")
+    ap.add_argument("--restart-required", action="store_true", help="GET /api/model/options answers 503 'Restart required' (test only, #824)")
     args = ap.parse_args()
     COMPANION.update(version=args.companion, restart=args.companion_restart)
+    RESTART_REQUIRED[0] = args.restart_required
     PROFILES_DELAY[0] = args.profiles_delay
     EXTRA_MODELS[0] = args.extra_models
     titles = ["Rename the staging bucket", "Backup verification", "Standup notes", "Rotate the API keys", "Trim the CI cache", "Plan the migration"]
