@@ -46,6 +46,9 @@ public struct ProjectTreeNode: Codable, Sendable {
     public var isAuto: Bool?
     public var isNoProject: Bool?
     public var sessionIds: [String]?
+    /// How many chats the node holds on the gateway. More than `sessionIds` when the read's `session_limit` cut it.
+    /// Optional: an older gateway may not send it.
+    public var sessionCount: Int?
 }
 
 public struct ProjectsTreeResponse: Codable, Sendable {

@@ -101,9 +101,9 @@ public final class GatewayRuntime {
     private func payOwedRefreshes() {
         if owedListRefresh {
             owedListRefresh = false
-            // No direct `refreshTree()` here either: the reload this notice starts re-reads the
-            // grouping itself, the same doubling as the live `sessions.changed` handler below.
+            // The grouping too, as the live `sessions.changed` handler below asks for it.
             NotificationCenter.default.post(name: .hermesSessionsChanged, object: nil)
+            projects.requestTree()
         }
         if owedSnapshot { publishSnapshot(refreshSessions: owedSessionsRefresh) }
     }
@@ -746,12 +746,17 @@ public final class GatewayRuntime {
             publishSnapshot(refreshSessions: true)
             // Away, the lists are read again once on the way back (see `owedListRefresh`).
             guard !isAway else { owedListRefresh = true; break }
-            // The list reload this notice starts re-reads the project grouping itself
-            // (`refresh()` fetches the tree). Asking for the tree here as well made two
-            // `projects.tree` calls per broadcast before any coalescing, and every reload
-            // trigger the notice caused asked for them again.
+            // The grouping is asked for here, not only by the chat list's reload: the Projects tab's
+            // counts and a chat's Project menu read it while no list is showing. The store answers
+            // each broadcast with a read that begins after it (a trailing one while a read runs) and
+            // keeps tree reads at least `treeFloor` apart, so a burst of broadcasts costs at most one
+            // `projects.tree` per floor.
             NotificationCenter.default.post(name: .hermesSessionsChanged, object: nil)
+            projects.requestTree()
         case "projects.changed":
+            // A project made, renamed or removed can change the grouping too: as for `sessions.changed`, a tree read
+            // begins after this broadcast, and the refresh's load shares that read, not an older one.
+            projects.requestTree()
             Task { await projects.refresh() }
         case "cron.changed":
             NotificationCenter.default.post(name: .hermesCronChanged, object: nil)
