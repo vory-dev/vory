@@ -44,6 +44,9 @@ struct ConversationView: View {
     /// list (+, "/", "@") would reach across it from under the fold (Duo stage 2;
     /// `ReservedRegions.dockLift`).
     @Environment(\.reservedRegions) private var regions
+    /// The chat's own width class, read here at the presenter for the context panel's stock bar (ContextBreakdownSheet
+    /// `presenterRegularWidth`): inside the presented sheet the iPad can report compact.
+    @Environment(\.horizontalSizeClass) private var contextPresenterSizeClass
     /// The bottom of the dock's slot (window space), for the DEBUG readout. The lift is worked out from where the dock
     /// stands unlifted (`foldLift(keyboard:)`), never from where the lift has put it: measured lifted, the dock was off the
     /// fold, the lift went to 0 and it dropped back.
@@ -106,6 +109,14 @@ struct ConversationView: View {
     }
     #endif
     #endif
+    /// The More sheet's context panel: whether this chat sits in a regular-width window (iOS); always false on the Mac.
+    private var contextPresenterRegular: Bool {
+        #if os(iOS)
+        contextPresenterSizeClass == .regular
+        #else
+        false
+        #endif
+    }
     /// The floating header's height on iOS; the Mac's header is the window toolbar, outside the thread.
     #if os(macOS)
     @State private var headerHeight: CGFloat = 0
@@ -260,7 +271,7 @@ struct ConversationView: View {
                     .navigationTitle(pageShown ? chat.title : model.selectedTab.title)
                     .toolbar(.hidden, for: .navigationBar)
                     #endif
-                    .sheet(isPresented: $showContext) { ContextBreakdownSheet(chat: chat).sheetFrame().withAppModel().modelConfirmationCover() }
+                    .sheet(isPresented: $showContext) { ContextBreakdownSheet(chat: chat, asPopover: false, presenterRegularWidth: contextPresenterRegular).sheetFrame().withAppModel().modelConfirmationCover() }
                     // "All Models…" from a model menu for this chat (#401); the bot card opens it itself while it is up.
                     .onChange(of: model.modelChooser?.id) { _, _ in
                         guard let r = model.modelChooser, r.chat === chat, !showProfile else { return }
