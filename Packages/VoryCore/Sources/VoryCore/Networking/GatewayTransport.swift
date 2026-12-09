@@ -44,7 +44,7 @@ final class WebSocketPipe: GatewayFramePipe, @unchecked Sendable {
             cfg.httpShouldSetCookies = false
             cfg.waitsForConnectivity = false
             cfg.timeoutIntervalForRequest = 20
-            session = URLSession(configuration: cfg)
+            session = URLSession(configuration: cfg, delegate: SameHostRedirects.shared, delegateQueue: nil)
             ownSession = session
         }
         task = session.webSocketTask(with: request)

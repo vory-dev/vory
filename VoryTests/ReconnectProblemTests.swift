@@ -130,13 +130,16 @@ import Testing
     // MARK: Cloudflare's pages, told apart
 
     @Test func aRedirectToCloudflareAccessIsToldAsASignInVoryCannotDo() async throws {
-        let server = try CannedHTTPServer(response: "HTTP/1.1 302 Found\r\nLocation: https://team.cloudflareaccess.com/cdn-cgi/access/login/gw.example.com?kid=k\r\nServer: cloudflare\r\nCF-RAY: test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        let landing = try LoopbackHTTP.recorder()
+        defer { landing.stop() }
+        let server = try CannedHTTPServer(response: "HTTP/1.1 302 Found\r\nLocation: http://localhost:\(landing.port)/cdn-cgi/access/login/gw?kid=k\r\nServer: cloudflare\r\nCF-RAY: test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
         defer { server.stop() }
         let s = socket(port: server.port)
         await s.connect()
         let state = await waitFor(s, seconds: 10) { Self.unreachable($0) != nil }
         #expect(Self.unreachable(state) == .cloudflareSignIn, "state \(state)")
         #expect(state.label == "Cloudflare wants a sign-in")
+        #expect(landing.count == 0, "the 302 was followed: \(landing.requests)")
         await s.disconnect()
     }
 

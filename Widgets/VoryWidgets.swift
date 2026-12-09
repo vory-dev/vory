@@ -60,6 +60,7 @@ struct SnapshotProvider: TimelineProvider {
         }
         guard let (conn, secrets) = creds else { return snap }
         let api = HermesAPI(gateway: conn.gateway, signer: RequestSigner(authMode: conn.authMode, secrets: secrets))
+        defer { Task { await api.finish() } }
         if let r: SessionListResponse = try? await api.get("/api/sessions", query: [URLQueryItem(name: "order", value: "recent"), URLQueryItem(name: "limit", value: "8")], profile: snap.profile) {
             let needs = Set(snap.chats.filter(\.needsYou).map(\.id))
             snap.chats = r.sessions.map { s in

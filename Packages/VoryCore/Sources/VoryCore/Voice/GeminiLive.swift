@@ -95,12 +95,14 @@ public enum GeminiLive {
         public static let freeTierNote = "On Google's free tier, what you say may be used to improve Google's products; a paid key is not. See Google's terms."
 
         /// One cheap call: lists a model. OK, or Google's reason (the key never appears in it).
-        public static func check(_ key: String, session: URLSession = HermesAPI.makeSession()) async -> Result<Void, CheckFailure> {
+        public static func check(_ key: String, session: URLSession? = nil) async -> Result<Void, CheckFailure> {
             var c = URLComponents(); c.scheme = "https"; c.host = host; c.path = "/v1beta/models"
             c.queryItems = [URLQueryItem(name: "pageSize", value: "1"), URLQueryItem(name: "key", value: key)]
             guard let url = c.url else { return .failure(.init(message: "Bad request")) }
+            let s = session ?? HermesAPI.makeSession()
+            defer { if session == nil { s.finishTasksAndInvalidate() } }
             do {
-                let (data, response) = try await session.data(from: url)
+                let (data, response) = try await s.data(from: url)
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                 if (200..<300).contains(status) { return .success(()) }
                 let detail = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]).flatMap { ($0["error"] as? [String: Any])?["message"] as? String }
@@ -139,10 +141,12 @@ public enum GeminiLive {
         }
 
         /// A few words in a voice through the TTS model (one small call), as a chunk to play.
-        public static func preview(voice: String, key: String, text: String = "Hi. This is how I sound.", session: URLSession = HermesAPI.makeSession()) async throws -> AudioChunk {
+        public static func preview(voice: String, key: String, text: String = "Hi. This is how I sound.", session: URLSession? = nil) async throws -> AudioChunk {
             var c = URLComponents(); c.scheme = "https"; c.host = host; c.path = "/v1beta/models/gemini-3.8-flash-tts:generateContent"
             c.queryItems = [URLQueryItem(name: "key", value: key)]
             guard let url = c.url else { throw Failure(message: "Bad request") }
+            let s = session ?? HermesAPI.makeSession()
+            defer { if session == nil { s.finishTasksAndInvalidate() } }
             var request = URLRequest(url: url)
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -154,7 +158,7 @@ public enum GeminiLive {
                 ]),
             ])
             request.httpBody = try JSONEncoder().encode(body)
-            let (data, response) = try await session.data(for: request)
+            let (data, response) = try await s.data(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             guard (200..<300).contains(status) else {
                 let detail = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]).flatMap { ($0["error"] as? [String: Any])?["message"] as? String }

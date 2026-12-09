@@ -5,6 +5,8 @@ public enum HermesAPIError: LocalizedError, Sendable {
     case htmlResponse(status: Int)
     /// The HTML that answered is Cloudflare Access's sign-in page: a sign-in in a browser, which Vory cannot do.
     case cloudflareAccess(status: Int)
+    /// A redirect from https to plain http on the gateway's own host: refused, so the credential isn't sent in the clear.
+    case insecureRedirect(status: Int)
     case http(status: Int, detail: String)
     case unauthorized(String)
     case decoding(String)
@@ -17,6 +19,8 @@ public enum HermesAPIError: LocalizedError, Sendable {
             return "This URL is not the Hermes dashboard API (got an HTML login/page). Use the `hermes serve` / dashboard URL, add Access service-token headers if Cloudflare Access is on, and confirm the tunnel upgrades WebSockets."
         case .cloudflareAccess:
             return "Cloudflare Access asked for a sign-in in a browser, which Vory can't do. Check the tunnel's Access settings, or add an Access service token to this gateway in Vory."
+        case .insecureRedirect:
+            return "Your gateway redirected to an unencrypted (http) address, so Vory stopped to keep your sign-in private."
         // A restart that outlasted the call's waits (`HermesAPI.answered`).
         case .http(503, "gateway_not_ready"): return "The gateway is restarting. Try again in a moment."
         case .http(let status, let detail): return detail.isEmpty ? "HTTP \(status)" : "\(detail) (HTTP \(status))"
@@ -89,7 +93,7 @@ public actor HermesAPI {
     /// new one; a call still on the old one fails as a dropped connection does, into its caller's usual handling.
     public func resetSession() {
         let old = urlSession
-        urlSession = makeSession?() ?? URLSession(configuration: old.configuration)
+        urlSession = makeSession?() ?? URLSession(configuration: old.configuration, delegate: old.delegate, delegateQueue: nil)
         sessionResets += 1
         old.invalidateAndCancel()
     }
@@ -101,7 +105,7 @@ public actor HermesAPI {
         cfg.timeoutIntervalForRequest = 30
         cfg.timeoutIntervalForResource = 300
         cfg.waitsForConnectivity = false
-        return URLSession(configuration: cfg)
+        return URLSession(configuration: cfg, delegate: SameHostRedirects.shared, delegateQueue: nil)
     }
 
     public func updateSigner(_ s: RequestSigner) { signer = s }
@@ -159,6 +163,7 @@ public actor HermesAPI {
         request.setValue("*/*", forHTTPHeaderField: "Accept")
         let (tmp, response) = try await urlSession.download(for: request)
         guard let http = response as? HTTPURLResponse else { throw HermesAPIError.transport("No HTTP response") }
+        if Self.isRedirect(http) { throw Self.redirectError(http) }
         if http.statusCode >= 400 {
             let data = (try? Data(contentsOf: tmp)) ?? Data()
             throw Self.error(for: http, data: data)
@@ -180,6 +185,7 @@ public actor HermesAPI {
             items.append(URLQueryItem(name: "profile", value: profile))
         }
         let (data, http, refreshed) = try await answered(method, path, items: items, body: body, authenticated: authenticated, directOnly: directOnly, waitsOutRestart: waitsOutRestart)
+        if Self.isRedirect(http) { throw Self.redirectError(http) }
         if http.statusCode >= 400 { throw Self.error(for: http, data: data) }
         // The retry after a renewal is judged by its status alone, as before.
         if !refreshed, Self.looksLikeHTML(http: http, data: data) { throw Self.htmlError(http) }
@@ -326,7 +332,7 @@ public actor HermesAPI {
     /// An answer that says the direct route did not reach the gateway (an Access sign-in page,
     /// a captive portal, credentials only the relay has fresh), not that the gateway refused.
     public nonisolated static func shouldTryRelay(http: HTTPURLResponse, data: Data) -> Bool {
-        http.statusCode == 401 || looksLikeHTML(http: http, data: data)
+        http.statusCode == 401 || isRedirect(http) || looksLikeHTML(http: http, data: data)
     }
 
     /// A direct call that got no answer; `cancelled` is the caller giving up, not the network;
@@ -414,6 +420,50 @@ public actor HermesAPI {
     public nonisolated static func htmlError(_ http: HTTPURLResponse) -> HermesAPIError {
         ConnectProblem.isAccessSignIn(http.url?.absoluteString) ? .cloudflareAccess(status: http.statusCode) : .htmlResponse(status: http.statusCode)
     }
+
+    /// A redirect that was refused (PAPER-REDIRECTS r5, 3.2): 301, 302, 303, 307 or 308 with a Location. A 300, a 304, or
+    /// a redirect code with no Location is not one, and goes on as before.
+    nonisolated static func isRedirect(_ http: HTTPURLResponse) -> Bool {
+        [301, 302, 303, 307, 308].contains(http.statusCode) && !(http.value(forHTTPHeaderField: "Location") ?? "").isEmpty
+    }
+
+    /// `url` without its query or fragment: an Access Location can carry the original query (and a token) back in its
+    /// redirect_url, and a socket's own address carries ?token= or ?ticket=.
+    nonisolated static func withoutQuery(_ url: URL) -> URL? {
+        guard var c = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return nil }
+        c.query = nil
+        c.fragment = nil
+        return c.url
+    }
+
+    /// Where a redirect pointed, resolved against the address that answered, without its query or fragment.
+    nonisolated static func redirectTarget(_ http: HTTPURLResponse) -> URL? {
+        guard let location = http.value(forHTTPHeaderField: "Location"),
+              let to = URL(string: location, relativeTo: http.url)?.absoluteURL else { return nil }
+        return withoutQuery(to)
+    }
+
+    /// From https (or wss) to http (or ws) on the same host.
+    nonisolated static func isDowngrade(from: URL?, to: URL?) -> Bool {
+        guard let from, let to,
+              let a = URLComponents(url: from, resolvingAgainstBaseURL: true),
+              let b = URLComponents(url: to, resolvingAgainstBaseURL: true),
+              let host = a.percentEncodedHost?.lowercased(), host == b.percentEncodedHost?.lowercased() else { return false }
+        let fromScheme = a.scheme?.lowercased(), toScheme = b.scheme?.lowercased()
+        return (fromScheme == "https" || fromScheme == "wss") && (toScheme == "http" || toScheme == "ws")
+    }
+
+    /// The error for a refused redirect, in this order: Access's sign-in; the same host down to http; anything else.
+    nonisolated static func redirectError(_ http: HTTPURLResponse) -> HermesAPIError {
+        let to = redirectTarget(http)
+        if ConnectProblem.isAccessSignIn(to?.absoluteString) { return .cloudflareAccess(status: http.statusCode) }
+        if isDowngrade(from: http.url, to: to) { return .insecureRedirect(status: http.statusCode) }
+        return .htmlResponse(status: http.statusCode)
+    }
+
+    /// Lets the session go once its calls are done: for a HermesAPI made for one call or one test (PAPER-REDIRECTS r5,
+    /// 3.4). Nothing may be sent through it afterwards.
+    public func finish() { urlSession.finishTasksAndInvalidate() }
 
     public nonisolated static func error(for http: HTTPURLResponse, data: Data) -> HermesAPIError {
         if looksLikeHTML(http: http, data: data) { return htmlError(http) }
