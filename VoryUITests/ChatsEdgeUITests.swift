@@ -14,7 +14,9 @@ import XCTest
 /// HERMES_E2E_TOKEN are set.
 ///
 /// The rules. E1 (closed, Chats, light and dark): the first chat cell's right edge is at or left of the side column's
-/// left edge. The column's edge is the leftmost tab's slot less 4 pt, the room the tab capsule keeps around its slots.
+/// left edge. On Vory's own bar the column's edge is the leftmost of the layout's tabs less 4 pt, the room the tab
+/// capsule keeps around its slots; on the stock strip it is the lesser of the stock tab bar's own left edge and the
+/// leftmost of its buttons and the strip's items (Search, Bot, Compose), with no inset.
 /// E2 (closed; Files, Settings, Projects, Sessions): the first cell's right edge against the same edge. E3 (closed,
 /// Chats): the first chat cell's left edge, a READ. C (any other pose): the first chat cell's whole frame, a READ.
 /// W1 (closed, Chats): a swipe to the left on the first chat row shows Delete, which takes a tap, and a tap elsewhere
@@ -50,6 +52,8 @@ final class ChatsEdgeUITests: XCTestCase {
     private var leg = ""
     private var pose = "unknown"
     private var shots: URL?
+    /// The launch's layout, by raw value: the only tabs the edge and the launch check look for.
+    private var layoutTabs: [String] = []
 
     private static let layoutA = ["-tabLayout", "chats,bots,files,settings", "-tabLayout.homeFirstApplied", "YES"]
     private static let layoutB = ["-tabLayout", "chats,projects,sessions,settings", "-tabLayout.homeFirstApplied", "YES"]
@@ -59,6 +63,13 @@ final class ChatsEdgeUITests: XCTestCase {
     private static let scheduledTitles = ["Weekly dependency audit"]
     /// The room the tab capsule keeps around its slots.
     private static let capsuleInset: CGFloat = 4
+    /// The tab titles by raw value, copied from AppModel.AppTab.title, for the stock tab bar, which has no `tab.` ids.
+    private static let tabTitles: [String: String] = [
+        "chats": "Chats", "dashboard": "Home", "bots": "Bots", "files": "Files",
+        "sessions": "Sessions", "projects": "Projects", "settings": "Settings",
+    ]
+    /// The page heading off the floating top bar while selecting, matched case-sensitively.
+    private static let headingMatch = NSPredicate(format: "label == 'Select Chats' OR label ENDSWITH ' Selected'")
 
     /// A proven chat row: its title, its cell's frame and its button's frame, as read at the pick.
     private struct Row {
@@ -108,14 +119,57 @@ final class ChatsEdgeUITests: XCTestCase {
         return w.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: pt.x - o.x, dy: pt.y - o.y))
     }
 
-    /// The side column's left edge: the leftmost tab's slot, less the capsule's own room.
-    private func columnEdge() -> CGFloat? {
-        var xs: [CGFloat] = []
-        for t in ["chats", "bots", "files", "projects", "sessions", "settings", "dashboard"] {
-            let e = byID("tab.\(t)")
-            if e.exists { xs.append(e.frame.minX) }
+    /// The closed Duo's strip, as the window's trailing band: from the stock tab bar's own frame when it stands in the
+    /// window's right half, else from the strip's own items (Search, Bot, Compose). Nil when neither is found, or when
+    /// the strip is on the leading side (this suite measures a trailing strip and says so).
+    private func strip() -> (minX: CGFloat, maxX: CGFloat, via: String)? {
+        let w = app.windows.firstMatch.frame
+        let bar = app.tabBars.firstMatch
+        if bar.exists, !bar.frame.isEmpty, bar.frame.midX > w.midX { return (bar.frame.minX, w.maxX, "bar") }
+        let items = ["chats.search", "chats.profile", "chats.new"].map { byID($0) }
+            .filter { $0.exists && $0.isHittable && $0.frame.midX > w.midX }.map(\.frame.minX)
+        return items.min().map { ($0, w.maxX, "items") }
+    }
+
+    /// A tab's button and how it was found: Vory's own bar's `tab.<raw>` where it stands (the iPhone 17 Pro), else
+    /// the stock tab bar's button by its title (the closed Duo), else a button of that title inside the strip, never
+    /// the stock Back (which can read "Chats") and never a page's own button of the same title.
+    private func tabButton(_ raw: String) -> (element: XCUIElement, via: String)? {
+        let own = byID("tab.\(raw)")
+        if own.exists { return (own, "id") }
+        guard let title = Self.tabTitles[raw] else { return nil }
+        let inBar = app.tabBars.buttons[title].firstMatch
+        if inBar.exists { return (inBar, "tabBar") }
+        guard let s = strip() else { return nil }
+        let named = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != 'BackButton'", title))
+            .allElementsBoundByIndex.first(where: {
+                $0.exists && !$0.frame.isEmpty && $0.frame.midX >= s.minX - 2 && $0.frame.midX <= s.maxX + 2
+            })
+        return named.map { ($0, "label") }
+    }
+
+    /// The side column's left edge, and how it was found, for the verdict's detail. On Vory's own bar, the leftmost of
+    /// the layout's own tabs, less the capsule's own room. On the stock strip, the lesser of the stock tab bar's own
+    /// left edge (when it stands in the window's right half) and the leftmost of its buttons and the strip's three
+    /// items (Search, Bot, Compose), with no inset. No edge when neither is found, or when the strip is on the leading
+    /// side.
+    private func columnEdge() -> (edge: CGFloat?, detail: String) {
+        let own = layoutTabs.map { byID("tab.\($0)") }.filter { $0.exists && !$0.frame.isEmpty }.map(\.frame.minX)
+        if let m = own.min() {
+            return (m - Self.capsuleInset, "edge \(n(m - Self.capsuleInset)) via own bar (leftmost tab \(n(m)), less \(n(Self.capsuleInset)))")
         }
-        return xs.min().map { $0 - Self.capsuleInset }
+        let w = app.windows.firstMatch.frame
+        let bar = app.tabBars.firstMatch
+        let stripItems = ["chats.search", "chats.profile", "chats.new"].map { byID($0) }.filter { $0.exists && $0.isHittable }
+        let found = (bar.exists ? bar.buttons.allElementsBoundByIndex : []) + stripItems
+        let barX: CGFloat? = bar.exists && !bar.frame.isEmpty && bar.frame.midX > w.midX ? bar.frame.minX : nil
+        let itemX: CGFloat? = found.filter { $0.exists && !$0.frame.isEmpty && $0.frame.midX > w.midX }.map(\.frame.minX).min()
+        guard let edge = [barX, itemX].compactMap({ $0 }).min() else {
+            let leading = (bar.exists && !bar.frame.isEmpty && bar.frame.midX <= w.midX) || found.contains { $0.exists && !$0.frame.isEmpty && $0.frame.midX <= w.midX }
+            return (nil, leading ? "no edge: the strip is not on the trailing side" : "no edge: no tab bar or strip item found")
+        }
+        let via = barX == edge ? "bar" : "items"
+        return (edge, "edge \(n(edge)) via \(via) (bar \(barX.map { n($0) } ?? "none"), items \(itemX.map { n($0) } ?? "none"))")
     }
 
     /// How many cells by index one read looks at, so a leg stays inside its time. A read that leaves cells unread says
@@ -174,12 +228,11 @@ final class ChatsEdgeUITests: XCTestCase {
     /// The same at a leg's end, back on the Chats list first if the leg ended in a chat or on another tab.
     private func scheduledAtEnd() {
         if chatOpen() {
-            let back = byID("chat.back")
+            let back = chatBack()
             if back.exists && back.isHittable { back.tap(); pause(1.5); note("the leg's end: back from the open chat") }
         }
         if !byID("chats.scheduled").exists {
-            let tab = byID("tab.chats")
-            if tab.exists && tab.isHittable { tab.tap(); pause(1.5); note("the leg's end: the Chats tab tapped to read the section") }
+            if let tab = tabButton("chats")?.element, tab.exists && tab.isHittable { tab.tap(); pause(1.5); note("the leg's end: the Chats tab tapped to read the section") }
         }
         _ = scheduledState("end")
     }
@@ -243,9 +296,26 @@ final class ChatsEdgeUITests: XCTestCase {
     }
 
     private func chatOpen() -> Bool { byID("chat.header").exists || byID("chat.back").exists }
-    private func title() -> String {
+    /// The open chat's Back: Vory's own (`chat.back`) where it stands, else UIKit's stock BackButton (the closed Duo).
+    private func chatBack() -> XCUIElement {
+        let own = byID("chat.back")
+        return own.exists ? own : app.buttons.matching(identifier: "BackButton").firstMatch
+    }
+    /// The page's title and where it was read: the floating top bar's `morph.title` where it stands (the 17 Pro), else
+    /// the page heading in the stock navigation bar while selecting (the Duo, the iPad), else "none".
+    private func titleRead() -> (text: String, via: String) {
         let t = app.staticTexts["morph.title"].firstMatch
-        return t.exists ? t.label : "none"
+        if t.exists { return (t.label, "morph") }
+        let h = app.navigationBars.staticTexts.matching(Self.headingMatch).firstMatch
+        return h.exists ? (h.label, "heading") : ("none", "none")
+    }
+    private func title() -> String { titleRead().text }
+    /// Printed only, when the title reads "none": the heading matches on the whole page against those in the
+    /// navigation bar, so a heading standing outside the bar shows in the log. It is not used for a verdict.
+    private func headingOutsideBar(_ when: String) {
+        let all = app.staticTexts.matching(Self.headingMatch).allElementsBoundByIndex.filter { $0.exists }
+        let inBar = app.navigationBars.staticTexts.matching(Self.headingMatch).allElementsBoundByIndex.filter { $0.exists }
+        note("W2 title \(when) none: heading matches on the page \(all.count), in the navigation bar \(inBar.count) [\(all.map { "'\($0.label)'\(f($0.frame))" }.joined(separator: " "))]")
     }
 
     private func shot(_ name: String) {
@@ -299,14 +369,14 @@ final class ChatsEdgeUITests: XCTestCase {
             return false
         }
         pause(2.5)
-        var tabs: [String] = []
-        for t in ["chats", "bots", "files", "projects", "sessions", "settings", "dashboard"] where byID("tab.\(t)").exists {
-            tabs.append("\(t)\(f(byID("tab.\(t)").frame))")
-        }
-        note("launch look=\(look) window \(f(app.windows.firstMatch.frame)) tabs \(tabs.joined(separator: " "))")
+        let want = layout.count > 1 ? layout[1].split(separator: ",").map(String.init) : []
+        layoutTabs = want
+        let tabs = want.map { t in tabButton(t).map { "\(t)[\($0.via)]\(f($0.element.frame))" } ?? "\(t)[none]" }
+        let s = strip()
+        let bars = app.tabBars.count
+        note("launch look=\(look) window \(f(app.windows.firstMatch.frame)) tabs \(tabs.joined(separator: " ")); strip \(s.map { "\(n($0.minX)) to \(n($0.maxX)) via \($0.via)" } ?? "none"); tab bars \(bars) first \(f(bars > 0 ? app.tabBars.firstMatch.frame : nil))")
         if pose == "closed" {
-            let want = layout.count > 1 ? layout[1].split(separator: ",").map(String.init) : []
-            let missing = want.filter { !byID("tab.\($0)").exists }
+            let missing = want.filter { tabButton($0) == nil }
             if !missing.isEmpty {
                 say("LAUNCH", "chats", "VOID", "the layout's tabs not on the bar: \(missing.joined(separator: ","))")
                 return false
@@ -331,29 +401,32 @@ final class ChatsEdgeUITests: XCTestCase {
             return
         }
         let chats = chatRows("chats-\(look)")
-        guard let c = chats.first, let edge = columnEdge() else {
-            say("E1", "chats-\(look)", "VOID", "first chat cell \(f(chats.first?.cell)) column edge \(columnEdge().map { n($0) } ?? "none"); no proven chat row or no edge")
+        let col = columnEdge()
+        guard let c = chats.first, let edge = col.edge else {
+            say("E1", "chats-\(look)", "VOID", "first chat cell \(f(chats.first?.cell)) column \(col.detail); no proven chat row or no edge")
             say("E3", "chats-\(look)", "VOID", "first chat cell \(f(chats.first?.cell)); no proven chat row or no edge")
             return
         }
         let r = c.cell
-        say("E1", "chats-\(look)", r.maxX <= edge ? "GREEN" : "RED", "maxX \(n(r.maxX)) edge \(n(edge)) cell \(f(r))")
+        say("E1", "chats-\(look)", r.maxX <= edge ? "GREEN" : "RED", "maxX \(n(r.maxX)) \(col.detail) cell \(f(r))")
         say("E3", "chats-\(look)", "READ", "minX \(n(r.minX)) cell \(f(r))")
     }
 
     /// E2 on another tab's root.
     private func otherEdge(_ tab: String) {
-        let t = byID("tab.\(tab)")
-        guard t.exists else { say("E2", tab, "VOID", "no tab.\(tab)"); return }
+        guard let found = tabButton(tab) else { say("E2", tab, "VOID", "no tab \(tab) on either bar"); return }
+        let t = found.element
+        note("E2 \(tab) via \(found.via) \(f(t.frame))")
         t.tap(); pause(2.5)
         let all = cells(count: tab)
         printCells(tab, all.map { $0.frame })
-        guard let c = all.first, let edge = columnEdge() else {
-            say("E2", tab, "VOID", "first cell \(f(all.first)) column edge \(columnEdge().map { n($0) } ?? "none")")
+        let col = columnEdge()
+        guard let c = all.first, let edge = col.edge else {
+            say("E2", tab, "VOID", "first cell \(f(all.first)) column \(col.detail)")
             return
         }
         let r = c.frame
-        say("E2", tab, r.maxX <= edge ? "GREEN" : "RED", "maxX \(n(r.maxX)) edge \(n(edge)) cell \(f(r))")
+        say("E2", tab, r.maxX <= edge ? "GREEN" : "RED", "maxX \(n(r.maxX)) \(col.detail) cell \(f(r))")
     }
 
     private func edge(_ name: String, look: String) throws {
@@ -490,15 +563,19 @@ final class ChatsEdgeUITests: XCTestCase {
         let doneQ = ids("chats.select.done")
         let done = hittable(doneQ, timeout: 5)
         let doneFrame = f(done)
-        let t1 = title()
+        let read1 = titleRead()
+        let t1 = read1.text
+        if t1 == "none" { headingOutsideBar("at one") }
         shot("chats-select-one")
         // The rows may have moved as selecting began: proven again, by title.
         let now = chatRows("while selecting")
-        var t2 = "not read", opened = false, ended = false, opens = false
+        var t2 = "not read", via2 = "not read", opened = false, ended = false, opens = false
         if now.count > 1 {
             note("tap at \(p(mid(now[1].cell))) on '\(now[1].title)' cell \(f(now[1].cell))")
             at(mid(now[1].cell)).tap(); pause(1)
-            t2 = title(); opened = chatOpen()
+            let read2 = titleRead()
+            t2 = read2.text; via2 = read2.via; opened = chatOpen()
+            if t2 == "none" { headingOutsideBar("at two") }
         }
         if let d = hittable(doneQ, timeout: 2) {
             d.tap(); pause(1.5)
@@ -510,12 +587,12 @@ final class ChatsEdgeUITests: XCTestCase {
             opens = chatOpen()
         }
         if now.count <= 1 && done != nil && t1 == "1 Selected" {
-            say("W2", "chats", "VOID", "\(now.count) chat cell(s) while selecting, two proven chat rows are wanted; done \(doneFrame) title '\(t1)'; ended \(ended)")
+            say("W2", "chats", "VOID", "\(now.count) chat cell(s) while selecting, two proven chat rows are wanted; done \(doneFrame) title '\(t1)' via \(read1.via); ended \(ended)")
             return
         }
         let ok = done != nil && t1 == "1 Selected" && t2 == "2 Selected" && !opened && ended && opens
         say("W2", "chats", ok ? "GREEN" : "RED",
-            "done \(doneFrame) title '\(t1)' then '\(t2)'; a chat open while selecting \(opened); ended \(ended); the first row opens its chat after \(opens)")
+            "done \(doneFrame) title '\(t1)' via \(read1.via) then '\(t2)' via \(via2); a chat open while selecting \(opened); ended \(ended); the first row opens its chat after \(opens)")
     }
 
     // MARK: The gaps between the list's groups (#697)
@@ -734,7 +811,7 @@ final class ChatsEdgeUITests: XCTestCase {
         let opened = chatOpen()
         var back = false
         if opened {
-            let b = byID("chat.back")
+            let b = chatBack()
             if b.exists && b.isHittable { b.tap(); pause(1.5); back = !chatOpen() }
         }
         let folded = slots("\(subject) after the +").filter { $0.what.contains("header") }.count
