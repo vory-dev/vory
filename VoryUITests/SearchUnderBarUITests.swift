@@ -1,6 +1,6 @@
 import XCTest
 
-/// #648: where the floating top bar is up (a standard iPhone, the open Duo upright), a root page's search stays clear of
+/// #648: where the floating top bar is up (a standard iPhone), a root page's search stays clear of
 /// the bar's row while it's open. On Chats, Bots and Settings, twice each: tap the field and type, then clear it, then
 /// end the search. While it's open, the field, its clear button and the button that ends the search meet no capsule of
 /// the row, the field stays where it was at rest, and both buttons can be hit; cleared, the search stays open where it
@@ -13,7 +13,8 @@ import XCTest
 /// field, its clear button or the end of the search a failure (the system field's own clear button's hit region aside);
 /// and a screenshot kept ("<tab> searching").
 /// Every frame is printed (SEARCHBAR). Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set (the mock gateway), and
-/// where the bar isn't up (a wide window).
+/// NOT TESTED by name where the system draws the bars (requireMorphBar: the iPad, the Duo); on a phone with no bar, a
+/// failure.
 @MainActor
 final class SearchUnderBarUITests: XCTestCase {
     private var app: XCUIApplication!
@@ -32,7 +33,7 @@ final class SearchUnderBarUITests: XCTestCase {
         app.launchArguments = ["-vory-demo-gateway", url, token, "Workshop", "-companionPromptShown", "YES", "-launchTab", "dashboard",
                                "-colorSchemePreference", e["HERMES_E2E_APPEARANCE"] ?? "light", "-vory-morph-frames"]
         app.launch()
-        XCTAssertTrue(element("tab.dashboard").waitForExistence(timeout: 40), "no Home tab")
+        XCTAssertNotNil(app.appTab("dashboard", title: "Home", timeout: 40), "no Home tab")
         pause(2)
     }
 
@@ -211,6 +212,7 @@ final class SearchUnderBarUITests: XCTestCase {
         let pages: [(tab: String, word: String)] = [("chats", "Disk"), ("bots", "work"), ("settings", "Config")]
         for page in pages {
             try launch()
+            try app.requireMorphBar()
             guard element("debug.morphframes").exists, !caps().isEmpty else { throw XCTSkip("the floating top bar isn't up (a wide window)") }
             open(page.tab)
             guard let rest = atRest(page.tab) else { app.terminate(); continue }

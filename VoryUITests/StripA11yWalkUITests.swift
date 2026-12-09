@@ -81,13 +81,22 @@ final class StripA11yWalkUITests: XCTestCase {
         back.tap()
         guard row.waitForExistence(timeout: 10) else { print("A11YN \(build) \(look) | VOID: no list 10 s after Back"); return }
         readScreen("list2")
-        let tabs = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tab.'")).allElementsBoundByIndex
-            .filter(\.exists).map(\.identifier).filter { $0 != "tab.chats" }
-        for id in tabs {
-            let tab = byID(id)
-            guard tab.exists, tab.isHittable else { print("A11YN \(build) \(look) | VOID: \(id) not hittable"); continue }
+        // The other tabs, from the bar in front (the app's own, the system's, or the Duo's side strip), each found again
+        // by id before its tap. Chats is read already ("list"); with it, fewer than two tabs read is not a walk.
+        let list = app.tabList()
+        var walked = 0
+        for id in list.tabs.map(\.id) where id != "chats" {
+            guard let tab = app.appTab(id, title: TabTitles.byID[id] ?? id, timeout: 3), tab.isHittable else {
+                print("A11YN \(build) \(look) | VOID: \(id) not hittable"); continue
+            }
             tab.tap()
-            readScreen(id.replacingOccurrences(of: "tab.", with: ""))
+            walked += 1
+            readScreen(id)
+        }
+        guard 1 + walked >= 2 else {
+            print("A11YN \(build) \(look) | VOID: \(walked) tabs walked (\(list.source))")
+            app.terminate()
+            throw XCTSkip("NOT TESTED: \(walked) tabs walked past the list (\(list.source))")
         }
         app.terminate()
     }

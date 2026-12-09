@@ -518,18 +518,19 @@ final class ReplyBar59UITests: XCTestCase {
 
     /// Settings › Voice, through the tab bar's Settings and its Voice row. True only on the Voice page.
     private func openSettingsVoice() -> Bool {
-        // From a chat, its own Back first (the phone's tab bar is hidden in a pushed chat, with tab.settings below the
-        // window).
-        let back = app.buttons.matching(identifier: "chat.back").firstMatch
-        if back.exists, !el("tab.settings").isHittable { back.tap(); pause(1.0) }
+        // From a chat, its Back first (the phone's tab bar is hidden in a pushed chat, with tab.settings below the
+        // window). The Back and the Settings tab in either form, the app's own or the system's.
+        if let back = app.appBack(timeout: 2), !(app.appTab("settings", title: "Settings", timeout: 0)?.isHittable ?? false) {
+            back.tap(); pause(1.0)
+        }
         // The Settings tab once it's hittable (up to 2 s), then the Voice row by its own id, `settings.row.voice`
         // (SettingsView: `Row(id: "voice", ...)` with `.accessibilityIdentifier("settings.row.\(row.id)")`), up to 3 s. No
         // label search: a CONTAINS search can find the chat list's Voice chat (if the tab hasn't opened) and tap it.
-        let tab = el("tab.settings"), t0 = Date()
-        while !tab.isHittable, Date().timeIntervalSince(t0) < 2 { pause(0.1) }
-        say("SETTINGS tab hittable=\(tab.isHittable) \(f(tab.frame))")
+        let settings = app.appTab("settings", title: "Settings", timeout: 2), t0 = Date()
+        while !(settings?.isHittable ?? false), Date().timeIntervalSince(t0) < 2 { pause(0.1) }
+        say("SETTINGS tab hittable=\(settings?.isHittable ?? false) \(settings.map { f($0.frame) } ?? "none")")
         // Nothing is tapped unless the tab is hittable.
-        guard tab.isHittable else { say("VOID settings: tab.settings not hittable after 2 s; nothing tapped"); return false }
+        guard let tab = settings, tab.isHittable else { say("VOID settings: the Settings tab not hittable after 2 s; nothing tapped"); return false }
         tab.tap(); pause(1.0)
         // The Settings page's own mark first (its first row, `settings.row.gateways`), up to 3 s. Then the Voice row:
         // it's the ninth of the App section, below the Gateway and Hermes sections, so on a phone it's below the fold

@@ -32,8 +32,9 @@ final class BotsHintAuditUITests: XCTestCase {
         let words = Self.words
         let hint = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", words)).firstMatch
         if !hint.waitForExistence(timeout: 40) {
-            let tab = app.descendants(matching: .any).matching(identifier: "tab.bots").firstMatch
-            if tab.waitForExistence(timeout: 10) { tab.tap() }
+            let tab = app.appTab("bots", title: "Bots", timeout: 10)
+            print("BOTSHINT \(pose): launch fell back: Bots tab \(tab.map { "\($0.frame)" } ?? "none")")
+            tab?.tap()
         }
         guard hint.waitForExistence(timeout: 30) else { XCTFail("no hint line on the Bots page (\(pose))"); return }
         if onItsSide { XCUIDevice.shared.orientation = .landscapeLeft; pause(2.5) }

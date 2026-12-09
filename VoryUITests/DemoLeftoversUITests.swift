@@ -103,8 +103,7 @@ final class DemoLeftoversUITests: XCTestCase {
     /// Out of the chat to the list. A touch at Back's centre, not the element tap: XCTest can't always compute Back's
     /// activation point here, while a touch, the app's hit test and VoiceOver all reach it (DemoNotificationsUITests).
     private func back() {
-        let back = app.buttons["chat.back"].firstMatch
-        if back.waitForExistence(timeout: 5) { back.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); pause(1.5) }
+        if let back = app.appBack(timeout: 5) { back.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); pause(1.5) }
     }
 
     func testDemoLeftovers() throws {
@@ -170,27 +169,35 @@ final class DemoLeftoversUITests: XCTestCase {
             // Settings from the tab strip. Every "tab.settings" match is listed with its frame and whether it can be tapped,
             // and the screen kept as a still, before one is chosen: on the closed Duo the first match sat past the screen's
             // edge (dl632 tags a and b). The first that can be tapped is; else the first's part on screen, by coordinate;
-            // with none on screen the case fails here, plainly, the still showing why.
+            // with none on screen the case fails here, plainly, the still showing why. With no app tab bar (the Duo, where
+            // the tabs are the system's), the system's Settings tab by appTab.
             let tabs = app.buttons.matching(identifier: "tab.settings")
-            XCTAssertTrue(tabs.firstMatch.waitForExistence(timeout: 10), "no Settings tab")
-            let window = app.windows.firstMatch.frame
-            var all = tabs.allElementsBoundByIndex
-            let until = Date().addingTimeInterval(5)
-            while !all.contains(where: { $0.isHittable }), Date() < until { pause(0.5); all = tabs.allElementsBoundByIndex }
-            shot("leave-before-settings")
-            for (i, tab) in all.enumerated() {
-                print("DEMO-LEFT settings tab \(i + 1)/\(all.count) \(tab.frame) window \(window) hittable \(tab.isHittable)")
-            }
-            if let tab = all.first(where: { $0.isHittable }) {
-                tab.tap()
+            if !tabs.firstMatch.waitForExistence(timeout: 10) {
+                let stock = app.appTab("settings", title: "Settings", timeout: 10)
+                shot("leave-before-settings")
+                print("DEMO-LEFT settings tab (the system's) \(stock.map { "\($0.frame) hittable \($0.isHittable)" } ?? "none")")
+                guard let stock else { XCTFail("no Settings tab; the still is leave-before-settings"); return }
+                stock.tap()
             } else {
-                let part = all.first.map { $0.frame.intersection(window) } ?? .null
-                guard !part.isNull, part.width >= 12, part.height >= 12 else {
-                    XCTFail("no Settings tab on the screen (\(all.map { "\($0.frame)" }.joined(separator: ", ")) in \(window)); the still is leave-before-settings")
-                    return
+                let window = app.windows.firstMatch.frame
+                var all = tabs.allElementsBoundByIndex
+                let until = Date().addingTimeInterval(5)
+                while !all.contains(where: { $0.isHittable }), Date() < until { pause(0.5); all = tabs.allElementsBoundByIndex }
+                shot("leave-before-settings")
+                for (i, tab) in all.enumerated() {
+                    print("DEMO-LEFT settings tab \(i + 1)/\(all.count) \(tab.frame) window \(window) hittable \(tab.isHittable)")
                 }
-                app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: part.midX, dy: part.midY)).tap()
-                mark("settings by its part on screen")
+                if let tab = all.first(where: { $0.isHittable }) {
+                    tab.tap()
+                } else {
+                    let part = all.first.map { $0.frame.intersection(window) } ?? .null
+                    guard !part.isNull, part.width >= 12, part.height >= 12 else {
+                        XCTFail("no Settings tab on the screen (\(all.map { "\($0.frame)" }.joined(separator: ", ")) in \(window)); the still is leave-before-settings")
+                        return
+                    }
+                    app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: part.midX, dy: part.midY)).tap()
+                    mark("settings by its part on screen")
+                }
             }
             let leave = app.buttons["settings.leaveDemo"].firstMatch
             XCTAssertTrue(leave.waitForExistence(timeout: 10), "no Leave demo")

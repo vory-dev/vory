@@ -9,6 +9,9 @@ import XCTest
 /// the device's are the bar. Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set.
 final class SmoothnessPerfUITests: XCTestCase {
     private var app: XCUIApplication!
+    /// The tabs a launch here shows: no `-tabLayout` in `launch`, so the default four. A fixed list's tab outside it
+    /// is printed NOT TESTED by name; one inside it must be reached.
+    private static let launchLayout: Set<String> = ["dashboard", "chats", "bots", "settings"]
 
     private var env: (String, String)? {
         let e = ProcessInfo.processInfo.environment
@@ -67,11 +70,9 @@ final class SmoothnessPerfUITests: XCTestCase {
     }
 
     private func back() {
-        // The header's own Back circle, or the system back button when the chat shows the
-        // real navigation bar (the morph prototype, `-vory-morph-header`).
-        var b = any("chat.back")
-        if !b.waitForExistence(timeout: 3) { b = app.navigationBars.buttons.firstMatch }
-        XCTAssertTrue(b.waitForExistence(timeout: 10), "no Back")
+        // The front Back in either form: the header's own Back circle, or the system's back button
+        // where the chat shows the real navigation bar (the Duo; the morph prototype, `-vory-morph-header`).
+        guard let b = app.appBack(timeout: 10) else { return XCTFail("no Back") }
         // A touch at its centre, not the element tap: on the device the element tap activates
         // through accessibility and a glass-hosted button did not answer it.
         b.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
@@ -170,11 +171,13 @@ final class SmoothnessPerfUITests: XCTestCase {
         launch(url: url, token: token)
         waitForList()
         func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
-        let slots = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tab.'")).allElementsBoundByIndex
-        let tabs = slots.map { String($0.identifier.dropFirst(4)) }.filter { $0 != "chats" } + ["chats"]
+        // The tabs from the bar in front (the app's own, the system's, or the Duo's side strip), Chats last; each counted
+        // when its tap happens, and a walk of fewer than two is a failure.
+        let list = app.tabList()
+        let tabs = list.tabs.map(\.id).filter { $0 != "chats" } + ["chats"]
+        var visited = 0
         for tab in tabs {
-            let slot = app.descendants(matching: .any).matching(identifier: "tab.\(tab)").firstMatch
-            if slot.waitForExistence(timeout: 5) { slot.tap(); pause(1.5) }
+            if let slot = app.appTab(tab, title: TabTitles.byID[tab] ?? tab, timeout: 5) { slot.tap(); visited += 1; pause(1.5) }
             shot("\(tab)-rest")
             let top = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
             top.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)), withVelocity: .slow, thenHoldForDuration: 0.1)
@@ -185,6 +188,7 @@ final class SmoothnessPerfUITests: XCTestCase {
             shot("\(tab)-refreshing")
             pause(1.5)
         }
+        XCTAssertGreaterThanOrEqual(visited, 2, "tab walk: \(visited) visited (\(list.source))")
     }
 
     /// The list keeps its place through a chat and back (2026-10-12: "the chats list
@@ -236,8 +240,7 @@ final class SmoothnessPerfUITests: XCTestCase {
         field.typeText(XCUIKeyboardKey.delete.rawValue); pause(1)
         // The tab bar is away inside a chat: Back to the list first.
         back(); pause(2)
-        let bots = app.descendants(matching: .any).matching(identifier: "tab.bots").firstMatch
-        if bots.waitForExistence(timeout: 3) { bots.tap(); pause(2); mark("bots-grid"); pause(hold) } else { mark("bots-grid-missing") }
+        if let bots = app.appTab("bots", title: "Bots", timeout: 3) { bots.tap(); pause(2); mark("bots-grid"); pause(hold) } else { mark("bots-grid-missing") }
         mark("done")
     }
 
@@ -250,7 +253,7 @@ final class SmoothnessPerfUITests: XCTestCase {
         waitForList()
         XCUIDevice.shared.orientation = .landscapeLeft; pause(2.5)
         openFirstChat(); pause(1.5)
-        let back = app.buttons["chat.back"].firstMatch, pill = app.buttons["chat.titlePill"].firstMatch, more = app.buttons["chat.more"].firstMatch
+        let back = app.appBack(timeout: 5) ?? app.buttons["chat.back"].firstMatch, pill = app.buttons["chat.titlePill"].firstMatch, more = app.buttons["chat.more"].firstMatch
         print("BACK-FRAME landscape back \(back.frame) pill \(pill.frame) more \(more.frame) window \(app.windows.firstMatch.frame)")
         XCUIDevice.shared.orientation = .portrait; pause(2.5)
         // No isHittable and no element tap on Back: XCTest can't compute its activation point here, and that failure
@@ -273,7 +276,7 @@ final class SmoothnessPerfUITests: XCTestCase {
         let field = app.textViews["composer.text"].firstMatch
         if field.waitForExistence(timeout: 5) { field.tap(); pause(1) }
         XCUIDevice.shared.orientation = .portrait; pause(2.5)
-        let back = app.buttons["chat.back"].firstMatch
+        let back = app.appBack(timeout: 2) ?? app.buttons["chat.back"].firstMatch
         print("KB-TURN back exists \(back.exists) hittable \(back.exists ? back.isHittable : false) frame \(back.exists ? back.frame : .zero) keyboard \(app.keyboards.count)")
         func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
         shot("kb-turn-portrait")
@@ -313,6 +316,7 @@ final class SmoothnessPerfUITests: XCTestCase {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "settings")
         pause(4)
+        try app.requireMorphBar()
         func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
         // A Settings row pushes its page; the bar's title capsule is `morph.title`. Not the word:
         // the tab bar's selected tab carries "Settings" too, under the gear, and stays over a
@@ -393,10 +397,10 @@ final class SmoothnessPerfUITests: XCTestCase {
         changeShape(to: from)
         launch(url: url, token: token)
         waitForList()
-        any("tab.bots").tap(); pause(2); shot("bots-before")
-        any("tab.chats").tap(); pause(1.5)
+        try XCTUnwrap(app.appTab("bots", title: "Bots"), "no Bots tab").tap(); pause(2); shot("bots-before")
+        try XCTUnwrap(app.appTab("chats", title: "Chats"), "no Chats tab").tap(); pause(1.5)
         changeShape(to: target); shot("list-after")
-        any("tab.bots").tap(); pause(2); shot("bots-after")
+        try XCTUnwrap(app.appTab("bots", title: "Bots"), "no Bots tab").tap(); pause(2); shot("bots-after")
         launch(url: url, token: token, tab: "bots")
         pause(4); shot("bots-relaunch")
     }
@@ -409,18 +413,21 @@ final class SmoothnessPerfUITests: XCTestCase {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         waitForList()
-        let slots = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tab.'")).allElementsBoundByIndex
-        let tabs = slots.map { String($0.identifier.dropFirst(4)) }
+        // The title capsule is the morph bar's: NOT TESTED by name where the system draws the bars.
+        try app.requireMorphBar()
+        let list = app.tabList()
+        let tabs = list.tabs.map(\.id)
         var frames: [(tab: String, frame: CGRect, lead: Bool)] = []
+        var visited = 0
         for tab in tabs {
-            let slot = any("tab.\(tab)")
-            if slot.waitForExistence(timeout: 5) { slot.tap(); pause(1.2) }
+            if let slot = app.appTab(tab, title: TabTitles.byID[tab] ?? tab, timeout: 5) { slot.tap(); visited += 1; pause(1.2) }
             let title = any("morph.title")
             XCTAssertTrue(title.waitForExistence(timeout: 5), "\(tab): no title capsule")
             let lead = any("chats.profile").exists || any("files.home").exists
             print("HEADING \(tab) \(title.frame) lead=\(lead)")
             frames.append((tab, title.frame, lead))
         }
+        XCTAssertGreaterThanOrEqual(visited, 2, "tab walk: \(visited) visited (\(list.source))")
         // XCTest reports either the title's text or its whole capsule, from one tab to the next
         // (on the 17 Pro: the text on Chats and Bots, the capsule on the others), so the line is
         // the centre, and a text's leading edge is taken back to its capsule's by the capsule's
@@ -442,19 +449,22 @@ final class SmoothnessPerfUITests: XCTestCase {
     func testComposeFromPushedPage() throws {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "settings")
+        // The title capsule's absence over the pushed page is a morph bar check.
+        try app.requireMorphBar()
         func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
         let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'settings.row.'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10), "no settings row")
         pause(2)
-        for _ in 0..<3 where !any("page.back").exists && row.exists { row.tap(); _ = any("page.back").waitForExistence(timeout: 5) }
-        XCTAssertTrue(any("page.back").exists, "the pushed page has no Back capsule")
+        // The pushed page's Back and the chat's, each in either form (the bar's own, or the system's).
+        let pageBack = ["page.back", "BackButton"]
+        for _ in 0..<3 where app.appBack(ids: pageBack, timeout: 0) == nil && row.exists { row.tap(); _ = app.appBack(ids: pageBack, timeout: 5) }
+        XCTAssertNotNil(app.appBack(ids: pageBack, timeout: 0), "the pushed page has no Back capsule")
         let compose = any("chats.new")
         XCTAssertTrue(compose.waitForExistence(timeout: 5), "no compose button")
         compose.tap(); pause(2); shot("composed")
-        let chatBack = any("chat.back")
-        XCTAssertTrue(chatBack.waitForExistence(timeout: 8), "the new chat did not open")
+        let chatBack = try XCTUnwrap(app.appBack(ids: ["chat.back", "BackButton"], timeout: 8), "the new chat did not open")
         chatBack.tap(); pause(2); shot("returned")
-        XCTAssertTrue(any("page.back").waitForExistence(timeout: 5), "back on Settings, the pushed page has no Back capsule")
+        XCTAssertNotNil(app.appBack(ids: pageBack, timeout: 5), "back on Settings, the pushed page has no Back capsule")
         XCTAssertFalse(any("morph.title").exists && any("morph.title").isHittable, "Settings' title capsule stands over the pushed page")
         XCTAssertFalse(any("chat.back").exists, "the chat's Back stayed after the chat closed")
     }
@@ -466,6 +476,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     func testPushedPageDepthThree() throws {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "bots", extra: ["-vory-geometry-probe"])
+        try app.requireMorphBar()
         func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
         let plus = any("bots.newBot")
         XCTAssertTrue(plus.waitForExistence(timeout: 10), "no + on the Bots page")
@@ -501,6 +512,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     func testSwipeBackFromDepthThree() throws {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "bots")
+        try app.requireMorphBar()
         func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
         func swipeBack() {
             let y = app.frame.height * 0.55
@@ -537,11 +549,16 @@ final class SmoothnessPerfUITests: XCTestCase {
     func testRootSheetKeepsBar() throws {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "bots", extra: ["-vory-geometry-probe"])
+        try app.requireMorphBar()
         func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
         let pushRecord = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'probe push '")).firstMatch
         for (tab, id) in [("bots", "bots.newBot"), ("projects", "projects.new")] {
-            let slot = any("tab.\(tab)")
-            guard slot.waitForExistence(timeout: 3) else { print("ROOT-SHEET no \(tab) tab"); continue }
+            guard Self.launchLayout.contains(tab) else { print("NOT TESTED SmoothnessPerf \(tab): not in the launch layout"); continue }
+            guard let slot = app.appTab(tab, title: TabTitles.byID[tab] ?? tab, timeout: 3) else {
+                print("ROOT-SHEET no \(tab) tab")
+                XCTFail("ROOT-SHEET: \(tab) is in the launch layout and was not reached")
+                continue
+            }
             slot.tap(); pause(1.5)
             let plus = any(id)
             XCTAssertTrue(plus.waitForExistence(timeout: 10), "no + on \(tab)")
@@ -563,12 +580,15 @@ final class SmoothnessPerfUITests: XCTestCase {
         let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'settings.row.'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10), "no settings row")
         pause(2)
-        for _ in 0..<3 where !any("page.back").exists && row.exists { row.tap(); _ = any("page.back").waitForExistence(timeout: 5) }
-        XCTAssertTrue(any("page.back").exists, "the pushed page has no Back capsule")
-        any("tab.chats").tap(); pause(1.6); shot("pushed-then-chats")
-        XCTAssertFalse(any("page.back").exists, "Settings' Back stands on Chats")
-        any("tab.settings").tap(); pause(1.6); shot("chats-then-settings")
-        XCTAssertTrue(any("page.back").waitForExistence(timeout: 5), "the pushed page lost its Back after a tab switch")
+        // The pushed page's Back in either form (the bar's own, or the system's); a chat's Back is not one.
+        let pageBack = ["page.back", "BackButton"]
+        for _ in 0..<3 where app.appBack(ids: pageBack, timeout: 0) == nil && row.exists { row.tap(); _ = app.appBack(ids: pageBack, timeout: 5) }
+        XCTAssertNotNil(app.appBack(ids: pageBack, timeout: 0), "the pushed page has no Back capsule")
+        try XCTUnwrap(app.appTab("chats", title: "Chats"), "no Chats tab").tap(); pause(1.6); shot("pushed-then-chats")
+        XCTAssertTrue(app.waitForAppBackGone(ids: pageBack), "Settings' Back stands on Chats")
+        XCTAssertTrue(app.appTab("chats", title: "Chats", timeout: 3)?.isSelected == true, "Chats is not in front")
+        try XCTUnwrap(app.appTab("settings", title: "Settings"), "no Settings tab").tap(); pause(1.6); shot("chats-then-settings")
+        XCTAssertNotNil(app.appBack(ids: pageBack, timeout: 5), "the pushed page lost its Back after a tab switch")
     }
 
     /// Holds the Bots page at rest for HERMES_E2E_HOLD seconds (default 14): the cards' faces
@@ -590,9 +610,11 @@ final class SmoothnessPerfUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 10), "no settings row")
         pause(2)
         let id = row.identifier
-        // A tap that pushed takes the row away with the root: tap again only while it is there.
-        for _ in 0..<3 where !any("page.back").exists && row.exists { row.tap(); _ = any("page.back").waitForExistence(timeout: 5) }
-        XCTAssertTrue(any("page.back").exists, "the pushed page has no Back capsule")
+        // A tap that pushed takes the row away with the root: tap again only while it is there. The pushed page's
+        // Back in either form (the bar's own, or the system's).
+        let pageBack = ["page.back", "BackButton"]
+        for _ in 0..<3 where app.appBack(ids: pageBack, timeout: 0) == nil && row.exists { row.tap(); _ = app.appBack(ids: pageBack, timeout: 5) }
+        XCTAssertNotNil(app.appBack(ids: pageBack, timeout: 0), "the pushed page has no Back capsule")
         let hold = Double(ProcessInfo.processInfo.environment["HERMES_E2E_HOLD"] ?? "14") ?? 14
         print("HOLD-PUSHED start \(id) \(hold)s")
         pause(hold)
@@ -658,8 +680,7 @@ final class SmoothnessPerfUITests: XCTestCase {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "dashboard")
         pause(3)
-        let home = app.descendants(matching: .any).matching(identifier: "tab.chats").firstMatch
-        XCTAssertTrue(home.waitForExistence(timeout: 10)); home.tap(); pause(2)
+        let home = try XCTUnwrap(app.appTab("chats", title: "Chats", timeout: 10), "no Chats tab"); home.tap(); pause(2)
         waitForList()
         let rows = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup'")).count
         let blocks = app.otherElements.matching(NSPredicate(format: "label CONTAINS ' sessions'")).count
@@ -683,9 +704,8 @@ final class SmoothnessPerfUITests: XCTestCase {
             launch(url: url, token: token, extra: ["-tabLayout", (["chats"] + group).joined(separator: ","), "-tabLayout.homeFirstApplied", "YES"])
             waitForList()
             for tab in group + ["chats"] {
-                let slot = app.descendants(matching: .any).matching(identifier: "tab.\(tab)").firstMatch
                 // A page the gateway cannot show (the Board without its plugin) has no slot.
-                guard slot.waitForExistence(timeout: 5) else { print("PULL-WHEEL \(tab) no-slot"); continue }
+                guard let slot = app.appTab(tab, title: TabTitles.byID[tab] ?? tab, timeout: 5) else { print("PULL-WHEEL \(tab) no-slot"); continue }
                 slot.tap(); pause(1.5)
                 let top = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
                 top.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)), withVelocity: .slow, thenHoldForDuration: 0.1)
@@ -738,8 +758,9 @@ final class SmoothnessPerfUITests: XCTestCase {
         launch(url: url, token: token)
         openFirstChat(); pause(2)
         func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
-        let backs = app.descendants(matching: .any).matching(identifier: "chat.back").allElementsBoundByIndex
-        var lines = ["chat.back count=\(backs.count)"]
+        // Every Back form: the header's own, a pushed page's, and the system's.
+        let backs = ["chat.back", "page.back", "BackButton"].flatMap { app.descendants(matching: .any).matching(identifier: $0).allElementsBoundByIndex }
+        var lines = ["back count=\(backs.count) (chat.back, page.back, BackButton)"]
         // No isHittable and no element tap on Back: XCTest can't compute its activation point here, and that failure
         // ends the test, expected or not. Its frames, then a touch at its centre.
         for (i, b) in backs.enumerated() { lines.append("[\(i)] frame=\(b.frame) type=\(b.elementType.rawValue) label=\(b.label)") }
@@ -758,6 +779,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     func testMorphCancelThenBack() throws {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
+        try app.requireMorphBar()
         openFirstChat(); pause(2)
         func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
         func note(_ name: String, _ s: String) { let a = XCTAttachment(string: s); a.name = name; a.lifetime = .keepAlways; add(a) }
@@ -791,6 +813,7 @@ final class SmoothnessPerfUITests: XCTestCase {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         waitForList(); clearSystemAlert()
+        try app.requireMorphBar()
         func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
         func dismissMenu() { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)).tap(); pause(0.8) }
         func menu(_ id: String, shows item: String) {
@@ -826,10 +849,13 @@ final class SmoothnessPerfUITests: XCTestCase {
         if app.buttons["Done"].exists { app.buttons["Done"].tap() } else { app.buttons["Close"].tap() }
         pause(1)
         back(); pause(1.5)
-        // The other roots' controls, where the tab is in the bar.
+        // The other roots' controls, where the tab is in the launch layout (each such tab must be reached); a tab
+        // outside it is printed NOT TESTED by name.
         func onTab(_ tab: String, _ body: () -> Void) {
-            let slot = app.descendants(matching: .any).matching(identifier: "tab.\(tab)").firstMatch
-            guard slot.waitForExistence(timeout: 3) else { return }
+            guard Self.launchLayout.contains(tab) else { print("NOT TESTED SmoothnessPerf \(tab): not in the launch layout"); return }
+            guard let slot = app.appTab(tab, title: TabTitles.byID[tab] ?? tab, timeout: 3) else {
+                return XCTFail("onTab: \(tab) is in the launch layout and was not reached")
+            }
             slot.tap(); pause(1.5); body()
         }
         onTab("bots") {
@@ -890,6 +916,7 @@ final class SmoothnessPerfUITests: XCTestCase {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         waitForList(); clearSystemAlert()
+        try app.requireMorphBar()
         func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
         // Closes what a press opened: the New Bot sheet, or a menu (tapped outside only when one is
         // showing; with nothing open, that tap opened the chat row under it).
@@ -924,9 +951,14 @@ final class SmoothnessPerfUITests: XCTestCase {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         waitForList(); clearSystemAlert()
+        // A tab in the launch layout must be reached; one outside it (Files) is printed NOT TESTED by name.
         for tab in ["bots", "files", "settings", "chats", "bots", "chats"] {
-            let slot = app.descendants(matching: .any).matching(identifier: "tab.\(tab)").firstMatch
-            if slot.waitForExistence(timeout: 5) { slot.tap() }
+            guard Self.launchLayout.contains(tab) else { print("NOT TESTED SmoothnessPerf \(tab): not in the launch layout"); continue }
+            guard let slot = app.appTab(tab, title: TabTitles.byID[tab] ?? tab, timeout: 5) else {
+                XCTFail("tab switch: \(tab) is in the launch layout and was not reached")
+                continue
+            }
+            slot.tap()
             pause(1.6)
         }
     }
@@ -971,7 +1003,8 @@ final class SmoothnessPerfUITests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 10), "no composer")
         field.tap(); pause(0.8); field.typeText("draft kept?"); pause(0.5)
         func state(_ pose: String) {
-            let backs = app.descendants(matching: .any).matching(identifier: "chat.back").count
+            // Every Back form: the header's own, a pushed page's, and the system's.
+            let backs = ["chat.back", "page.back", "BackButton"].reduce(0) { $0 + app.descendants(matching: .any).matching(identifier: $1).count }
             let draft = (app.textViews.firstMatch.value as? String) ?? ""
             note(pose, "window=\(app.frame) backs=\(backs) dock=\(any("chat.dock").exists) draft='\(draft)'")
             shot(pose)
@@ -988,6 +1021,7 @@ final class SmoothnessPerfUITests: XCTestCase {
         // The geometry probe's banner (at 150 pt, clear of the rows) carries the probe's record of
         // the push: whether UIKit was asked to animate it and had a coordinator for it.
         launch(url: url, token: token, tab: "settings", extra: ["-vory-geometry-probe"])
+        try app.requireMorphBar()
         func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
         pause(2); shot("settings-root")
         // HERMES_E2E_ROW picks the row (settings.row.profile); the first row otherwise.
@@ -1014,6 +1048,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     func testMorphPushedBotPage() throws {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "bots")
+        try app.requireMorphBar()
         func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
         let plus = any("bots.newBot")
         XCTAssertTrue(plus.waitForExistence(timeout: 10), "no + on the Bots page")
@@ -1063,6 +1098,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     func testRefreshThenPushPage() throws {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "settings", extra: ["-vory-refresh-hold", "3"])
+        try app.requireMorphBar()
         func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
         let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'settings.row.'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10), "no settings row")
@@ -1317,9 +1353,8 @@ final class SmoothnessPerfUITests: XCTestCase {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         waitForList()
-        let chats = app.descendants(matching: .any).matching(identifier: "tab.chats").firstMatch
-        let settings = app.descendants(matching: .any).matching(identifier: "tab.settings").firstMatch
-        XCTAssertTrue(chats.waitForExistence(timeout: 10) && settings.exists, "no tab bar slots")
+        let chats = try XCTUnwrap(app.appTab("chats", title: "Chats", timeout: 10), "no tab bar slots: Chats")
+        let settings = try XCTUnwrap(app.appTab("settings", title: "Settings", timeout: 0), "no tab bar slots: Settings")
         let from = chats.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         let to = settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         measure(metrics: [smooth("touch")], options: options) {
@@ -1375,8 +1410,9 @@ final class SmoothnessPerfUITests: XCTestCase {
             app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: row.frame.midX, dy: row.frame.midY)).tap()
             XCTAssertTrue(any("chat.dock").waitForExistence(timeout: 20), "the chat did not open: \(row.label.prefix(60))")
             pause(1)
-            let b = any("chat.back")
-            XCTAssertTrue(b.waitForExistence(timeout: 10)); b.tap()
+            // The chat's Back in either form (the header's own, or the system's).
+            let b = app.appBack(ids: ["chat.back", "BackButton"], timeout: 10)
+            XCTAssertNotNil(b, "no Back"); b?.tap()
             XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 10))
             pause(1)
             stopMeasuring()
@@ -1411,8 +1447,8 @@ final class SmoothnessPerfUITests: XCTestCase {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         waitForList()
-        let bots = any("tab.bots"), chats = any("tab.chats")
-        XCTAssertTrue(bots.waitForExistence(timeout: 10), "no Bots tab")
+        let bots = try XCTUnwrap(app.appTab("bots", title: "Bots", timeout: 10), "no Bots tab")
+        let chats = try XCTUnwrap(app.appTab("chats", title: "Chats", timeout: 0), "no Chats tab")
         measure(metrics: [smooth("touch"), XCTOSSignpostMetric.scrollDecelerationMetric], options: options) {
             bots.tap(); pause(1.5)
             app.swipeUp(velocity: .fast); pause(1)

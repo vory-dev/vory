@@ -3,7 +3,8 @@ import XCTest
 /// Duo stage 4: Home as a desk on a window folded across (the Duo half open like a laptop): the greeting and who's
 /// working above the fold, what needs you (approvals answered in place) and the rest of Home below it (`DeskSplit`).
 /// Runs in whatever pose the simulator is in; the page, the panel, the cards, the fold and the loads come off Home's
-/// DEBUG readout (`-vory-desk-frames`, `desk.frames`), our bars' frames off `morph.bar` and the tab buttons. Driven by
+/// DEBUG readout (`-vory-desk-frames`, `desk.frames`), our bars' frames off `morph.bar` (else the navigation bar) and
+/// the tab bar read (the app's own, the system's, or the Duo's side strip, printed as BARFRAME). Driven by
 /// HERMES_E2E_DESK_CASE:
 /// - "frames": Home with nothing waiting; with HERMES_E2E_EXPECT=split, the panel under our top bar's row and above the
 ///   fold, "Nothing needs you" below the fold and above our tab bar; with "one", Home as everywhere else. Every frame is
@@ -70,11 +71,26 @@ final class DeskHomeUITests: XCTestCase {
         return false
     }
 
-    /// Our top bar's row bottom, and our tab bar's top (its buttons'), in the window.
-    private func bars() -> (rowBottom: CGFloat, barTop: CGFloat) {
-        let bar = any("morph.bar")
-        let tabs = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tab.'")).allElementsBoundByIndex.filter { $0.exists }
-        return (bar.exists ? bar.frame.maxY : 0, tabs.map(\.frame.minY).min() ?? app.windows.firstMatch.frame.maxY)
+    /// Our top bar's row bottom (the morph bar's; else the navigation bar's, where the system draws the bars; else 0,
+    /// named in `row`), and the tab bar's top: the app's own or the system's where it runs along the bottom, else the
+    /// window's foot (the Duo's side strip stands beside the page). Nil, with a failure, when no tab bar, system tab bar
+    /// or side strip reads.
+    private func bars() -> (rowBottom: CGFloat, barTop: CGFloat, row: String)? {
+        let bar = any("morph.bar"), nav = app.navigationBars.firstMatch
+        let row: (bottom: CGFloat, from: String) = bar.exists ? (bar.frame.maxY, "morph.bar")
+            : nav.exists ? (nav.frame.maxY, "navigation bar") : (0, "none")
+        let w = app.windows.firstMatch.frame
+        let read = app.barRead()
+        print("BARFRAME DeskHome \(read.readout)")
+        switch read {
+        case .own(let f), .system(let f):
+            return (row.bottom, f.minY > w.midY ? f.minY : w.maxY, row.from)
+        case .strip:
+            return (row.bottom, w.maxY, row.from)
+        case .none:
+            XCTFail("DeskHome: no tab bar, system tab bar or side strip read (BARFRAME DeskHome none)")
+            return nil
+        }
     }
 
     private func choices() -> [XCUIElement] {
@@ -85,8 +101,8 @@ final class DeskHomeUITests: XCTestCase {
     /// gone up under the fold's edge (the scroll clips it there) and isn't checked.
     private func checkDesk(_ state: String, scrolled: Bool = false) -> Readout? {
         guard let r = readout() else { XCTFail("\(state): no desk.frames readout"); return nil }
-        let (rowBottom, barTop) = bars()
-        print("DESK \(state) page \(r.page) panel \(r.panel) cards \(r.cards) fold \(r.fold.map { "\($0)" } ?? "none") split \(r.split) loads \(r.loads) row \(rowBottom) tabs \(barTop)")
+        guard let (rowBottom, barTop, row) = bars() else { return r }
+        print("DESK \(state) page \(r.page) panel \(r.panel) cards \(r.cards) fold \(r.fold.map { "\($0)" } ?? "none") split \(r.split) loads \(r.loads) row \(rowBottom) (\(row)) tabs \(barTop)")
         guard let fold = r.fold else { XCTFail("\(state): no fold across the window"); return r }
         XCTAssertTrue(r.split, "\(state): Home isn't a desk under a fold across")
         XCTAssertGreaterThanOrEqual(r.panel.minY, rowBottom - 0.5, "\(state): the panel runs under our top bar's row (\(r.panel) vs \(rowBottom))")
@@ -113,7 +129,7 @@ final class DeskHomeUITests: XCTestCase {
         while !composer.exists && !allow.exists && Date() < end { pause(0.5) }
         if allow.exists && !composer.exists {
             print("DESK \(title) was waiting already")
-            try XCTUnwrap(hittable(app.buttons.matching(identifier: "chat.back"), timeout: 10), "no Back in \(title)").tap()
+            try XCTUnwrap(app.appBack(timeout: 10), "no Back in \(title)").tap()
             pause(1.5)
             return
         }
@@ -129,7 +145,7 @@ final class DeskHomeUITests: XCTestCase {
         try XCTUnwrap(hittable(app.buttons.matching(identifier: "composer.send"), timeout: 5), "no send").tap()
         XCTAssertTrue(app.buttons["Allow once"].firstMatch.waitForExistence(timeout: 90), "no approval in \(title)")
         pause(1)
-        try XCTUnwrap(hittable(app.buttons.matching(identifier: "chat.back"), timeout: 10), "no Back in \(title)").tap()
+        try XCTUnwrap(app.appBack(timeout: 10), "no Back in \(title)").tap()
         pause(1.5)
     }
 
@@ -143,7 +159,7 @@ final class DeskHomeUITests: XCTestCase {
     }
 
     private func toHome() throws {
-        try XCTUnwrap(hittable(app.buttons.matching(identifier: "tab.dashboard"), timeout: 20), "no Home tab").tap()
+        try XCTUnwrap(app.appTab("dashboard", title: "Home", timeout: 20), "no Home tab").tap()
         pause(3)
     }
 
@@ -153,7 +169,7 @@ final class DeskHomeUITests: XCTestCase {
     private func launchScreen() -> String {
         let end = Date().addingTimeInterval(30)
         repeat {
-            if app.buttons["chat.back"].firstMatch.exists && app.buttons["chat.back"].firstMatch.isHittable { return "chat" }
+            if let back = app.appBack(timeout: 0), back.isHittable { return "chat" }
             if any("chats.sort").exists && any("chats.sort").isHittable { return "chats" }
             if any("home.heading").exists && any("home.heading").isHittable { return "home" }
             pause(0.5)
@@ -224,9 +240,9 @@ final class DeskHomeUITests: XCTestCase {
                 for b in first where b.isHittable { XCTAssertGreaterThanOrEqual(b.frame.height, 50 - 0.5, "'\(b.label)' isn't large on the desk") }
             }
             // Scrolled to the first card's choices: above our tab bar.
-            if let deny = first.first(where: { $0.label == "Deny" }), !deny.isHittable { dragPage(from: bars().barTop - 30) }
+            if let deny = first.first(where: { $0.label == "Deny" }), !deny.isHittable, let b = bars() { dragPage(from: b.barTop - 30) }
             print("DESK state cards-scrolled at \(String(format: "%.1f", Date().timeIntervalSince1970))")
-            let (_, barTop) = bars()
+            guard let (_, barTop, _) = bars() else { return }
             if let allow = choices().first(where: { $0.label == "Allow once" }) {
                 XCTAssertLessThanOrEqual(allow.frame.maxY, barTop + 0.5, "Allow once runs under our tab bar")
                 let before = app.buttons.matching(NSPredicate(format: "label == 'Allow once'")).count
@@ -308,7 +324,7 @@ final class DeskHomeUITests: XCTestCase {
                 let stays = lines().contains { $0.0 == title }
                 print("DESK answers '\(title)' after \(choice): its card on the desk \(stays)")
                 XCTAssertFalse(stays, "'\(title)''s card stayed on the desk after \(choice)")
-                try XCTUnwrap(hittable(app.buttons.matching(identifier: "tab.chats"), timeout: 10), "no Chats tab").tap()
+                try XCTUnwrap(app.appTab("chats", title: "Chats", timeout: 10), "no Chats tab").tap()
                 pause(1.5)
                 let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND identifier != 'chat.titlePill'", title))
                 try XCTUnwrap(hittable(row, timeout: 20), "no '\(title)' row").tap()
@@ -323,7 +339,7 @@ final class DeskHomeUITests: XCTestCase {
                 print("DESK answers '\(title)' chat end: card \(card ? "still there" : "none"), \(want.joined(separator: " or ")) \(shown ? "shown" : "not shown")")
                 XCTAssertFalse(card, "'\(title)' still shows its card after \(choice)")
                 XCTAssertTrue(shown, "'\(title)' doesn't show the turn's end after \(choice)")
-                try XCTUnwrap(hittable(app.buttons.matching(identifier: "chat.back"), timeout: 10), "no Back in '\(title)'").tap()
+                try XCTUnwrap(app.appBack(timeout: 10), "no Back in '\(title)'").tap()
                 pause(1.5)
                 try toHome()
             }

@@ -17,11 +17,11 @@ final class FilesRootAuditUITests: XCTestCase {
                                "-tabLayout", "chats,files,bots,settings", "-tabLayout.homeFirstApplied", "YES", "-colorSchemePreference", "light"]
         app.launch()
         let any = { (id: String) in app.descendants(matching: .any).matching(identifier: id).firstMatch }
-        let tab = any("tab.files")
-        XCTAssertTrue(tab.waitForExistence(timeout: 40), "no Files tab")
+        let tab = app.appTab("files", title: "Files", timeout: 40)
+        XCTAssertNotNil(tab, "no Files tab")
         let wide = app.windows.firstMatch.frame.width > 700
         let home = any("files.home")
-        if !home.waitForExistence(timeout: 5) { tab.tap() }
+        if !home.waitForExistence(timeout: 5) { tab?.tap() }
         if wide { _ = home.waitForExistence(timeout: 5) }
         else { XCTAssertTrue(home.waitForExistence(timeout: 10), "no Home circle in Files' bar") }
         RunLoop.current.run(until: Date().addingTimeInterval(2))

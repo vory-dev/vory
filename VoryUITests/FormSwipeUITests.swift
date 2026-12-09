@@ -57,7 +57,7 @@ final class FormSwipeUITests: XCTestCase {
         XCTAssertTrue(gateway.waitForExistence(timeout: 20), "no gateway row on Settings")
         pause(2)
         gateway.tap(); pause(1.5)
-        XCTAssertTrue(any("page.back").waitForExistence(timeout: 5), "Gateways did not open")
+        XCTAssertNotNil(app.appBack(ids: ["page.back", "BackButton"], timeout: 5), "Gateways did not open")
         let edit = app.buttons["Edit Workshop"].firstMatch
         XCTAssertTrue(edit.waitForExistence(timeout: 5), "no Edit Workshop on Gateways")
         edit.tap(); pause(1.5)
@@ -70,8 +70,11 @@ final class FormSwipeUITests: XCTestCase {
         XCTAssertTrue(any("settings.addGateway").exists, "Cancel did not return to Gateways")
         // Gateways itself still goes back by a swipe.
         edgeSwipe(); shot("gateways-after-edge-swipe")
-        XCTAssertFalse(any("page.back").exists, "Gateways did not go back on an edge swipe")
-        XCTAssertTrue(any("morph.title").waitForExistence(timeout: 5), "not back on Settings")
+        XCTAssertTrue(app.waitForAppBackGone(ids: ["page.back", "BackButton"]), "Gateways did not go back on an edge swipe")
+        // Settings' own rows (this test launches on Settings and never scrolls it), and Gateways' own control gone: the
+        // second read is what shows Gateways went where Settings' rows stand beside the pushed page (the iPad).
+        XCTAssertTrue(any("settings.row.profile").waitForExistence(timeout: 5), "not back on Settings")
+        XCTAssertFalse(any("settings.addGateway").exists, "Gateways is still in front")
     }
 
     /// Settings › Status › Sign-in, the same form from another way in: it stays; Status still
@@ -86,7 +89,7 @@ final class FormSwipeUITests: XCTestCase {
         for _ in 0..<8 where !(status.exists && status.isHittable) { app.swipeUp(velocity: .slow); pause(0.6) }
         XCTAssertTrue(status.exists, "no Status row")
         status.tap(); pause(1.5); shot("status")
-        XCTAssertTrue(any("page.back").waitForExistence(timeout: 5), "Status did not open")
+        XCTAssertNotNil(app.appBack(ids: ["page.back", "BackButton"], timeout: 5), "Status did not open")
         let signIn = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Sign-in'")).firstMatch
         XCTAssertTrue(signIn.waitForExistence(timeout: 5), "no Sign-in row on Status")
         signIn.tap(); pause(1.5)
@@ -97,7 +100,8 @@ final class FormSwipeUITests: XCTestCase {
         XCTAssertTrue(signIn.waitForExistence(timeout: 5), "Cancel did not return to Status")
         // Status itself still goes back by a swipe across.
         swipeAcross(); shot("status-after-swipe-across")
-        XCTAssertFalse(any("page.back").exists, "Status did not go back on a swipe across")
+        XCTAssertTrue(app.waitForAppBackGone(ids: ["page.back", "BackButton"]), "Status did not go back on a swipe across")
+        XCTAssertTrue(status.waitForExistence(timeout: 5) && status.isHittable, "not back on Settings from Status")
     }
 
     /// A chat still goes back to the list by an edge swipe.

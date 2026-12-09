@@ -35,15 +35,6 @@ final class HomeColumnsUITests: XCTestCase {
     private func pause(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
     private func any(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
 
-    private func hittable(_ q: XCUIElementQuery, timeout: TimeInterval) -> XCUIElement? {
-        let end = Date().addingTimeInterval(timeout)
-        repeat {
-            if let e = q.allElementsBoundByIndex.first(where: { $0.exists && $0.isHittable }) { return e }
-            pause(0.3)
-        } while Date() < end
-        return nil
-    }
-
     /// A rect from the readout's part named `key` ("upfold x y w h"), or nil ("none", or no such part).
     private func rect(_ readout: String, _ key: String) -> CGRect? {
         guard let part = readout.split(separator: ";").first(where: { $0.hasPrefix(key + " ") }) else { return nil }
@@ -103,7 +94,7 @@ final class HomeColumnsUITests: XCTestCase {
             XCTAssertTrue(edit.waitForExistence(timeout: 10), "no Edit Home")
             edit.tap()
             pause(1.5)
-            try XCTUnwrap(hittable(app.buttons.matching(identifier: "tab.dashboard"), timeout: 10), "no Home tab").tap()
+            try XCTUnwrap(app.appTab("dashboard", title: "Home", timeout: 10), "no Home tab").tap()
             pause(2)
             print("COLS editing \(app.buttons["Done"].firstMatch.exists)")
         }
