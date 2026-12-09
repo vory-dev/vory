@@ -47,6 +47,15 @@ final class BotChatBackUITests: XCTestCase {
         XCTAssertTrue(pill.exists, "Back from the Bot Chat left no chat open (it went to the list)")
         XCTAssertFalse(pill.label.contains("Bot Chat"), "the bar still shows the Bot Chat")
         XCTAssertEqual(pill.label, firstChat, "Back from the Bot Chat did not return to the chat it came from")
-        XCTAssertFalse(app.buttons["chats.newBot"].exists, "the list's controls are up")
+        // The list not in front: on a one-column window the chat covers the list, so the chat just made (still New chat,
+        // or named for the log host) is no hittable row of it, whatever the pill reads. Not `chats.new`: on the Duo that
+        // is the strip's Compose. Not a `chat.` element: the open chat's title pill carries its title too. On a two-column
+        // window the list stands beside the chat by design: NOT TESTED by name.
+        let row = app.buttons.matching(NSPredicate(format: "(label BEGINSWITH %@ OR label CONTAINS %@) AND identifier != 'chats.new' AND NOT (identifier BEGINSWITH 'chat.')", "New chat", "Can you look at the log host")).firstMatch
+        if app.windows.firstMatch.frame.width > 700 {
+            print("NOT TESTED BotChatBack list-not-in-front: two columns, the list stands beside the chat")
+        } else {
+            XCTAssertFalse(row.exists && row.isHittable, "the list is up")
+        }
     }
 }

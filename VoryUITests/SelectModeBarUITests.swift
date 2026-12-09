@@ -50,6 +50,8 @@ final class SelectModeBarUITests: XCTestCase {
             app.launchArguments = ["-launchTab", "chats", "-colorSchemePreference", "dark"]
         }
         app.launch()
+        // Select mode's controls are the morph bar's: NOT TESTED by name where the system draws the bars.
+        try app.requireMorphBar()
         XCTAssertTrue(row("Rewrite the nightly export job").waitForExistence(timeout: 40), "no chat rows")
         pause(2)
 
@@ -113,6 +115,8 @@ final class SelectModeBarUITests: XCTestCase {
             app.launchArguments = ["-launchTab", "chats", "-colorSchemePreference", "dark"]
         }
         app.launch()
+        // Every test from here reads the morph bar's title: NOT TESTED by name where the system draws the bars.
+        try app.requireMorphBar()
         XCTAssertTrue(row("Rewrite the nightly export job").waitForExistence(timeout: 40), "no chat rows")
         pause(2)
     }

@@ -35,6 +35,8 @@ final class BarHitAreaUITests: XCTestCase {
             app.launchArguments = args
         }
         app.launch()
+        // The capsules are the morph bar's: NOT TESTED by name where the system draws the bars.
+        try app.requireMorphBar()
         let sort = any("chats.sort")
         guard sort.waitForExistence(timeout: 30) else {
             // The wide layout keeps sort and filters in the View menu, with the system's own bar.

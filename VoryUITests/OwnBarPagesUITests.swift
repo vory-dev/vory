@@ -94,6 +94,7 @@ final class OwnBarPagesUITests: XCTestCase {
     func testEditGatewayKeepsOwnBar() throws {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "settings")
+        try app.requireMorphBar()
         let gateway = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Workshop'")).firstMatch
         XCTAssertTrue(gateway.waitForExistence(timeout: 15), "no gateway row on Settings")
         pause(2)
@@ -121,6 +122,7 @@ final class OwnBarPagesUITests: XCTestCase {
     func testStatusSignInKeepsOwnBar() throws {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "settings")
+        try app.requireMorphBar()
         let status = any("settings.row.status")
         XCTAssertTrue(any("settings.row.profile").waitForExistence(timeout: 15), "no Settings rows")
         pause(2)
@@ -142,6 +144,7 @@ final class OwnBarPagesUITests: XCTestCase {
     func testTaskDetailKeepsOwnBar() throws {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "settings")
+        try app.requireMorphBar()
         let tasks = any("settings.row.cron")
         XCTAssertTrue(any("settings.row.profile").waitForExistence(timeout: 15), "no Settings rows")
         pause(2)
@@ -169,6 +172,7 @@ final class OwnBarPagesUITests: XCTestCase {
     func testSoulEditorKeepsOwnBar() throws {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "bots")
+        try app.requireMorphBar()
         XCTAssertTrue(any("bots.newBot").waitForExistence(timeout: 15), "no Bots page")
         pause(2)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.26, dy: 0.30)).press(forDuration: 1.2)
@@ -207,6 +211,7 @@ final class OwnBarPagesUITests: XCTestCase {
     func testAddGatewaySheetClear() throws {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "settings")
+        try app.requireMorphBar()
         let gateway = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Workshop'")).firstMatch
         XCTAssertTrue(gateway.waitForExistence(timeout: 15), "no gateway row on Settings")
         pause(2)

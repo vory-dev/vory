@@ -27,6 +27,8 @@ final class TabBarDragUITests: XCTestCase {
             app.launchArguments = ["-launchTab", "chats"] + extra
         }
         app.launch()
+        // The page in front is read off the morph bar's title (state()): NOT TESTED by name where the system draws the bars.
+        try app.requireMorphBar()
         XCTAssertTrue(any("tab.bots").waitForExistence(timeout: 40), "no tab bar")
         pause(2)
     }

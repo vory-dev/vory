@@ -64,7 +64,15 @@ final class PageOwnButtonsUITests: XCTestCase {
     /// Under the morph bar: the control is in the bar's band, after the Back (VoiceOver reads Back first),
     /// once (the page's own bar item is not there too), and the audit finds nothing in the band.
     private func checkBar(_ id: String, _ label: String, page: String) throws {
-        guard any("page.back").exists else { return }
+        guard any("page.back").exists else {
+            // No morph bar over the page: by name where the system draws the bars (a wide window, a system tab bar, the
+            // Duo's side strip); on a phone window the bar should be there, so its absence fails.
+            print("NOT TESTED \(page): no morph bar")
+            if !wide && !app.tabBars.firstMatch.exists && app.sideStrip() == nil {
+                XCTFail("\(page): no morph bar on a phone window")
+            }
+            return
+        }
         let c = any(id), back = any("page.back")
         XCTAssertTrue(c.exists && c.frame.minY < 120, "\(page): \(label) is not in the bar: \(c.frame)")
         XCTAssertLessThan(back.frame.midX, c.frame.midX, "\(page): \(label) comes before Back")
@@ -170,7 +178,7 @@ final class PageOwnButtonsUITests: XCTestCase {
     func testTheProjectsTabsPlusOpensOneSheetAndScheduledTasksHasItsOwn() throws {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "settings")
-        if wide { throw XCTSkip("the morph bar is the phone's") }
+        try app.requireMorphBar()
         openSettingsRow("projects")
         XCTAssertTrue(control("projects.new", "Add project").waitForExistence(timeout: 10), "Settings › Projects has no +")
 
@@ -294,8 +302,14 @@ final class PageOwnButtonsUITests: XCTestCase {
     func testManageProjectsSheetHasItsPlus() throws {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "chats")
-        if wide {
-            // The wide layout keeps sort and filters in one View menu beside the column's title.
+        // Read the bar first, so a slow system tab bar isn't taken for the phone's.
+        let bar = app.barRead(timeout: 15)
+        print("BARFRAME PageOwnButtons manage-projects \(bar.readout)")
+        var isStrip = false
+        if case .strip = bar { isStrip = true }
+        if wide || isStrip || app.tabBars.firstMatch.exists {
+            // Sort and filters stand in one View menu (chats.view) at the page's top right: on a wide window, under the
+            // system's tab bar, and on the closed Duo, whose side strip carries no Filters of its own.
             let view = any("chats.view")
             XCTAssertTrue(view.waitForExistence(timeout: 20), "no View menu on Chats")
             pause(2)
@@ -325,7 +339,7 @@ final class PageOwnButtonsUITests: XCTestCase {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         guard (ProcessInfo.processInfo.environment["HERMES_E2E_ARGS"] ?? "").contains("one-board") else { throw XCTSkip("the mock is not in its one-board mode") }
         launch(url: url, token: token, tab: "settings")
-        if wide { throw XCTSkip("the morph bar is the phone's") }
+        try app.requireMorphBar()
         openSettingsRow("kanban")
         let newTask = any("board.new"), options = any("board.options")
         XCTAssertTrue(newTask.waitForExistence(timeout: 10) && newTask.isHittable, "no New Task in the bar")
