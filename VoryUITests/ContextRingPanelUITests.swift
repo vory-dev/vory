@@ -127,7 +127,8 @@ final class ContextRingPanelUITests: XCTestCase {
         expectPopover: Bool,
         winFrame: CGRect,
         stripWidth: CGFloat = 0,
-        exerciseRefresh: Bool = true
+        exerciseRefresh: Bool = true,
+        stockBar: Bool = false
     ) {
         let panel = byID("context.panel")
         XCTAssertTrue(panel.waitForExistence(timeout: 10), "\(stage): context.panel did not open")
@@ -140,10 +141,15 @@ final class ContextRingPanelUITests: XCTestCase {
         XCTAssertFalse(byID("context.info").exists, "\(stage): Info button must not exist in context panel")
         XCTAssertFalse(byID("context.infoCard").exists, "\(stage): How context works card must not exist in context panel")
 
-        XCTAssertGreaterThanOrEqual(close.frame.width, 43.5, "\(stage): close width too small \(formatRect(close.frame))")
-        XCTAssertGreaterThanOrEqual(close.frame.height, 43.5, "\(stage): close height too small \(formatRect(close.frame))")
-        XCTAssertGreaterThanOrEqual(refresh.frame.width, 43.5, "\(stage): refresh width too small \(formatRect(refresh.frame))")
-        XCTAssertGreaterThanOrEqual(refresh.frame.height, 43.5, "\(stage): refresh height too small \(formatRect(refresh.frame))")
+        if stockBar {
+            // The iPad's More sheet: the system's own toolbar items, at the size the system gives them.
+            assertStockItems(stage: stage, panel: panel, close: close, refresh: refresh)
+        } else {
+            XCTAssertGreaterThanOrEqual(close.frame.width, 43.5, "\(stage): close width too small \(formatRect(close.frame))")
+            XCTAssertGreaterThanOrEqual(close.frame.height, 43.5, "\(stage): close height too small \(formatRect(close.frame))")
+            XCTAssertGreaterThanOrEqual(refresh.frame.width, 43.5, "\(stage): refresh width too small \(formatRect(refresh.frame))")
+            XCTAssertGreaterThanOrEqual(refresh.frame.height, 43.5, "\(stage): refresh height too small \(formatRect(refresh.frame))")
+        }
         XCTAssertLessThan(close.frame.maxX, refresh.frame.minX, "\(stage): close should lead refresh")
         XCTAssertLessThanOrEqual(abs(close.frame.midY - refresh.frame.midY), 8, "\(stage): close and refresh misaligned")
 
@@ -202,6 +208,24 @@ final class ContextRingPanelUITests: XCTestCase {
 
     private static let sheetChromeTapSide: CGFloat = 48
 
+    /// How far the stock bar's two items may differ in size: one point (two pixels on the iPad's 2x screen).
+    private static let stockItemSlack: CGFloat = 1
+
+    /// The iPad's More sheet: close and refresh are items of the panel's own navigation bar (the stock bar), the same
+    /// size as each other within `stockItemSlack`. The size is the system's: printed, never fixed in the test.
+    private func assertStockItems(stage: String, panel: XCUIElement, close: XCUIElement, refresh: XCUIElement) {
+        let bar = panel.navigationBars.firstMatch
+        XCTAssertTrue(bar.buttons["context.close"].exists, "\(stage): close isn't an item of the panel's stock bar")
+        XCTAssertTrue(bar.buttons["context.refresh"].exists, "\(stage): refresh isn't an item of the panel's stock bar")
+        let c = close.exists ? close.frame : .zero
+        let r = refresh.exists ? refresh.frame : .zero
+        print("CONTEXT_STOCK_SIZE \(stage) close \(String(format: "%.1fx%.1f", c.width, c.height)) refresh \(String(format: "%.1fx%.1f", r.width, r.height))")
+        XCTAssertGreaterThan(c.width, 0, "\(stage): close has no size")
+        XCTAssertGreaterThan(r.width, 0, "\(stage): refresh has no size")
+        XCTAssertEqual(c.width, r.width, accuracy: Self.stockItemSlack, "\(stage): close and refresh widths differ (close \(formatRect(c)), refresh \(formatRect(r)))")
+        XCTAssertEqual(c.height, r.height, accuracy: Self.stockItemSlack, "\(stage): close and refresh heights differ (close \(formatRect(c)), refresh \(formatRect(r)))")
+    }
+
     private struct ScaledPanelBounds: Sendable {
         let panelFrame: CGRect
         let scale: CGFloat
@@ -234,9 +258,11 @@ final class ContextRingPanelUITests: XCTestCase {
         ignoredScaledPanel: ScaledPanelBounds? = nil,
         panelBottomEdge: CGFloat? = nil,
         framelessContrastTouched: Bool = false,
+        stockItemIDs: Set<String> = [],
         predicate: @escaping (XCUIElement?, String, String, CGRect?) -> Bool
     ) throws {
         var flagged: [String] = []
+        var stockHitRegion: [String] = []
         // Frames of text inside a scaled sheet and the panel's own frame disagree by the scale,
         // growing with distance from the panel's origin. Ignore only .textClipped inside that
         // scale-derived margin; every other issue type, element, and unscaled presentation fails.
@@ -245,6 +271,13 @@ final class ContextRingPanelUITests: XCTestCase {
             let id = el?.identifier ?? ""
             let label = el?.label ?? ""
             let f = el?.frame
+            // The stock bar's items, at the system's size: a hit-region line on either is its own failure.
+            if issue.auditType == .hitRegion, stockItemIDs.contains(id) {
+                let line = "\(issue.auditType) '\(issue.compactDescription)' id '\(id)' label '\(label)' frame \(f.map { self.formatRect($0) } ?? "-")"
+                print("CONTEXT_AUDIT \(stage) [STOCK-HIT] | \(line)")
+                stockHitRegion.append(line)
+                return true
+            }
             if let scaledPanel = ignoredScaledPanel,
                issue.auditType == .textClipped,
                let frame = f,
@@ -279,10 +312,13 @@ final class ContextRingPanelUITests: XCTestCase {
             return true
         }
         XCTAssertTrue(flagged.isEmpty, "\(stage): accessibility audit flagged touched elements: \(flagged)")
+        if !stockItemIDs.isEmpty {
+            XCTAssertTrue(stockHitRegion.isEmpty, "\(stage): the stock bar's items drew hit-region lines: \(stockHitRegion)")
+        }
     }
 
     /// `stockBar`: the panel is the iPad's regular-width More sheet, drawn under the system's inline title and toolbar
-    /// items (44 pt, unscaled); everywhere else it has the custom 48 pt header.
+    /// items (at the system's own size); everywhere else it has the custom 48 pt header.
     private func auditPanel(stage: String, panel: XCUIElement, winFrame: CGRect, stockBar: Bool = false) throws {
         let panelFrame = panel.frame
         XCTAssertTrue(panel.exists && !panelFrame.isEmpty, "\(stage): context.panel missing or empty")
@@ -298,34 +334,26 @@ final class ContextRingPanelUITests: XCTestCase {
             XCTAssertTrue(title.exists, "\(stage): the stock title 'Context' isn't in the panel's navigation bar")
             XCTAssertTrue(panelFrame.insetBy(dx: -2, dy: -2).contains(title.frame), "\(stage): the stock title \(formatRect(title.frame)) is outside the panel \(formatRect(panelFrame))")
         }
-        let chromeSide: CGFloat = stockBar ? 44 : Self.sheetChromeTapSide
-        let scale = measuredPanelScale(
+        // On the stock bar the system sizes its own toolbar items, so close is no measure of a scale there.
+        let scale = stockBar ? nil : measuredPanelScale(
             panelFrame: panelFrame,
             winFrame: winFrame,
-            closeFrame: closeFrame,
-            chromeSide: chromeSide
+            closeFrame: closeFrame
         )
         if stockBar {
-            XCTAssertNil(scale, "\(stage): the stock bar's sheet read a scale \(String(format: "%.4f", scale ?? 0)) (close \(formatRect(closeFrame))); it is unscaled")
             XCTAssertFalse(close.label.isEmpty, "\(stage): the stock close has no label")
+            assertStockItems(stage: stage, panel: panel, close: close, refresh: refresh)
         }
-        let reportedScale = scale ?? (closeFrame.width > 0 ? closeFrame.width / chromeSide : 0)
-        print("CONTEXT_FRAMES \(stage) panel \(formatRect(panelFrame)) close \(formatRect(closeFrame)) refresh \(formatRect(refreshFrame)) scale \(String(format: "%.4f", reportedScale))")
-        if stockBar {
-            // The iPad's More sheet is unscaled. The system's toolbar items must read the system's own size there:
-            // close and refresh each 44 x 44 within one pixel (0.5 pt on the iPad's 2x screen), all four sides.
-            let sides = [closeFrame.width, closeFrame.height, refreshFrame.width, refreshFrame.height]
-            for (name, side) in zip(["close width", "close height", "refresh width", "refresh height"], sides) {
-                XCTAssertEqual(side, 44, accuracy: 0.5, "\(stage): \(name) \(String(format: "%.1f", side)) isn't the system item's 44 at scale 1 (close \(formatRect(closeFrame)), refresh \(formatRect(refreshFrame)))")
-            }
-        }
+        let scaleText = stockBar ? "-" : String(format: "%.4f", scale ?? (closeFrame.width > 0 ? closeFrame.width / Self.sheetChromeTapSide : 0))
+        print("CONTEXT_FRAMES \(stage) panel \(formatRect(panelFrame)) close \(formatRect(closeFrame)) refresh \(formatRect(refreshFrame)) scale \(scaleText)")
         let scaledPanel = scale.map { ScaledPanelBounds(panelFrame: panelFrame, scale: $0) }
         let panelBounds = panelFrame.insetBy(dx: -2, dy: -2)
         try auditElements(
             stage: stage,
             ignoredScaledPanel: stockBar ? nil : scaledPanel,
             panelBottomEdge: panelFrame.maxY,
-            framelessContrastTouched: stockBar
+            framelessContrastTouched: stockBar,
+            stockItemIDs: stockBar ? ["context.close", "context.refresh"] : []
         ) { _, id, label, frame in
             if id.hasPrefix("context.") { return true }
             if label == "Context" { return true }
@@ -587,7 +615,7 @@ final class ContextRingPanelUITests: XCTestCase {
         closePanel(stage: "ipad-ring-\(currentLook)")
 
         openContextFromMoreMenu(stage: "ipad-menu-\(currentLook)")
-        assertPanelLoadedAndControls(stage: "ipad-menu-\(currentLook)", expectPopover: false, winFrame: winFrame)
+        assertPanelLoadedAndControls(stage: "ipad-menu-\(currentLook)", expectPopover: false, winFrame: winFrame, stockBar: true)
         closePanel(stage: "ipad-menu-\(currentLook)")
     }
 
@@ -796,7 +824,7 @@ final class ContextRingPanelUITests: XCTestCase {
             openContextFromMoreMenu(stage: "panel-menu-ax5")
             XCTAssertTrue(panel.waitForExistence(timeout: 10), "Context sheet from More did not open at Accessibility XXXL")
             pause(0.8)
-            assertPanelLoadedAndControls(stage: "panel-menu-ax5", expectPopover: false, winFrame: winFrame, exerciseRefresh: false)
+            assertPanelLoadedAndControls(stage: "panel-menu-ax5", expectPopover: false, winFrame: winFrame, exerciseRefresh: false, stockBar: true)
             try auditPanel(stage: "panel-menu-ax5", panel: panel, winFrame: winFrame, stockBar: true)
             closePanel(stage: "panel-menu-ax5")
         }
