@@ -12,8 +12,6 @@ struct ConversationView: View {
     @State private var showBarContextPopover = false
     /// Flips true only after the vertical strip's push or pop-back transition completes (`transitionCoordinator` gone).
     @State private var duoStripSettled = false
-    /// Incremented after settle when vertical-strip context-percent presence changes (or after a canceled disappear transition).
-    @State private var duoStripRefreshToken = 0
     #endif
     @State private var showProfile = false
     /// The whole model list, searchable (#401): "All Models…" in a model menu.
@@ -175,69 +173,13 @@ struct ConversationView: View {
     /// would leave the hider's last delivered value true, and the ring would not come back on the strip.
     private var ringItemDeclared: Bool { !model.tabBarVertical || duoStripSettled }
 
-    private var duoStripKnownUsageKeys: (frameZero: String?, heldPercent: String?) {
-        DuoStripTrailingGate.knownUsageKeys(routeStoredID: route.storedID, drawnStoredID: resolvedChat?.storedID)
-    }
-
-    /// The last known context percent for the chat the ring draws on the vertical strip, read from
-    /// the non-observed cache (never `ChatSession.usage`), so a ring held through a mid-transition
-    /// usage gap draws it rather than 0 percent. `nil` on horizontal bars, which keep today's ring.
-    private var duoStripHeldPercent: Int? {
-        guard model.tabBarVertical else { return nil }
-        return duoStripKnownUsageKeys.heldPercent.flatMap { DuoStripKnownUsage.lastPercent(for: $0) }
-    }
-
-    private func recordUntrackedStripUsage(for session: ChatSession) {
-        let percent = session.contextFill.percent
-        pageLifecycle.stripUsage.latestHasUsage = percent != nil
-        if !session.storedID.isEmpty {
-            DuoStripKnownUsage.set(percent: percent, for: session.storedID)
-        }
-    }
-
     private var duoTabBarHider: DuoTabBarHider {
         let base = DuoTabBarHider(
             active: model.isDuo && !wide,
             trackSettlement: model.isDuo && model.tabBarVertical,
-            onAppearanceTransitionStart: {
-                let activeChat = resolvedChat
-                let percent = activeChat?.contextFill.percent
-                pageLifecycle.stripUsage.recordTransitionStart(hasUsage: percent != nil)
-                if let sid = activeChat?.storedID, !sid.isEmpty {
-                    DuoStripKnownUsage.set(percent: percent, for: sid)
-                }
-            },
             onStripSettledChanged: { settled in
-                let currentHasUsage: Bool?
-                if settled, let activeChat = resolvedChat {
-                    let percent = activeChat.contextFill.percent
-                    if !activeChat.storedID.isEmpty {
-                        DuoStripKnownUsage.set(percent: percent, for: activeChat.storedID)
-                    }
-                    currentHasUsage = percent != nil
-                } else {
-                    currentHasUsage = nil
-                }
-                pageLifecycle.stripUsage.noteSettlementChanged(
-                    settled: settled,
-                    currentHasUsage: currentHasUsage
-                )
                 if duoStripSettled != settled {
                     duoStripSettled = settled
-                }
-            },
-            onDisappearTransitionChanged: { active in
-                pageLifecycle.stripUsage.disappearTransitionActive = active
-            },
-            onCancelledDisappearSettled: {
-                let activeChat = resolvedChat
-                let percent = activeChat?.contextFill.percent
-                let currentHasUsage = activeChat.map { _ in percent != nil }
-                if let sid = activeChat?.storedID, !sid.isEmpty {
-                    DuoStripKnownUsage.set(percent: percent, for: sid)
-                }
-                if pageLifecycle.stripUsage.consumeCancelledDisappearRefresh(currentHasUsage: currentHasUsage) {
-                    duoStripRefreshToken &+= 1
                 }
             }
         )
@@ -296,17 +238,6 @@ struct ConversationView: View {
                     // page run again on every streamed token.
                     .background {
                         ClearsDelivered(chat: chat)
-                        #if os(iOS)
-                        if model.isDuo {
-                            DuoStripUsageObserver(
-                                chat: chat,
-                                barsVertical: model.tabBarVertical,
-                                settled: duoStripSettled,
-                                lifecycle: pageLifecycle,
-                                onSettledHasUsageChanged: { duoStripRefreshToken &+= 1 }
-                            )
-                        }
-                        #endif
                     }
                     .onReceive(NotificationCenter.default.publisher(for: .hermesNewChatRequested)) { n in
                         guard model.visibleChatID == chat.storedID else { return }
@@ -417,14 +348,11 @@ struct ConversationView: View {
                 // Upright, the ring is declared from frame 0 beside More, so that trailing set never changes
                 // mid-transition. On the vertical strip it joins only once the push settles (`ringItemDeclared`), and
                 // More stands alone until then. A pop keeps it, since nothing marks the strip unsettled while the page
-                // leaves the stack. Before the chat resolves the ring is unknown and disabled. The held percent is nil
-                // whenever the ring is drawn: upright `duoStripHeldPercent` is always nil, and on the strip the ring
-                // exists only once settled. So the held-percent path draws nothing in any pose; it is left in place.
+                // leaves the stack. Before the chat resolves the ring is unknown and disabled.
                 if ringItemDeclared {
                     ToolbarItem(id: DuoStripItemID.context, placement: .topBarTrailing) {
                         DuoContextToolbarButton(
                             chat: resolvedChat,
-                            heldPercent: duoStripSettled ? nil : duoStripHeldPercent,
                             isPresented: $showBarContextPopover
                         )
                     }
@@ -580,9 +508,6 @@ struct ConversationView: View {
             // The chat keeps the bot it belongs to for as long as it is open, whatever is selected later.
             if let sid = route.storedID {
                 let opened = try await runtime.openChat(storedID: sid, title: route.title, profile: route.profile)
-                #if os(iOS)
-                recordUntrackedStripUsage(for: opened)
-                #endif
                 chat = opened
             }
             // A new chat once, when its page first opens. This runs again each time the page comes back into view (Back
@@ -598,9 +523,6 @@ struct ConversationView: View {
                 if let r = route.initialReasoning {
                     do { try await fresh.setReasoning(r) } catch { fresh.banner = error.localizedDescription }
                 }
-                #if os(iOS)
-                recordUntrackedStripUsage(for: fresh)
-                #endif
                 chat = fresh
             }
             if let chat, composerText.isEmpty, let draft = ComposerDrafts.load(for: chat) { composerText = draft }
@@ -850,9 +772,6 @@ struct ConversationView: View {
                 previous.wentOffScreen()
                 _ = model.chatGone(previous, page: pageID)
             }
-            #if os(iOS)
-            recordUntrackedStripUsage(for: fresh)
-            #endif
             chat = fresh
             fresh.cameOnScreen()
             model.chatAppeared(fresh, page: pageID)
@@ -878,105 +797,17 @@ struct ConversationView: View {
     }
 }
 
-/// Non-observed reference box tracking screen presence and vertical-strip transition latches
-/// for a `ConversationView` instance without triggering SwiftUI view invalidations.
+/// Non-observed reference box tracking screen presence for a `ConversationView` instance without
+/// triggering SwiftUI view invalidations.
 @MainActor
 private final class ConversationPageLifecycle {
     var isOnScreen = false
-    #if os(iOS)
-    var stripUsage = DuoStripTrailingGate.VerticalUsageState()
-    #endif
 }
 
-#if os(iOS)
-/// Non-observed cache of the last known context percent per stored chat id so frame 0 of a warm
-/// chat push on the Duo vertical strip can mount `[ring, More]` before UIKit's `viewWillAppear`
-/// runs, and a ring held through a mid-transition usage gap draws the last known percent, without
-/// reading `ChatSession.usage` inside `ConversationView.body`.
-@MainActor
-private enum DuoStripKnownUsage {
-    private static var byStoredID: [String: DuoStripTrailingGate.KnownUsage] = [:]
-
-    static func hasUsage(for storedID: String) -> Bool? {
-        byStoredID[storedID]?.hasUsage
-    }
-
-    static func lastPercent(for storedID: String) -> Int? {
-        byStoredID[storedID]?.lastPercent
-    }
-
-    static func set(percent: Int?, for storedID: String) {
-        byStoredID[storedID, default: DuoStripTrailingGate.KnownUsage()].record(percent: percent)
-    }
-}
-#endif
-
-/// Pure decision helper keeping the iPhone Duo vertical strip's `.topBarTrailing` item set fixed
-/// across push and pop-back transitions (and in-flight interactive swipes), so UIKit never sees
-/// a mid-transition 1 -> 2 trailing-group mutation (`[More]` -> `[ring, More]`) that can drop
-/// destination strip items.
+/// The iPhone Duo vertical strip's transition settlement: the strip declares the context ring only
+/// once a push or pop-back has settled (`ringItemDeclared`), so its `.topBarTrailing` item set never
+/// changes mid-transition.
 enum DuoStripTrailingGate {
-    /// Decides whether `DuoStripItemID.context` should be declared in `.topBarTrailing`.
-    /// - Horizontal bars (`barsVertical == false`, including open Duo upright and non-Duo iPhones)
-    ///   keep today's behavior unchanged: show the ring whenever `hasUsage` is true.
-    /// - On the vertical strip (`barsVertical == true`): while a push or pop-back transition has
-    ///   not yet settled (`!transitionSettled`) or a disappear transition is active, ring presence
-    ///   stays fixed to `hadUsageAtTransitionStart` both ways: a later `hasUsage` can neither add
-    ///   the ring nor remove it, so the trailing item set never changes mid-transition. A held ring
-    ///   needs a percent to draw: the live one (`hasUsage`) or the last known one
-    ///   (`heldPercentKnown`); with neither it is not held. Once settled, show whenever `hasUsage`
-    ///   is true, which catches up both ways.
-    nonisolated static func showsContextRing(
-        barsVertical: Bool,
-        hasUsage: Bool,
-        transitionSettled: Bool,
-        hadUsageAtTransitionStart: Bool,
-        disappearTransitionActive: Bool = false,
-        heldPercentKnown: Bool = true
-    ) -> Bool {
-        guard barsVertical else { return hasUsage }
-        if transitionSettled && !disappearTransitionActive {
-            return hasUsage
-        }
-        return hadUsageAtTransitionStart && (hasUsage || heldPercentKnown)
-    }
-
-    /// Cache keys for the strip's two non-observed reads. The frame-0 has-usage read is keyed by
-    /// the route's stored id, as before the chat resolves; the held percent is keyed by the chat the
-    /// ring button draws, so a held ring never draws another chat's percent. An empty or missing
-    /// stored id has no key.
-    nonisolated static func knownUsageKeys(
-        routeStoredID: String?,
-        drawnStoredID: String?
-    ) -> (frameZero: String?, heldPercent: String?) {
-        func key(_ id: String?) -> String? {
-            guard let id, !id.isEmpty else { return nil }
-            return id
-        }
-        return (key(routeStoredID), key(drawnStoredID))
-    }
-
-    /// Pure per-chat entry for the non-observed known-usage cache: whether the chat has a context
-    /// percent now, and the last percent it had. A chat is only ever known to have usage with a
-    /// percent beside it, so a ring held through a usage gap always has a percent to draw.
-    struct KnownUsage: Equatable, Sendable {
-        private(set) var hasUsage = false
-        private(set) var lastPercent: Int?
-
-        nonisolated init() {}
-
-        /// Records the chat's current context percent, or `nil` when it has none. A `nil` keeps
-        /// the last percent for a held ring.
-        nonisolated mutating func record(percent: Int?) {
-            if let percent {
-                hasUsage = true
-                lastPercent = percent
-            } else {
-                hasUsage = false
-            }
-        }
-    }
-
     /// Pure UIKit navigation-transition settlement tracker driven by `DuoTabBarHider.Controller`.
     /// Ensures `settled` flips to `true` only after an appearance transition completes
     /// (`transitionCoordinator` gone, `viewDidAppear` fired, top of stack, in a window), never
@@ -1042,105 +873,6 @@ enum DuoStripTrailingGate {
             return wasSettled
         }
     }
-
-    /// Pure vertical-strip usage state stored inside non-observed `ConversationPageLifecycle`.
-    /// Keeps `ConversationView.body` free of `ChatSession.usage` reads while ensuring:
-    /// - transition-start snapshots (from UIKit's `viewWillAppear`, or cached warm-chat knowledge
-    ///   for frame 0) fix the trailing item set during push/pop-back transitions;
-    /// - mid-push or mid-swipe usage updates record into `latestHasUsage` without invalidating
-    ///   `ConversationView.body`;
-    /// - settling (or canceling an interactive disappear swipe) immediately uses `latestHasUsage`
-    ///   so a mid-transition usage arrival is never lost until the next usage change.
-    struct VerticalUsageState: Equatable, Sendable {
-        var snapshotAtTransitionStart: Bool?
-        var latestHasUsage: Bool?
-        var lastSettledHasUsage = false
-        var disappearTransitionActive = false
-        var ringDeferredDuringDisappear = false
-
-        nonisolated init() {}
-
-        /// Called from UIKit's transition-start callback (untracked, outside `body`).
-        nonisolated mutating func recordTransitionStart(hasUsage: Bool) {
-            if snapshotAtTransitionStart == nil {
-                snapshotAtTransitionStart = hasUsage
-            }
-            latestHasUsage = hasUsage
-        }
-
-        /// Called by the zero-size `DuoStripUsageObserver` child view when `hasUsage` is observed.
-        /// Returns `true` only when settled (not in a push, pop-back, or disappear transition) and
-        /// `hasUsage` differs from `lastSettledHasUsage`, signaling a refresh token bump.
-        nonisolated mutating func recordObservedUsage(
-            hasUsage: Bool,
-            barsVertical: Bool,
-            settled: Bool
-        ) -> Bool {
-            latestHasUsage = hasUsage
-            guard barsVertical else { return false }
-            if settled && !disappearTransitionActive {
-                return hasUsage != lastSettledHasUsage
-            }
-            if settled && disappearTransitionActive && hasUsage != lastSettledHasUsage {
-                ringDeferredDuringDisappear = true
-            }
-            return false
-        }
-
-        /// Called from UIKit's settlement callback (`settled == true` after push/pop finishes,
-        /// `settled == false` after a covering controller finishes pushing on top).
-        nonisolated mutating func noteSettlementChanged(settled: Bool, currentHasUsage: Bool?) {
-            if settled {
-                if let currentHasUsage {
-                    latestHasUsage = currentHasUsage
-                }
-            } else {
-                snapshotAtTransitionStart = nil
-            }
-        }
-
-        /// Called when an interactive disappear swipe cancels and settles back on this chat.
-        /// Returns `true` if the refresh token should bump to catch up with a mid-swipe change.
-        nonisolated mutating func consumeCancelledDisappearRefresh(currentHasUsage: Bool?) -> Bool {
-            if let currentHasUsage {
-                latestHasUsage = currentHasUsage
-            }
-            let effective = latestHasUsage ?? false
-            let needed = ringDeferredDuringDisappear || (effective != lastSettledHasUsage)
-            ringDeferredDuringDisappear = false
-            return needed
-        }
-
-        /// Evaluated by `ConversationView.body` on the vertical strip without reading `ChatSession.usage`.
-        /// `cachedKnownHasUsage` provides the non-observed frame-0 value for warm chats before
-        /// UIKit's `viewWillAppear` runs. `heldPercentKnown` says whether the cache has a last known
-        /// percent to draw if the ring is held through a usage gap.
-        nonisolated mutating func showsContextRingInBody(
-            settled: Bool,
-            cachedKnownHasUsage: Bool?,
-            heldPercentKnown: Bool = true
-        ) -> Bool {
-            if !settled && snapshotAtTransitionStart == nil {
-                snapshotAtTransitionStart = cachedKnownHasUsage ?? false
-            }
-            let effectiveHasUsage = latestHasUsage ?? snapshotAtTransitionStart ?? cachedKnownHasUsage ?? false
-            let hadUsageAtStart = settled
-                ? lastSettledHasUsage
-                : (snapshotAtTransitionStart ?? cachedKnownHasUsage ?? false)
-            let show = DuoStripTrailingGate.showsContextRing(
-                barsVertical: true,
-                hasUsage: effectiveHasUsage,
-                transitionSettled: settled,
-                hadUsageAtTransitionStart: hadUsageAtStart,
-                disappearTransitionActive: disappearTransitionActive,
-                heldPercentKnown: heldPercentKnown
-            )
-            if settled && !disappearTransitionActive {
-                lastSettledHasUsage = show
-            }
-            return show
-        }
-    }
 }
 
 /// Pure lifecycle decision for replacing a conversation page's chat after `runtime.newChat()`
@@ -1180,54 +912,6 @@ private struct ClearsDelivered: View {
             }
     }
 }
-
-#if os(iOS)
-/// Zero-size child view (mounted outside `.toolbar`) that observes `chat.usage` for the Duo
-/// vertical strip so `ConversationView.body` and its `.toolbar` builder never subscribe to
-/// `ChatSession.usage`. Mid-push and mid-swipe it only records into `pageLifecycle`; once settled
-/// it bumps the refresh token only when has-percent changes relative to the last settled strip state.
-/// It also writes every percent change into the known-usage cache, so a held ring's last known
-/// percent is current; a percent change alone never reaches the usage state or the refresh token.
-private struct DuoStripUsageObserver: View {
-    let chat: ChatSession
-    let barsVertical: Bool
-    let settled: Bool
-    let lifecycle: ConversationPageLifecycle
-    let onSettledHasUsageChanged: () -> Void
-
-    var body: some View {
-        let percent = chat.contextFill.percent
-        Color.clear
-            .frame(width: 0, height: 0)
-            .accessibilityHidden(true)
-            .onChange(of: percent != nil, initial: true) { _, _ in
-                record(chat.contextFill.percent, observe: true)
-            }
-            .onChange(of: percent) { _, now in
-                record(now, observe: false)
-            }
-            .onChange(of: ObjectIdentifier(chat)) { _, _ in
-                record(chat.contextFill.percent, observe: true)
-            }
-    }
-
-    /// Writes the percent into the cache. With `observe`, also records has-usage into the strip's
-    /// usage state, as on the initial change, a has-usage change and a chat change only.
-    private func record(_ percent: Int?, observe: Bool) {
-        if !chat.storedID.isEmpty {
-            DuoStripKnownUsage.set(percent: percent, for: chat.storedID)
-        }
-        guard observe else { return }
-        if lifecycle.stripUsage.recordObservedUsage(
-            hasUsage: percent != nil,
-            barsVertical: barsVertical,
-            settled: settled
-        ) {
-            onSettledHasUsageChanged()
-        }
-    }
-}
-#endif
 
 /// Composer + queue + cards, in one glass container so the composer morphs into an approval card.
 struct BottomDock: View {

@@ -1339,7 +1339,7 @@ struct ComposerView: View {
         .buttonStyle(.plain)
         .layoutPriority(1)
         .accessibilityLabel(ContextRingStyle.accessibilityLabel(for: fill))
-        .accessibilityShowsLargeContentViewer { Label(ContextRingStyle.largeContentTitle(for: fill), systemImage: "circle.dashed") }
+        .accessibilityShowsLargeContentViewer { Label(ContextRingStyle.largeContentTitle(for: fill), systemImage: ContextRingStyle.unknownSymbol) }
         .accessibilityIdentifier("composer.context")
         .popover(isPresented: $showContextSheet, attachmentAnchor: .rect(.bounds)) {
             ContextBreakdownSheet(chat: chat, asPopover: true).withAppModel().modelConfirmationCover()

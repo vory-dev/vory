@@ -1084,10 +1084,7 @@ struct DuoComposeSheetHost: View {
 struct DuoTabBarHider: UIViewControllerRepresentable {
     var active: Bool
     var trackSettlement: Bool = false
-    var onAppearanceTransitionStart: (() -> Void)? = nil
     var onStripSettledChanged: ((Bool) -> Void)? = nil
-    var onDisappearTransitionChanged: ((Bool) -> Void)? = nil
-    var onCancelledDisappearSettled: (() -> Void)? = nil
     #if DEBUG
     var onDebugAppearanceStart: (() -> Int?)? = nil
 
@@ -1102,10 +1099,7 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
         let controller = Controller(
             active: active,
             trackSettlement: trackSettlement,
-            onAppearanceTransitionStart: onAppearanceTransitionStart,
-            onStripSettledChanged: onStripSettledChanged,
-            onDisappearTransitionChanged: onDisappearTransitionChanged,
-            onCancelledDisappearSettled: onCancelledDisappearSettled
+            onStripSettledChanged: onStripSettledChanged
         )
         #if DEBUG
         controller.setDebugAppearanceStart(onDebugAppearanceStart)
@@ -1116,10 +1110,7 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
         c.setActive(active)
         c.updateSettlementHandlers(
             track: trackSettlement,
-            onAppearanceStart: onAppearanceTransitionStart,
-            onSettled: onStripSettledChanged,
-            onDisappearActive: onDisappearTransitionChanged,
-            onCancelledDisappearSettled: onCancelledDisappearSettled
+            onSettled: onStripSettledChanged
         )
         #if DEBUG
         c.setDebugAppearanceStart(onDebugAppearanceStart)
@@ -1153,10 +1144,7 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
         private weak var coordinatedTBC: UITabBarController?
         private weak var coordinatedNav: UINavigationController?
         private var trackSettlement: Bool
-        private var onAppearanceTransitionStart: (() -> Void)?
         private var onStripSettledChanged: ((Bool) -> Void)?
-        private var onDisappearTransitionChanged: ((Bool) -> Void)?
-        private var onCancelledDisappearSettled: (() -> Void)?
         private var stripTransition = DuoStripTrailingGate.TransitionState()
         private var appearanceCoordinatorID: ObjectIdentifier?
         private var disappearCoordinatorID: ObjectIdentifier?
@@ -1182,17 +1170,11 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
         init(
             active: Bool,
             trackSettlement: Bool = false,
-            onAppearanceTransitionStart: (() -> Void)? = nil,
-            onStripSettledChanged: ((Bool) -> Void)? = nil,
-            onDisappearTransitionChanged: ((Bool) -> Void)? = nil,
-            onCancelledDisappearSettled: (() -> Void)? = nil
+            onStripSettledChanged: ((Bool) -> Void)? = nil
         ) {
             self.active = active
             self.trackSettlement = trackSettlement
-            self.onAppearanceTransitionStart = onAppearanceTransitionStart
             self.onStripSettledChanged = onStripSettledChanged
-            self.onDisappearTransitionChanged = onDisappearTransitionChanged
-            self.onCancelledDisappearSettled = onCancelledDisappearSettled
             super.init(nibName: nil, bundle: nil)
         }
         required init?(coder: NSCoder) { nil }
@@ -1215,17 +1197,11 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
 
         func updateSettlementHandlers(
             track: Bool,
-            onAppearanceStart: (() -> Void)? = nil,
-            onSettled: ((Bool) -> Void)?,
-            onDisappearActive: ((Bool) -> Void)?,
-            onCancelledDisappearSettled: (() -> Void)?
+            onSettled: ((Bool) -> Void)?
         ) {
             let wasTracking = trackSettlement
             trackSettlement = track
-            onAppearanceTransitionStart = onAppearanceStart
             onStripSettledChanged = onSettled
-            onDisappearTransitionChanged = onDisappearActive
-            self.onCancelledDisappearSettled = onCancelledDisappearSettled
             if !wasTracking, track {
                 if stripTransition.settled != lastDeliveredSettled {
                     let target = stripTransition.settled
@@ -1349,7 +1325,6 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
             #if DEBUG
             cancelDebugUsageHook()
             #endif
-            setDisappearTransitionActive(false)
             guard didCoordinateHide else { return }
             let pair = DuoTabBarHider.nearestNavStackChild(from: self)
             if let pair,
@@ -1441,13 +1416,6 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
             return pair.nav.viewControllers.contains(where: { $0 === pair.stackVC })
         }
 
-        private func setDisappearTransitionActive(_ active: Bool) {
-            guard !active || trackSettlement else { return }
-            guard lastDisappearTransitionActive != active else { return }
-            lastDisappearTransitionActive = active
-            onDisappearTransitionChanged?(active)
-        }
-
         private func deliverSettled(_ settled: Bool) {
             guard lastDeliveredSettled != settled else { return }
             lastDeliveredSettled = settled
@@ -1457,7 +1425,6 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
         private func beginAppearanceTracking() {
             let pair = DuoTabBarHider.nearestNavStackChild(from: self)
             var scheduled = false
-            var isNewAppearance = true
             #if DEBUG
             var isNewDebugAppearance = true
             #endif
@@ -1465,7 +1432,6 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
                 let cid = ObjectIdentifier(tc)
                 if appearanceCoordinatorID == cid {
                     scheduled = true
-                    isNewAppearance = false
                     #if DEBUG
                     isNewDebugAppearance = false
                     #endif
@@ -1486,9 +1452,6 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
                     }
                 }
             }
-            if isNewAppearance, trackSettlement, !stripTransition.settled {
-                onAppearanceTransitionStart?()
-            }
             #if DEBUG
             if isNewDebugAppearance, trackSettlement, !stripTransition.settled,
                let pair, pair.stackVC !== pair.nav.viewControllers.first {
@@ -1500,10 +1463,6 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
         }
 
         private func noteDidAppearForSettlement() {
-            let pair = DuoTabBarHider.nearestNavStackChild(from: self)
-            if activeTransitionCoordinator(for: pair) == nil {
-                setDisappearTransitionActive(false)
-            }
             stripTransition.didAppear()
             scheduleSettleCheck()
         }
@@ -1539,26 +1498,9 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
                 if self.disappearCoordinatorID == cid {
                     self.disappearCoordinatorID = nil
                 }
-                self.setDisappearTransitionActive(false)
-                if ctx.isCancelled {
-                    self.scheduleCancelledDisappearRefresh()
-                }
             })
-            if scheduled {
-                setDisappearTransitionActive(true)
-            } else {
+            if !scheduled {
                 disappearCoordinatorID = nil
-            }
-        }
-
-        private func scheduleCancelledDisappearRefresh() {
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.trackSettlement, self.stripTransition.settled else { return }
-                let pair = DuoTabBarHider.nearestNavStackChild(from: self)
-                guard self.activeTransitionCoordinator(for: pair) == nil,
-                      self.isTopInStack(for: pair),
-                      self.viewIfLoaded?.window != nil else { return }
-                self.onCancelledDisappearSettled?()
             }
         }
 
@@ -1567,9 +1509,6 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
                 guard let self else { return }
                 let pair = DuoTabBarHider.nearestNavStackChild(from: self)
                 let hasActiveTC = self.activeTransitionCoordinator(for: pair) != nil
-                if !hasActiveTC {
-                    self.setDisappearTransitionActive(false)
-                }
                 let stillInStack = self.isStillInStack(for: pair)
                 let top = self.isTopInStack(for: pair)
                 if self.stripTransition.didDisappear(
@@ -3692,7 +3631,7 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
         let chatAt = pending.chatFirstSeenAt ?? at
         pendingPushes.removeValue(forKey: token)
 
-        let oldPct = chat.usage?.computedContextPercent
+        let oldPct = chat.contextFill.percent
         let newPct = nextPercent(from: oldPct)
         var updated = chat.usage ?? Usage(
             model: chat.modelName.isEmpty ? "demo/assistant" : chat.modelName,

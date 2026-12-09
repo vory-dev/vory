@@ -415,12 +415,17 @@ final class ContextRingPanelUITests: XCTestCase {
         // VoiceOver order: Back before Context ring before More.
         if let stops = voiceOverStops() {
             let bIdx = stops.firstIndex { $0.frame.midX >= strip.minX - 2 && ($0.label == "Back" || $0.label == "Chats") }
-            let cIdx = stops.firstIndex { ($0.label.hasPrefix("Context ") && $0.label.hasSuffix(" percent used")) || $0.label == "Context usage unknown" }
+            let cIdx = stops.firstIndex { ($0.label.hasPrefix("Context ") && $0.label.hasSuffix(" percent used")) || $0.label == "Context not known yet" }
             let mIdx = stops.firstIndex { $0.label == "Chat options" }
+            XCTAssertNotNil(bIdx, "closed-duo-\(currentLook): VoiceOver stops have no Back in the strip")
+            XCTAssertNotNil(cIdx, "closed-duo-\(currentLook): VoiceOver stops have no Context ring")
+            XCTAssertNotNil(mIdx, "closed-duo-\(currentLook): VoiceOver stops have no Chat options")
             if let bIdx, let cIdx, let mIdx {
                 XCTAssertLessThan(bIdx, cIdx, "VoiceOver must read Back before Context ring")
                 XCTAssertLessThan(cIdx, mIdx, "VoiceOver must read Context ring before Chat options")
             }
+        } else {
+            XCTFail("closed-duo-\(currentLook): no VoiceOver oracle (debug.voiceover)")
         }
 
         // Tap the strip ring -> fitted bottom sheet.
@@ -776,7 +781,7 @@ final class ContextRingPanelUITests: XCTestCase {
         try auditElements(stage: "chat-\(currentLook)") { _, id, label, frame in
             if touchedBarIDs.contains(id) { return true }
             if label.hasPrefix("Context ") && label.hasSuffix(" percent used") { return true }
-            if label == "Context usage unknown" { return true }
+            if label == "Context not known yet" { return true }
             if let f = frame, !f.isEmpty, ringFrame.insetBy(dx: -2, dy: -2).contains(f) { return true }
             return false
         }
@@ -864,7 +869,7 @@ final class ContextRingPanelUITests: XCTestCase {
             switch mode {
             case "breakdown-only": return "Context about \(breakdownPercent) percent used"
             case "usage": return "Context \(usagePercent) percent used"
-            default: return "Context usage unknown"
+            default: return "Context not known yet"
             }
         }
     }
@@ -991,11 +996,11 @@ final class ContextRingPanelUITests: XCTestCase {
         var sawUnknown = false
         let deadline = Date().addingTimeInterval(20)
         while ring.label != expected && Date() < deadline {
-            if ring.label == "Context usage unknown" { sawUnknown = true }
+            if ring.label == "Context not known yet" { sawUnknown = true }
             pause(0.25)
         }
-        if sawUnknown && expected != "Context usage unknown" {
-            print("CONTEXT_MOCK EARLY \(stage) | read 'Context usage unknown' before the figure landed")
+        if sawUnknown && expected != "Context not known yet" {
+            print("CONTEXT_MOCK EARLY \(stage) | read 'Context not known yet' before the figure landed")
         }
         pause(2.0)
         print("CONTEXT_MOCK LABEL \(stage) | '\(ring.label)'")
@@ -1157,7 +1162,7 @@ final class ContextRingPanelUITests: XCTestCase {
         try auditElements(stage: "\(stage)-chat") { _, id, label, frame in
             if touchedBarIDs.contains(id) { return true }
             if label.hasPrefix("Context ") && label.hasSuffix(" percent used") { return true }
-            if label == "Context usage unknown" { return true }
+            if label == "Context not known yet" { return true }
             if let f = frame, !f.isEmpty, ringFrame.insetBy(dx: -2, dy: -2).contains(f) { return true }
             return false
         }

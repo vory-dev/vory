@@ -141,7 +141,7 @@ enum ContextRingStyle {
         case .known(let percent, _, _, let estimated):
             return estimated ? "Context about \(percent) percent used" : accessibilityLabel(for: percent)
         case .unknown:
-            return "Context usage unknown"
+            return "Context not known yet"
         }
     }
 
@@ -161,6 +161,9 @@ enum ContextRingStyle {
     nonisolated static func unknownAlpha(highContrast: Bool) -> CGFloat {
         highContrast ? 0.85 : 0.55
     }
+
+    /// The unknown ring's symbol, wherever it is drawn or shown large.
+    nonisolated static let unknownSymbol = "circle.dashed"
 }
 
 /// Reusable 15 pt circular progress ring matching the composer's stroke, cap, and threshold tints. With no percent
@@ -176,7 +179,7 @@ struct ContextRingGlyph: View {
                 let tint = ContextRingStyle.ringTint(for: percent)
                 ZStack {
                     Circle()
-                        .stroke(Color.primary.opacity(0.12), lineWidth: ContextRingStyle.lineWidth)
+                        .stroke(Color.primary.opacity(colorSchemeContrast == .increased ? 0.24 : 0.12), lineWidth: ContextRingStyle.lineWidth)
                     Circle()
                         .trim(from: 0, to: fill)
                         .stroke(tint, style: StrokeStyle(lineWidth: ContextRingStyle.lineWidth, lineCap: .round))
@@ -184,7 +187,7 @@ struct ContextRingGlyph: View {
                 }
             } else {
                 // Sized explicitly: the bars cap Dynamic Type well above large, and an unsized symbol grows with it.
-                Image(systemName: "circle.dashed")
+                Image(systemName: ContextRingStyle.unknownSymbol)
                     .resizable()
                     .scaledToFit()
                     .foregroundStyle(Color.primary.opacity(ContextRingStyle.unknownAlpha(highContrast: colorSchemeContrast == .increased)))
@@ -294,7 +297,7 @@ struct ContextRingGlyph: View {
         let color = UIColor.label.resolvedColor(with: traits)
             .withAlphaComponent(ContextRingStyle.unknownAlpha(highContrast: highContrast))
         let configuration = UIImage.SymbolConfiguration(pointSize: ContextRingStyle.diameter, weight: .regular)
-        let symbol = UIImage(systemName: "circle.dashed", withConfiguration: configuration)?
+        let symbol = UIImage(systemName: ContextRingStyle.unknownSymbol, withConfiguration: configuration)?
             .withTintColor(color, renderingMode: .alwaysOriginal)
 
         let format = UIGraphicsImageRendererFormat.default()
@@ -320,26 +323,21 @@ struct ContextRingGlyph: View {
 ///
 /// Upright, the item is declared from a push's first frame beside More. On the vertical strip the caller declares it
 /// only once the push settles (`ringItemDeclared` in `ConversationView`). Before the chat resolves (`chat` nil) it
-/// draws the unknown ring, disabled, and neither its action nor its popover does anything. The caller passes
-/// `heldPercent` only while unsettled on the vertical strip, where the item isn't declared, so in practice it is nil
-/// and the button draws the live fill, else unknown.
+/// draws the unknown ring, disabled, and neither its action nor its popover does anything.
 struct DuoContextToolbarButton: View {
     var chat: ChatSession?
-    var heldPercent: Int? = nil
     @Binding var isPresented: Bool
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
-    /// The one fill the button draws: the live fill when known, else the held percent, else unknown. The image, the
-    /// spoken label and the large content title all take this value.
-    nonisolated static func drawnFill(live: ContextFill, held: Int?) -> ContextFill {
-        if live.percent != nil { return live }
-        if let held { return .known(percent: held, used: 0, maximum: 0, estimated: false) }
-        return .unknown
+    /// The one fill the button draws: the chat's fill, known or not. The image, the spoken label and the large
+    /// content title all take this value.
+    nonisolated static func drawnFill(live: ContextFill) -> ContextFill {
+        live
     }
 
     var body: some View {
-        let fill = Self.drawnFill(live: chat?.contextFill ?? .unknown, held: heldPercent)
+        let fill = Self.drawnFill(live: chat?.contextFill ?? .unknown)
         let spoken = ContextRingStyle.accessibilityLabel(for: fill)
         let shortTitle = ContextRingStyle.largeContentTitle(for: fill)
         let ringImage = ContextRingImage.image(
@@ -361,7 +359,7 @@ struct DuoContextToolbarButton: View {
         .disabled(chat == nil)
         .accessibilityLabel(spoken)
         .accessibilityShowsLargeContentViewer {
-            Label(shortTitle, systemImage: "circle.dashed")
+            Label(shortTitle, systemImage: ContextRingStyle.unknownSymbol)
         }
         .accessibilityIdentifier("chat.context")
         .popover(isPresented: $isPresented, attachmentAnchor: .rect(.bounds)) {
@@ -394,7 +392,7 @@ struct BarContextRingButton: View {
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { isPresented = true }
             .accessibilityShowsLargeContentViewer {
-                Label(shortTitle, systemImage: "circle.dashed")
+                Label(shortTitle, systemImage: ContextRingStyle.unknownSymbol)
             }
             .accessibilityIdentifier("chat.context")
             .popover(isPresented: $isPresented, attachmentAnchor: .rect(.bounds)) {
