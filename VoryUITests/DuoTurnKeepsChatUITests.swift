@@ -251,7 +251,8 @@ final class DuoTurnKeepsChatUITests: XCTestCase {
     /// After the closed Duo opens onto its side with the chat open: each control standing in the side strip has a
     /// spoken label and is reached once in VoiceOver's order, and the accessibility audit finds nothing on those
     /// controls. One Open press, on the READY line, as in the fold test. Run without the geometry and path readouts, as
-    /// the other audits are. Focus after opening has no hook: NOT TESTED.
+    /// the other audits are. Focus after opening has no hook: NOT TESTED. A VoiceOver stop counts as a strip item when
+    /// it sits on the item's frame; a stop with the same label elsewhere is printed, never counted.
     func testTheSideStripAfterOpeningIsLabeledReachedOnceAndAudited() throws {
         launch(probes: false)
         defer { app.terminate() }
@@ -269,26 +270,41 @@ final class DuoTurnKeepsChatUITests: XCTestCase {
         pause(1.5)
         XCTAssertFalse(byID("chats.noChat").exists, "side-\(look): the chat closed (#831)")
 
+        // "x,y,w,h" as a frame; nil when it doesn't read as four numbers.
+        func frame(_ text: String) -> CGRect? {
+            let n = text.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+            guard n.count == 4 else { return nil }
+            return CGRect(x: n[0], y: n[1], width: n[2], height: n[3])
+        }
+
         // The strip's items, as `-vory-strip-finder` reports them: "label|id|x,y,w,h", "-" for none.
         let el = byID("debug.stripitems")
         let raw = el.exists ? ((el.value as? String) ?? "none: nil value") : "missing"
         print("DUO_TURN STRIP side-\(look) | \(raw.replacingOccurrences(of: "\n", with: " / "))")
-        var items: [(label: String, id: String)] = []
+        var items: [(label: String, id: String, frame: CGRect?)] = []
         if !(raw.hasPrefix("none") || raw == "missing") {
             for line in raw.split(separator: "\n") {
                 let parts = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
                 guard parts.count == 3 else { continue }
-                items.append((label: parts[0] == "-" ? "" : parts[0], id: parts[1] == "-" ? "" : parts[1]))
+                items.append((label: parts[0] == "-" ? "" : parts[0], id: parts[1] == "-" ? "" : parts[1], frame: frame(parts[2])))
             }
         }
         guard !items.isEmpty else { try void("no side-strip items after opening (\(raw))") }
 
-        // VoiceOver's stops, as `-vory-ax-oracle` reports them: "label|x,y,w,h".
+        // VoiceOver's stops, as `-vory-ax-oracle` reports them: "label|x,y,w,h", each kept with its frame. The oracle
+        // gives screen points as whole numbers and the strip finder window points in tenths; on the simulator the app's
+        // window fills the screen, so the two are the same space and one frame reads against the other.
         let oracle = byID("debug.voiceover")
         guard oracle.waitForExistence(timeout: 5) else { try void("no VoiceOver oracle (-vory-ax-oracle)") }
-        let stops = ((oracle.value as? String) ?? "").split(separator: "\n").compactMap { line -> String? in
+        let stops = ((oracle.value as? String) ?? "").split(separator: "\n").compactMap { (line: Substring) -> (label: String, frame: CGRect?)? in
             guard let bar = line.lastIndex(of: "|") else { return nil }
-            return String(line[..<bar])
+            let label = String(line[..<bar])
+            let rest = String(line[bar...].dropFirst())
+            return (label: label, frame: frame(rest))
+        }
+        func show(_ f: CGRect?) -> String {
+            guard let f else { return "unread" }
+            return "\(Int(f.minX.rounded())),\(Int(f.minY.rounded())),\(Int(f.width.rounded())),\(Int(f.height.rounded()))"
         }
         var checked = 0
         for item in items {
@@ -298,7 +314,21 @@ final class DuoTurnKeepsChatUITests: XCTestCase {
             XCTAssertFalse(label.isEmpty, "side-\(look): strip item '\(item.id)' has no spoken label")
             if label.isEmpty { continue }
             checked += 1
-            let reached = stops.filter { $0 == label }.count
+            // A stop with the item's label is the item when its frame's center lies inside the item's frame, so a
+            // second stop there still counts and still fails. When either frame doesn't read, the stop counts, so an
+            // unread frame can't hide a double. A same-label stop elsewhere (the list column's own title, say) is
+            // printed with its frame and named, never counted.
+            var reached = 0
+            var elsewhere = 0
+            for stop in stops where stop.label == label {
+                var inside = true
+                if let s = stop.frame, let f = item.frame { inside = f.contains(CGPoint(x: s.midX, y: s.midY)) }
+                if inside { reached += 1 } else { elsewhere += 1 }
+                print("DUO_TURN AX-STOP side-\(look) | label '\(label)' stop \(show(stop.frame)) item \(show(item.frame)) \(inside ? "inside, counted" : "elsewhere, not counted")")
+            }
+            if elsewhere > 0 {
+                print("DUO_TURN AX-ELSEWHERE side-\(look) | label '\(label)': \(elsewhere) same-label stop(s) outside the item's frame, not counted")
+            }
             print("DUO_TURN AX side-\(look) | id '\(item.id)' label '\(label)' reached \(reached)")
             XCTAssertEqual(reached, 1, "side-\(look): strip item '\(label)' reached \(reached) times in VoiceOver's order")
         }
