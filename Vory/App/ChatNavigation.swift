@@ -79,7 +79,7 @@ struct ChatDetailStack<Placeholder: View>: View {
     /// The holder's binding, with the settle's let-go; a taken write keeps its own transaction (#831). Its closures
     /// capture the three wrappers, never `self`, which holds the placeholder's non-Sendable closure.
     private var settledPath: Binding<NavigationPath> {
-        let path = _path, settling = _settling, made = _made
+        let path = _path, settling = _settling, made = $made
         return Binding(get: { path.wrappedValue }, set: { new, transaction in
             guard ChatNavigation.takesDetailWrite(from: path.wrappedValue.count, to: new.count, settling: settling.wrappedValue) else {
                 #if DEBUG
@@ -88,7 +88,7 @@ struct ChatDetailStack<Placeholder: View>: View {
                 Task { @MainActor [settling, made] in
                     guard settling.wrappedValue else { return }
                     settling.wrappedValue = false
-                    made.wrappedValue = made.wrappedValue + 1
+                    made.wrappedValue += 1
                     #if DEBUG
                     ChatPathProbe.shared.note("detail made again")
                     #endif
