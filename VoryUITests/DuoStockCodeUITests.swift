@@ -16,9 +16,10 @@ import XCTest
 ///      - `MorphTopBar` draws custom Back, title pill and More in the top horizontal row (`minY < 150`),
 ///        `debug.stripitems == "none"`, VoiceOver reaches Back and More once each (Back before More, labels `"Back"`,
 ///        `"Chat options"`), menu & Back work.
-///   3. `testChatAccessibilityAudit`: `performAccessibilityAudit` on the chat screen (closed Duo light/dark and iPhone 17 Pro),
-///      launched without `-vory-geometry-probe`, failing only on issues whose element is `chat.back`, `chat.more`,
-///      UIKit's own strip or overflow buttons, or any element the stock chat items add (logging every other issue without failing).
+///   3. `testChatAccessibilityAudit`: `performAccessibilityAudit` on the chat screen (closed Duo, open Duo upright and
+///      on its side/book from Device Hub, and iPhone 17 Pro, light/dark), launched without `-vory-geometry-probe`,
+///      failing only on issues whose element is `chat.back`, `chat.more`, UIKit's own strip or overflow buttons, or
+///      any element the stock chat items add (logging every other issue without failing).
 ///   4. `testClosedDuoLiveActivityKeyboardUp`: closed Duo (light & dark) with a real demo Live Activity (`-vory-demo-slow`,
 ///      `-liveActivitiesEnabled YES`, `-vory-live-activity-count`, VOID if not live within 15 s) and the keyboard up:
 ///      asserts More appears once (either as Vory's item or inside UIKit's own overflow), Back appears once, and both are
@@ -44,6 +45,44 @@ final class DuoStockCodeUITests: XCTestCase {
     private func isStockBackLabel(_ label: String) -> Bool {
         let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed == "Back" || trimmed == "Chats"
+    }
+
+    /// The pose a chat opens in, read on the Chats list (no chat shown yet) with no DEBUG geometry readout (the audits
+    /// run without it): morph.bar is the standard iPhone's top bar while no chat is shown (the Duo has none); on the
+    /// Duo, the window's shape decides: closed only under 550 pt with UIKit strip items read on the list, open upright
+    /// 600 to 699 pt wide and taller than wide, on its side wider than tall and under 700 pt high. Nil for anything
+    /// else (a narrow window with no strip, an iPad either way up), which the caller VOIDs.
+    private enum ChatPose: String { case closed, openUpright = "open-upright", openSide = "open-side", phone }
+
+    private func readChatPose(stripItems: Int) -> ChatPose? {
+        let f = app.windows.firstMatch.frame
+        if byID("morph.bar").exists { return f.width < 550 ? .phone : nil }
+        if f.width < 550 { return stripItems > 0 ? .closed : nil }
+        if f.width >= 600, f.width < 700, f.height > f.width { return .openUpright }
+        if f.width > f.height, f.height < 700 { return .openSide }
+        return nil
+    }
+
+    /// A chat's way back in each pose (ConversationView.swift:382-405, ChatNavigation.swift:58, ChatsSplitPage.swift:100).
+    /// One column on the Duo (closed, open upright): UIKit's BackButton, no custom chat.back. On its side beside the
+    /// list: neither (the detail column hides the system one; chat.back comes only with the list hidden), shown with
+    /// the chat open and the list still there. The standard iPhone: MorphTopBar's chat.back.
+    private func assertWayBack(_ pose: ChatPose, look: String, stage: String, listRow: XCUIElement? = nil, timeout: TimeInterval = 15) {
+        let tag = "\(stage) \(pose.rawValue)-\(look)"
+        switch pose {
+        case .closed, .openUpright:
+            XCTAssertTrue(stockChatBack.waitForExistence(timeout: timeout), "\(tag): stock BackButton missing")
+            XCTAssertFalse(byID("chat.back").exists, "\(tag): custom chat.back must be absent in one column on the Duo")
+        case .openSide:
+            XCTAssertTrue(byID("chat.more").waitForExistence(timeout: timeout), "\(tag): the chat didn't open beside the list")
+            if let listRow {
+                XCTAssertTrue(listRow.exists && listRow.isHittable, "\(tag): the list isn't beside the chat")
+            }
+            XCTAssertFalse(stockChatBack.exists, "\(tag): no BackButton beside the list (the detail column hides it)")
+            XCTAssertFalse(byID("chat.back").exists, "\(tag): chat.back comes only with the list hidden")
+        case .phone:
+            XCTAssertTrue(byID("chat.back").waitForExistence(timeout: timeout), "\(tag): MorphTopBar chat.back missing")
+        }
     }
 
     private func elementText(_ id: String) -> String? {
@@ -396,8 +435,8 @@ final class DuoStockCodeUITests: XCTestCase {
         let winFrame = app.windows.firstMatch.frame
         let geoText = elementText("geometry.window") ?? ""
         print("DUOSTOCK_CODE POSE phone-check window \(Int(winFrame.width))x\(Int(winFrame.height)) geometry '\(geoText)'")
-        guard geoText.contains("bar bottom") else {
-            try voidAndSkip("expected horizontal bar bottom on standard iPhone, got '\(geoText)'")
+        guard geoText.contains("bar bottom"), winFrame.width < 550 else {
+            try voidAndSkip("expected horizontal bar bottom on standard iPhone (\(Int(winFrame.width))x\(Int(winFrame.height)), '\(geoText)')")
         }
 
         row.tap()
@@ -429,7 +468,8 @@ final class DuoStockCodeUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 10), "MorphTopBar Back did not pop to list")
     }
 
-    /// Accessibility audit on the chat screen (runs on closed Duo light/dark and iPhone 17 Pro).
+    /// Accessibility audit on the chat screen (runs on closed Duo, open Duo upright and on its side (from Device Hub),
+    /// and iPhone 17 Pro, light/dark).
     /// Launches without the DEBUG geometry readout (`-vory-geometry-probe`) and fails only on issues whose
     /// element is `chat.back`, `chat.more`, UIKit's own strip or overflow buttons, or any element the stock chat items add;
     /// every other issue is logged with its type, id, label and frame and not failed.
@@ -442,6 +482,17 @@ final class DuoStockCodeUITests: XCTestCase {
         guard row.waitForExistence(timeout: 30) else { try voidAndSkip("no demo chat row") }
         XCTAssertFalse(byID("geometry.window").exists, "DEBUG geometry.window readout must be absent during audit")
         XCTAssertFalse(byID("geometry.regions").exists, "DEBUG geometry.regions readout must be absent during audit")
+        // The pose is read on the list, so the strip items it needs are read here too, before the chat opens.
+        guard byID("debug.stripitems").waitForExistence(timeout: 5) else {
+            try voidAndSkip("no debug.stripitems readout on the list (-vory-strip-finder)")
+        }
+        pause(1.2)
+        let listItems = readUIKitStripItems(stage: "audit-chats-\(look)").items
+        guard let pose = readChatPose(stripItems: listItems.count) else {
+            let f = app.windows.firstMatch.frame
+            try voidAndSkip("pose not known (\(Int(f.width))x\(Int(f.height)), morph.bar \(byID("morph.bar").exists), strip items \(listItems.count))")
+        }
+        print("DUOSTOCK_CODE AUDIT-POSE-READ \(pose.rawValue)-\(look)")
 
         row.tap()
         let more = byID("chat.more"), pill = byID("chat.titlePill")
@@ -454,12 +505,9 @@ final class DuoStockCodeUITests: XCTestCase {
 
         let winFrame = app.windows.firstMatch.frame
         let uikitItems = readUIKitStripItems(stage: "audit-\(look)").items
-        let deviceTag = uikitItems.isEmpty ? "17pro" : "duo"
-        let back = deviceTag == "duo" ? stockChatBack : byID("chat.back")
-        XCTAssertTrue(back.waitForExistence(timeout: 10), deviceTag == "duo" ? "stock BackButton missing" : "chat.back missing")
-        if deviceTag == "duo" {
-            XCTAssertFalse(byID("chat.back").exists, "Closed Duo must use stock BackButton, not custom chat.back")
-        }
+        let deviceTag = pose == .phone ? "17pro" : "duo"
+        assertWayBack(pose, look: look, stage: "audit", listRow: row)
+        let back = pose == .phone ? byID("chat.back") : stockChatBack
         print("DUOSTOCK_CODE AUDIT-POSE \(deviceTag)-\(look) window \(Int(winFrame.width))x\(Int(winFrame.height)) uikitItems=\(uikitItems.count) geometryProbe=off")
         attachStill("duostock-code-audit-\(deviceTag)-\(look)")
 
