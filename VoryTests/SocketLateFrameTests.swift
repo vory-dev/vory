@@ -5,7 +5,8 @@ import Testing
 /// #825: a frame that comes in on a socket after the socket let it go reaches nothing. A pipe's receive can return a
 /// frame already in flight after the close, and the receive loop's own check ran before the wait, not after: a late
 /// gateway.ready opened a socket that had been disconnected, and a late frame of any kind made a new, silent socket
-/// look alive to the check made on coming back.
+/// look alive to the check made on coming back. And the check's watchdog, canceled on its way onto the socket, does
+/// nothing.
 @Suite struct SocketLateFrameTests {
     /// A pipe the test feeds by hand. With `keepsReceiveOnClose`, closing it leaves a receive that is waiting as it
     /// is, so the test can hand that receive a frame after the teardown: the late frame. Otherwise closing ends it.
@@ -191,5 +192,21 @@ import Testing
         #expect(await s.state != .open, "the silent new socket is still open")
         #expect(took < 3, "the check took \(took) s: the old socket's late frame made the new one look busy")
         await s.disconnect()
+    }
+
+    /// The watchdog's decision (`GatewaySocket.silenceIsLoss`): silence loses the socket only for a check still
+    /// running, on the socket it began on, while it is open, with nothing heard since the check began.
+    @Test func silenceIsALossOnlyForALiveCheckOnItsOwnOpenSocket() {
+        let began = ContinuousClock.now
+        let before = began - .seconds(1)
+        let after = began + .seconds(1)
+        #expect(GatewaySocket.silenceIsLoss(cancelled: false, sameSocket: true, open: true, heard: before, since: began))
+        #expect(GatewaySocket.silenceIsLoss(cancelled: false, sameSocket: true, open: true, heard: nil, since: began))
+        #expect(!GatewaySocket.silenceIsLoss(cancelled: false, sameSocket: true, open: true, heard: after, since: began))
+        #expect(!GatewaySocket.silenceIsLoss(cancelled: false, sameSocket: false, open: true, heard: before, since: began))
+        #expect(!GatewaySocket.silenceIsLoss(cancelled: false, sameSocket: true, open: false, heard: before, since: began))
+        // A check canceled while its watchdog was on its way onto the socket.
+        #expect(!GatewaySocket.silenceIsLoss(cancelled: true, sameSocket: true, open: true, heard: before, since: began),
+                "a canceled check's watchdog tore the socket down")
     }
 }

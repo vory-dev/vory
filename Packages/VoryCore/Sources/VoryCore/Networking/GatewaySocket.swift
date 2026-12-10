@@ -559,9 +559,18 @@ public actor GatewaySocket {
 
     /// The watchdog of `checkAlive`: nothing heard on this socket since the check began is a lost connection.
     private func lostIfSilent(since began: ContinuousClock.Instant, on pipe: any GatewayFramePipe) {
-        guard task === pipe, state == .open else { return }
-        if let heard = lastInbound, heard > began { return }
+        guard Self.silenceIsLoss(cancelled: Task.isCancelled, sameSocket: task === pipe, open: state == .open,
+                                 heard: lastInbound, since: began) else { return }
         connectionLost(reason: "no answer to a ping after coming back")
+    }
+
+    /// The watchdog's decision: silence is a lost connection only for a check still running, on the socket the check
+    /// began on, while it is open, with nothing heard since the check began.
+    nonisolated static func silenceIsLoss(cancelled: Bool, sameSocket: Bool, open: Bool,
+                                          heard: ContinuousClock.Instant?, since began: ContinuousClock.Instant) -> Bool {
+        guard !cancelled, sameSocket, open else { return false }
+        if let heard, heard > began { return false }
+        return true
     }
 
     private func connectionLost(reason: String) {
@@ -582,6 +591,10 @@ public actor GatewaySocket {
         while !Task.isCancelled, task === t {
             do {
                 let text = try await t.receive()
+                // A pipe can hand back a frame already in flight after the socket let it go (a teardown, a newer
+                // socket): it reaches nothing, neither the last-heard time a check on a newer socket reads nor the frame
+                // handling. Nothing below suspends, so one check here holds for every line of the frame.
+                guard !Task.isCancelled, task === t else { return }
                 lastInbound = .now
                 for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
                     handle(InboundFrame.parse(String(line)))
