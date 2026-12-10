@@ -91,8 +91,8 @@ struct ChatListView: View {
     static let closeBeforeMove: Duration = .milliseconds(250)
     /// The move itself (a snappy spring), for `movingUntil`.
     static let moveLength: TimeInterval = 0.4
-    /// Chats the user deleted here, so a pinned row is not kept alive from memory afterwards.
-    @State private var droppedIDs: Set<String> = []
+    /// Chats the user deleted here, on this gateway: every list read and the cached list leave them out (`DroppedChats`).
+    @State private var dropped = DroppedChats()
     @State private var searchText = ""
     @State private var searchPresented = false
     #if os(macOS)
@@ -409,7 +409,7 @@ struct ChatListView: View {
                 Button("Cancel", role: .cancel) {}
             } message: { Text("This disbands the group on the gateway. Its messages stay in the gateway's log.") }
             .alert(selection.count == 1 ? "Delete 1 chat?" : "Delete \(selection.count) chats?", isPresented: $pendingDeleteMany) {
-                Button("Delete", role: .destructive) { let list = picked; endSelecting(); Task { await delete(list) } }
+                Button("Delete", role: .destructive) { deleteSelected() }
                 Button("Cancel", role: .cancel) {}
             } message: { Text("This removes the sessions and their transcripts from the gateway.") }
             // A modifier of its own: one more alert inline put this chain past the type checker.
@@ -883,6 +883,8 @@ struct ChatListView: View {
         .contentMargins(.trailing, 8, for: .scrollIndicators)
         #endif
         .overlay { if loading && sessions.isEmpty { ProgressView() } }
+        // `-vory-list-probe` (#858): the rows' ids for the delete checks, at the leading edge, off every row's center.
+        .overlay(alignment: .leading) { ChatListReadout(sessions: sessions) }
         // Idle faces hold their blinks while the list moves (one write per phase change).
         .onScrollPhaseChange { _, phase in BotAmbient.shared.scrolling = phase != .idle }
         // At the foot of the list, like Mail's status line: at the top it lay over the first
@@ -1100,6 +1102,26 @@ struct ChatListView: View {
 
     private func endSelecting() { withAnimation(selectMotion) { selecting = false; selection = [] } }
 
+    /// Delete in select mode: the chosen rows go in the same update that ends select mode, before the gateway is asked,
+    /// as a single chat's row goes at once (`delete(_ s:)`). Left until every delete had answered, they went in an update
+    /// of their own after select mode had ended, and the list could keep showing them, with other rows twice, until it
+    /// was scrolled (#858). A refusal brings its chat back with the reload (`delete(_ list:)`).
+    private func deleteSelected() {
+        let list = picked
+        guard let runtime else { endSelecting(); return }
+        for s in list { dropped.insert(s.id, on: runtime.connection.id) }
+        let ids = Set(list.map(\.id))
+        // Animated where select mode is (a wide window, the Mac): a list read that lands in it waits it out, as one in a
+        // row's move does (`movingUntil`). The phone's is not animated, so nothing waits there.
+        if selectMotion != nil { movingUntil = Date().addingTimeInterval(Self.moveLength) }
+        withAnimation(selectMotion) {
+            selecting = false; selection = []
+            sessions.removeAll { ids.contains($0.id) }
+            searchResults.removeAll { ids.contains($0.id) }
+        }
+        Task { await delete(list) }
+    }
+
     /// Select mode on and off. Not animated where the pages had the cut (#372): a row is a
     /// different view while selecting (`rowLink`), so animated it cross-fades, its words doubled
     /// for a moment, rather than sliding over for the circle. As 24 until the row is reworked to
@@ -1154,18 +1176,18 @@ struct ChatListView: View {
     private func delete(_ list: [StoredSession]) async {
         guard let runtime else { return }
         var failed: [(StoredSession, Error)] = []
+        // Their rows are gone already and their ids held (`deleteSelected()`).
         for s in list {
-            droppedIDs.insert(s.id)
             if let chat = runtime.chatForStored(s.id) { runtime.closeChat(chat) }
             // A refusal is said, and the chat stays: swallowed, it came back with the next list as if deleted and
             // undeleted by itself (#467, a newer Hermes refusing every delete without its revision).
             do { try await SessionMutation.deleteAndForget(runtime.api, id: s.id, profile: s.profile ?? runtime.selectedProfile, connection: runtime.connection.id) }
-            catch { failed.append((s, error)); droppedIDs.remove(s.id) }
+            catch { failed.append((s, error)); dropped.remove(s.id, on: runtime.connection.id) }
         }
-        sessions.removeAll { s in list.contains { l in l.id == s.id } && !failed.contains { $0.0.id == s.id } }
         if let (first, error) = failed.first {
             actionFailure = ActionFailure(title: failed.count == 1 ? "Could not delete \u{201C}\(first.displayTitle)\u{201D}" : "Could not delete \(failed.count) chats",
                                           message: PinSupport.reason(error))
+            if !searchText.isEmpty { await search(searchText) }
         }
         await loadNow()
     }
@@ -1232,10 +1254,12 @@ struct ChatListView: View {
     private func load(attempt: Int = 0) async {
         guard let runtime else { return }
         let cacheProfile = prefs.allBots ? "*" : runtime.selectedProfile
+        // Another gateway: the chats deleted on the last one are let go.
+        if dropped.connection != runtime.connection.id { dropped.follow(runtime.connection.id) }
         if sessions.isEmpty {
-            sessions = SessionCache.load(connection: runtime.connection.id, profile: cacheProfile)
+            sessions = dropped.filter(SessionCache.load(connection: runtime.connection.id, profile: cacheProfile), on: runtime.connection.id)
             // A cold launch before the bot is known: any list for this gateway beats a blank page.
-            if sessions.isEmpty { sessions = SessionCache.loadAny(connection: runtime.connection.id) }
+            if sessions.isEmpty { sessions = dropped.filter(SessionCache.loadAny(connection: runtime.connection.id), on: runtime.connection.id) }
         }
         // All bots before the bots are known (a cold launch: every trigger, the socket's opening
         // included, can come before /api/profiles answers): nothing to ask for yet, and the empty
@@ -1344,10 +1368,15 @@ struct ChatListView: View {
                     var t = s; t.pinned = h.pinned; t.archived = h.archived; return t
                 }
             }
+            // Never a chat deleted here: a read that set out before the delete still listed it (#858).
+            all = dropped.filter(all, on: runtime.connection.id)
             // Placed without animation: rows whose words changed cross-faded over themselves.
             var tx = Transaction(); tx.disablesAnimations = true
             withTransaction(tx) {
                 sessions = all.sorted { ($0.pinned ?? false ? 1 : 0, $0.lastActive ?? 0) > ($1.pinned ?? false ? 1 : 0, $1.lastActive ?? 0) }
+                #if DEBUG
+                ChatListProbe.shared.noteApplied()
+                #endif
             }
             // What Siri can name without the app on screen: the bots and the recent chats' titles (#310); and the list
             // for the next launch. Neither for the demo (#392): its bots and chats stay out of Siri, Spotlight and the cache.
@@ -1390,7 +1419,9 @@ struct ChatListView: View {
             let searched = runtime.selectedProfile
             let r: JSONValue = try await runtime.api.get("/api/sessions/search", query: [URLQueryItem(name: "q", value: q)], profile: searched)
             let arr = r["sessions"]?.arrayValue ?? r["results"]?.arrayValue ?? r.arrayValue ?? []
-            searchResults = arr.compactMap { try? $0.decode(StoredSession.self) }.map { var s = $0; if s.profile == nil || s.profile!.isEmpty { s.profile = searched }; return s }
+            let found = arr.compactMap { try? $0.decode(StoredSession.self) }.map { var s = $0; if s.profile == nil || s.profile!.isEmpty { s.profile = searched }; return s }
+            // Never a chat deleted here, as the list's own reads (#858).
+            searchResults = dropped.filter(found, on: runtime.connection.id)
         } catch { errorText = error.localizedDescription }
     }
 
@@ -1661,16 +1692,18 @@ struct ChatListView: View {
     }
 
     private func delete(_ s: StoredSession) async {
-        droppedIDs.insert(s.id)
         guard let runtime else { return }
+        dropped.insert(s.id, on: runtime.connection.id)
         if let chat = runtime.chatForStored(s.id) { runtime.closeChat(chat) }
         sessions.removeAll { $0.id == s.id }
+        searchResults.removeAll { $0.id == s.id }
         // The chat's own bot, not the selected one: with All bots on, rows come from every profile. A refusal is said
         // and the chat comes back at once, not silently with the next list (#467).
         do { try await SessionMutation.deleteAndForget(runtime.api, id: s.id, profile: s.profile ?? runtime.selectedProfile, connection: runtime.connection.id) }
         catch {
-            droppedIDs.remove(s.id)
+            dropped.remove(s.id, on: runtime.connection.id)
             actionFailure = ActionFailure(title: "Could not delete \u{201C}\(s.displayTitle)\u{201D}", message: PinSupport.reason(error))
+            if !searchText.isEmpty { await search(searchText) }
         }
         await loadNow()
     }
@@ -1714,8 +1747,8 @@ struct ChatListView: View {
         } catch HermesAPIError.http(let status, _) where status == 404 {
             // The gateway no longer has this id (compressed onto a new one, deleted elsewhere):
             // the row was stale, and the gateway's list is the truth.
-            withAnimation(.snappy) { sessions.removeAll { $0.id == s.id } }
-            droppedIDs.insert(s.id)
+            withAnimation(.snappy) { sessions.removeAll { $0.id == s.id }; searchResults.removeAll { $0.id == s.id } }
+            dropped.insert(s.id, on: runtime.connection.id)
         } catch {
             withAnimation(.snappy) {
                 if let i = sessions.firstIndex(where: { $0.id == s.id }) { sessions[i].pinned = was.pinned; sessions[i].archived = was.archived }
@@ -1961,6 +1994,74 @@ struct RoomPreview: View {
                 events = r.events.filter { $0.kind == "message.user" || $0.kind == "message.member" }
             }
         }
+    }
+}
+
+/// The chats deleted from the list on one gateway (#858): the list's reads and its cached copy leave them out, so a read
+/// that set out before a delete, or the cache written before it, cannot bring a deleted row back. Held with its gateway:
+/// it never filters another gateway's rows, and it is let go when the list shows another gateway.
+struct DroppedChats: Equatable {
+    private(set) var connection: UUID?
+    private(set) var ids: Set<String> = []
+
+    /// The list now shows `connection`: the chats held for another gateway are let go.
+    mutating func follow(_ connection: UUID) {
+        guard connection != self.connection else { return }
+        self.connection = connection
+        ids = []
+    }
+
+    /// A chat deleted on `connection`.
+    mutating func insert(_ id: String, on connection: UUID) {
+        follow(connection)
+        ids.insert(id)
+    }
+
+    /// A delete the gateway refused on `connection`: the chat is listed again. Another gateway's refusal changes nothing.
+    mutating func remove(_ id: String, on connection: UUID) {
+        guard connection == self.connection else { return }
+        ids.remove(id)
+    }
+
+    /// `rows` without the chats deleted on `connection`; another gateway's rows as they are.
+    func filter(_ rows: [StoredSession], on connection: UUID) -> [StoredSession] {
+        guard connection == self.connection, !ids.isEmpty else { return rows }
+        return rows.filter { !ids.contains($0.id) }
+    }
+}
+
+#if DEBUG
+/// `-vory-list-probe` (#858): how many list reads the chat list has applied, for its readout (`debug.chatlist`), which
+/// also gives the rows' ids in order. Not in Release.
+@MainActor @Observable final class ChatListProbe {
+    static let shared = ChatListProbe()
+    static let isOn = ProcessInfo.processInfo.arguments.contains("-vory-list-probe")
+    private(set) var applied = 0
+
+    func noteApplied() {
+        guard Self.isOn else { return }
+        applied += 1
+    }
+}
+#endif
+
+/// The list's readout under `-vory-list-probe` (#858): the list reads applied and the rows' ids in order, as
+/// `debug.chatlist`, for the delete checks. A view of its own, laid over the list with `.overlay(alignment: .leading)`:
+/// a point at the leading edge, off every row's center, so no row reads as covered to the checks that count rows. In
+/// Release it is an empty view.
+private struct ChatListReadout: View {
+    let sessions: [StoredSession]
+    var body: some View {
+        #if DEBUG
+        if ChatListProbe.isOn {
+            Text("applied \(ChatListProbe.shared.applied) | rows \(sessions.count) | ids \(sessions.map(\.id).joined(separator: ","))")
+                .frame(width: 1, height: 1)
+                .allowsHitTesting(false)
+                .accessibilityIdentifier("debug.chatlist")
+        }
+        #else
+        EmptyView()
+        #endif
     }
 }
 
