@@ -67,6 +67,11 @@ struct ChatListView: View {
     /// parent hands it a fresh copy on every path change, and SwiftUI skips the body instead of
     /// rebuilding a hundred rows on every Back (2026-10-11).
     private var prefs: ChatListPrefs { ChatListPrefs.shared }
+    /// One reload per window (see `LoadCoalescer`). Every background trigger asks for a load;
+    /// the window folds a burst into one (#819: the seven triggers used to read every bot's
+    /// chats and projects each on its own — one capture held 13 GETs within half a second, and
+    /// a reconnect fires several triggers at once).
+    @State private var listLoads = LoadCoalescer()
     @State private var sessions: [StoredSession] = []
     /// Bumped by a tap on the selected Chats tab: the list scrolls to its first row.
     @State private var scrollToTop = 0
@@ -357,17 +362,30 @@ struct ChatListView: View {
             // other roots publish theirs from TabRoot; the Chats page has no TabRoot).
             .onPreferenceChange(PullRefreshKey.self) { r in Task { @MainActor in model.pullStates[.chats] = r.state } }
             #endif
-            .task(id: runtime?.connection.id) { await load() }
-            .task(id: runtime?.selectedProfile) { await load() }
+            // One load per window for all of these (LoadCoalescer): a reconnect fires the socket,
+            // sign-in and bot-list triggers at once, and #819 measured bursts of thirteen list
+            // GETs within half a second — folded, the list reads the gateway once per moment
+            // instead of once per trigger.
+            .task(id: listLoads.tick) {
+                let generation = listLoads.tick
+                defer { listLoads.finishRun(generation: generation) }
+                await load()
+            }
+            // Another gateway, or another bot picked: a running load answers a question nobody is
+            // asking any more, so it is cancelled and a fresh one starts at once.
+            .task(id: runtime?.connection.id) { listLoads.restart() }
+            .task(id: runtime?.selectedProfile) { listLoads.restart() }
             // All bots, and Archived shown or hidden: the list asks for archived chats only while they're shown
             // (`listQuery`). One task for both: another modifier put this chain past the type checker.
-            .task(id: "\(prefs.allBots)-\(prefs.showArchived)") { await load() }
+            // These change what the list asks for, so they replace the running load rather than queue.
+            .task(id: "\(prefs.allBots)-\(prefs.showArchived)") { listLoads.restart() }
             // The bots arriving (an empty list too) or changing, a rename included: All bots lists
-            // each one's chats.
-            .onChange(of: loadedBotNames) { _, _ in Task { await load() } }
+            // each one's chats. This replaces the running load: while the bots are unknown the
+            // list cannot ask for anything (`canList`), so the running load answers nothing.
+            .onChange(of: loadedBotNames) { _, _ in listLoads.restart() }
             // The socket coming up is when the gateway becomes reachable; do not wait for a pull.
-            .onChange(of: runtime?.socketState) { _, s in if case .open? = s { Task { await load() } } }
-            .onReceive(NotificationCenter.default.publisher(for: .hermesSessionsChanged)) { _ in Task { await load() } }
+            .onChange(of: runtime?.socketState) { _, s in if case .open? = s { listLoads.request() } }
+            .onReceive(NotificationCenter.default.publisher(for: .hermesSessionsChanged)) { _ in listLoads.request() }
             .onChange(of: model.pendingRoute) { _, r in
                 // A route is pushed once while it waits; once a chat has taken it (back to nil) it is forgotten, so the
                 // same one again opens its chat again: the same "Messaged X" notice after Back did nothing (#448).
@@ -1124,7 +1142,7 @@ struct ChatListView: View {
         withAnimation(.snappy) {
             for i in sessions.indices where done.contains(sessions[i].id) { sessions[i].archived = true; sessions[i].pinned = false }
         }
-        await load()
+        await loadNow()
     }
 
     private func delete(_ list: [StoredSession]) async {
@@ -1143,7 +1161,7 @@ struct ChatListView: View {
             actionFailure = ActionFailure(title: failed.count == 1 ? "Could not delete \u{201C}\(first.displayTitle)\u{201D}" : "Could not delete \(failed.count) chats",
                                           message: PinSupport.reason(error))
         }
-        await load()
+        await loadNow()
     }
 
     /// A pull, or Refresh on the Mac. When the gateway has not answered for its bots yet (the
@@ -1152,6 +1170,15 @@ struct ChatListView: View {
     /// which every trigger calls.
     private func refresh() async {
         if let runtime, !runtime.profilesLoaded { await runtime.loadProfiles() }
+        await loadNow()
+    }
+
+    /// Reload at once, skipping the window: the person did something and wants to see it (a pull,
+    /// a pin, a delete). It counts as the window's load, so the coalescer does not read the same
+    /// gateway twice for the same moment; requests landing during it get the trailing load.
+    private func loadNow() async {
+        let generation = listLoads.beginManual()
+        defer { listLoads.finishManual(generation: generation) }
         await load()
     }
 
@@ -1615,7 +1642,7 @@ struct ChatListView: View {
             droppedIDs.remove(s.id)
             actionFailure = ActionFailure(title: "Could not delete \u{201C}\(s.displayTitle)\u{201D}", message: PinSupport.reason(error))
         }
-        await load()
+        await loadNow()
     }
 
     /// `afterClose`: from a row's swipe action or its menu, which close as the button is tapped.
@@ -1673,7 +1700,7 @@ struct ChatListView: View {
             }
             return
         }
-        await load()
+        await loadNow()
     }
 }
 

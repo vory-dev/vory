@@ -28,6 +28,22 @@ public final class ProjectsStore {
     public private(set) var canMove = true
     private weak var runtime: GatewayRuntime?
     private var refreshing = false
+    private var refreshQueued = false
+    private var treeRefreshing = false
+    private var treeQueued = false
+    private var othersRefreshing = false
+    private var othersQueued = false
+    /// Start of the last per-bot fan-out, and the one trailing read waiting for its window.
+    private var othersLastFire = Date.distantPast
+    private var othersTrailing: Task<Void, Never>?
+    /// How far apart two per-bot project fan-outs run at least. Project grouping almost never
+    /// changes between list reloads; the fan-out is a `projects.list` + `projects.tree` per bot.
+    static let othersMinimumGap: TimeInterval = 15
+    /// Rows `projects.tree` asks each project for. The chat list shows a few hundred rows at
+    /// most; 2000 made the gateway probe git folders for two thousand chats, which held its
+    /// queue for seconds and turned into reconnects (#819: ~500 tree calls in one 10-minute
+    /// capture from one phone).
+    static let treeSessionLimit = 400
 
     public init() {}
     func attach(_ runtime: GatewayRuntime) { self.runtime = runtime }
@@ -53,9 +69,26 @@ public final class ProjectsStore {
         return nil
     }
 
+    /// Re-reads projects, the active id, and the grouping. The sidebar calls this on every
+    /// `projects.changed` and the chat list calls it on every reload trigger. Those triggers fire
+    /// in bursts (a reconnect fires four at once), so one read runs at a time and requests that
+    /// land during it collapse into one trailing read — collapsed, never dropped, because a
+    /// trigger that fired during a read may know about events newer than the rows that read got.
+    /// Silently unavailable when the gateway has no projects support.
     public func refresh() async {
-        guard let runtime, !refreshing else { return }
-        refreshing = true; defer { refreshing = false }
+        guard runtime != nil else { return }
+        if refreshing { refreshQueued = true; return }
+        refreshing = true
+        await refreshOnce()
+        while refreshQueued {
+            refreshQueued = false
+            await refreshOnce()
+        }
+        refreshing = false
+    }
+
+    private func refreshOnce() async {
+        guard let runtime else { return }
         do {
             let r: ProjectsListResponse = try await runtime.rpc("projects.list").decode()
             projects = r.projects
@@ -71,9 +104,23 @@ public final class ProjectsStore {
     }
 
     /// Which chats are in which project. Cheap; called again when the session list changes.
+    /// Single-flight with one trailing read, for the same reason as `refresh()` — the gateway's
+    /// handler used to call this and `refresh()` for the same event, which doubled the traffic.
     public func refreshTree() async {
-        guard let runtime, available == true else { return }
-        guard let r: ProjectsTreeResponse = try? await runtime.rpc("projects.tree", ["preview_limit": .number(0), "session_limit": .number(2000)]).decode() else { return }
+        guard runtime != nil, available == true else { return }
+        if treeRefreshing { treeQueued = true; return }
+        treeRefreshing = true
+        await refreshTreeOnce()
+        while treeQueued {
+            treeQueued = false
+            await refreshTreeOnce()
+        }
+        treeRefreshing = false
+    }
+
+    private func refreshTreeOnce() async {
+        guard let runtime else { return }
+        guard let r: ProjectsTreeResponse = try? await runtime.rpc("projects.tree", ["preview_limit": .number(0), "session_limit": .number(Double(Self.treeSessionLimit))]).decode() else { return }
         membership = Self.membership(from: r)
     }
 
@@ -87,17 +134,72 @@ public final class ProjectsStore {
 
     /// The projects and memberships of bots other than the selected one, for a list that
     /// shows every bot's chats. Bots that are no longer asked for are dropped.
+    /// Single-flight with one trailing read like `refresh()`: the chat list asks for every bot
+    /// on every reload, so without this the burst of triggers multiplied into a burst of
+    /// two-RPC-per-bot fan-out against the gateway.
+    ///
+    /// That fan-out is also rate-limited on its own window (`othersMinimumGap`): a chat's project
+    /// rarely moves, and the coalesced list can still reload twice a second when triggers keep
+    /// coming — per-bot reads on every reload would be hundreds of calls a minute for grouping
+    /// that almost never changes. The selected bot's own projects have no window: they answer
+    /// the pull.
     public func refreshOthers(_ profiles: [String]) async {
+        guard available != nil else { return }
+        pendingOthers = profiles
+        guard available == true else { others = [:]; return }
+        let wait = Self.othersDelay(now: .now, lastFire: othersLastFire,
+                                    gap: Self.othersMinimumGap, haveRows: !others.isEmpty)
+        if let wait {
+            // Inside the window: one trailing read answers everything asked during it. Scheduled
+            // once, for the remaining time, so a steady stream of requests cannot push it forever.
+            if othersTrailing == nil {
+                othersTrailing = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(wait))
+                    guard let self, !Task.isCancelled else { return }
+                    self.othersTrailing = nil
+                    await self.refreshOthers(self.pendingOthers)  // the window has passed by now
+                }
+            }
+            return
+        }
+        othersTrailing?.cancel()
+        othersTrailing = nil
+        othersLastFire = .now
+        if othersRefreshing { othersQueued = true; return }
+        othersRefreshing = true
+        await refreshOthersOnce()
+        while othersQueued {
+            othersQueued = false
+            await refreshOthersOnce()
+        }
+        othersRefreshing = false
+    }
+
+    /// When a per-bot fan-out asked for now may run: nil runs it; a number is the seconds to wait
+    /// for the window's end. Nothing read yet runs at once — an All-bots list opening with no
+    /// grouping must not wait fifteen seconds for its first rows. Split out so the window's
+    /// arithmetic is testable without a clock.
+    nonisolated static func othersDelay(now: Date, lastFire: Date, gap: TimeInterval, haveRows: Bool) -> TimeInterval? {
+        guard haveRows else { return nil }
+        let since = now.timeIntervalSince(lastFire)
+        return since >= gap ? nil : gap - since
+    }
+
+    /// The most recent bot list asked for. The trailing read answers that one, not the burst
+    /// that started the first read — the list view's bot set is the live one.
+    private var pendingOthers: [String] = []
+
+    private func refreshOthersOnce() async {
         guard let runtime, available == true else {
             if available == false { others = [:] }
             return
         }
-        let wanted = profiles.filter { $0 != runtime.selectedProfile }
+        let wanted = pendingOthers.filter { $0 != runtime.selectedProfile }
         var out: [String: Scope] = [:]
         for p in wanted {
             guard let list: ProjectsListResponse = try? await runtime.rpc("projects.list", profile: p).decode() else { continue }
             var scope = Scope(projects: list.projects)
-            if let tree: ProjectsTreeResponse = try? await runtime.rpc("projects.tree", ["preview_limit": .number(0), "session_limit": .number(2000)], profile: p).decode() {
+            if let tree: ProjectsTreeResponse = try? await runtime.rpc("projects.tree", ["preview_limit": .number(0), "session_limit": .number(Double(Self.treeSessionLimit))], profile: p).decode() {
                 scope.membership = Self.membership(from: tree)
             }
             out[p] = scope
