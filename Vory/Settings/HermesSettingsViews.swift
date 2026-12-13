@@ -174,45 +174,45 @@ struct ConfigFormView: View {
     @ViewBuilder private func row(key: String, field: ConfigSchemaField) -> some View {
         let current = value(at: key)
         VStack(alignment: .leading, spacing: 4) {
-            switch field.type {
-            case "boolean":
+            switch ConfigSetting.row(type: field.type, value: current) {
+            case .toggle:
                 Toggle(key, isOn: Binding(get: { current?.boolValue ?? false }, set: { v in Task { await write(key, .bool(v)) } }))
                     .disabled(model.isInDemo)
             // In the demo a choice, a number or a string is a value to read, in the stock read-only row (as the model
             // page's Current), not a disabled picker or field: disabled, their values drew dimmed without telling
             // VoiceOver they aren't enabled (the audit's missing NotEnabled trait). The toggle stays a disabled control.
-            case "select":
+            case .menu:
+                let choice = ConfigSetting.choice(for: current, of: field.options ?? [])
                 if model.isInDemo {
-                    let v = current?.displayText ?? ""
-                    LabeledContent(key, value: v.isEmpty ? "(none)" : v)
+                    LabeledContent(key, value: choice.isEmpty ? "(none)" : choice)
                 } else {
-                    Picker(key, selection: Binding(get: { current?.displayText ?? "" }, set: { v in Task { await write(key, .string(v)) } })) {
+                    Picker(key, selection: Binding(get: { choice }, set: { v in Task { await write(key, .string(v)) } })) {
                         ForEach(field.options ?? [], id: \.self) { Text($0.isEmpty ? "(none)" : $0).tag($0) }
                     }
                 }
-            case "number":
+            case .number:
                 if model.isInDemo { LabeledContent(key, value: NumberField.shown(current?.doubleValue ?? 0)) } else {
                     LabeledContent(key) {
                         NumberField(value: current?.doubleValue ?? 0) { v in Task { await write(key, .number(v)) } }
                     }
                 }
-            default:
+            case .text:
                 if model.isInDemo { LabeledContent(key, value: current?.displayText ?? "") } else {
                     LabeledContent(key) {
                         StringField(value: current?.displayText ?? "") { v in Task { await write(key, .string(v)) } }
                     }
                 }
+            case .readOnly:
+                Text(key)
+                Text(ConfigSetting.shown(current, of: key)).font(.callout.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                if !model.isInDemo { Text(ConfigSetting.whereToChange(key)).font(.caption).foregroundStyle(.secondary) }
             }
             if let d = field.description, !d.isEmpty { Text(d).font(.caption).foregroundStyle(.secondary) }
         }
         .opacity(saving.contains(key) ? 0.5 : 1)
     }
 
-    private func value(at dotted: String) -> JSONValue? {
-        var cur: JSONValue? = config["config"] ?? config
-        for part in dotted.split(separator: ".") { cur = cur?[String(part)] }
-        return cur
-    }
+    private func value(at dotted: String) -> JSONValue? { ConfigSetting.value(at: dotted, in: config["config"] ?? config) }
 
     private func load() async {
         guard let rt else { return }
@@ -225,6 +225,11 @@ struct ConfigFormView: View {
 
     private func write(_ dotted: String, _ v: JSONValue) async {
         guard let rt else { return }
+        // Whatever asked for it: a list or a group saved as one value is lost, and its rules with it.
+        guard !ConfigSetting.refuses(v, over: value(at: dotted)) else {
+            error = "\(dotted) holds a list or a group, so it wasn't changed. \(ConfigSetting.whereToChange(dotted))"
+            return
+        }
         saving.insert(dotted); defer { saving.remove(dotted) }
         var nested: JSONValue = v
         for part in dotted.split(separator: ".").reversed() { nested = .object([String(part): nested]) }
