@@ -543,68 +543,71 @@ struct MCPView: View {
 
 struct ApprovalsView: View {
     @Environment(AppModel.self) private var model
-    @State private var mode = "smart"
-    @State private var timeout = 300.0
-    @State private var error: String?
-    @State private var loaded = false
+    @State private var rules = ApprovalRules()
     private var rt: GatewayRuntime? { model.runtime }
+    private var pageBot: PageBot? { PageBot(current: rt) }
     /// The picker's titles by the gateway's mode, for the demo's read-only row.
     static let modeTitles = ["smart": "Smart", "manual": "Manual", "off": "Off"]
 
     var body: some View {
+        let bot = pageBot
         SettingsList {
             SettingsHeaderSection(title: "Approvals", symbol: "checkmark.shield", color: .green, description: "How commands get approved — manual, smart or off — and what is always allowed.")
             DemoReadOnlyNote()
-            Section {
-                // In the demo the mode and the timeout are values to read, as the config page's.
-                if model.isInDemo { LabeledContent("Mode", value: Self.modeTitles[mode] ?? mode) } else {
-                    Picker("Mode", selection: $mode) {
-                        Text("Smart").tag("smart"); Text("Manual").tag("manual"); Text("Off").tag("off")
-                    }
-                    .onChange(of: mode) { _, v in if loaded { Task { await write(["mode": .string(v)]) } } }
-                }
-                if model.isInDemo { LabeledContent("Timeout (seconds)", value: NumberField.shown(timeout)) } else {
-                    LabeledContent("Timeout (seconds)") {
-                        NumberField(value: timeout) { v in Task { await write(["timeout": .number(v)]) } }
-                    }
-                }
-            } header: { Text("approvals") } footer: {
-                Text("Smart lets a guardian model auto-approve routine commands and escalate risky ones. Manual asks you for every dangerous command. Off disables the gate. YOLO (skip approvals) is per session, default off, and lives in the chat's model menu.")
+            if let bot {
+                // Nothing is shown as the bot's until its config has been read.
+                if let values = rules.values(for: bot) { sections(values, of: bot) }
+                else if rules.loadError(for: bot) == nil { ProgressView() }
             }
-            Section {
-                if allowlist.isEmpty {
-                    Text("Nothing yet. Answering \u{201C}Always\u{201D} on an approval card adds a rule here.").font(.footnote).foregroundStyle(.secondary)
-                } else {
-                    ForEach(allowlist, id: \.self) { rule in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(rule).font(.system(.body, design: .monospaced)).lineLimit(2)
-                            Text(ruleKind(rule)).font(.caption).foregroundStyle(.secondary)
-                        }
-                        #if os(macOS)
-                        .contextMenu {
-                            if !model.isInDemo { Button(role: .destructive) {
-                                let next = allowlist.filter { $0 != rule }
-                                Task { await write(["command_allowlist": .array(next.map { .string($0) })], topLevel: true) }
-                            } label: { Label("Remove rule", systemImage: "trash") } }
-                        }
-                        #endif
-                        .deleteDisabled(model.isInDemo)
-                    }
-                    .onDelete { offsets in
-                        var next = allowlist; next.remove(atOffsets: offsets)
-                        Task { await write(["command_allowlist": .array(next.map { .string($0) })], topLevel: true) }
-                    }
-                }
-            } header: { Text("Always allowed · \(botLabel)") } footer: {
-                Text("Each rule is a command pattern or a tool, not one exact command, and it belongs to this bot's gateway profile: every chat with \(botLabel) runs matching commands without asking. \(DeviceWords.isMac ? "Right-click" : "Swipe") a rule to remove it; new chats pick that up at once.")
-            }
-            if let error { Text(error).foregroundStyle(.red).font(.footnote) }
+            if let error = rules.loadError(for: bot) { Text(error).foregroundStyle(.red).font(.footnote) }
+            if let error = rules.saveError { Text(error).foregroundStyle(.red).font(.footnote) }
         }
-        .task(id: rt?.selectedProfile) { await load() }
+        .task(id: bot) { await rules.load(bot) }
     }
 
-    @State private var allowlist: [String] = []
-    private var botLabel: String { rt?.profiles.first { $0.name == rt?.selectedProfile }?.label ?? rt?.selectedProfile ?? "this bot" }
+    @ViewBuilder private func sections(_ values: ApprovalRules.Values, of bot: PageBot) -> some View {
+        let save = { (change: ApprovalRules.Change) in _ = rules.save(change, drawn: bot, page: pageBot) }
+        Section {
+            // In the demo the mode and the timeout are values to read, as the config page's.
+            if model.isInDemo { LabeledContent("Mode", value: Self.modeTitles[values.mode] ?? values.mode) } else {
+                // Only the person's pick saves: a change of the value also comes from a load.
+                Picker("Mode", selection: Binding(get: { values.mode }, set: { v in if v != values.mode { save(.mode(v)) } })) {
+                    Text("Smart").tag("smart"); Text("Manual").tag("manual"); Text("Off").tag("off")
+                }
+                .waitsForSave(rules.isSaving(.mode, for: bot))
+            }
+            if model.isInDemo { LabeledContent("Timeout (seconds)", value: NumberField.shown(values.timeout)) } else {
+                LabeledContent("Timeout (seconds)") {
+                    NumberField(value: values.timeout) { v in save(.timeout(v)) }
+                }
+                .waitsForSave(rules.isSaving(.timeout, for: bot))
+            }
+        } header: { Text("approvals") } footer: {
+            Text("Smart lets a guardian model auto-approve routine commands and escalate risky ones. Manual asks you for every dangerous command. Off disables the gate. YOLO (skip approvals) is per session, default off, and lives in the chat's model menu.")
+        }
+        Section {
+            if values.allowlist.isEmpty {
+                Text("Nothing yet. Answering \u{201C}Always\u{201D} on an approval card adds a rule here.").font(.footnote).foregroundStyle(.secondary)
+            } else {
+                ForEach(values.allowlist, id: \.self) { rule in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(rule).font(.system(.body, design: .monospaced)).lineLimit(2)
+                        Text(ruleKind(rule)).font(.caption).foregroundStyle(.secondary)
+                    }
+                    #if os(macOS)
+                    .contextMenu {
+                        if !model.isInDemo { Button(role: .destructive) { save(.removeRule(rule)) } label: { Label("Remove rule", systemImage: "trash") } }
+                    }
+                    #endif
+                    .waitsForSave(rules.isSaving(.rule(rule), for: bot))
+                    .deleteDisabled(model.isInDemo || rules.isSaving(.rule(rule), for: bot))
+                }
+                .onDelete { offsets in for rule in offsets.map({ values.allowlist[$0] }) { save(.removeRule(rule)) } }
+            }
+        } header: { Text("Always allowed · \(bot.label)") } footer: {
+            Text("Each rule is a command pattern or a tool, not one exact command, and it belongs to this bot's gateway profile: every chat with \(bot.label) runs matching commands without asking. \(DeviceWords.isMac ? "Right-click" : "Swipe") a rule to remove it; new chats pick that up at once.")
+        }
+    }
 
     /// The rule in words: a command pattern, a tool, or a tool rule (see `ApprovalRequest.alwaysScope`).
     private func ruleKind(_ rule: String) -> String {
@@ -612,29 +615,11 @@ struct ApprovalsView: View {
         if rule == "execute_code" || !rule.contains(" ") && !rule.contains("*") && rule.allSatisfy({ $0.isLetter || $0 == "_" }) { return "Tool" }
         return "Command pattern"
     }
+}
 
-    private func load() async {
-        guard let rt else { return }
-        do {
-            let cfg: JSONValue = try await rt.api.get("/api/config", profile: rt.selectedProfile)
-            let a = cfg["config"]?["approvals"] ?? cfg["approvals"]
-            mode = a?["mode"]?.stringValue ?? "smart"
-            timeout = a?["timeout"]?.doubleValue ?? 300
-            let raw = cfg["config"]?["command_allowlist"] ?? cfg["command_allowlist"]
-            allowlist = raw?.arrayValue?.compactMap(\.stringValue) ?? []
-            loaded = true
-        } catch { self.error = error.localizedDescription }
-    }
-
-    /// `topLevel`: the fields sit at the root of the config (the allowlist) rather than under `approvals`.
-    private func write(_ fields: [String: JSONValue], topLevel: Bool = false) async {
-        guard let rt else { return }
-        do {
-            let body: JSONValue = topLevel ? .object(fields) : .object(["approvals": .object(fields)])
-            let _: JSONValue = try await rt.api.send("PUT", "/api/config", profile: rt.selectedProfile, json: ["config": body])
-            await load()
-        } catch { self.error = error.localizedDescription }
-    }
+private extension View {
+    /// Dim while a row's save is on its way, as the config page's rows, and not picked again until it is answered.
+    func waitsForSave(_ saving: Bool) -> some View { opacity(saving ? 0.5 : 1).disabled(saving) }
 }
 
 // MARK: Cron
