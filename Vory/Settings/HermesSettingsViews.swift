@@ -204,10 +204,12 @@ struct ConfigFormView: View {
                 }
             case .readOnly:
                 Text(key)
-                Text(ConfigSetting.shown(current, of: key)).font(.callout.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
-                if !model.isInDemo { Text(ConfigSetting.whereToChange(key)).font(.caption).foregroundStyle(.secondary) }
+                // Words, not controls, as the description below: one line of them is 14 to 20 pt tall, and the audit took each for a
+                // tap target that's too small. VoiceOver still reads them. The value can't be selected: text that can be is a target.
+                Text(ConfigSetting.shown(current, of: key)).font(.callout.monospaced()).foregroundStyle(.secondary).accessibilityRespondsToUserInteraction(false)
+                if !model.isInDemo { Text(ConfigSetting.whereToChange(key)).font(.caption).foregroundStyle(.secondary).accessibilityRespondsToUserInteraction(false) }
             }
-            if let d = field.description, !d.isEmpty { Text(d).font(.caption).foregroundStyle(.secondary) }
+            if let d = field.description, !d.isEmpty { Text(d).font(.caption).foregroundStyle(.secondary).accessibilityRespondsToUserInteraction(false) }
         }
         .opacity(saving.contains(key) ? 0.5 : 1)
     }
@@ -592,7 +594,8 @@ struct ApprovalsView: View {
                 ForEach(values.allowlist, id: \.self) { rule in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(rule).font(.system(.body, design: .monospaced)).lineLimit(2)
-                        Text(ruleKind(rule)).font(.caption).foregroundStyle(.secondary)
+                        // Words, not a control, as the config page's captions.
+                        Text(ruleKind(rule)).font(.caption).foregroundStyle(.secondary).accessibilityRespondsToUserInteraction(false)
                     }
                     #if os(macOS)
                     .contextMenu {
