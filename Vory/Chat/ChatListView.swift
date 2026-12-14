@@ -73,6 +73,8 @@ struct ChatListView: View {
     /// a reconnect fires several triggers at once).
     @State private var listLoads = LoadCoalescer()
     @State private var sessions: [StoredSession] = []
+    /// The gateway `sessions` came from.
+    @State private var sessionsFrom: UUID?
     /// Bumped by a tap on the selected Chats tab: the list scrolls to its first row.
     @State private var scrollToTop = 0
     /// Rows waiting for their swipe action or menu to close before they move (#372): their pin
@@ -819,7 +821,7 @@ struct ChatListView: View {
                 groupedRows(rows, rooms: visibleRooms, runtime: runtime)
             } else {
                 let entries = Self.merge(rows, visibleRooms, sort: prefs.sortKey)
-                if entries.isEmpty && scheduled.isEmpty && !loading {
+                if entries.isEmpty && scheduled.isEmpty && !loading && emptyList == .known {
                     if let waiting = model.needsSignIn {
                         ContentUnavailableView("Sign in to see your chats", systemImage: "person.badge.key",
                                                description: Text("\(waiting.name) has no sign-in on \(DeviceWords.this) yet."))
@@ -882,7 +884,7 @@ struct ChatListView: View {
         // down its length; the bar is brought back inside the column.
         .contentMargins(.trailing, 8, for: .scrollIndicators)
         #endif
-        .overlay { if loading && sessions.isEmpty { ProgressView() } }
+        .overlay { if sessions.isEmpty && (loading || emptyList == .waiting) { ProgressView() } }
         // `-vory-list-probe` (#858): the rows' ids for the delete checks, at the leading edge, off every row's center.
         .overlay(alignment: .leading) { ChatListReadout(sessions: sessions) }
         // Idle faces hold their blinks while the list moves (one write per phase change).
@@ -1238,6 +1240,20 @@ struct ChatListView: View {
     /// answered for its bots (an empty answer counts: such a gateway lists no chats).
     static func canList(allBots: Bool, botsLoaded: Bool) -> Bool { !allBots || botsLoaded }
 
+    /// What the page says with no chat in the list: that there are none; the wheel, while the gateway hasn't answered for its
+    /// bots and so nobody has been asked for a chat; or nothing of its own, under the red line (#871). A gateway that needs a
+    /// sign-in has its own words in place of "No chats yet".
+    enum EmptyList { case known, waiting, failed }
+    private var emptyList: EmptyList {
+        Self.emptyList(canList: Self.canList(allBots: prefs.allBots, botsLoaded: runtime?.profilesLoaded ?? false),
+                       line: errorText, needsSignIn: model.needsSignIn != nil)
+    }
+    nonisolated static func emptyList(canList: Bool, line: String?, needsSignIn: Bool) -> EmptyList {
+        if needsSignIn { return .known }
+        if !canList { return .waiting }
+        return line == nil ? .known : .failed
+    }
+
     /// The list's request: the most recent chats, a page of `limit`, with archived chats asked for only while the
     /// Archived filter shows them (#474). A Hermes that leaves them out unless asked (`archived=exclude`, its default
     /// since 1eda335a) sent none, so turning Archived on showed nothing; and with them hidden, they aren't asked for, so
@@ -1251,11 +1267,91 @@ struct ChatListView: View {
          URLQueryItem(name: "exclude_sources", value: ScheduledChats.source)]
     }
 
+    /// Asks every bot at once and gives each one's rows by its name, each row marked with the bot it was asked of unless
+    /// the gateway named one. A bot whose request failed isn't in the answer: one that timed out threw away what every
+    /// other bot had sent, and the list stood still (#871). When all of them failed, the first one's error is thrown, in
+    /// the order of `bots`.
+    static func askEachBot(_ bots: [String], for rows: @escaping @Sendable (String) async throws -> [StoredSession]) async throws -> [String: [StoredSession]] {
+        var answers: [String: [StoredSession]] = [:]
+        var failures: [String: any Error] = [:]
+        await withTaskGroup(of: (String, Result<[StoredSession], any Error>).self) { group in
+            for bot in bots {
+                group.addTask {
+                    do {
+                        return (bot, .success(try await rows(bot).map { var s = $0; if s.profile?.isEmpty ?? true { s.profile = bot }; return s }))
+                    } catch { return (bot, .failure(error)) }
+                }
+            }
+            for await (bot, result) in group {
+                switch result {
+                case .success(let rows): answers[bot] = rows
+                case .failure(let error): failures[bot] = error
+                }
+            }
+        }
+        // Canceled, every request under way fails: not the bots' doing.
+        try Task.checkCancellation()
+        if answers.isEmpty, let first = bots.compactMap({ failures[$0] }).first { throw first }
+        return answers
+    }
+
+    /// The bots' answers as one list, in the order of `bots`, whichever answered first: a chat the gateway lists under
+    /// several bots kept whichever listing arrived first, so its bot and avatar flipped between loads (2026-10-12: "the
+    /// bots and chats glitch out"). One row per chat: a gateway whose bots share a store (and the mock) lists the same
+    /// chat under every bot, and All bots showed each one twice.
+    nonisolated static func oneList(_ answers: [String: [StoredSession]], bots: [String]) -> [StoredSession] {
+        var seen = Set<String>()
+        return bots.flatMap { answers[$0] ?? [] }.filter { seen.insert($0.id).inserted }
+    }
+
+    /// The rows in `old` of the bots whose request failed, without the chats another bot's answer has in `new` (#871).
+    nonisolated static func kept(_ old: [StoredSession], of failed: Set<String>, besides new: [StoredSession]) -> [StoredSession] {
+        guard !failed.isEmpty else { return [] }
+        let listed = Set(new.map(\.id))
+        return old.filter { failed.contains($0.profile ?? "") && !listed.contains($0.id) }
+    }
+
+    /// `new`, with each chat `old` has under a bot that didn't answer still that bot's: several bots can list one chat,
+    /// and its bot and face changed to another's until the next load they all answered (#871).
+    nonisolated static func staying(_ new: [StoredSession], with unanswered: Set<String>, in old: [StoredSession]) -> [StoredSession] {
+        guard !unanswered.isEmpty else { return new }
+        let theirs = Dictionary(old.filter { unanswered.contains($0.profile ?? "") }.map { ($0.id, $0.profile) }, uniquingKeysWith: { first, _ in first })
+        return new.map { var s = $0; if let bot = theirs[s.id] { s.profile = bot }; return s }
+    }
+
+    /// The list's line for the bots whose chats are missing from it: one by what it's called, several by how many; nil
+    /// for none.
+    nonisolated static func missingLine(_ bots: [String]) -> String? {
+        guard let first = bots.first else { return nil }
+        return bots.count == 1 ? "Couldn't load \(first)'s chats." : "Couldn't load the chats of \(bots.count) bots."
+    }
+
+    /// The list's line when it couldn't be read. No answer is said in Vory's words: the system's own ("The request timed
+    /// out.") didn't say what had failed (#871). An answer that says what to do (a session that ended, a gateway that is
+    /// restarting) is shown as it came.
+    nonisolated static func problemLine(_ error: any Error) -> String {
+        if case .transport? = error as? HermesAPIError { return "Couldn't refresh the chat list." }
+        return error.localizedDescription
+    }
+
+    /// Lets a row's move under way play out for `seconds`, then says whether the load that waited is still wanted: not once
+    /// it was canceled, or the list shows something else (another gateway, another bot, Archived). It's the last wait before
+    /// a load writes, and a load that didn't ask again wrote its rows under the gateway picked meanwhile (#871).
+    static func settled(after seconds: TimeInterval,
+                        sleep: @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
+                        wanted: () -> Bool) async -> Bool {
+        if seconds > 0 { try? await sleep(seconds) }
+        return !Task.isCancelled && wanted()
+    }
+
     private func load(attempt: Int = 0) async {
         guard let runtime else { return }
+        let shown = listKey
         let cacheProfile = prefs.allBots ? "*" : runtime.selectedProfile
-        // Another gateway: the chats deleted on the last one are let go.
+        // Another gateway: the chats deleted on the last one are let go, and so are its rows and its red line. A bot there
+        // whose request fails keeps its rows (below), and they're never another gateway's, where a bot can have the same name.
         if dropped.connection != runtime.connection.id { dropped.follow(runtime.connection.id) }
+        if sessionsFrom != runtime.connection.id { sessions = []; errorText = nil; sessionsFrom = runtime.connection.id }
         if sessions.isEmpty {
             sessions = dropped.filter(SessionCache.load(connection: runtime.connection.id, profile: cacheProfile), on: runtime.connection.id)
             // A cold launch before the bot is known: any list for this gateway beats a blank page.
@@ -1267,6 +1363,8 @@ struct ChatListView: View {
         // loads once the bots arrive (the `profiles` trigger above).
         guard Self.canList(allBots: prefs.allBots, botsLoaded: runtime.profilesLoaded) else { return }
         loading = sessions.isEmpty; defer { loading = false }
+        // Nothing to show when the first try began: only then does a load try again by itself, below.
+        let blank = attempt > 0 || sessions.isEmpty
         // The projects with the rows, as part of this load: read beside them and awaited at the end, so a load that
         // is canceled (another bot, the list gone) stops asking too. The store's own reads are shared and
         // coalesced; this only asks for them.
@@ -1274,37 +1372,25 @@ struct ChatListView: View {
         async let projectsRead: Void = Self.readProjects(runtime, allBots: allBots)
         do {
             var all: [StoredSession] = []
+            // With All bots, the bots whose request failed while another's didn't.
+            var failed: Set<String> = []
             if prefs.allBots {
-                let profiles = runtime.profiles.map(\.name)
+                let bots = runtime.profiles.map(\.name)
                 let showArchived = prefs.showArchived
-                // Each bot's rows in the bots' own order, whichever answered first: a chat the
-                // gateway lists under several bots kept whichever listing arrived first, so its
-                // bot and avatar flipped between loads (2026-10-12: "the bots and chats
-                // glitch out").
-                var byProfile: [String: [StoredSession]] = [:]
-                try await withThrowingTaskGroup(of: (String, [StoredSession]).self) { group in
-                    for p in profiles {
-                        group.addTask {
-                            // The bot's chats, and apart from them its scheduled chats with a reply (#673).
-                            let rows = try await ScheduledChats.fetch(
-                                chats: {
-                                    let r: SessionListResponse = try await runtime.api.get("/api/sessions", query: Self.listQuery(limit: 50, showArchived: showArchived), profile: p)
-                                    return r.sessions
-                                },
-                                scheduled: {
-                                    let r: SessionListResponse = try await runtime.api.get("/api/sessions", query: ScheduledChats.query(limit: ScheduledChats.limit, showArchived: showArchived), profile: p)
-                                    return r.sessions
-                                })
-                            return (p, rows.map { var s = $0; if s.profile == nil || s.profile!.isEmpty { s.profile = p }; return s })
-                        }
-                    }
-                    for try await (p, part) in group { byProfile[p] = part }
+                let answers = try await Self.askEachBot(bots) { bot in
+                    // The bot's chats, and apart from them its scheduled chats with a reply (#673).
+                    try await ScheduledChats.fetch(
+                        chats: {
+                            let r: SessionListResponse = try await runtime.api.get("/api/sessions", query: Self.listQuery(limit: 50, showArchived: showArchived), profile: bot)
+                            return r.sessions
+                        },
+                        scheduled: {
+                            let r: SessionListResponse = try await runtime.api.get("/api/sessions", query: ScheduledChats.query(limit: ScheduledChats.limit, showArchived: showArchived), profile: bot)
+                            return r.sessions
+                        })
                 }
-                for p in profiles { all += byProfile[p] ?? [] }
-                // One row per chat: a gateway whose bots share a store (and the mock) lists the
-                // same chat under every bot, and All bots showed each one twice.
-                var seen = Set<String>()
-                all = all.filter { seen.insert($0.id).inserted }
+                all = Self.oneList(answers, bots: bots)
+                failed = Set(bots).subtracting(answers.keys)
             } else {
                 // Each row carries the bot it was listed for: opening it later must not depend
                 // on which bot is selected by then.
@@ -1322,7 +1408,18 @@ struct ChatListView: View {
                     })
                 all = rows.map { var s = $0; if s.profile == nil || s.profile!.isEmpty { s.profile = listed }; return s }
             }
-            pinsKept = PinSupport.kept(rows: all, connection: runtime.connection.id)
+            // Canceled, or the answer is for a list no longer shown (another gateway, another bot, Archived): the load for
+            // the one that is has its own.
+            guard !Task.isCancelled, listKey == shown else { return }
+            // By what the gateway sent, so before any kept row: the app's own rows for running chats (below) carry a pin
+            // whether the gateway keeps them or not. Nothing to go by when the bots that answered have no chats.
+            if failed.isEmpty || !all.isEmpty { pinsKept = PinSupport.kept(rows: all, connection: runtime.connection.id) }
+            // A bot whose request failed keeps its rows (#871). Taken here, not when the load began, so a pin or an
+            // archive made meanwhile stands.
+            all = Self.staying(all, with: failed, in: sessions) + Self.kept(sessions, of: failed, besides: all)
+            // One with no row is said, once the list is in: its chats are missing. One that has rows isn't: they're only
+            // a little old.
+            let missing = failed.subtracting(all.compactMap(\.profile))
             // Chats open in the app that the gateway does not list yet: a new chat gets its
             // stored row on the first prompt and the row fills in as the turn flushes, so a chat
             // started moments ago (or one still running) could vanish from the list on the way
@@ -1359,8 +1456,7 @@ struct ChatListView: View {
             }
             // A row's move under way plays out first; a row still waiting for its swipe or menu to
             // close keeps its pin and archive as they were until it moves (#372).
-            let moving = movingUntil.timeIntervalSinceNow
-            if moving > 0 { try? await Task.sleep(for: .seconds(moving)) }
+            guard await Self.settled(after: movingUntil.timeIntervalSinceNow, wanted: { listKey == shown }) else { return }
             let held = heldRows
             if !held.isEmpty {
                 all = all.map { s in
@@ -1386,25 +1482,31 @@ struct ChatListView: View {
                 SiriCatalog.rememberChats(sessions.filter(ScheduledChats.isListed))
                 SessionCache.save(sessions, connection: runtime.connection.id, profile: cacheProfile)
             }
-            errorText = nil
+            errorText = Self.missingLine(runtime.profiles.filter { missing.contains($0.name) }.map(\.label))
             // Group chats live on the gateway's room driver; none when it has no rooms.
             if let r: GroupsListResult = try? await runtime.rpc("groups.list", ["limit": 50], timeout: 10).decode() {
                 rooms = r.rooms.filter { $0.disbandedAt == nil }
             }
+            if !missing.isEmpty, blank { await tryAgain(after: attempt, for: shown) }
         } catch is CancellationError {
             // A newer load (the bot or the gateway changed) took over.
         } catch {
-            if error.localizedDescription.localizedCaseInsensitiveContains("cancelled") { return }
-            errorText = error.localizedDescription
-            // A cold launch can ask before the session is refreshed or the gateway answers:
-            // a blank page with nothing cached tries again a few times before giving up.
-            if sessions.isEmpty, attempt < 3, !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(2))
-                guard !Task.isCancelled else { return }
-                await load(attempt: attempt + 1)
-            }
+            // Canceled: a request comes back as CancellationError only by way of the relay, else as a failed one.
+            if Task.isCancelled || listKey != shown { return }
+            errorText = Self.problemLine(error)
+            if blank { await tryAgain(after: attempt, for: shown) }
         }
         await projectsRead
+    }
+
+    /// A cold launch can ask before the session is refreshed or the gateway answers: a blank page with nothing cached
+    /// tries again a few times before giving up, and so does one where only some bots answered (#871). A list that had
+    /// rows waits for its next trigger instead, so a bot that always fails isn't asked for over and over.
+    private func tryAgain(after attempt: Int, for shown: String) async {
+        guard attempt < 3 else { return }
+        try? await Task.sleep(for: .seconds(2))
+        guard !Task.isCancelled, listKey == shown else { return }
+        await load(attempt: attempt + 1)
     }
 
     /// The selected bot's projects, and with All bots every other bot's too (projects are per bot).
