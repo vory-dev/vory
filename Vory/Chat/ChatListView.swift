@@ -135,7 +135,8 @@ struct ChatListView: View {
     @State private var showNewBot = false
     private var aiSummaries: Bool { prefs.aiTitles || prefs.aiPreviews }
     private var summarizer: ChatSummarizer { ChatSummarizer.shared }
-    @State private var rooms: [Room] = []
+    @State private var listedRooms = ListedRooms()
+    private var rooms: [Room] { listedRooms.rooms }
     /// Each room's recent log, for the row's preview and its summary.
     @State private var roomLogs: [String: [RoomEvent]] = [:]
     // Filters (the funnel button): what to show and in which order.
@@ -340,7 +341,7 @@ struct ChatListView: View {
                         case .chat(let profile, let text, let attachments, let cwd, let voice, let model, let reasoning):
                             open(ChatRoute(storedID: nil, title: nil, profile: profile, initialText: text, initialAttachments: attachments, cwd: cwd, startVoice: voice,
                                            initialModel: model, initialReasoning: reasoning), returningTo: back)
-                        case .group(let room, let text): rooms.insert(room, at: 0); open(RoomRoute(room: room, initialText: text), returningTo: back)
+                        case .group(let room, let text): listedRooms.rooms.insert(room, at: 0); open(RoomRoute(room: room, initialText: text), returningTo: back)
                         }
                     }
                     .sheetFrame()
@@ -1348,9 +1349,11 @@ struct ChatListView: View {
         guard let runtime else { return }
         let shown = listKey
         let cacheProfile = prefs.allBots ? "*" : runtime.selectedProfile
-        // Another gateway: the chats deleted on the last one are let go, and so are its rows and its red line. A bot there
-        // whose request fails keeps its rows (below), and they're never another gateway's, where a bot can have the same name.
+        // Another gateway: the chats deleted on the last one are let go, and so are its rows, its group chats and its red line.
+        // A bot there whose request fails keeps its rows (below), and they're never another gateway's, where a bot can have
+        // the same name.
         if dropped.connection != runtime.connection.id { dropped.follow(runtime.connection.id) }
+        if listedRooms.connection != runtime.connection.id { listedRooms.follow(runtime.connection.id) }
         if sessionsFrom != runtime.connection.id { sessions = []; errorText = nil; sessionsFrom = runtime.connection.id }
         if sessions.isEmpty {
             sessions = dropped.filter(SessionCache.load(connection: runtime.connection.id, profile: cacheProfile), on: runtime.connection.id)
@@ -1485,7 +1488,7 @@ struct ChatListView: View {
             errorText = Self.missingLine(runtime.profiles.filter { missing.contains($0.name) }.map(\.label))
             // Group chats live on the gateway's room driver; none when it has no rooms.
             if let r: GroupsListResult = try? await runtime.rpc("groups.list", ["limit": 50], timeout: 10).decode() {
-                rooms = r.rooms.filter { $0.disbandedAt == nil }
+                listedRooms.take(r.rooms, from: runtime.connection.id)
             }
             if !missing.isEmpty, blank { await tryAgain(after: attempt, for: shown) }
         } catch is CancellationError {
@@ -1788,7 +1791,7 @@ struct ChatListView: View {
                 catch { lastError = error }
             }
             if let lastError { throw lastError }
-            rooms.removeAll { $0.roomId == room.roomId }
+            listedRooms.rooms.removeAll { $0.roomId == room.roomId }
             setArchived(room, false)
         } catch { errorText = "Could not delete the group chat: \(error.localizedDescription)" }
     }
@@ -2129,6 +2132,27 @@ struct DroppedChats: Equatable {
     func filter(_ rows: [StoredSession], on connection: UUID) -> [StoredSession] {
         guard connection == self.connection, !ids.isEmpty else { return rows }
         return rows.filter { !ids.contains($0.id) }
+    }
+}
+
+/// The group chats in the list, held with their gateway: another gateway's are let go when the list shows that one, and an
+/// answer of theirs that comes after that isn't taken (#908). A gateway without group chats never answers for any, so the
+/// last one's stayed in its list.
+struct ListedRooms: Equatable {
+    private(set) var connection: UUID?
+    var rooms: [Room] = []
+
+    /// The list now shows `connection`.
+    mutating func follow(_ connection: UUID) {
+        guard connection != self.connection else { return }
+        self.connection = connection
+        rooms = []
+    }
+
+    /// What `connection` answered, without the group chats that have ended.
+    mutating func take(_ rooms: [Room], from connection: UUID) {
+        guard connection == self.connection else { return }
+        self.rooms = rooms.filter { $0.disbandedAt == nil }
     }
 }
 
