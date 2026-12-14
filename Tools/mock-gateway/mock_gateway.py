@@ -681,6 +681,9 @@ CONFIG_SCHEMA = {
         "model": {"type": "string", "description": "Default model (e.g. anthropic/claude-sonnet-4.6)", "category": "general"},
         "model_context_length": {"type": "number", "description": "Context window override (0 = auto-detect from model metadata)", "category": "general"},
         "max_live_sessions": {"type": "number", "description": "Max Live Sessions", "category": "general"},
+        # Two lists, as the real gateway types them: the always-allowed rules and the commands that never run.
+        "command_allowlist": {"type": "list", "description": "Command Allowlist", "category": "general"},
+        "approvals.deny": {"type": "list", "description": "Approvals → Deny", "category": "security"},
         "approvals.mode": {"type": "select", "description": "Dangerous command approval mode", "category": "security", "options": ["manual", "smart", "off"]},
         "approvals.timeout": {"type": "number", "description": "Seconds before an unanswered prompt fails closed", "category": "security"},
         # As the real gateway has it (#319): the agent's level is a plain field with no options;
@@ -1959,6 +1962,104 @@ SESSIONS_HOLD = {"seconds": 0.0, "empty": False, "held": 0, "sent": [], "set": 0
 # Test only: the next N /api/profiles answer 500 (GET /mock/profiles-fail?count=N), with the
 # socket staying up: the Chats refresh has to ask for the bots again (#338).
 PROFILES_FAIL = [0]
+# Test only: one bot's requests late or refused while the others answer as ever, and every bot's counted (#871, #874, #890).
+# POST /api/_mock/bot-faults sets it and starts the counts again, GET reads it back, and POST {} turns it off:
+#   {"bots": {"work": {"seconds": 3, "status": 503, "routes": ["sessions", "search"]}}, "own": true, "shared": "<chat id>"}
+# The bot is the request's `profile` ("default" without one). seconds: that much later (9 at most, as the sessions hold);
+# status: that answer in place of the real one; routes: which requests, every read when left out.
+#   sessions  GET /api/sessions, which the app asks twice a bot (its chats, then its scheduled ones)
+#   search    GET /api/sessions/search
+#   config    GET /api/config
+#   save      PUT /api/config, only when named. This mock answers a save and keeps nothing, as before.
+# own: a bot lists and finds its own chats only, where this mock otherwise gives every chat to every bot. shared: one chat
+# every bot still lists, with no `profile` on its row. "seen" has asked, held, failed and the times sent, by bot and route;
+# "saves" has every PUT with its bot and the body it carried, refused ones too. The sessions hold doesn't apply meanwhile.
+# With own on, each bot but "default" has one project of its own too (`projects_of`), where every bot otherwise has the same.
+# projects: what that project is called, by bot, in place of "Work project": {"own": true, "projects": {"work": "i"}}.
+# config: what one bot's config reads, over the usual one, group by group: {"config": {"work": {"approvals": {"mode": "manual"}}}}.
+BOT_ROUTES = {("GET", "/api/sessions"): "sessions", ("GET", "/api/sessions/search"): "search",
+              ("GET", "/api/config"): "config", ("PUT", "/api/config"): "save"}
+BOT_FAULTS: dict = {"on": False, "bots": {}, "own": False, "shared": "", "projects": {}, "config": {}, "seen": {}, "saves": []}
+
+
+def set_bot_faults(raw: bytes) -> tuple[int, object]:
+    """POST /api/_mock/bot-faults. A body it can't read is refused, so a slip in a test never passes for no fault."""
+    try:
+        spec = json.loads(raw)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        spec = None
+    if not isinstance(spec, dict) or not isinstance(spec.get("bots", {}), dict):
+        return 400, {"detail": "the body is an object, and so is bots"}
+    configs = spec.get("config", {})
+    if not isinstance(configs, dict) or not all(isinstance(c, dict) for c in configs.values()):
+        return 400, {"detail": "config is an object for each bot"}
+    projects = spec.get("projects", {})
+    if not isinstance(projects, dict) or not all(isinstance(n, str) and n for n in projects.values()):
+        return 400, {"detail": "projects is a name for each bot"}
+    if "default" in projects or (projects and not spec.get("own")):
+        return 400, {"detail": "projects names the bots' own projects: it needs own, and default has none of its own"}
+    unknown = set(spec) - {"bots", "own", "shared", "projects", "config"}
+    bots = {}
+    for bot, fault in spec.get("bots", {}).items():
+        if not isinstance(fault, dict):
+            return 400, {"detail": f"{bot}: not an object"}
+        unknown |= set(fault) - {"seconds", "status", "routes"}
+        routes = fault.get("routes", ["sessions", "search", "config"])
+        seconds, status = fault.get("seconds", 0), fault.get("status", 0)
+        if not isinstance(routes, list) or not routes or not set(map(str, routes)) <= set(BOT_ROUTES.values()):
+            return 400, {"detail": f"{bot}: routes are any of {sorted(BOT_ROUTES.values())}"}
+        if type(seconds) not in (int, float) or not 0 <= seconds <= 9:
+            return 400, {"detail": f"{bot}: seconds is from 0 to 9"}
+        if type(status) is not int or not (status == 0 or 400 <= status <= 599):
+            return 400, {"detail": f"{bot}: status is from 400 to 599"}
+        bots[bot] = {"seconds": seconds, "status": status, "routes": routes}
+    if unknown:
+        return 400, {"detail": f"unknown: {sorted(unknown)}"}
+    # New counts each time: an answer still out from the last set adds to the last set's.
+    BOT_FAULTS.update(on=bool(spec), bots=bots, own=bool(spec.get("own")), shared=str(spec.get("shared") or ""), projects=projects,
+                      config=configs, seen={}, saves=[])
+    print(f"[mock] bot faults: {bots if spec else 'off'}{', own chats only' if BOT_FAULTS['own'] else ''}", flush=True)
+    return 200, BOT_FAULTS
+
+
+async def bot_answer(connection, request, route: str):
+    """One bot's request while bot faults are set: counted, held, refused or cut to its own chats as they say."""
+    query = dict(pair.partition("=")[::2] for pair in request.path.partition("?")[2].split("&"))
+    bot = unquote(query.get("profile", "")) or "default"
+    own, shared, saves = BOT_FAULTS["own"], BOT_FAULTS["shared"], BOT_FAULTS["saves"]
+    fault = BOT_FAULTS["bots"].get(bot, {})
+    if route not in fault.get("routes", []):
+        fault = {}
+    count = BOT_FAULTS["seen"].setdefault(bot, {}).setdefault(route, {"asked": 0, "held": 0, "failed": 0, "sent": []})
+    count["asked"] += 1
+    if route == "save":
+        try:
+            body = json.loads(getattr(request, "body", b"") or b"null")
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            body = None
+        saves.append({"bot": bot, "body": body, "at": round(time.time(), 3)})
+    if fault.get("seconds"):
+        await asyncio.sleep(fault["seconds"])
+        count["held"] += 1
+    if fault.get("status"):
+        count["failed"] += 1
+        response = _json_response(fault["status"], {"detail": f"mock: {bot}'s {route} failed on purpose"})
+    else:
+        response = _process_request(connection, request)
+        if route == "config" and bot in BOT_FAULTS["config"] and response.status_code == 200:
+            config = {**CONFIG}
+            for key, value in BOT_FAULTS["config"][bot].items():
+                config[key] = {**CONFIG[key], **value} if isinstance(value, dict) and isinstance(CONFIG.get(key), dict) else value
+            response = _json_response(200, {"config": config})
+        if own and route in ("sessions", "search") and response.status_code == 200:
+            rows = [{k: v for k, v in r.items() if k != "profile"} if r["id"] == shared else r
+                    for r in json.loads(response.body)["sessions"]
+                    if r["id"] == shared or (r.get("profile") or "default") == bot]
+            response = _json_response(200, {"sessions": rows, "total": len(rows), "limit": 100, "offset": 0})
+    count["sent"] = (count["sent"] + [round(time.time(), 3)])[-50:]
+    if fault:
+        print(f"[mock] {bot}'s {route}: held {fault['seconds']:g} s, answered {response.status_code}", flush=True)
+    return response
 
 
 # Test only (#401): a long model list (--extra-models N, across two providers that list hundreds, as OpenRouter and
@@ -2203,6 +2304,9 @@ async def process_request(connection, request):
             print(f"[mock] /api/profiles failed on purpose ({PROFILES_FAIL[0]} more)", flush=True)
             body = json.dumps({"error": "mock: profiles failed on purpose"}).encode()
             return Response(500, "Internal Server Error", Headers([("Content-Type", "application/json"), ("Content-Length", str(len(body)))]), body)
+    bot_route = BOT_ROUTES.get((getattr(request, "method", "GET") or "GET", base))
+    if bot_route and BOT_FAULTS["on"]:
+        return await bot_answer(connection, request, bot_route)
     if base == "/api/sessions" and (getattr(request, "method", "GET") or "GET") == "GET" and SESSIONS_HOLD["seconds"] > 0:
         # Held as the hold stood when the request came; counted only if that hold still stands when it goes out.
         seconds, empty, was = SESSIONS_HOLD["seconds"], SESSIONS_HOLD["empty"], SESSIONS_HOLD["set"]
@@ -2390,6 +2494,8 @@ def _process_request(connection, request):
             SESSIONS_HOLD.update(seconds=seconds, empty=bool(spec.get("empty")), held=0, sent=[], set=SESSIONS_HOLD["set"] + 1)
             print(f"[mock] the chat list is held {seconds:g} s{' and answers empty' if SESSIONS_HOLD['empty'] else ''}", flush=True)
         result = (200, {k: SESSIONS_HOLD[k] for k in ("seconds", "empty", "held", "sent")})
+    elif base == "/api/_mock/bot-faults" and method in ("GET", "POST"):
+        result = set_bot_faults(getattr(request, "body", b"") or b"") if method == "POST" else (200, BOT_FAULTS)
     elif method == "POST" and base == "/api/_mock/rooms":
         # A group chat made here, for a test that needs one the app's New Message cannot make: a
         # long name, or bots this mock does not list. Body: {"name", "handles": [...]}.
@@ -2516,6 +2622,19 @@ PROJECTS: list[dict] = [
      "folders": [{"path": "/home/hermes/homelab", "label": None, "is_primary": True, "added_at": int(time.time()) - 3600}]},
 ]
 PROJECT_META: dict = {"active_id": None}
+
+
+def projects_of(bot: str) -> list[dict]:
+    """The projects `bot` is told of: every bot's the same, but while bot faults have own on, one of its own for each but
+    the default bot (#887)."""
+    if not BOT_FAULTS["own"] or bot in ("", "default"):
+        return PROJECTS
+    path, at = f"/srv/{bot}", int(time.time()) - 86400
+    return [{"id": f"p_own_{bot}", "slug": bot, "name": BOT_FAULTS["projects"].get(bot) or f"{bot.capitalize()} project", "description": None, "icon": None,
+             "color": "hsl(120 70% 50%)", "board_slug": None, "primary_path": path, "archived": False, "created_at": at,
+             "folders": [{"path": path, "label": None, "is_primary": True, "added_at": at}]}]
+
+
 if len(STORED_SESSIONS) > 1:
     STORED_SESSIONS[1]["cwd"] = "/home/hermes/homelab"
 
@@ -3921,10 +4040,12 @@ class Gateway:
             print(f"moved {row['id']} to {p['cwd']}", flush=True)
             return ok({"cwd": p["cwd"], "branch": None, "git_repo_root": None})
         if method == "projects.list":
-            return ok({"projects": PROJECTS, "active_id": PROJECT_META["active_id"]})
+            own = projects_of(p.get("profile") or "")
+            return ok({"projects": own, "active_id": PROJECT_META["active_id"] if own is PROJECTS else None})
         if method == "projects.tree":
             nodes = [{"id": "__no_project__", "label": "Home", "isAuto": False, "isNoProject": True, "sessionCount": 0, "sessionIds": []}]
-            for pr in PROJECTS:
+            own = projects_of(p.get("profile") or "")
+            for pr in own:
                 if pr["archived"]:
                     continue
                 paths = [f["path"] for f in pr["folders"]]
@@ -3933,7 +4054,7 @@ class Gateway:
                               "isNoProject": False, "sessionCount": len(ids), "sessionIds": ids})
             placed = {i for n in nodes[1:] for i in n["sessionIds"]}
             nodes[0]["sessionIds"] = [s["id"] for s in STORED_SESSIONS if s["id"] not in placed]
-            return ok({"projects": nodes, "active_id": PROJECT_META["active_id"], "scoped_session_ids": []})
+            return ok({"projects": nodes, "active_id": PROJECT_META["active_id"] if own is PROJECTS else None, "scoped_session_ids": []})
         if method == "projects.create":
             name = (p.get("name") or "").strip(); folders = p.get("folders") or []
             if not name or not folders:
