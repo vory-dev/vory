@@ -555,10 +555,11 @@ public final class ProjectsStore {
     }
 
     /// A move's rows, shown at once before the gateway's word (`profile` nil: the selected bot's). No read begun before
-    /// now may write over them; the move's own fresh read, begun after, is the truth.
+    /// now may write over them; the move's own fresh read, begun after, is the truth. A bot whose projects haven't been read
+    /// has no rows to show the move in: made here for it, they said that it has no projects (#872).
     func noteMoved(_ ids: [String], to projectID: String?, profile: String?) {
         if let profile {
-            for id in ids { others[profile, default: Scope()].membership[id] = projectID }
+            for id in ids { others[profile]?.membership[id] = projectID }
             othersShown[profile] = othersReadCount
         } else {
             for id in ids { membership[id] = projectID }

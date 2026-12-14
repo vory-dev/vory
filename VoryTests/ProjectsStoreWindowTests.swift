@@ -50,6 +50,7 @@ import Testing
         var trees: [String: JSONValue] = [:]
         /// What a wide read (any limit but the usual one) answers.
         var wideTrees: [String: JSONValue] = [:]
+        var failLists = false
         var failTrees = false
         /// Only the wide reads fail.
         var failWide = false
@@ -67,6 +68,7 @@ import Testing
             calls.append((method, profile, limit))
             let key = profile ?? ""
             guard method == "projects.tree" else {
+                if failLists { throw HermesAPIError.transport("down") }
                 let bot = profile ?? selected ?? ""
                 return lists[bot] ?? (bot == selected ? lists[""] : nil) ?? ["projects": [], "active_id": nil]
             }

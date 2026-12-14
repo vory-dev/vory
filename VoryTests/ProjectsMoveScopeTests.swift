@@ -107,6 +107,41 @@ import Testing
         #expect(ids(s, "a") == ["a1", "a2"])
     }
 
+    /// Chats of several bots can go to no project together, one whose projects haven't been read among them. Its chat was
+    /// shown moved in rows made for it, with no projects in them, and from then on the bot had none.
+    @Test func aMoveDoesNotMakeAnUnreadBotOneWithoutProjects() async {
+        let fake = Fake(), s = store(fake)
+        await s.refresh()
+        fake.failLists = true
+        await s.refreshOthers(["a", "b"])
+        s.noteMoved(["d1"], to: nil, profile: "b")
+        #expect(ids(s, "b") == nil)
+        await s.refreshAfterMove(["d1"], to: nil, profile: "b")     // the move's own read fails too
+        #expect(ids(s, "b") == nil)
+        fake.failLists = false
+        await s.refreshAfterMove(["d1"], to: nil, profile: "b")
+        #expect(ids(s, "b") == ["b1"])
+    }
+
+    /// The bot's first read set out before the move: it has the chat where it was, and doesn't apply.
+    @Test func aReadBegunBeforeAnUnreadBotsMoveDoesNotUndoIt() async {
+        let fake = Fake(), s = store(fake)
+        await s.refresh()
+        fake.trees["b"] = ["projects": [["id": "b1", "sessionIds": ["d1"]]]]
+        fake.holdNext = 1
+        let older = Task { await s.refreshOthers(["a", "b"]) }      // held, with d1 in b1
+        await TestClock().settle()
+        fake.trees["b"] = ["projects": [["id": "b1", "sessionIds": []]]]
+        s.noteMoved(["d1"], to: nil, profile: "b")
+        fake.release()
+        await older.value
+        #expect(ids(s, "b") == nil)
+        #expect(s.projectID(forSession: "d1") == nil)
+        await s.refreshAfterMove(["d1"], to: nil, profile: "b")
+        #expect(ids(s, "b") == ["b1"])
+        #expect(s.projectID(forSession: "d1") == nil)
+    }
+
     @Test func aGatewayWithoutProjectsKnowsNone() async {
         let fake = Fake(), s = store(fake)
         await s.refresh()
