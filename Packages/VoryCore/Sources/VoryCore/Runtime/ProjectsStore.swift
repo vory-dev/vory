@@ -8,6 +8,9 @@ import Foundation
 public final class ProjectsStore {
     public private(set) var available: Bool?
     public private(set) var projects: [Project] = []
+    /// The bot `projects` was read for ("" when none was selected); nil until a read has answered. Another bot can be
+    /// selected before its own read answers, and `projects` isn't that bot's until then (#872).
+    private var projectsBot: String?
     public private(set) var activeID: String?
     /// Stored session id → project id, from `projects.tree`. Sessions in the gateway's auto
     /// groups (a git root nobody made a project of) and in its Home bucket are absent.
@@ -73,10 +76,13 @@ public final class ProjectsStore {
         }
         return nil
     }
-    /// The projects a chat of `profile` can be filed under: its own bot's, never another's.
-    public func open(for profile: String?) -> [Project] {
-        guard let profile, profile != gateway?.selectedProfile(), let scope = others[profile] else { return open }
-        return scope.projects.filter { !$0.isArchived }
+    /// The projects a chat of `profile` (nil or "": the selected bot) can be filed under: its own bot's, never
+    /// another's. Nil while that bot's projects aren't known, which is not the same as having none (#872).
+    public func open(for profile: String?) -> [Project]? {
+        var bot = profile ?? ""
+        if bot.isEmpty { bot = gateway?.selectedProfile() ?? "" }
+        if bot == projectsBot { return open }
+        return others[bot]?.projects.filter { !$0.isArchived }
     }
     /// The project id a chat sits in, whichever bot it belongs to.
     public func projectID(forSession id: String) -> String? {
@@ -104,15 +110,18 @@ public final class ProjectsStore {
 
     private func refreshOnce() async {
         guard let gateway else { return }
+        // Asked for by name: the call can wait for the socket, and another bot can be selected meanwhile.
+        let asked = gateway.selectedProfile()
         do {
-            let r: ProjectsListResponse = try await gateway.call("projects.list", [:], nil).decode()
+            let r: ProjectsListResponse = try await gateway.call("projects.list", [:], asked).decode()
             projects = r.projects
+            projectsBot = asked ?? ""
             activeID = r.activeId
             available = true
             lastError = nil
             await refreshTree()
         } catch let e as RPCError where e.code == -32601 {
-            available = false; projects = []; membership = [:]; activeID = nil; others = [:]
+            available = false; projects = []; projectsBot = nil; membership = [:]; activeID = nil; others = [:]
         } catch {
             // A load that was canceled (the list gone, or a newer one) failed nothing.
             if !Task.isCancelled { lastError = error.localizedDescription }

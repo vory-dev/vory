@@ -42,8 +42,9 @@ import Testing
 /// reads' floor and join, and the wide read for a project the usual limit cuts.
 @MainActor
 @Suite struct ProjectsStoreReadTests {
-    /// Answers each call from what the test set, by bot ("" for the selected one); counts the calls; holds the next
-    /// `holdNext` tree calls (each answers what was set when it came in) until `release()`.
+    /// Answers each call from what the test set, by bot ("" for the selected one, whether the call names it or not);
+    /// counts the calls; holds the next `holdNext` tree calls (each answers what was set when it came in) until
+    /// `release()`.
     @MainActor final class FakeGateway {
         var lists: [String: JSONValue] = [:]
         var trees: [String: JSONValue] = [:]
@@ -65,7 +66,10 @@ import Testing
             if case .number(let n)? = params["session_limit"] { limit = Int(n) }
             calls.append((method, profile, limit))
             let key = profile ?? ""
-            guard method == "projects.tree" else { return lists[key] ?? ["projects": [], "active_id": nil] }
+            guard method == "projects.tree" else {
+                let bot = profile ?? selected ?? ""
+                return lists[bot] ?? (bot == selected ? lists[""] : nil) ?? ["projects": [], "active_id": nil]
+            }
             let answer = (limit == ProjectsStore.treeSessionLimit ? trees[key] : wideTrees[key]) ?? ["projects": []]
             if holdNext > 0 {
                 holdNext -= 1
