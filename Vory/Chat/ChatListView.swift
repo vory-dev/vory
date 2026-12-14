@@ -104,6 +104,12 @@ struct ChatListView: View {
     /// and focus follows the chat to where it arrives.
     @AccessibilityFocusState private var spokenRow: String?
     @State private var searchResults: [StoredSession] = []
+    /// The gateway `searchResults` came from.
+    @State private var searchedOn: UUID?
+    /// The search (`searchKey`) every bot has answered: until then, nothing found isn't "No results".
+    @State private var searchAnswered: String?
+    /// What went wrong with the last search: it failed, or some bots' did, so their chats aren't among the results.
+    @State private var searchProblem: String?
     @State private var loading = false
     @State private var errorText: String?
     /// A pin, an unpin or an archive the gateway refused, said in an alert: the list's red line
@@ -348,7 +354,10 @@ struct ChatListView: View {
                     .withAppModel()
                 }
             }
-            .onChange(of: searchText) { _, q in Task { await search(q) } }
+            // A task, so a new letter cancels the search before it: each ran to its end, and a late answer to an earlier
+            // letter could take the place of a newer one's (#874). It also runs when the list comes back on screen, by Back
+            // from a result or a tab: a search every bot has answered isn't asked again then, as its results are still there.
+            .task(id: searchKey) { if searchAnswered != searchKey { await search(searchText) } }
     }
 
     private var content: some View {
@@ -822,7 +831,7 @@ struct ChatListView: View {
                 groupedRows(rows, rooms: visibleRooms, runtime: runtime)
             } else {
                 let entries = Self.merge(rows, visibleRooms, sort: prefs.sortKey)
-                if entries.isEmpty && scheduled.isEmpty && !loading && emptyList == .known {
+                if entries.isEmpty && scheduled.isEmpty && !loading && emptyIsKnown {
                     if let waiting = model.needsSignIn {
                         ContentUnavailableView("Sign in to see your chats", systemImage: "person.badge.key",
                                                description: Text("\(waiting.name) has no sign-in on \(DeviceWords.this) yet."))
@@ -885,7 +894,10 @@ struct ChatListView: View {
         // down its length; the bar is brought back inside the column.
         .contentMargins(.trailing, 8, for: .scrollIndicators)
         #endif
-        .overlay { if sessions.isEmpty && (loading || emptyList == .waiting) { ProgressView() } }
+        .overlay {
+            if searchText.isEmpty ? sessions.isEmpty && (loading || emptyList == .waiting)
+                : searchResults.isEmpty && searchProblem == nil && searchAnswered != searchKey && model.needsSignIn == nil { ProgressView() }
+        }
         // `-vory-list-probe` (#858): the rows' ids for the delete checks, at the leading edge, off every row's center.
         .overlay(alignment: .leading) { ChatListReadout(sessions: sessions) }
         // Idle faces hold their blinks while the list moves (one write per phase change).
@@ -987,7 +999,8 @@ struct ChatListView: View {
     @ViewBuilder private func topRows(_ runtime: GatewayRuntime) -> some View {
         // Not signed in on this device: the banner above says so and has the button; the
         // gateway's own "session expired" line under it would only repeat it in red.
-        if let errorText, model.needsSignIn == nil { Text(errorText).foregroundStyle(.red).font(.footnote) }
+        // A search's own line first while searching: its results aren't all there is.
+        if let line = (searchText.isEmpty ? nil : searchProblem) ?? errorText, model.needsSignIn == nil { Text(line).foregroundStyle(.red).font(.footnote) }
         // Which project the list is narrowed to, since the rows' own chips are hidden then.
         if !prefs.projectFilter.isEmpty {
             HStack(spacing: 8) {
@@ -1190,6 +1203,9 @@ struct ChatListView: View {
         if let (first, error) = failed.first {
             actionFailure = ActionFailure(title: failed.count == 1 ? "Could not delete \u{201C}\(first.displayTitle)\u{201D}" : "Could not delete \(failed.count) chats",
                                           message: PinSupport.reason(error))
+            // The chats that stay aren't among the results any more: the search has to be asked again, now or when its words
+            // are back.
+            searchAnswered = nil
             if !searchText.isEmpty { await search(searchText) }
         }
         await loadNow()
@@ -1237,6 +1253,24 @@ struct ChatListView: View {
          loadedBotNames?.joined(separator: ",") ?? "-"].joined(separator: "|")
     }
 
+    /// The bots whose chats a search looks through, as the list shows them (#874): every one with All bots; else, and
+    /// with All bots until the gateway has answered for its bots, the selected one, "" when none is.
+    private var searchedBots: [String] { Self.searchedBots(allBots: prefs.allBots, loaded: loadedBotNames, selected: runtime?.selectedProfile) }
+    nonisolated static func searchedBots(allBots: Bool, loaded: [String]?, selected: String?) -> [String] {
+        if allBots, let loaded { return loaded }
+        return [selected ?? ""]
+    }
+
+    /// What a search is of, as one key: the gateway, the bots, and the words.
+    private var searchKey: String {
+        [runtime?.connection.id.uuidString ?? "", searchedBots.joined(separator: ","), searchText].joined(separator: "|")
+    }
+
+    /// How long the typing has to rest before every bot is asked: each search of All bots is one request a bot.
+    static let searchPause: Duration = .milliseconds(300)
+    /// How long the first bots' matches wait for the others', so the rows come in once and not a bot at a time.
+    static let searchHold: Duration = .seconds(1)
+
     /// Whether the gateway can be asked for the list: with All bots, only once the gateway has
     /// answered for its bots (an empty answer counts: such a gateway lists no chats).
     static func canList(allBots: Bool, botsLoaded: Bool) -> Bool { !allBots || botsLoaded }
@@ -1255,6 +1289,11 @@ struct ChatListView: View {
         return line == nil ? .known : .failed
     }
 
+    /// Whether an empty list means there are no chats, or no results: those once every bot has answered.
+    private var emptyIsKnown: Bool {
+        searchText.isEmpty ? emptyList == .known : searchAnswered == searchKey || model.needsSignIn != nil
+    }
+
     /// The list's request: the most recent chats, a page of `limit`, with archived chats asked for only while the
     /// Archived filter shows them (#474). A Hermes that leaves them out unless asked (`archived=exclude`, its default
     /// since 1eda335a) sent none, so turning Archived on showed nothing; and with them hidden, they aren't asked for, so
@@ -1271,23 +1310,38 @@ struct ChatListView: View {
     /// Asks every bot at once and gives each one's rows by its name, each row marked with the bot it was asked of unless
     /// the gateway named one. A bot whose request failed isn't in the answer: one that timed out threw away what every
     /// other bot had sent, and the list stood still (#871). When all of them failed, the first one's error is thrown, in
-    /// the order of `bots`.
-    static func askEachBot(_ bots: [String], for rows: @escaping @Sendable (String) async throws -> [StoredSession]) async throws -> [String: [StoredSession]] {
+    /// the order of `bots`. "" asks for whichever bot the gateway has in use, and its rows stay unmarked.
+    ///
+    /// With a `hold`, `soFar` gets the answers in hand once that long has passed with some bot still to answer, then
+    /// again as each late one comes (#874); never when every bot answers within it.
+    static func askEachBot(_ bots: [String], hold: Duration? = nil,
+                           sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+                           for rows: @escaping @Sendable (String) async throws -> [StoredSession],
+                           soFar: ([String: [StoredSession]]) -> Void = { _ in }) async throws -> [String: [StoredSession]] {
+        guard !bots.isEmpty else { return [:] }
         var answers: [String: [StoredSession]] = [:]
         var failures: [String: any Error] = [:]
-        await withTaskGroup(of: (String, Result<[StoredSession], any Error>).self) { group in
+        // nil is the hold, over.
+        await withTaskGroup(of: (String, Result<[StoredSession], any Error>)?.self) { group in
             for bot in bots {
                 group.addTask {
                     do {
-                        return (bot, .success(try await rows(bot).map { var s = $0; if s.profile?.isEmpty ?? true { s.profile = bot }; return s }))
+                        return (bot, .success(try await rows(bot).map { var s = $0; if s.profile?.isEmpty ?? true { s.profile = bot.isEmpty ? nil : bot }; return s }))
                     } catch { return (bot, .failure(error)) }
                 }
             }
-            for await (bot, result) in group {
-                switch result {
-                case .success(let rows): answers[bot] = rows
-                case .failure(let error): failures[bot] = error
+            if let hold { group.addTask { try? await sleep(hold); return nil } }
+            var holding = true
+            for await item in group {
+                var news = true
+                switch item {
+                case nil: holding = false
+                case (let bot, .success(let rows))?: answers[bot] = rows
+                case (let bot, .failure(let error))?: failures[bot] = error; news = false
                 }
+                // Every bot has answered: a hold still running has nothing left to wait for.
+                if answers.count + failures.count == bots.count { group.cancelAll(); break }
+                if news, !holding, !answers.isEmpty, !Task.isCancelled { soFar(answers) }
             }
         }
         // Canceled, every request under way fails: not the bots' doing.
@@ -1327,11 +1381,11 @@ struct ChatListView: View {
         return bots.count == 1 ? "Couldn't load \(first)'s chats." : "Couldn't load the chats of \(bots.count) bots."
     }
 
-    /// The list's line when it couldn't be read. No answer is said in Vory's words: the system's own ("The request timed
-    /// out.") didn't say what had failed (#871). An answer that says what to do (a session that ended, a gateway that is
-    /// restarting) is shown as it came.
-    nonisolated static func problemLine(_ error: any Error) -> String {
-        if case .transport? = error as? HermesAPIError { return "Couldn't refresh the chat list." }
+    /// The list's line when it, or a search of it, got no answer. That's said in Vory's words: the system's own ("The
+    /// request timed out.") didn't say what had failed (#871). An answer that says what to do (a session that ended, a
+    /// gateway that is restarting) is shown as it came.
+    nonisolated static func problemLine(_ error: any Error, searching: Bool = false) -> String {
+        if case .transport? = error as? HermesAPIError { return searching ? "Couldn't search your chats." : "Couldn't refresh the chat list." }
         return error.localizedDescription
     }
 
@@ -1518,16 +1572,54 @@ struct ChatListView: View {
         if allBots { await runtime.projects.refreshOthers(runtime.profiles.map(\.name)) }
     }
 
+    /// The line of the search before, as a new one begins. It stays until the new answer's first rows while results are
+    /// listed: it's a row over them, and they'd jump with every letter. With none listed it goes, and the wheel shows
+    /// instead (#874).
+    nonisolated static func lineKept(_ line: String?, over results: [StoredSession]) -> String? { results.isEmpty ? nil : line }
+
+    /// Looks through the chats of every bot the list shows: with All bots on, only the selected one's were searched, and
+    /// nothing said so (#874). The list puts the results in order itself (`filtered`).
     private func search(_ q: String) async {
-        guard let runtime, !q.trimmingCharacters(in: .whitespaces).isEmpty else { searchResults = []; return }
-        do {
-            let searched = runtime.selectedProfile
-            let r: JSONValue = try await runtime.api.get("/api/sessions/search", query: [URLQueryItem(name: "q", value: q)], profile: searched)
-            let arr = r["sessions"]?.arrayValue ?? r["results"]?.arrayValue ?? r.arrayValue ?? []
-            let found = arr.compactMap { try? $0.decode(StoredSession.self) }.map { var s = $0; if s.profile == nil || s.profile!.isEmpty { s.profile = searched }; return s }
-            // Never a chat deleted here, as the list's own reads (#858).
+        guard let runtime, !q.trimmingCharacters(in: .whitespaces).isEmpty else {
+            searchResults = []; searchProblem = nil; searchAnswered = searchKey
+            return
+        }
+        // Another gateway's results go at once; the same one's stay until the new answer replaces them.
+        if searchedOn != runtime.connection.id {
+            searchResults = []; searchProblem = nil; searchAnswered = nil
+            searchedOn = runtime.connection.id
+        }
+        searchProblem = Self.lineKept(searchProblem, over: searchResults)
+        let bots = searchedBots, several = bots.count > 1
+        let asked = searchKey
+        func show(_ answers: [String: [StoredSession]]) {
+            // Never a chat deleted here, as the list's own reads (#858); and one the list shows under a bot that hasn't
+            // answered is still that bot's, so its face doesn't change as the late answers come.
+            let found = Self.staying(Self.oneList(answers, bots: bots), with: Set(bots).subtracting(answers.keys), in: sessions)
             searchResults = dropped.filter(found, on: runtime.connection.id)
-        } catch { errorText = error.localizedDescription }
+        }
+        do {
+            if several { try await Task.sleep(for: Self.searchPause) }
+            let answers = try await Self.askEachBot(bots, hold: several ? Self.searchHold : nil, for: { bot in
+                let r: JSONValue = try await runtime.api.get("/api/sessions/search", query: [URLQueryItem(name: "q", value: q)], profile: bot.isEmpty ? nil : bot)
+                let rows = r["sessions"]?.arrayValue ?? r["results"]?.arrayValue ?? r.arrayValue ?? []
+                return rows.compactMap { try? $0.decode(StoredSession.self) }
+            }, soFar: {
+                guard searchKey == asked else { return }
+                // The results of the search answered last are gone with this, and its red line: going back to its words
+                // asks again.
+                searchAnswered = nil; searchProblem = nil
+                show($0)
+            })
+            guard !Task.isCancelled, searchKey == asked else { return }
+            show(answers)
+            searchProblem = Self.missingLine(bots.filter { answers[$0] == nil }.map { bot in runtime.profiles.first { $0.name == bot }?.label ?? bot })
+            searchAnswered = searchProblem == nil ? asked : nil
+        } catch {
+            if Task.isCancelled || searchKey != asked { return }
+            searchProblem = Self.problemLine(error, searching: true)
+            searchAnswered = nil
+        }
     }
 
     /// A row of the list: a chat, or a group chat when the filter lets them in.
@@ -1808,6 +1900,8 @@ struct ChatListView: View {
         catch {
             dropped.remove(s.id, on: runtime.connection.id)
             actionFailure = ActionFailure(title: "Could not delete \u{201C}\(s.displayTitle)\u{201D}", message: PinSupport.reason(error))
+            // The chat isn't among the results any more: the search has to be asked again, now or when the words are back.
+            searchAnswered = nil
             if !searchText.isEmpty { await search(searchText) }
         }
         await loadNow()
