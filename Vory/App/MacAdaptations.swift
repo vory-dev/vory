@@ -287,6 +287,9 @@ extension EnvironmentValues {
     /// from Settings, shown in a sheet, or on the Mac has nil, and keeps its own toolbar items
     /// (#426: Settings › Projects said "Tap + to make one" with no + on the page).
     @Entry var barTab: AppModel.AppTab? = nil
+    /// The tab this page is on, at its root or pushed over it. It is nil where Vory's own tab bar isn't used: the iPhone Duo
+    /// and the Mac.
+    @Entry var pageTab: AppModel.AppTab? = nil
 }
 
 /// A menu item's label with a system symbol. On the iPhone it is `Label(title, systemImage:)`.

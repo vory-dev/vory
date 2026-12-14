@@ -69,8 +69,9 @@ final class CronCreateSupport {
 /// them (POST /api/cron/jobs: name, schedule, prompt and deliver, the bot as its profile). The schedule comes from the same
 /// pickers as a task's page (`CronSchedule.build`), or a cron line; where it delivers, from the gateway's own list.
 struct CronCreateView: View {
-    @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    /// The gateway the task is made on.
+    let rt: GatewayRuntime?
     /// The task is made: the list reads it.
     var onCreated: () -> Void = {}
     @State private var name = ""
@@ -88,7 +89,6 @@ struct CronCreateView: View {
     /// covers. The gateway not knowing the route closes the form after it, as there's nothing more to do here.
     @State private var error: String?
     @State private var refusedRoute = false
-    private var rt: GatewayRuntime? { model.runtime }
 
     struct Target: Hashable { var id: String; var name: String }
 

@@ -44,7 +44,7 @@ struct ModelSettingsView: View {
     @State private var confirm: (message: String, provider: String, modelName: String, scope: String, task: String?)?
     @State private var refreshing = false
 
-    private var rt: GatewayRuntime? { model.runtime }
+    let rt: GatewayRuntime?
 
     var body: some View {
         SettingsList {
@@ -137,7 +137,7 @@ struct ConfigFormView: View {
     @State private var search = ""
     @State private var saving: Set<String> = []
 
-    private var rt: GatewayRuntime? { model.runtime }
+    let rt: GatewayRuntime?
 
     private var categories: [(String, [(String, ConfigSchemaField)])] {
         guard let s = schema else { return [] }
@@ -282,7 +282,7 @@ struct EnvView: View {
     @State private var showAdd = false
     @State private var newKey = ""
 
-    private var rt: GatewayRuntime? { model.runtime }
+    let rt: GatewayRuntime?
     private var grouped: [(String, [String])] {
         let keys = vars.keys.filter { search.isEmpty || $0.localizedCaseInsensitiveContains(search) }
         let g = Dictionary(grouping: keys) { vars[$0]?.category ?? "Other" }
@@ -375,7 +375,7 @@ struct ToolsView: View {
     @Environment(AppModel.self) private var model
     @State private var toolsets: [ToolsetInfo] = []
     @State private var error: String?
-    private var rt: GatewayRuntime? { model.runtime }
+    let rt: GatewayRuntime?
 
     var body: some View {
         SettingsList {
@@ -419,7 +419,7 @@ struct SkillsView: View {
     @State private var skills: [SkillInfo] = []
     @State private var error: String?
     @State private var search = ""
-    private var rt: GatewayRuntime? { model.runtime }
+    let rt: GatewayRuntime?
 
     var body: some View {
         SettingsList {
@@ -462,7 +462,7 @@ struct MCPView: View {
     @State private var error: String?
     @State private var testResult: String?
     @State private var pendingDelete: MCPServerInfo?
-    private var rt: GatewayRuntime? { model.runtime }
+    let rt: GatewayRuntime?
 
     var body: some View {
         SettingsList {
@@ -633,7 +633,7 @@ struct CronView: View {
     @State private var raw: [String: JSONValue] = [:]
     @State private var error: String?
     @State private var showCreate = false
-    private var rt: GatewayRuntime? { model.runtime }
+    let rt: GatewayRuntime?
     /// Add scheduled task, where the gateway can make one (#428, `CronCreateSupport`).
     private var canCreate: Bool { CronCreateSupport.shared.canCreate(on: rt) }
 
@@ -643,7 +643,7 @@ struct CronView: View {
             if let error { Text(error).foregroundStyle(.red).font(.footnote) }
             if jobs.isEmpty, error == nil { ContentUnavailableView("No cron jobs", systemImage: "clock", description: Text("Jobs scheduled on any profile of this gateway appear here.")) }
             ForEach(jobs, id: \.identity) { j in
-                NavigationLink { CronJobDetailView(job: j, raw: raw[j.identity] ?? .null, onChange: { Task { await load() } }).pushedPage(keepsOwnBar: true) } label: {
+                NavigationLink { CronJobDetailView(rt: rt, job: j, raw: raw[j.identity] ?? .null, onChange: { Task { await load() } }).leaves(with: rt).pushedPage(keepsOwnBar: true) } label: {
                     HStack(spacing: 12) {
                         Image(systemName: j.enabled == false || j.state == "paused" ? "pause.circle" : "clock").foregroundStyle(j.enabled == false || j.state == "paused" ? Color.secondary : Color.green)
                         VStack(alignment: .leading, spacing: 2) {
@@ -669,7 +669,7 @@ struct CronView: View {
             model.pageRequest = nil
             showCreate = true
         }
-        .sheet(isPresented: $showCreate) { NavigationStack { CronCreateView { Task { await load() } } }.sheetFrame().withAppModel() }
+        .sheet(isPresented: $showCreate) { NavigationStack { CronCreateView(rt: rt) { Task { await load() } } }.sheetFrame().withAppModel() }
         .reloadable { await load() }
         .task { await load() }
     }
@@ -770,8 +770,9 @@ enum CronSchedule {
 /// from pickers with the cron line kept in step, the prompt, delivery, profile), and under them
 /// the raw JSON in an editor for anything the form does not cover. Both save to the same job.
 struct CronJobDetailView: View {
-    @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    /// The gateway the task is on.
+    let rt: GatewayRuntime?
     var job: CronJob
     var raw: JSONValue
     var onChange: () -> Void
@@ -791,7 +792,6 @@ struct CronJobDetailView: View {
     @State private var monthDay = 1
     @State private var time = Calendar.current.date(from: DateComponents(hour: 9, minute: 0)) ?? Date()
 
-    private var rt: GatewayRuntime? { model.runtime }
     private var original: (name: String, schedule: String, prompt: String, deliver: String, enabled: Bool) {
         (job.name ?? "", job.schedule ?? "", job.prompt ?? raw["prompt"]?.stringValue ?? job.promptPreview ?? raw["prompt_preview"]?.stringValue ?? "", job.deliver ?? raw["deliver"]?.stringValue ?? "",
          !(job.enabled == false || job.state == "paused"))
@@ -844,7 +844,7 @@ struct CronJobDetailView: View {
                 Picker("Delivers to", selection: $deliver) {
                     ForEach(deliverOptions, id: \.self) { Text($0).tag($0) }
                 }
-                if let p = raw["profile"]?.stringValue { LabeledContent("Bot", value: model.runtime?.profiles.first { $0.name == p }?.label ?? p) }
+                if let p = raw["profile"]?.stringValue { LabeledContent("Bot", value: rt?.profiles.first { $0.name == p }?.label ?? p) }
                 LabeledContent("Status", value: job.state ?? (job.enabled == false ? "paused" : "active"))
                 if let n = job.nextRunAt, let d = ISO8601DateFormatter().date(from: n) { LabeledContent("Next run", value: d.formatted(date: .abbreviated, time: .shortened)) }
                 if let l = job.lastRunAt, let d = ISO8601DateFormatter().date(from: l) { LabeledContent("Last run", value: d.formatted(date: .abbreviated, time: .shortened)) }
@@ -950,7 +950,7 @@ struct CronJobDetailView: View {
     }
 
     /// This task's Run now, kept app-wide so it outlives the page (see `CronRuns`).
-    private var runKey: String { "\(model.runtime?.connection.id.uuidString ?? "")|\(job.identity)" }
+    private var runKey: String { "\(rt?.connection.id.uuidString ?? "")|\(job.identity)" }
     private var run: CronRun { CronRuns.shared.run(runKey) }
 
     /// Run now: Running… at once, one request however often it is pressed, then Started or
@@ -999,7 +999,7 @@ struct SessionsView: View {
     @State private var error: String?
     @State private var stats: JSONValue?
     @State private var showAdvanced = false
-    private var rt: GatewayRuntime? { model.runtime }
+    let rt: GatewayRuntime?
     /// The Sessions tab's root under the phone's morph bar, which draws Options.
     private var barDrawsOptions: Bool { MorphTopBar.active(model) && barTab == .sessions }
     /// Pushed (Settings › Sessions) under the morph bar: the bar draws Options beside its Back (#435).
@@ -1074,7 +1074,7 @@ struct SessionsView: View {
 // MARK: Channels (read-only)
 
 struct ChannelsView: View {
-    @Environment(AppModel.self) private var model
+    let rt: GatewayRuntime?
     @State private var platforms: [JSONValue] = []
     @State private var error: String?
 
@@ -1095,7 +1095,7 @@ struct ChannelsView: View {
             Section { Text("Channel setup (bot tokens, allowlists) happens on the gateway machine or its web dashboard.").font(.footnote).foregroundStyle(.secondary) }
         }
         .task {
-            guard let rt = model.runtime else { return }
+            guard let rt else { return }
             do {
                 let raw: JSONValue = try await rt.api.get("/api/messaging/platforms", profile: rt.selectedProfile)
                 let container = raw["platforms"] ?? raw

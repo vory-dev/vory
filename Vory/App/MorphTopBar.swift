@@ -62,6 +62,7 @@ extension View {
 
 private struct MorphPageActions: ViewModifier {
     @Environment(AppModel.self) private var model
+    @Environment(\.pageTab) private var pageTab
     var actions: [MorphPageAction]
     var on: Bool
     @State private var token = UUID()
@@ -69,7 +70,8 @@ private struct MorphPageActions: ViewModifier {
     private func declare() {
         let state = MorphState.shared
         if on {
-            let tab = self.tab ?? model.selectedTab
+            // The page's own tab and not the one in front: a page is made anew behind Chats when the gateway changes there (#900).
+            let tab = self.tab ?? pageTab ?? model.selectedTab
             self.tab = tab
             state.pageActions[tab] = .init(token: token, actions: actions)
         } else if let tab, state.pageActions[tab]?.token == token {

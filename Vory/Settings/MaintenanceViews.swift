@@ -108,7 +108,7 @@ struct MaintenanceButtons: View {
 // MARK: System
 
 struct SystemView: View {
-    @Environment(AppModel.self) private var model
+    let rt: GatewayRuntime?
     @State private var status: JSONValue?
     @State private var entries: [String] = []
     @State private var logError: String?
@@ -124,8 +124,8 @@ struct SystemView: View {
             if let s = status {
                 Section {
                     LabeledContent("Hermes", value: s["version"]?.stringValue ?? "?")
-                    ForEach(StatusLight.lights(from: s, restartRequired: model.runtime?.restartRequired != nil)) { light in
-                        NavigationLink { StatusDetailView(light: light).pushedPage() } label: {
+                    ForEach(StatusLight.lights(from: s, restartRequired: rt?.restartRequired != nil)) { light in
+                        NavigationLink { StatusDetailView(light: light).leaves(with: rt).pushedPage() } label: {
                             HStack(spacing: 12) {
                                 Circle().fill(light.color).frame(width: 12, height: 12)
                                 Text(light.title)
@@ -135,7 +135,7 @@ struct SystemView: View {
                         }
                     }
                 } header: { Text("Status") } footer: { Text("Green is fine. \(DeviceWords.Tap) anything red or amber to see what it means and what to do.") }
-                if let rt = model.runtime { maintenance(rt) }
+                if let rt { maintenance(rt) }
                 Section {
                     Button("Run doctor") { Task { await runDoctor() } }
                     if let doctor { Text(doctor).font(.caption.monospaced()).textSelection(.enabled) }
@@ -198,7 +198,7 @@ struct SystemView: View {
     }
 
     private func load() async {
-        guard let rt = model.runtime else { return }
+        guard let rt else { return }
         do {
             status = try await rt.api.get("/api/status", profile: rt.selectedProfile, authenticated: true)
             error = nil
@@ -214,7 +214,7 @@ struct SystemView: View {
     }
 
     private func runDoctor() async {
-        guard let rt = model.runtime else { return }
+        guard let rt else { return }
         do {
             let r: JSONValue = try await rt.api.send("POST", "/api/ops/doctor", profile: rt.selectedProfile, body: EmptyBody())
             doctor = r.displayText

@@ -1,0 +1,380 @@
+import XCTest
+
+/// #900: a settings page left open while another gateway is picked went on showing the first one's values, and saved to the
+/// second. Over two mock gateways, each its own process (HERMES_E2E_URL and HERMES_E2E_URL2), with the second added through
+/// the form as a person adds it. Each has keys and settings of its own, made up here, and what was saved is read back from
+/// both. A check whose starting point isn't there is skipped with "NOT TESTED".
+@MainActor
+final class GatewaySwitchUITests: XCTestCase {
+    private static let first = "Workshop", second = "Cabin"
+    /// One key only the first gateway has, one only the second has, and one both list and neither has set.
+    private static let firstKey = "WORKSHOP_TEST_KEY", secondKey = "CABIN_TEST_KEY", emptyKey = "MADE_UP_TEST_KEY"
+    /// A setting in words and one in a number, side by side on the Config page. The tests go by the words: a number's field
+    /// keeps its old text while the page stays, whatever the page has loaded since (#891), so it is only printed.
+    private static let text = "model", number = "model_context_length"
+    private var app: XCUIApplication!
+    private var one = "", two = ""
+
+    private final class Answer: @unchecked Sendable { var json: Any? }
+    private func pause(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
+    private func any(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
+    /// Waits for `done`, and says whether it came.
+    private func wait(_ seconds: Double, for done: () -> Bool) -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while !done() { if Date() > end { return false }; pause(0.5) }
+        return true
+    }
+
+    // MARK: The mocks
+
+    @discardableResult private func ask(_ base: String, _ method: String, _ path: String, _ body: [String: Any]? = nil) -> Any? {
+        guard let url = URL(string: base + path) else { return nil }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.timeoutInterval = 10
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        }
+        let answer = Answer(), done = DispatchSemaphore(value: 0)
+        URLSession.shared.dataTask(with: request) { data, response, _ in
+            if (response as? HTTPURLResponse)?.statusCode == 200 { answer.json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) } }
+            done.signal()
+        }.resume()
+        _ = done.wait(timeout: .now() + 12)
+        return answer.json
+    }
+    /// Sets a key on a mock; an empty value lists the key as not set.
+    private func setKey(_ base: String, _ key: String, _ value: String) -> Bool {
+        ask(base, "PUT", "/api/env", ["key": key, "value": value]) != nil
+    }
+    /// Whether a mock has a value for this key; nil when it didn't say.
+    private func hasKey(_ base: String, _ key: String) -> Bool? {
+        ((ask(base, "GET", "/api/env") as? [String: Any])?[key] as? [String: Any])?["is_set"] as? Bool
+    }
+    private func setConfig(_ base: String, _ config: [String: Any]) -> Bool {
+        ask(base, "POST", "/api/_mock/bot-faults", ["config": config]) != nil
+    }
+    /// How often the app has asked a mock for its chats or its config since that mock took its config.
+    private func heard(_ base: String) -> Int {
+        let seen = (ask(base, "GET", "/api/_mock/bot-faults") as? [String: Any])?["seen"] as? [String: [String: [String: Any]]]
+        return (seen ?? [:]).values.flatMap(\.values).compactMap { ($0["asked"] as? NSNumber)?.intValue }.reduce(0, +)
+    }
+    /// Drops a mock's open connections, and says how many there were.
+    private func dropSockets(_ base: String) -> Int {
+        ((ask(base, "GET", "/mock/drop-sockets") as? [String: Any])?["dropped"] as? NSNumber)?.intValue ?? 0
+    }
+
+    // MARK: The app
+
+    /// The app on the first mock, at Settings, with the made-up keys and settings in place on both mocks.
+    private func launch() throws {
+        let e = ProcessInfo.processInfo.environment
+        guard let a = e["HERMES_E2E_URL"], let b = e["HERMES_E2E_URL2"], let token = e["HERMES_E2E_TOKEN"], let bundle = e["HERMES_E2E_BUNDLE"],
+              !a.isEmpty, !b.isEmpty, a != b, !token.isEmpty, !bundle.isEmpty else {
+            throw XCTSkip("NOT TESTED: needs two mocks (HERMES_E2E_URL / URL2 / TOKEN / BUNDLE)")
+        }
+        (one, two) = (a, b)
+        // The mock's two keys of its own get made-up values too, so that no key on the page looks like a real one.
+        let keys = [(one, Self.firstKey), (two, Self.secondKey), (one, "ANTHROPIC_API_KEY"), (two, "ANTHROPIC_API_KEY"),
+                    (one, "TAVILY_API_KEY"), (two, "TAVILY_API_KEY")].allSatisfy { setKey($0.0, $0.1, "made-up") }
+            && setKey(one, Self.emptyKey, "") && setKey(two, Self.emptyKey, "")
+        let settings = setConfig(one, ["default": [Self.text: "workshop-model", Self.number: 4242], "work": [Self.text: "workshop-work-model", Self.number: 6363]])
+            && setConfig(two, ["default": [Self.text: "cabin-model", Self.number: 5151]])
+        guard keys, settings else { throw XCTSkip("NOT TESTED: a mock didn't take its keys or its settings") }
+        guard hasKey(one, Self.secondKey) == nil, hasKey(two, Self.firstKey) == nil else { throw XCTSkip("NOT TESTED: the two mocks aren't apart") }
+        addTeardownBlock { @MainActor in for base in [a, b] { self.ask(base, "POST", "/api/_mock/bot-faults", [:]) } }
+        app = XCUIApplication(bundleIdentifier: bundle)
+        app.launchArguments = ["-vory-demo-gateway", one, token, Self.first, "-vory-demo-bot", "default", "-companionPromptShown", "YES",
+                               "-launchTab", "settings", "-tabLayout", "chats,bots,settings", "-tabLayout.homeFirstApplied", "YES",
+                               "-colorSchemePreference", "light"]
+        app.launch()
+        guard any("settings.row.gateways").waitForExistence(timeout: 30) else { throw XCTSkip("NOT TESTED: no Gateways row in Settings") }
+    }
+
+    /// Adds the second gateway through the form, which makes it the one in use, then picks the first again: both have been
+    /// used once and have the same bot, as two gateways of a person's own have.
+    private func addTheSecond() throws {
+        let token = ProcessInfo.processInfo.environment["HERMES_E2E_TOKEN"] ?? ""
+        try open("settings.row.gateways")
+        let add = any("settings.addGateway")
+        guard add.waitForExistence(timeout: 10), bringClear(add, "Add Gateway") else { throw XCTSkip("NOT TESTED: no Add Gateway to tap") }
+        add.tap()
+        let name = app.textFields["gateway.name"].firstMatch
+        guard name.waitForExistence(timeout: 10) else { throw XCTSkip("NOT TESTED: the gateway form didn't open") }
+        name.tap(); name.typeText(Self.second)
+        let address = app.textFields["gateway.url"].firstMatch
+        address.tap(); address.typeText(two)
+        let secret = app.secureTextFields["gateway.sessionToken"].firstMatch
+        guard uncovered(secret) else { throw XCTSkip("NOT TESTED: the form's token field can't be reached") }
+        secret.tap(); secret.typeText(token)
+        let test = app.buttons["gateway.test"].firstMatch
+        guard uncovered(test) else { throw XCTSkip("NOT TESTED: the form's Test Connection can't be reached") }
+        test.tap()
+        let save = app.buttons["gateway.save"].firstMatch
+        guard wait(40, for: { save.exists && save.isEnabled }) else { throw XCTSkip("NOT TESTED: the second gateway's test didn't pass") }
+        save.tap()
+        // Saving makes the new gateway the one in use, with the Gateways page under the form.
+        guard wait(20, for: { !name.exists }) else { throw XCTSkip("NOT TESTED: the gateway form didn't close") }
+        pause(3)
+        XCTAssertTrue(any("settings.addGateway").exists, "the Gateways page went away while its gateway changed")
+        try pick(Self.first)
+        any("tab.settings").tap(); pause(1)
+        try back()
+    }
+
+    /// Scrolls the form until `element` is clear of the keyboard.
+    private func uncovered(_ element: XCUIElement) -> Bool {
+        for _ in 0..<8 {
+            let keyboard = app.keyboards.firstMatch, floor = keyboard.exists ? keyboard.frame.minY : app.windows.firstMatch.frame.maxY
+            if element.exists, element.isHittable, element.frame.maxY < floor { return true }
+            app.swipeUp(velocity: .slow); pause(0.6)
+        }
+        return false
+    }
+
+    /// Opens the Chats menu, whose "Switch gateway" names every gateway but the one in use.
+    private func openTheMenu() throws {
+        let chip = any("chats.profile")
+        guard chip.waitForExistence(timeout: 15), wait(10, for: { chip.isHittable }) else { throw XCTSkip("NOT TESTED: no Chats menu") }
+        chip.tap(); pause(1)
+    }
+    /// Closes it with a tap well away from it.
+    private func closeTheMenu() { app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.8)).tap(); pause(1) }
+    /// What the open menu says of the connection: each row with one of its words.
+    private func connectionInTheMenu() -> [String] {
+        let words = NSPredicate(format: "label IN {'Connected', 'Offline', 'Reconnect', 'Connection failed', 'Sign in required'} OR label BEGINSWITH 'Connecting' OR label BEGINSWITH 'Reconnecting' OR label BEGINSWITH 'The gateway is'")
+        return Array(Set(app.descendants(matching: .any).matching(words).allElementsBoundByIndex.filter(\.exists).map(\.label))).sorted()
+    }
+    /// Picks a gateway in the Chats menu. That it is the one in use then shows twice: its mock hears the app again, where it
+    /// had gone quiet, and the menu offers the other one. What the menu says of the connection is printed, and read in a menu
+    /// opened anew when it isn't "Connected": an open one may keep the word it opened with.
+    private func pick(_ name: String) throws {
+        let other = name == Self.first ? Self.second : Self.first, base = name == Self.first ? one : two
+        any("tab.chats").tap(); pause(1)
+        try openTheMenu()
+        let choice = app.buttons[name].firstMatch
+        guard choice.waitForExistence(timeout: 5), choice.isHittable else { throw XCTSkip("NOT TESTED: \(name) isn't in the Chats menu") }
+        let before = heard(base), start = Date()
+        choice.tap()
+        let hears = wait(20) { self.heard(base) > before }, after = Date().timeIntervalSince(start)
+        pause(3)
+        try openTheMenu()
+        let changed = app.buttons[other].firstMatch.waitForExistence(timeout: 5)
+        var says = connectionInTheMenu()
+        print("GATEWAY picked \(name): its mock \(hears ? "hears" : "doesn't hear") the app after \(String(format: "%.1f", after)) s, the menu offers \(other) \(changed) and says \(says)")
+        closeTheMenu()
+        if says != ["Connected"] {
+            try openTheMenu()
+            says = connectionInTheMenu()
+            print("GATEWAY the menu opened again says \(says), \(String(format: "%.1f", Date().timeIntervalSince(start))) s after the pick")
+            closeTheMenu()
+        }
+        guard changed, hears else { throw XCTSkip("NOT TESTED: \(name) didn't become the gateway in use") }
+    }
+
+    private func back() throws {
+        let back = any("page.back")
+        guard back.waitForExistence(timeout: 10), back.isHittable else { throw XCTSkip("NOT TESTED: no Back on the page") }
+        back.tap(); pause(1.5)
+    }
+    /// Opens a page from Settings. A row further down is there only once the list has been scrolled to it.
+    private func open(_ id: String) throws {
+        let row = any(id)
+        _ = row.waitForExistence(timeout: 5)
+        guard bringClear(row, id) else { throw XCTSkip("NOT TESTED: \(id) can't be tapped") }
+        row.tap(); pause(2)
+    }
+    /// Scrolls `row` clear of the tab bar. Never down from a page's top, which would load the page again.
+    private func bringClear(_ row: XCUIElement, _ name: String) -> Bool {
+        let limit = app.windows.firstMatch.frame.maxY - 150
+        for _ in 0..<12 where !(row.exists && row.isHittable && row.frame.maxY < limit) { app.swipeUp(velocity: .slow); pause(0.8) }
+        let clear = row.exists && row.isHittable && row.frame.maxY < limit
+        print("GATEWAY \(name) \(clear ? "is clear" : "ISN'T clear"), ends at \(row.exists ? row.frame.maxY : -1), the limit \(limit)")
+        return clear
+    }
+
+    // MARK: API Keys
+
+    private func keyRow(_ key: String) -> XCUIElement { app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", key)).firstMatch }
+    /// The gateways whose own key the page lists, read from where it stands to its end.
+    private func gatewaysOnTheKeysPage() -> [String] {
+        var seen: Set<String> = []
+        for _ in 0..<6 {
+            if keyRow(Self.firstKey).exists { seen.insert(Self.first) }
+            if keyRow(Self.secondKey).exists { seen.insert(Self.second) }
+            if !seen.isEmpty { break }
+            app.swipeUp(velocity: .slow); pause(0.8)
+        }
+        return seen.sorted()
+    }
+    /// API Keys open on the first gateway, then the second picked in Chats, and Settings again. `look` is done on the page
+    /// before the switch.
+    private func keysPageAcrossASwitch(look: () throws -> Void = {}) throws -> [String] {
+        try launch()
+        try addTheSecond()
+        try open("settings.row.env")
+        let before = gatewaysOnTheKeysPage()
+        guard before == [Self.first] else { throw XCTSkip("NOT TESTED: API Keys started with the keys of \(before)") }
+        try look()
+        try pick(Self.second)
+        any("tab.settings").tap(); pause(4)
+        let after = gatewaysOnTheKeysPage()
+        print("GATEWAY API Keys, opened on \(Self.first), shows the keys of \(after) with \(Self.second) in use")
+        return after
+    }
+    /// Types in the open alert's field, and gives how many characters it then holds.
+    private func typed(_ text: String, into field: XCUIElement) -> Int {
+        field.typeText(text); pause(0.5)
+        return (field.value as? String)?.count ?? 0
+    }
+    /// Taps the open alert's Save once it has stood still for 2 s. Typing from a test puts the keyboard away for about a second,
+    /// the alert moves as it comes back, and a press at that moment is lost.
+    private func tapSave() throws {
+        let save = app.alerts.buttons["Save"].firstMatch
+        var place = CGRect.null, since = Date()
+        guard wait(15, for: {
+            if save.frame != place { place = save.frame; since = Date() }
+            return Date().timeIntervalSince(since) >= 2
+        }) else { throw XCTSkip("NOT TESTED: the key's alert didn't come to rest") }
+        save.tap()
+        guard wait(5, for: { !save.exists }) else { throw XCTSkip("NOT TESTED: the tap on Save didn't close the key's alert") }
+    }
+
+    func testTheKeysPageShowsTheGatewayInUse() throws {
+        let shown = try keysPageAcrossASwitch()
+        XCTAssertEqual(shown, [Self.second], "API Keys doesn't show the keys of the gateway in use")
+    }
+
+    /// The page's + is in the top bar and not on the page: it has to come back with a page that was made anew behind Chats, and
+    /// its tap has to reach that page.
+    func testTheKeysPageKeepsItsAddButton() throws {
+        let shown = try keysPageAcrossASwitch {
+            guard self.addKeyIsThere() else { throw XCTSkip("NOT TESTED: API Keys has no + before the switch") }
+        }
+        guard shown == [Self.second] else { throw XCTSkip("NOT TESTED: API Keys shows the keys of \(shown), so it wasn't made anew") }
+        let there = addKeyIsThere()
+        print("GATEWAY API Keys \(there ? "has" : "has no") + in the top bar with \(Self.second) in use")
+        XCTAssertTrue(there, "API Keys has lost its + after a gateway switch")
+        guard there else { return }
+        any("env.add").tap()
+        XCTAssertTrue(app.alerts["Add variable"].waitForExistence(timeout: 5), "the + on API Keys doesn't open its form after a gateway switch")
+    }
+    private func addKeyIsThere() -> Bool { wait(10) { self.any("env.add").exists && self.any("env.add").isHittable } }
+
+    func testAKeyGoesToTheGatewayOnThePage() throws {
+        let shown = try keysPageAcrossASwitch()
+        guard shown.count == 1 else { throw XCTSkip("NOT TESTED: API Keys shows the keys of \(shown)") }
+        let row = keyRow(Self.emptyKey)
+        guard bringClear(row, "the key that isn't set") else { throw XCTSkip("NOT TESTED: the key that isn't set can't be tapped") }
+        row.tap()
+        let field = app.alerts.secureTextFields.firstMatch
+        guard field.waitForExistence(timeout: 5) else { throw XCTSkip("NOT TESTED: the key's alert didn't open") }
+        guard typed("made-up", into: field) == 7 else { throw XCTSkip("NOT TESTED: the key didn't go in") }
+        try tapSave()
+        guard wait(15, for: { self.hasKey(self.one, Self.emptyKey) == true || self.hasKey(self.two, Self.emptyKey) == true }) else {
+            return XCTFail("the key reached neither gateway")
+        }
+        pause(2)
+        let got = [(one, Self.first), (two, Self.second)].filter { hasKey($0.0, Self.emptyKey) == true }.map(\.1)
+        print("GATEWAY the page showed \(shown), the key was saved on \(got)")
+        XCTAssertEqual(got, shown, "the key went to a gateway the page wasn't showing")
+        XCTAssertEqual(got, [Self.second], "the key didn't go to the gateway in use, and to it alone")
+    }
+
+    /// The connection lost twice and back each time, with half a key typed: the second loss finds a connection to drop only
+    /// because the app had made one again.
+    func testAReconnectKeepsAHalfTypedKey() throws {
+        try launch()
+        try open("settings.row.env")
+        let row = keyRow(Self.emptyKey)
+        guard bringClear(row, "the key that isn't set") else { throw XCTSkip("NOT TESTED: the key that isn't set can't be tapped") }
+        row.tap()
+        let field = app.alerts.secureTextFields.firstMatch
+        guard field.waitForExistence(timeout: 5) else { throw XCTSkip("NOT TESTED: the key's alert didn't open") }
+        guard typed("made", into: field) == 4 else { throw XCTSkip("NOT TESTED: the half key didn't go in") }
+        let lost = dropSockets(one)
+        guard lost > 0 else { throw XCTSkip("NOT TESTED: the mock had no connection to drop") }
+        var again = 0
+        guard wait(40, for: { again = self.dropSockets(self.one); return again > 0 }) else { throw XCTSkip("NOT TESTED: the app didn't connect again") }
+        pause(8)
+        let kept = field.exists ? (field.value as? String)?.count ?? 0 : -1
+        print("GATEWAY dropped \(lost) connection(s), then \(again) more once the app was back: the alert's field holds \(kept) character(s)")
+        XCTAssertEqual(kept, 4, "the half-typed key isn't there after a reconnect")
+        guard kept == 4 else { return }
+        // The same alert still takes the rest and saves it.
+        XCTAssertEqual(typed("-up", into: field), 7, "the key can't be typed on after a reconnect")
+        try tapSave()
+        XCTAssertTrue(wait(20, for: { self.hasKey(self.one, Self.emptyKey) == true }), "the key typed across a reconnect wasn't saved")
+    }
+
+    // MARK: Config
+
+    private func configField(_ key: String) -> XCUIElement { app.textFields.matching(NSPredicate(format: "label == %@", key)).firstMatch }
+    /// The model's name on the Config page, once its field is there. The number beside it is printed.
+    private func shownModel() -> String {
+        let field = configField(Self.text), number = configField(Self.number)
+        guard field.waitForExistence(timeout: 15) else { return "no field" }
+        let shown = field.value as? String ?? ""
+        print("GATEWAY Config shows \(shown), and the number \(number.exists ? number.value as? String ?? "" : "isn't on screen")")
+        return shown
+    }
+
+    func testTheConfigPageShowsTheGatewayInUse() throws {
+        try launch()
+        try addTheSecond()
+        try open("settings.row.config")
+        let before = shownModel()
+        guard before == "workshop-model" else { throw XCTSkip("NOT TESTED: Config started with '\(before)', not the first gateway's model") }
+        try pick(Self.second)
+        any("tab.settings").tap(); pause(4)
+        let after = shownModel()
+        print("GATEWAY Config, opened on \(Self.first) with \(before), shows \(after) with \(Self.second) in use")
+        XCTAssertEqual(after, "cabin-model", "Config doesn't show the model of the gateway in use")
+    }
+
+    func testAnotherBotsConfigStillShows() throws {
+        try launch()
+        try open("settings.row.config")
+        let before = shownModel()
+        guard before == "workshop-model" else { throw XCTSkip("NOT TESTED: Config started with '\(before)', not the first bot's model") }
+        any("tab.bots").tap()
+        let work = any("bots.card.work")
+        guard work.waitForExistence(timeout: 20) else { throw XCTSkip("NOT TESTED: no work card on the Bots page") }
+        pause(1.5)
+        work.press(forDuration: 1.2); pause(1)
+        let makeActive = app.buttons["Make active"].firstMatch
+        guard makeActive.exists else { throw XCTSkip("NOT TESTED: no Make active in the work bot's menu") }
+        makeActive.tap(); pause(1.5)
+        any("tab.settings").tap(); pause(4)
+        let after = shownModel()
+        print("GATEWAY Config shows \(after) with the work bot in use on the same gateway")
+        XCTAssertEqual(after, "workshop-work-model", "Config doesn't show the model of the bot in use")
+    }
+
+    // MARK: Scheduled Tasks
+
+    func testATasksPageLeavesWithItsGateway() throws {
+        try launch()
+        let made = [(one, "Workshop chores"), (two, "Cabin chores")].allSatisfy {
+            ask($0.0, "POST", "/api/cron/jobs", ["name": $0.1, "schedule": "0 6 * * *", "prompt": "Sweep the floor."]) != nil
+        }
+        guard made else { throw XCTSkip("NOT TESTED: a mock didn't take its task") }
+        try addTheSecond()
+        try open("settings.row.cron")
+        let task = keyRow("Workshop chores")
+        guard bringClear(task, "the first gateway's task") else { throw XCTSkip("NOT TESTED: the first gateway's task can't be tapped") }
+        task.tap()
+        let name = app.textFields.matching(NSPredicate(format: "value == 'Workshop chores'")).firstMatch
+        guard name.waitForExistence(timeout: 10) else { throw XCTSkip("NOT TESTED: the first gateway's task didn't open") }
+        guard any("tab.chats").isHittable else { throw XCTSkip("NOT TESTED: no tab bar on a task's page, so no switch from it") }
+        try pick(Self.second)
+        any("tab.settings").tap(); pause(4)
+        let still = name.exists
+        var list = false
+        for _ in 0..<4 where !still && !list { list = keyRow("Cabin chores").exists; if !list { app.swipeUp(velocity: .slow); pause(0.8) } }
+        print("GATEWAY with \(Self.second) in use the first gateway's task is \(still ? "still open" : "gone"), the second's list \(list ? "shows" : "doesn't show")")
+        XCTAssertFalse(still, "the first gateway's task is still open")
+        XCTAssertTrue(list, "the second gateway's tasks don't show")
+    }
+}

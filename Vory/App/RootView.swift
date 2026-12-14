@@ -481,11 +481,11 @@ struct MainTabView: View {
         case .bots: BotsView()
         case .files: FilesView()
         case .settings: SettingsView()
-        case .sessions: DuoTabNavigationStack(tab: .sessions) { SessionsView().navigationTitle("Sessions").tabRoot(.sessions) }
-        case .cron: DuoTabNavigationStack(tab: .cron) { CronView().navigationTitle("Scheduled Tasks").tabRoot(.cron) }
+        case .sessions: DuoTabNavigationStack(tab: .sessions) { GatewayPage { SessionsView(rt: $0) }.navigationTitle("Sessions").tabRoot(.sessions) }
+        case .cron: DuoTabNavigationStack(tab: .cron) { GatewayPage { CronView(rt: $0) }.navigationTitle("Scheduled Tasks").tabRoot(.cron) }
         case .kanban: DuoTabNavigationStack(tab: .kanban) { KanbanView().tabRoot(.kanban) }
         case .approvals: DuoTabNavigationStack(tab: .approvals) { ApprovalsView().navigationTitle("Approvals").tabRoot(.approvals) }
-        case .system: DuoTabNavigationStack(tab: .system) { SystemView().navigationTitle("System").tabRoot(.system) }
+        case .system: DuoTabNavigationStack(tab: .system) { GatewayPage { SystemView(rt: $0) }.navigationTitle("System").tabRoot(.system) }
         case .dashboard: DuoTabNavigationStack(tab: .dashboard) { DashboardView().tabRoot(.dashboard) }
         case .projects: DuoTabNavigationStack(tab: .projects) { ProjectsView().tabRoot(.projects) }
         case .status: DuoTabNavigationStack(tab: .status) { StatusView().tabRoot(.status) }
@@ -523,6 +523,7 @@ private struct NonDuoTabHost<Content: View>: View {
                     // A hidden page's faces hold still: at opacity 0 they kept their
                     // timelines running (the Bots grid's fourteen behind the Chats list).
                     .environment(\.botsLive, model.selectedTab == tab)
+                    .environment(\.pageTab, tab)
             }
         }
         #if os(iOS)

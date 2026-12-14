@@ -256,11 +256,11 @@ private struct MainSplitView: View {
         case .files: FilesView()
         case .projects: NavigationStack { ProjectsView() }
         case .status: NavigationStack { StatusView() }
-        case .sessions: NavigationStack { SessionsView() }
-        case .cron: NavigationStack { CronView() }
+        case .sessions: NavigationStack { GatewayPage { SessionsView(rt: $0) } }
+        case .cron: NavigationStack { GatewayPage { CronView(rt: $0) } }
         case .kanban: NavigationStack { MacBoardView() }
         case .approvals: NavigationStack { ApprovalsView() }
-        case .system: NavigationStack { SystemView() }
+        case .system: NavigationStack { GatewayPage { SystemView(rt: $0) } }
         // Settings pages are Forms; grouped is the Mac's System Settings look.
         case .settings: SettingsView().formStyle(.grouped)
         }
