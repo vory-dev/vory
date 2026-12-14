@@ -1317,12 +1317,13 @@ struct ChatListView: View {
     /// other bot had sent, and the list stood still (#871). When all of them failed, the first one's error is thrown, in
     /// the order of `bots`. "" asks for whichever bot the gateway has in use, and its rows stay unmarked.
     ///
-    /// With a `hold`, `soFar` gets the answers in hand once that long has passed with some bot still to answer, then
-    /// again as each late one comes (#874); never when every bot answers within it.
+    /// With a `hold`, `soFar` gets the answers in hand, and the bots whose request has failed, once that long has passed
+    /// with some bot still to answer, then again as each late one answers or fails (#874); never with no answer in hand, and
+    /// never when every bot is done within it.
     static func askEachBot(_ bots: [String], hold: Duration? = nil,
                            sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
                            for rows: @escaping @Sendable (String) async throws -> [StoredSession],
-                           soFar: ([String: [StoredSession]]) -> Void = { _ in }) async throws -> [String: [StoredSession]] {
+                           soFar: ([String: [StoredSession]], Set<String>) -> Void = { _, _ in }) async throws -> [String: [StoredSession]] {
         guard !bots.isEmpty else { return [:] }
         var answers: [String: [StoredSession]] = [:]
         var failures: [String: any Error] = [:]
@@ -1338,15 +1339,14 @@ struct ChatListView: View {
             if let hold { group.addTask { try? await sleep(hold); return nil } }
             var holding = true
             for await item in group {
-                var news = true
                 switch item {
                 case nil: holding = false
                 case (let bot, .success(let rows))?: answers[bot] = rows
-                case (let bot, .failure(let error))?: failures[bot] = error; news = false
+                case (let bot, .failure(let error))?: failures[bot] = error
                 }
                 // Every bot has answered: a hold still running has nothing left to wait for.
                 if answers.count + failures.count == bots.count { group.cancelAll(); break }
-                if news, !holding, !answers.isEmpty, !Task.isCancelled { soFar(answers) }
+                if !holding, !answers.isEmpty, !Task.isCancelled { soFar(answers, Set(failures.keys)) }
             }
         }
         // Canceled, every request under way fails: not the bots' doing.
@@ -1566,9 +1566,9 @@ struct ChatListView: View {
         if allBots { await runtime.projects.refreshOthers(runtime.profiles.map(\.name)) }
     }
 
-    /// The line of the search before, as a new one begins. It stays until the new answer's first rows while results are
-    /// listed: it's a row over them, and they'd jump with every letter. With none listed it goes, and the wheel shows
-    /// instead (#874).
+    /// A search's line while bots are still to answer, a row over the results: the last search's as a new one begins, so they
+    /// don't jump with every letter, then that of the bots that have failed in this one. With no result listed there is none,
+    /// and the wheel shows instead (#874).
     nonisolated static func lineKept(_ line: String?, over results: [StoredSession]) -> String? { results.isEmpty ? nil : line }
 
     /// Looks through the chats of every bot the list shows: with All bots on, only the selected one's were searched, and
@@ -1592,22 +1592,27 @@ struct ChatListView: View {
             let found = Self.staying(Self.oneList(answers, bots: bots), with: Set(bots).subtracting(answers.keys), in: sessions)
             searchResults = dropped.filter(found, on: runtime.connection.id)
         }
+        /// The red line for the bots in `missing`, in the order they were asked.
+        func line(_ missing: Set<String>) -> String? {
+            Self.missingLine(bots.filter { missing.contains($0) }.map { bot in runtime.profiles.first { $0.name == bot }?.label ?? bot })
+        }
         do {
             if several { try await Task.sleep(for: Self.searchPause) }
             let answers = try await Self.askEachBot(bots, hold: several ? Self.searchHold : nil, for: { bot in
                 let r: JSONValue = try await runtime.api.get("/api/sessions/search", query: [URLQueryItem(name: "q", value: q)], profile: bot.isEmpty ? nil : bot)
                 let rows = r["sessions"]?.arrayValue ?? r["results"]?.arrayValue ?? r.arrayValue ?? []
                 return rows.compactMap { try? $0.decode(StoredSession.self) }
-            }, soFar: {
+            }, soFar: { inHand, failed in
                 guard searchKey == asked else { return }
-                // The results of the search answered last are gone with this, and its red line: going back to its words
-                // asks again.
-                searchAnswered = nil; searchProblem = nil
-                show($0)
+                // The results of the search answered last are gone with this: going back to its words asks again. Its red
+                // line gives way to that of the bots that have failed in this one.
+                searchAnswered = nil
+                show(inHand)
+                searchProblem = Self.lineKept(line(failed), over: searchResults)
             })
             guard !Task.isCancelled, searchKey == asked else { return }
             show(answers)
-            searchProblem = Self.missingLine(bots.filter { answers[$0] == nil }.map { bot in runtime.profiles.first { $0.name == bot }?.label ?? bot })
+            searchProblem = line(Set(bots).subtracting(answers.keys))
             searchAnswered = searchProblem == nil ? asked : nil
         } catch {
             if Task.isCancelled || searchKey != asked { return }

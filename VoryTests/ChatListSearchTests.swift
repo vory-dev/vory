@@ -16,8 +16,8 @@ import VoryCore
         func wait(_ name: String) async throws { while !opened.contains(name) { try await Task.sleep(for: .milliseconds(2)) } }
     }
 
-    /// What the list was given before the whole answer, as the bots in each.
-    @MainActor private final class Shown { var bots: [[String]] = [] }
+    /// What the list was given before the whole answer: the bots that had answered and the ones that had failed, each time.
+    @MainActor private final class Shown { var bots: [[String]] = [], failed: [[String]] = [] }
 
     private func waitUntil(_ holds: () -> Bool) async {
         for _ in 0..<1000 where !holds() { try? await Task.sleep(for: .milliseconds(2)) }
@@ -30,7 +30,7 @@ import VoryCore
                 try await gate.wait(bot)
                 if bot == "bad" { throw Refused() }
                 return [StoredSession(id: "\(bot)-1")]
-            }, soFar: { shown.bots.append($0.keys.sorted()) })
+            }, soFar: { shown.bots.append($0.keys.sorted()); shown.failed.append($1.sorted()) })
         }
     }
 
@@ -74,14 +74,30 @@ import VoryCore
         _ = try await search.value
     }
 
-    @Test func aBotThatFailsAfterTheHoldChangesNothingShownAndIsLeftOut() async throws {
+    /// The red line for it came once the slowest bot had answered: until then the rows stood there as if none were missing.
+    @Test func aBotThatFailedDuringTheHoldIsSaidWithTheFirstRows() async throws {
+        let gate = Gate(), shown = Shown()
+        let search = ask(["ada", "bad", "bob"], gate, shown)
+        await gate.open("bad")
+        try await Task.sleep(for: .milliseconds(60))
+        await gate.open("ada"); await gate.open("hold")
+        await waitUntil { shown.bots.count == 1 }
+        #expect(shown.bots == [["ada"]])
+        #expect(shown.failed == [["bad"]])
+        await gate.open("bob")
+        _ = try await search.value
+        #expect(shown.bots.count == 1)
+    }
+
+    @Test func aBotThatFailsAfterTheHoldIsSaidAtOnceAndLeftOut() async throws {
         let gate = Gate(), shown = Shown()
         let search = ask(["ada", "bad", "bob"], gate, shown)
         await gate.open("ada"); await gate.open("hold")
         await waitUntil { shown.bots.count == 1 }
         await gate.open("bad")
-        try await Task.sleep(for: .milliseconds(60))
-        #expect(shown.bots == [["ada"]])
+        await waitUntil { shown.bots.count == 2 }
+        #expect(shown.bots == [["ada"], ["ada"]], "the rows stay as they were")
+        #expect(shown.failed == [[], ["bad"]])
         await gate.open("bob")
         let answers = try await search.value
         #expect(Set(answers.keys) == ["ada", "bob"])
