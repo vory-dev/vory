@@ -72,6 +72,8 @@ struct ChatListView: View {
     /// chats and projects each on its own: one capture held 13 GETs within half a second, and
     /// a reconnect fires several triggers at once).
     @State private var listLoads = LoadCoalescer()
+    /// The list asking again by itself when a load failed, or some bots' requests did (#871).
+    @State private var listRetries = LoadRetries()
     @State private var sessions: [StoredSession] = []
     /// The gateway `sessions` came from.
     @State private var sessionsFrom: UUID?
@@ -391,8 +393,11 @@ struct ChatListView: View {
                 // appearing asks through the keyed call below instead. Tick 0 is before any load was signaled.
                 let generation = listLoads.tick
                 guard listLoads.claim(generation) else { return }
-                defer { listLoads.finishRun(generation: generation) }
                 await load()
+                listLoads.finishRun(generation: generation)
+                // This task's own wait: a newer load, another gateway or the list going away cancels it. Nothing is asked for
+                // while the app is out of sight: the list reloads when it's back.
+                await listRetries.askAgain(for: listKey, unless: { runtime?.isAway == true }) { listLoads.request() }
             }
             // What the list shows: the gateway, the bot, All bots, Archived shown or hidden (the list asks for
             // archived chats only while they're shown, `listQuery`), and the bots once they arrive or change, a
@@ -1399,7 +1404,7 @@ struct ChatListView: View {
         return !Task.isCancelled && wanted()
     }
 
-    private func load(attempt: Int = 0) async {
+    private func load() async {
         guard let runtime else { return }
         let shown = listKey
         let cacheProfile = prefs.allBots ? "*" : runtime.selectedProfile
@@ -1420,8 +1425,6 @@ struct ChatListView: View {
         // loads once the bots arrive (the `profiles` trigger above).
         guard Self.canList(allBots: prefs.allBots, botsLoaded: runtime.profilesLoaded) else { return }
         loading = sessions.isEmpty; defer { loading = false }
-        // Nothing to show when the first try began: only then does a load try again by itself, below.
-        let blank = attempt > 0 || sessions.isEmpty
         // The projects with the rows, as part of this load: read beside them and awaited at the end, so a load that
         // is canceled (another bot, the list gone) stops asking too. The store's own reads are shared and
         // coalesced; this only asks for them.
@@ -1540,30 +1543,21 @@ struct ChatListView: View {
                 SessionCache.save(sessions, connection: runtime.connection.id, profile: cacheProfile)
             }
             errorText = Self.missingLine(runtime.profiles.filter { missing.contains($0.name) }.map(\.label))
+            listRetries.ended(shown, whole: failed.isEmpty)
             // Group chats live on the gateway's room driver; none when it has no rooms.
             if let r: GroupsListResult = try? await runtime.rpc("groups.list", ["limit": 50], timeout: 10).decode() {
                 listedRooms.take(r.rooms, from: runtime.connection.id)
             }
-            if !missing.isEmpty, blank { await tryAgain(after: attempt, for: shown) }
         } catch is CancellationError {
             // A newer load (the bot or the gateway changed) took over.
         } catch {
             // Canceled: a request comes back as CancellationError only by way of the relay, else as a failed one.
             if Task.isCancelled || listKey != shown { return }
             errorText = Self.problemLine(error)
-            if blank { await tryAgain(after: attempt, for: shown) }
+            // A cold launch can ask before the session is refreshed or the gateway answers, too.
+            listRetries.ended(shown, whole: false)
         }
         await projectsRead
-    }
-
-    /// A cold launch can ask before the session is refreshed or the gateway answers: a blank page with nothing cached
-    /// tries again a few times before giving up, and so does one where only some bots answered (#871). A list that had
-    /// rows waits for its next trigger instead, so a bot that always fails isn't asked for over and over.
-    private func tryAgain(after attempt: Int, for shown: String) async {
-        guard attempt < 3 else { return }
-        try? await Task.sleep(for: .seconds(2))
-        guard !Task.isCancelled, listKey == shown else { return }
-        await load(attempt: attempt + 1)
     }
 
     /// The selected bot's projects, and with All bots every other bot's too (projects are per bot).
