@@ -10,18 +10,19 @@ import UIKit
 /// What New Chat, the New Message sheet's button and the microphone ask for: done once, by the page that's meant, also when
 /// that page is made only after the tap.
 @MainActor @Suite struct ButtonRequestTests {
-    /// A gateway in use that was never started: nothing connects on its own.
-    private func gateway(_ name: String) throws -> GatewayRuntime {
-        GatewayRuntime(connection: GatewayConnection(name: name, gateway: try GatewayURL.normalize("https://127.0.0.1:1"), authMode: .sessionToken),
+    /// A gateway in use that was never started: nothing connects on its own. The list shows `bot`.
+    private func gateway(_ name: String, bot: String? = nil) throws -> GatewayRuntime {
+        GatewayRuntime(connection: GatewayConnection(name: name, gateway: try GatewayURL.normalize("https://127.0.0.1:1"), authMode: .sessionToken,
+                                                     lastProfile: bot),
                        store: ConnectionStore())
     }
 
     @Test func aRequestIsTakenOnce() {
         let m = AppModel()
-        #expect(!m.takeNewChatRequest(on: .chats) && !m.takeNewChatSheetRequest() && m.takeVoiceChatRequest() == nil)
-        m.newChatRequest = UUID()
-        #expect(m.takeNewChatRequest(on: .chats))
-        #expect(m.newChatRequest == nil && !m.takeNewChatRequest(on: .chats))
+        #expect(m.takeNewChatRequest(on: .chats) == nil && !m.takeNewChatSheetRequest() && m.takeVoiceChatRequest() == nil)
+        m.newChatRequest = .init(profile: "work")
+        #expect(m.takeNewChatRequest(on: .chats)?.profile == "work")
+        #expect(m.newChatRequest == nil && m.takeNewChatRequest(on: .chats) == nil)
         m.newChatSheetRequest = UUID()
         #expect(m.takeNewChatSheetRequest())
         #expect(m.newChatSheetRequest == nil && !m.takeNewChatSheetRequest())
@@ -34,13 +35,13 @@ import UIKit
     @Test func theListLeavesWhatABotsPageWasAskedFor() {
         let m = AppModel()
         m.selectedTab = .bots
-        m.newChatRequest = UUID()
-        #expect(!m.takeNewChatRequest(on: .chats))
-        #expect(m.takeNewChatRequest(on: .bots))
+        m.newChatRequest = AppModel.NewChatRequest()
+        #expect(m.takeNewChatRequest(on: .chats) == nil)
+        #expect(m.takeNewChatRequest(on: .bots) != nil)
         m.selectedTab = .chats
-        m.newChatRequest = UUID()
-        #expect(!m.takeNewChatRequest(on: .bots))
-        #expect(m.takeNewChatRequest(on: .chats))
+        m.newChatRequest = AppModel.NewChatRequest()
+        #expect(m.takeNewChatRequest(on: .bots) == nil)
+        #expect(m.takeNewChatRequest(on: .chats) != nil)
     }
 
     /// Another tab was picked before the page was there: it isn't wanted any more, also after coming back.
@@ -48,7 +49,7 @@ import UIKit
         let m = AppModel()
         let other = tab == .chats ? AppModel.AppTab.settings : .chats
         m.selectedTab = tab
-        let asks: [() -> Void] = [{ m.newChatRequest = UUID() }, { m.newChatSheetRequest = UUID() }, { m.voiceChatRequest = .init(profile: "work") }]
+        let asks: [() -> Void] = [{ m.newChatRequest = AppModel.NewChatRequest() }, { m.newChatSheetRequest = UUID() }, { m.voiceChatRequest = .init(profile: "work") }]
         for ask in asks {
             ask()
             #expect(m.chatIsComing)
@@ -58,26 +59,26 @@ import UIKit
             m.selectedTab = other
             #expect(m.newChatRequest == nil && m.newChatSheetRequest == nil && m.voiceChatRequest == nil)
             m.selectedTab = tab
-            #expect(!m.takeNewChatRequest(on: tab) && !m.takeNewChatSheetRequest() && m.takeVoiceChatRequest() == nil)
+            #expect(m.takeNewChatRequest(on: tab) == nil && !m.takeNewChatSheetRequest() && m.takeVoiceChatRequest() == nil)
         }
     }
 
     /// The newest counts, in either order and with its own bot.
     @Test func twoButtonsBeforeTheListIsThereAreOneChat() {
         let m = AppModel()
-        m.newChatRequest = UUID()
+        m.newChatRequest = AppModel.NewChatRequest()
         m.voiceChatRequest = .init(profile: "work")
-        #expect(!m.takeNewChatRequest(on: .chats) && !m.takeNewChatSheetRequest())
+        #expect(m.takeNewChatRequest(on: .chats) == nil && !m.takeNewChatSheetRequest())
         #expect(m.takeVoiceChatRequest()?.profile == "work")
 
         m.voiceChatRequest = .init(profile: "work")
-        m.newChatRequest = UUID()
+        m.newChatRequest = .init(profile: "home")
         #expect(m.takeVoiceChatRequest() == nil && !m.takeNewChatSheetRequest())
-        #expect(m.takeNewChatRequest(on: .chats))
+        #expect(m.takeNewChatRequest(on: .chats)?.profile == "home")
 
-        m.newChatRequest = UUID()
+        m.newChatRequest = AppModel.NewChatRequest()
         m.newChatSheetRequest = UUID()
-        #expect(!m.takeNewChatRequest(on: .chats) && m.takeVoiceChatRequest() == nil)
+        #expect(m.takeNewChatRequest(on: .chats) == nil && m.takeVoiceChatRequest() == nil)
         #expect(m.takeNewChatSheetRequest())
         #expect(!m.chatIsComing)
     }
@@ -134,48 +135,57 @@ import UIKit
     /// Siri's new chat and a button's, both before the list is there: the newest one only, and no voice mode left over.
     @Test func aButtonAndSiriAreOneChat() {
         let m = AppModel()
-        m.newChatRequest = UUID()
+        m.newChatRequest = AppModel.NewChatRequest()
         m.requestVoiceMode(profile: "work")
-        #expect(!m.takeNewChatRequest(on: .chats))
-        #expect(m.takeNewChat(gatewayUp: true) != nil && m.voiceModeWanted)
+        #expect(m.takeNewChatRequest(on: .chats) == nil)
+        #expect(m.takeNewChat(gatewayUp: true)?.profile == "work" && m.voiceModeWanted)
 
         m.requestVoiceMode(profile: "work")
-        m.newChatRequest = UUID()
+        m.newChatRequest = .init(profile: "home")
         #expect(m.takeNewChat(gatewayUp: true) == nil && !m.voiceModeRequested)
-        #expect(m.takeNewChatRequest(on: .chats))
+        #expect(m.takeNewChatRequest(on: .chats)?.profile == "home")
     }
 
     /// The reopening at launch steps aside while what a button asked for waits.
     @Test func aWaitingRequestIsAChatOnItsWay() {
         let m = AppModel()
         #expect(!m.chatIsComing)
-        m.newChatRequest = UUID()
+        m.newChatRequest = AppModel.NewChatRequest()
         #expect(m.chatIsComing)
-        #expect(m.takeNewChatRequest(on: .chats) && !m.chatIsComing)
+        #expect(m.takeNewChatRequest(on: .chats) != nil && !m.chatIsComing)
     }
 
     @Test func aRequestNobodyTookInTimeIsDropped() {
         let m = AppModel()
-        m.newChatRequest = UUID()
-        #expect(!m.takeNewChatRequest(on: .chats, now: Date().addingTimeInterval(20)))
-        #expect(m.newChatRequest == nil && !m.takeNewChatRequest(on: .chats))
+        m.newChatRequest = AppModel.NewChatRequest()
+        #expect(m.takeNewChatRequest(on: .chats, now: Date().addingTimeInterval(20)) == nil)
+        #expect(m.newChatRequest == nil && m.takeNewChatRequest(on: .chats) == nil)
     }
 
     @Test func aRequestGoesWithItsGateway() throws {
         let m = AppModel()
-        m.newChatRequest = UUID()
+        m.newChatRequest = AppModel.NewChatRequest()
         m.useForTests(try gateway("first"))
         #expect(m.newChatRequest != nil, "the first gateway of a launch isn't a change")
-        let asks: [() -> Void] = [{ m.newChatRequest = UUID() }, { m.newChatSheetRequest = UUID() }, { m.voiceChatRequest = .init(profile: nil) }]
+        let asks: [() -> Void] = [{ m.newChatRequest = AppModel.NewChatRequest() }, { m.newChatSheetRequest = UUID() }, { m.voiceChatRequest = .init(profile: nil) }]
         for ask in asks {
             for next in [try gateway("next"), nil] {
                 if m.runtime == nil { m.useForTests(try gateway("first")) }
                 ask()
                 #expect(m.chatIsComing)
                 m.useForTests(next)
-                #expect(!m.takeNewChatRequest(on: .chats) && !m.takeNewChatSheetRequest() && m.takeVoiceChatRequest() == nil)
+                #expect(m.takeNewChatRequest(on: .chats) == nil && !m.takeNewChatSheetRequest() && m.takeVoiceChatRequest() == nil)
             }
         }
+    }
+
+    @Test func newChatOnABotsPageIsWithThatBot() {
+        let m = AppModel()
+        m.selectedTab = .bots
+        m.composeProfile = "work"
+        m.nonDuoStartNewChat()
+        #expect(m.selectedTab == .bots)
+        #expect(m.takeNewChatRequest(on: .bots)?.profile == "work")
     }
 
     #if os(iOS)
@@ -235,6 +245,78 @@ import UIKit
         m.nonDuoStartNewChat()
         try showList(m)
         #expect(m.chatPath.isEmpty && m.selectedTab == .dashboard && m.newChatRequest == nil)
+    }
+
+    /// The list opened one chat, a fresh one with `bot`.
+    private func opened(with bot: String, in m: AppModel) -> Bool {
+        m.chatPath.count == 1 && ChatNavigation.ends(m.chatPath, with: ChatRoute(storedID: nil, title: nil, profile: bot))
+    }
+
+    /// A bot's page stays open on Bots behind the Chats page; New Chat there is with the bot the list shows (#937).
+    @Test func aBotsPageLeftOpenDoesntNameTheBotOnChats() throws {
+        let m = AppModel()
+        m.useForTests(try gateway("first", bot: "home"))
+        m.composeProfile = "work"
+        m.selectedTab = .chats
+        m.nonDuoStartNewChat()
+        try showList(m)
+        #expect(opened(with: "home", in: m))
+    }
+
+    /// The list opens the chat asked for with "work", and the next one is with the bot it shows.
+    private func opensThatOneOnlyWithWork(_ m: AppModel) throws {
+        try showList(m)
+        #expect(opened(with: "work", in: m))
+        m.chatPath = NavigationPath()
+        m.nonDuoStartNewChat()
+        try showList(m)
+        #expect(opened(with: "home", in: m), "the bot named for one chat is the next one's too")
+    }
+
+    /// The bot named to Siri is for that one chat (#937).
+    @Test func theBotNamedToSiriIsForThatChatOnly() throws {
+        let m = AppModel()
+        m.useForTests(try gateway("first", bot: "home"))
+        m.selectedTab = .chats
+        m.requestNewChat(profile: "work")
+        try opensThatOneOnlyWithWork(m)
+    }
+
+    /// `/new` typed in a chat: its page asks for one with the same bot, and that bot is for that one chat (#937).
+    @Test func theBotOfTheChatNewIsTypedInIsForThatChatOnly() async throws {
+        let m = AppModel(), rt = try gateway("first", bot: "home")
+        m.useForTests(rt)
+        m.selectedTab = .chats
+        let chat = ChatSession(runtime: rt, storedID: "typed in", title: nil, profile: "work")
+        rt.registry.add(chat)
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        defer {
+            window.rootViewController = nil
+            window.isHidden = true
+        }
+        window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
+        window.rootViewController = UIHostingController(rootView: NavigationStack { ConversationView(route: ChatRoute(storedID: "typed in")) }.environment(m))
+        window.isHidden = false
+        for _ in 0..<100 where m.visibleChat == nil { try await Task.sleep(for: .milliseconds(50)) }
+        try #require(m.visibleChat === chat, "the chat's page didn't come up")
+        _ = await chat.send("/new")
+        #expect(m.newChatRequest?.profile == "work", "the page didn't name its chat's bot")
+        #expect(m.composeProfile == nil, "the bot was left for the next chat")
+        try opensThatOneOnlyWithWork(m)
+    }
+
+    /// After a chat with a named bot, New Chat on the Bots list opened nothing (#937).
+    @Test func newChatOnTheBotsListOpensOneAfterThat() throws {
+        let m = AppModel()
+        m.useForTests(try gateway("first", bot: "home"))
+        m.requestNewChat(profile: "work")
+        #expect(m.takeNewChat(gatewayUp: true)?.profile == "work")
+        m.selectedTab = .bots
+        m.nonDuoStartNewChat()
+        #expect(m.selectedTab == .chats && m.composeReturnTab == .bots)
+        try showList(m)
+        #expect(opened(with: "home", in: m))
     }
     #endif
 }

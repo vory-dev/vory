@@ -296,8 +296,7 @@ struct ConversationView: View {
                     }
                     .onReceive(NotificationCenter.default.publisher(for: .hermesNewChatRequested)) { n in
                         guard model.visibleChatID == chat.storedID else { return }
-                        model.composeProfile = (n.userInfo?["profile"] as? String) ?? chat.profileName
-                        model.newChatRequest = UUID()
+                        model.newChatRequest = .init(profile: (n.userInfo?["profile"] as? String) ?? chat.profileName)
                     }
                     .onDisappear {
                         pageLifecycle.isOnScreen = false

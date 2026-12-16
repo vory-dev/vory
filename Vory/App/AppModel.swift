@@ -431,9 +431,10 @@ final class AppModel {
     /// gateway). They stay in the saved layout and come back when the plugin does.
     var hiddenTabs: Set<AppTab> { runtime?.kanban.isPresent == true ? [] : [.kanban] }
 
-    /// Raised when the compose circle is tapped; the screen in front decides which bot the new
-    /// chat is with, and takes it (`takeNewChatRequest`).
-    var newChatRequest: UUID? { didSet { if newChatRequest != nil { buttonAsked(for: .newChat) } } }
+    /// Raised when the compose circle is tapped, and by `/new`: a fresh chat with that bot (nil: the one the list shows).
+    /// The screen in front takes it (`takeNewChatRequest`). The bot counts for this one chat (#937).
+    struct NewChatRequest { var profile: String? = nil; let id = UUID() }
+    var newChatRequest: NewChatRequest? { didSet { if newChatRequest != nil { buttonAsked(for: .newChat) } } }
     /// "Start voice mode" (Siri, a Shortcut, the Action Button): the next new chat starts hands-free.
     var voiceModeRequested = false
     private var voiceModeRequestedAt: Date?
@@ -454,15 +455,14 @@ final class AppModel {
     /// A new chat from Siri or a Shortcut, with the bot named or the default one (#310).
     func requestNewChat(profile: String?) { askForNewChat(profile: profile) }
 
-    /// A new chat asked for before the chat list may be there to start it, and when.
-    struct NewChatAsk: Equatable { let at: Date }
+    /// A new chat asked for before the chat list may be there to start it, when, and the bot named for it.
+    struct NewChatAsk: Equatable { let at: Date; let profile: String? }
     private(set) var newChatAsk: NewChatAsk?
     private func askForNewChat(profile: String?) {
-        composeProfile = profile
         selectedTab = .chats
         chatAsked = true
         dropButtonRequests()
-        newChatAsk = NewChatAsk(at: Date())
+        newChatAsk = NewChatAsk(at: Date(), profile: profile)
     }
     /// The new chat asked for, for the chat list to start now; nil when there is none. Whoever takes it clears it. It waits
     /// for the list to be made and for a gateway, 20 seconds at most, and is dropped when another page is in front by
@@ -527,15 +527,18 @@ final class AppModel {
         if kept != .newMessage, newChatSheetRequest != nil { newChatSheetRequest = nil }
         if kept != .voiceChat, voiceChatRequest != nil { voiceChatRequest = nil }
     }
-    func takeNewChatRequest(on tab: AppTab, now: Date = Date()) -> Bool { take(newChatRequest, on: tab, now: now) != nil }
+    func takeNewChatRequest(on tab: AppTab, now: Date = Date()) -> NewChatRequest? { take(newChatRequest, on: tab, now: now) }
     func takeNewChatSheetRequest(now: Date = Date()) -> Bool { take(newChatSheetRequest, on: .chats, now: now) != nil }
     func takeVoiceChatRequest(now: Date = Date()) -> VoiceChatRequest? { take(voiceChatRequest, on: .chats, now: now) }
     /// The tab the compose circle was tapped on when that was not Chats: the chat opens on
     /// Chats, and that tab comes back once the chat (or the sheet) is closed. Cleared by any
     /// other way of opening a chat and by a tap on the bar.
     var composeReturnTab: AppTab?
-    /// The bot's page in front, if any, so compose there starts a chat with that bot.
+    /// The bot whose page is open on Bots, if any; that page sets and clears it. It can stay open behind another tab, so ask
+    /// `botInFront` (#937).
     var composeProfile: String?
+    /// The bot whose page is in front, if any, so compose there starts a chat with that bot.
+    var botInFront: String? { selectedTab == .bots ? composeProfile : nil }
     /// The custom tab bar hides while a chat is open on the Chats tab (path-driven, instant)…
     var chatsPathOpen = false
     /// How far an interactive back swipe has pulled the chat away (0 to 1): while the bar is

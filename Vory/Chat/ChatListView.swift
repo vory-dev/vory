@@ -307,7 +307,7 @@ struct ChatListView: View {
             // "I shouldn't have to name it or choose appearance"); a long press is the
             // Messages-style sheet (To: bots, project, first message, files).
             // Asked for before the list was there, it's done as the list appears; so are the next two.
-            .onChange(of: model.newChatRequest, initial: true) { _, _ in if model.takeNewChatRequest(on: .chats) { openFreshChat() } }
+            .onChange(of: model.newChatRequest?.id, initial: true) { _, _ in if let r = model.takeNewChatRequest(on: .chats) { openFreshChat(with: r.profile) } }
             // The list's own actions asked for from outside (the morph prototype's bar, the
             // shared menu items).
             .onChange(of: model.chatListRequest) { _, r in
@@ -418,7 +418,7 @@ struct ChatListView: View {
                     open(ChatRoute(storedID: r.storedSessionID, title: r.title ?? (r.kind == "readonly" ? "Bot Chat" : nil), profile: r.profile, readOnly: r.kind == "readonly"),
                          returningTo: r.returnTab, coming: .stored(r.storedSessionID))
                 }
-                if model.takeNewChat(gatewayUp: asked.gatewayUp) != nil { openFreshChat() }
+                if let ask = model.takeNewChat(gatewayUp: asked.gatewayUp) { openFreshChat(with: ask.profile) }
             }
             .alert("Delete group chat?", isPresented: Binding(get: { pendingRoomDelete != nil }, set: { if !$0 { pendingRoomDelete = nil } })) {
                 Button("Delete", role: .destructive) { if let r = pendingRoomDelete { Task { await deleteRoom(r) } } }
@@ -564,17 +564,17 @@ struct ChatListView: View {
     }
     #endif
 
-    /// The compose circle's tap: a fresh chat with the current bot, in the project the list is
-    /// narrowed to, with nothing to fill in first.
-    private func openFreshChat() {
+    /// The compose circle's tap, `/new`, or a new chat from Siri: a fresh chat with the bot asked for (else the one the list
+    /// shows), in the project the list is narrowed to, with nothing to fill in first.
+    private func openFreshChat(with bot: String?) {
         guard model.selectedTab == .chats, let runtime else { returnFromCompose(); return }
-        open(Self.composeRoute(model.composeProfile, selectedProfile: runtime.selectedProfile, filter: prefs.projectFilter, projects: runtime.projects),
+        open(Self.composeRoute(bot, selectedProfile: runtime.selectedProfile, filter: prefs.projectFilter, projects: runtime.projects),
              returningTo: model.composeReturnTab, coming: .new)
     }
 
-    /// The chat the compose circle opens: a fresh one with the bot whose page is open, else the bot the list shows.
-    static func composeRoute(_ composeProfile: String?, selectedProfile: String?, filter: String, projects: ProjectsStore) -> ChatRoute {
-        let profile = composeProfile ?? selectedProfile
+    /// The chat New Chat opens: a fresh one with the bot asked for, else the bot the list shows.
+    static func composeRoute(_ bot: String?, selectedProfile: String?, filter: String, projects: ProjectsStore) -> ChatRoute {
+        let profile = bot ?? selectedProfile
         return ChatRoute(storedID: nil, title: nil, profile: profile, cwd: filterFolder(for: profile, filter: filter, projects: projects))
     }
 
@@ -653,12 +653,12 @@ struct ChatListView: View {
     /// sheet with bots, a project and a first message.
     private var composeMenu: some View {
         Menu {
-            Button { model.newChatRequest = UUID() } label: { MenuLabel("New Chat", systemImage: "square.and.pencil") }
+            Button { model.newChatRequest = AppModel.NewChatRequest() } label: { MenuLabel("New Chat", systemImage: "square.and.pencil") }
             Button { model.newChatSheetRequest = UUID() } label: { MenuLabel("New Chat With…", systemImage: "person.2") }
         } label: {
             Label("New Chat", systemImage: "square.and.pencil")
         } primaryAction: {
-            model.newChatRequest = UUID()
+            model.newChatRequest = AppModel.NewChatRequest()
         }
         .menuIndicator(.hidden)
         .disabled(model.runtime == nil)
@@ -1121,10 +1121,10 @@ struct ChatListView: View {
                              onNewChat: selecting ? nil : { startChat(in: g, runtime: runtime) })
     }
 
-    /// The + on a project: a fresh chat with that project's bot, working in its folder.
+    /// The + on a project: a fresh chat with that project's bot, working in its folder. On the chats in no project, one
+    /// with the bot the list shows.
     private func startChat(in g: ChatProjectGroup, runtime: GatewayRuntime) {
-        let profile = g.project == nil ? (model.composeProfile ?? runtime.selectedProfile) : (g.profile ?? runtime.selectedProfile)
-        open(ChatRoute(storedID: nil, title: nil, profile: profile, cwd: g.project?.startPath))
+        open(ChatRoute(storedID: nil, title: nil, profile: g.profile ?? runtime.selectedProfile, cwd: g.project?.startPath))
     }
 
     // MARK: Selecting several chats

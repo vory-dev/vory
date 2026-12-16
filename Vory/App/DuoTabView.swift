@@ -243,8 +243,7 @@ extension AppModel {
     var isDuo: Bool { DuoState.shared.isDuo }
 
     private var activeComposeBot: String? {
-        let front = selectedTab == .bots ? composeProfile : nil
-        let candidate = front ?? runtime?.selectedProfile ?? listChipProfile
+        let candidate = botInFront ?? runtime?.selectedProfile ?? listChipProfile
         guard let candidate, !candidate.isEmpty else { return nil }
         return candidate
     }
@@ -277,15 +276,14 @@ extension AppModel {
 
     /// Non-Duo `VoryTabBar` quick-compose action: keeps non-Duo iPhones' quick-chat circle behavior unchanged.
     func nonDuoStartNewChat() {
-        if selectedTab != .bots || composeProfile == nil {
-            duoLeaveForChats()
-        }
-        newChatRequest = UUID()
+        let front = botInFront
+        if front == nil { duoLeaveForChats() }
+        newChatRequest = NewChatRequest(profile: front)
     }
 
     /// Non-Duo `VoryTabBar` standalone mic-circle action: keeps non-Duo iPhones' voice circle behavior unchanged.
     func nonDuoStartVoiceChat(_ profile: String? = nil) {
-        let front = selectedTab == .bots ? composeProfile : nil
+        let front = botInFront
         duoLeaveForChats()
         voiceChatRequest = VoiceChatRequest(profile: profile ?? front)
     }
@@ -809,7 +807,7 @@ struct DuoComposeToolbarButton: View {
 
     private var botLabel: String {
         guard let rt = model.runtime else { return "bot" }
-        let name = (model.selectedTab == .bots ? model.composeProfile : nil) ?? rt.selectedProfile ?? ""
+        let name = model.botInFront ?? rt.selectedProfile ?? ""
         return rt.profiles.first { $0.name == name }?.label ?? (name.isEmpty ? "bot" : name)
     }
 

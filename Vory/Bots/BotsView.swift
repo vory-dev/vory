@@ -586,8 +586,8 @@ struct BotDetailView: View {
         .onDisappear { if model.composeProfile == profile.name { model.composeProfile = nil } }
         // The compose circle in the tab bar, while this bot's page is in front: a chat with it. The page is there before the
         // circle can ask for its bot, so it doesn't look as it appears.
-        .onChange(of: model.newChatRequest) { _, _ in
-            if model.composeProfile == profile.name, model.takeNewChatRequest(on: .bots) { composing = true }
+        .onChange(of: model.newChatRequest?.id) { _, _ in
+            if model.botInFront == profile.name, model.takeNewChatRequest(on: .bots) != nil { composing = true }
         }
         .navigationDestination(isPresented: $composing) { ConversationView(route: ChatRoute(storedID: nil, title: nil, profile: profile.name)).pushedPage() }
         .reloadable { await load() }
