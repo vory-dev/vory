@@ -251,15 +251,14 @@ struct FilesView: View {
     /// Fetches the file and asks where to keep it.
     private func saveAs(_ e: FileEntry) async {
         guard let rt else { return }
-        downloading = e.path; defer { downloading = nil }
         do {
-            let tmp = try await rt.api.download("/api/files/download", query: [URLQueryItem(name: "path", value: e.path)])
-            let panel = NSSavePanel()
-            panel.nameFieldStringValue = e.name
-            panel.canCreateDirectories = true
-            guard panel.runModal() == .OK, let dest = panel.url else { return }
-            try? FileManager.default.removeItem(at: dest)
-            try FileManager.default.copyItem(at: tmp, to: dest)
+            let fetched: URL
+            do {
+                downloading = e.path; defer { downloading = nil }
+                fetched = try await rt.api.download("/api/files/download", query: [URLQueryItem(name: "path", value: e.path)])
+            }
+            guard let place = await MediaSave.askWhere(for: e.name) else { return }
+            try MediaSave.put(fetched, at: place)
         } catch { self.error = error.localizedDescription }
     }
 
