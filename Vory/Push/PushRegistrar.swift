@@ -614,10 +614,17 @@ enum LocalNotifier {
         return ["hermes": hermes]
     }
 
-    private static func schedule(_ content: UNMutableNotificationContent, id: String) {
+    @MainActor private static func schedule(_ content: UNMutableNotificationContent, id: String) {
         let req = UNNotificationRequest(identifier: id, content: content, trigger: nil)
+        #if DEBUG
+        if let post = postForTests { post(req); return }
+        #endif
         UNUserNotificationCenter.current().add(req)
     }
+    #if DEBUG
+    /// The units' stand-in for the system's notification center. DEBUG only, checked absent from Release at each cut.
+    @MainActor static var postForTests: ((UNNotificationRequest) -> Void)?
+    #endif
 }
 
 /// What the demo showed outside the app (#632): its turns' Live Activities (iOS) and its notifications. Leave demo takes

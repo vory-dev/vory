@@ -91,9 +91,7 @@ struct VoryMacApp: App {
                     await model.refreshCompanionUpdateFlag()
                     ActivationRecheck.companion.noteRun()
                 }
-                // Foreground on the Mac is "the frontmost app": local notifications only while not.
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                    LocalNotifier.isForeground = true
                     Task { await model.push.refreshAuthorization() }
                     // Anything changed on another device since: take it.
                     CloudSync.shared.syncNow()
@@ -110,9 +108,6 @@ struct VoryMacApp: App {
                 }
                 .onChange(of: model.lock.isLocked) { _, locked in
                     if !locked { model.lockOpened(); Task { await model.signInAgainIfExpired() } }
-                }
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
-                    LocalNotifier.isForeground = false
                 }
                 // The lock arms when the Mac sleeps or the screen locks, not on every app switch.
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in model.lock.didEnterBackground() }
