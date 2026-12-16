@@ -8,16 +8,35 @@ import VoryCore
 @Observable
 final class AppLock {
     static let enabledKey = "appLockEnabled"
+    /// Back within this, the app is open as it was left.
+    static let grace: Duration = .seconds(5)
+
+    /// What came of the question.
+    enum Answer: Equatable {
+        case yes
+        case no(String)
+        /// It can't be asked: no passcode on this device.
+        case unavailable(String)
+    }
+
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let ask: @MainActor () async -> Answer
 
     var isEnabled: Bool {
-        get { UserDefaults.standard.bool(forKey: Self.enabledKey) }
-        set { UserDefaults.standard.set(newValue, forKey: Self.enabledKey); if !newValue { isLocked = false } }
+        get { defaults.bool(forKey: Self.enabledKey) }
+        set { defaults.set(newValue, forKey: Self.enabledKey); if !newValue { isLocked = false } }
     }
     private(set) var isLocked = false
     private(set) var lastError: String?
-    private var backgroundedAt: Date?
+    /// On the device's own clock, which goes on in sleep.
+    private var backgroundedAt: ContinuousClock.Instant?
 
-    init() { isLocked = isEnabled }
+    /// A test has settings, answers and times of its own.
+    init(defaults: UserDefaults = .standard, ask: @escaping @MainActor () async -> Answer = { await AppLock.askSystem() }) {
+        self.defaults = defaults
+        self.ask = ask
+        isLocked = isEnabled
+    }
 
     var biometryName: String {
         let ctx = LAContext()
@@ -30,28 +49,57 @@ final class AppLock {
         }
     }
 
-    func didEnterBackground() { backgroundedAt = Date() }
+    func didEnterBackground(at now: ContinuousClock.Instant = .now) { backgroundedAt = now }
 
-    func willEnterForeground() {
+    func willEnterForeground(at now: ContinuousClock.Instant = .now) {
         guard isEnabled else { return }
-        if let t = backgroundedAt, Date().timeIntervalSince(t) > 5 { isLocked = true }
+        if let t = backgroundedAt, now - t > Self.grace { isLocked = true }
         backgroundedAt = nil
     }
 
     func unlock() async {
+        switch await ask() {
+        case .yes: isLocked = false; lastError = nil
+        case .no(let why): lastError = why
+        case .unavailable(let why): lastError = why; isLocked = false
+        }
+    }
+
+    /// Face ID, Touch ID or the passcode, whichever the system puts.
+    static func askSystem() async -> Answer {
+        #if DEBUG
+        if LockTest.isOn { return LockTest.shared.answer() }
+        #if os(macOS)
+        // A unit-test host has nobody to answer.
+        if TestHostGuard.proceeded { return .no("Not asked in a test host") }
+        #endif
+        #endif
         let ctx = LAContext()
         ctx.localizedCancelTitle = "Cancel"
         var error: NSError?
         guard ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
-            lastError = error?.localizedDescription ?? "Authentication unavailable"
-            isLocked = false
-            return
+            return .unavailable(error?.localizedDescription ?? "Authentication unavailable")
         }
         do {
-            let ok = try await ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Unlock Vory")
-            if ok { isLocked = false; lastError = nil }
+            return try await ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Unlock Vory") ? .yes : .no("Not unlocked")
         } catch {
-            lastError = error.localizedDescription
+            return .no(error.localizedDescription)
         }
     }
 }
+
+#if DEBUG
+/// DEBUG, `-vory-lock-test`: the lock without the system's question, which a UI test can't answer. The question the lock puts
+/// by itself is answered with no, the next one, its button's, with yes, and so on in turn.
+@MainActor @Observable final class LockTest {
+    nonisolated static let isOn = ProcessInfo.processInfo.arguments.contains("-vory-lock-test")
+    static let shared = LockTest()
+    /// How many questions were put.
+    private(set) var asked = 0
+
+    func answer() -> AppLock.Answer {
+        asked += 1
+        return asked.isMultiple(of: 2) ? .yes : .no("Asked by a test")
+    }
+}
+#endif
