@@ -386,7 +386,7 @@ struct ComposerView: View {
         catch {
             // Typed past "/model " before the list came: the load was called off, nothing failed.
             guard !Task.isCancelled else { return }
-            chat.banner = RestartRequiredCallout.matches(error.localizedDescription) ? "Hermes needs a restart: see Settings › System" : error.localizedDescription
+            chat.banner = RestartRequiredCallout.matches(error.localizedDescription) ? "Hermes needs a restart: see \(SettingsPage.system.path)" : error.localizedDescription
         }
     }
 

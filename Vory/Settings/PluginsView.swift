@@ -1,7 +1,7 @@
 import SwiftUI
 import VoryCore
 
-/// Settings › Plugins: what is installed on the gateway, Vory's own companion first.
+/// Settings › More › Plugins: what is installed on the gateway, Vory's own companion first.
 struct PluginsView: View {
     @State private var hub: PluginsHub?
     @State private var error: String?

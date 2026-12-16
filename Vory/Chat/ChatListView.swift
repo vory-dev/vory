@@ -2449,7 +2449,7 @@ struct ChatListProfileItems: View {
                     }
                 }
                 // Two gateways (a main machine and a homelab, say): switch here instead of
-                // Settings › Gateways. Sessions belong to each gateway, so the list reloads.
+                // Settings › Gateways and Status. Sessions belong to each gateway, so the list reloads.
                 if model.store.connections.count > 1 {
                     Section("Switch gateway") {
                         ForEach(model.store.connections.filter { $0.id != runtime.connection.id }) { c in

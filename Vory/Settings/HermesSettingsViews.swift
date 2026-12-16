@@ -140,7 +140,7 @@ struct ConfigFormView: View {
     var body: some View {
         SettingsList {
             PageBotPickerSection(scope: .hermesSetup)
-            SettingsHeaderSection(title: "Config", symbol: "slider.horizontal.3", color: .gray, description: "Every setting in this bot's config, grouped the way the gateway reports them.")
+            SettingsHeaderSection(title: SettingsPage.config.title, symbol: "slider.horizontal.3", color: .gray, description: "Every setting in this bot's config, grouped the way the gateway reports them.")
             DemoReadOnlyNote()
             if let error { Text(error).foregroundStyle(.red).font(.footnote) }
             ForEach(categories, id: \.0) { cat, fields in
@@ -615,7 +615,7 @@ struct ApprovalsView: View {
         let bot = pageBot
         SettingsList {
             PageBotPickerSection(scope: .hermesSetup)
-            SettingsHeaderSection(title: "Approvals", symbol: "checkmark.shield", color: .green, description: "How commands get approved — manual, smart or off — and what is always allowed.")
+            SettingsHeaderSection(title: SettingsPage.approvals.title, symbol: "checkmark.shield", color: .green, description: "How commands get approved — manual, smart or off — and what is always allowed.")
             DemoReadOnlyNote()
             if let bot {
                 // Nothing is shown as the bot's until its config has been read.
@@ -1072,7 +1072,7 @@ struct SessionsView: View {
     let bot: PageBot?
     /// The Sessions tab's root under the phone's morph bar, which draws Options.
     private var barDrawsOptions: Bool { MorphTopBar.active(model) && barTab == .sessions }
-    /// Pushed (Settings › Sessions) under the morph bar: the bar draws Options beside its Back (#435).
+    /// Pushed (Settings › More › Sessions) under the morph bar: the bar draws Options beside its Back (#435).
     private var pushedUnderBar: Bool { MorphTopBar.active(model) && barTab != .sessions }
 
     var body: some View {
@@ -1101,7 +1101,7 @@ struct SessionsView: View {
         .pageToolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 // The Sessions tab's root under the morph bar: the bar draws Options. Pushed from
-                // Settings › Sessions the page has its own (#426).
+                // Settings › More › Sessions the page has its own (#426).
                 if !barDrawsOptions && !pushedUnderBar {
                 Menu {
                     Button { showAdvanced = true } label: { Label("Advanced", systemImage: "internaldrive") }

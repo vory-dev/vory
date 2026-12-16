@@ -6,10 +6,31 @@ import SwiftUI
 import UniformTypeIdentifiers
 import VoryCore
 
+/// The stack of the Files tab; pushed from More, the page is on More's.
+private struct FilesStack<Content: View>: View {
+    let embedded: Bool
+    @ViewBuilder var content: () -> Content
+    var body: some View {
+        if embedded { content() } else { DuoTabNavigationStack(tab: .files) { content() } }
+    }
+}
+
+/// What the page is only as the root of its tab.
+private struct FilesRoot: ViewModifier {
+    let embedded: Bool
+    @ViewBuilder func body(content: Content) -> some View {
+        if embedded { content } else { content.navigationTitle("Files").tabRoot(.files).background(InteractivePopEnabler()) }
+    }
+}
+
 /// Browse the gateway's managed files (`/api/files`), preview with Quick Look, upload from Files.
 struct FilesView: View {
     @Environment(AppModel.self) private var model
     let rt: GatewayRuntime?
+    /// Pushed from More rather than living on its tab: on that stack and with a header card, and it answers no one but its own
+    /// buttons. Under the morph bar those stand beside the bar's Back.
+    var embedded = false
+    private var pushedUnderBar: Bool { embedded && MorphTopBar.active(model) }
     @State private var path: String? = nil
     @State private var listing: FilesListing?
     @State private var error: String?
@@ -40,8 +61,11 @@ struct FilesView: View {
     private var hiddenCount: Int { (listing?.entries ?? []).filter { $0.name.hasPrefix(".") }.count }
 
     var body: some View {
-        DuoTabNavigationStack(tab: .files) {
+        FilesStack(embedded: embedded) {
             SettingsList {
+                if embedded {
+                    SettingsHeaderSection(title: "Files", symbol: "doc.fill", color: .blue, description: "What is on the gateway's machine: look around, open a file, or send one there.")
+                }
                 if let error {
                     Section {
                         Text(error).foregroundStyle(.red).font(.footnote)
@@ -93,7 +117,7 @@ struct FilesView: View {
                         }
                     } footer: {
                         if !showHidden, hiddenCount > 0 {
-                            Text("\(hiddenCount) hidden \(hiddenCount == 1 ? "item" : "items") not shown. The eye above shows them.")
+                            Text("\(hiddenCount) hidden \(hiddenCount == 1 ? "item" : "items") not shown. \(pushedUnderBar ? "Options" : "The eye") above shows them.")
                         }
                     }
                 }
@@ -112,12 +136,10 @@ struct FilesView: View {
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
             }
-            .navigationTitle("Files")
-            .tabRoot(.files)
-            .background(InteractivePopEnabler())
+            .modifier(FilesRoot(embedded: embedded))
             .pageSearchable(text: $searchText, prompt: "Search this folder")
             .onChange(of: model.pageRequest) { _, r in
-                guard let r else { return }
+                guard !embedded, let r else { return }
                 switch r.kind {
                 case .filesHome: model.pageRequest = nil; path = nil
                 case .filesToggleHidden: model.pageRequest = nil; withAnimation { showHidden.toggle() }
@@ -127,7 +149,8 @@ struct FilesView: View {
             }
             .onChange(of: showHidden, initial: true) { _, h in model.filesShowHidden = h }
             .pageToolbar {
-                ToolbarItem(placement: .topBarLeading) { if !MorphTopBar.active(model) { Button { path = nil } label: { Label("Home", systemImage: "house") }.accessibilityIdentifier("files.home") } }
+                // At the leading edge on its tab; pushed, that's where the Back is.
+                ToolbarItem(placement: embedded ? .primaryAction : .topBarLeading) { if !MorphTopBar.active(model) { Button { path = nil } label: { Label("Home", systemImage: "house") }.accessibilityIdentifier("files.home") } }
                 ToolbarItem(placement: .primaryAction) {
                     if !MorphTopBar.active(model) {
                     Button { withAnimation { showHidden.toggle() } } label: { Label(showHidden ? "Hide hidden files" : "Show hidden files", systemImage: showHidden ? "eye" : "eye.slash") }
@@ -137,6 +160,13 @@ struct FilesView: View {
                 }
                 ToolbarItem(placement: .primaryAction) { if !MorphTopBar.active(model) { Button { pickFiles() } label: { Label("Upload", systemImage: "square.and.arrow.up") }.accessibilityIdentifier("files.upload") } }
             }
+            .morphPageActions([
+                MorphPageAction(id: "files.options", symbol: "ellipsis.circle", label: "Options", menu: [
+                    .init(label: "Home", symbol: "house") { path = nil },
+                    .init(label: showHidden ? "Hide hidden files" : "Show hidden files", symbol: showHidden ? "eye" : "eye.slash") { withAnimation { showHidden.toggle() } },
+                ]),
+                MorphPageAction(id: "files.upload", symbol: "square.and.arrow.up", label: "Upload") { pickFiles() },
+            ], on: pushedUnderBar)
             .reloadable { await load() }
             #if os(macOS)
             // Drop files from the Finder to upload them into the folder on screen.

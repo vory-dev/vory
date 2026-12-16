@@ -285,7 +285,7 @@ extension EnvironmentValues {
     /// The tab this page is the root of (`tabRoot`): the phone's morph bar draws a root page's
     /// own actions (its +, its options) in its trailing capsule, and nowhere else. A page pushed
     /// from Settings, shown in a sheet, or on the Mac has nil, and keeps its own toolbar items
-    /// (#426: Settings › Projects said "Tap + to make one" with no + on the page).
+    /// (#426: Projects, pushed, said "Tap + to make one" with no + on the page).
     @Entry var barTab: AppModel.AppTab? = nil
     /// The tab this page is on, at its root or pushed over it. It is nil on the iPhone Duo, where the page on show is always
     /// on the tab in front.

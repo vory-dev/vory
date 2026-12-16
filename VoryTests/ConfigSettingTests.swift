@@ -72,7 +72,7 @@ struct ConfigSettingTests {
             #expect(!ConfigSetting.shown(value, of: "terminal.env").contains("api_key"))
             #expect(ConfigSetting.choice(for: value, of: ["smart", "off"]).isEmpty)
         }
-        #expect(ConfigSetting.whereToChange("command_allowlist").contains("Approvals"))
+        #expect(ConfigSetting.whereToChange("command_allowlist") == "Change this in Settings › Approval rules.")
         #expect(ConfigSetting.whereToChange("approvals.deny").contains("config file"))
     }
 

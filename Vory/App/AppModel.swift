@@ -955,7 +955,7 @@ final class AppModel {
     }
 
     func activate(_ connection: GatewayConnection) async {
-        // Another gateway while the demo runs (Settings › Gateways, the chat list's Switch gateway, a handoff, a gateway
+        // Another gateway while the demo runs (Settings › Gateways and Status, the chat list's Switch gateway, a handoff, a gateway
         // saved or signed in to): the demo is left as Leave demo leaves it, its cards, notifications, drafts and traces
         // going with it (#632), then that gateway comes. Setting the gateway in use alone dropped the demo with all of
         // those left. `endDemo` activates once the demo is gone, so this never comes back here.

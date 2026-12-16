@@ -58,7 +58,7 @@ struct InterruptedTurnCard: View {
 }
 
 /// How long the gateway keeps a turn going with no app connected: read from its config, set
-/// from here. Shown in Settings › System and from an interrupted turn's card.
+/// from here. Shown in Settings › More › System and from an interrupted turn's card.
 struct AwayGraceSection: View {
     var runtime: GatewayRuntime
     @State private var grace: AwayGrace?
@@ -81,7 +81,7 @@ struct AwayGraceSection: View {
                         .font(.footnote).foregroundStyle(.orange)
                 }
                 if grace.envOverride {
-                    Text("\(AwayGrace.envKey) is set in the gateway's environment and wins over this. Change or remove it in Settings › Environment.")
+                    Text("\(AwayGrace.envKey) is set in the gateway's environment and wins over this. Change or remove it in \(SettingsPage.env.path).")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             } else if error == nil {

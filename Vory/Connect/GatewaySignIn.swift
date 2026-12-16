@@ -118,7 +118,7 @@ struct GatewaySignInSheet: View {
                             .disabled(busy)
                             .accessibilityIdentifier("signin.later")
                     }
-                    Text("Until then this gateway's chats cannot be shown. You can sign in later from Chats or Settings › Gateways.")
+                    Text("Until then this gateway's chats cannot be shown. You can sign in later from Chats or \(SettingsPage.gateways.path).")
                         .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                 }

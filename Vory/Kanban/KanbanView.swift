@@ -33,7 +33,7 @@ struct KanbanView: View {
     private var active: Bool { embedded ? appeared : model.selectedTab == .kanban }
     /// The Board tab's root under the phone's morph bar, which draws New Task.
     private var barDrawsNew: Bool { MorphTopBar.active(model) && barTab == .kanban }
-    /// Pushed from Settings › Board with one board: its own bar goes to the morph bar's Back, and the
+    /// Pushed from Settings › More › Board with one board: its own bar goes to the morph bar's Back, and the
     /// bar draws its options and New Task beside it, in the one morph as the page comes in (#435).
     /// With several boards the page keeps its own bar (its board picker), and its items with it.
     private var pushedUnderBar: Bool { MorphTopBar.active(model) && barTab != .kanban && !(embedded && (store?.boards.count ?? 0) > 1) }
@@ -249,7 +249,7 @@ struct KanbanView: View {
             .accessibilityIdentifier(barDrawsNew ? "" : "board.options")
             }
             // The Board tab's root under the morph bar: the bar draws New Task. Pushed from
-            // Settings › Board the bar draws it too, beside its Back (#426, #435).
+            // Settings › More › Board the bar draws it too, beside its Back (#426, #435).
             if !barDrawsNew && !pushedUnderBar {
             Button { showNew = true } label: { Label("Add task", systemImage: "plus") }
                 .disabled(store?.isPresent != true)

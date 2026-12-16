@@ -669,7 +669,7 @@ struct CompanionInstalledRow: View {
 }
 
 #if DEBUG
-/// DEBUG, for the update's checks (#635): with `-vory-update-probe`, Settings › Software Update's card, its first
+/// DEBUG, for the update's checks (#635): with `-vory-update-probe`, Software Update's card, its first
 /// version row and the console's content write their frames at every layout (`updateProbe`: SwiftUI's layout, which
 /// lands on a list row's final height in one pass while Core Animation eases what is drawn), and on iOS what is on
 /// screen as well: from the first of them on screen (the page's rest before Install Now) to 2 s after `updating` goes
@@ -1891,7 +1891,7 @@ final class PushSetupModel {
         guard companionHealthy, installedVersion == target else {
             updateStage = "Not verified"
             let seen = heartbeat.map { "The last heartbeat is from v\($0.version)\($0.connected == true ? ", connected" : ", not connected")." } ?? "No heartbeat has been read."
-            setOutcome((false, "The files are on the gateway but the new companion did not report in within two minutes. \(seen) Restart the gateway once more (Settings › Gateway), then Check again here; if it still does not report, open the Companion page and run the setup's Test."))
+            setOutcome((false, "The files are on the gateway but the new companion did not report in within two minutes. \(seen) Restart the gateway once more (\(SettingsPage.system.path)), then Check again here; if it still does not report, open the Companion page and run the setup's Test."))
             return
         }
         withAnimation(.snappy) { updateProgress = 1 }

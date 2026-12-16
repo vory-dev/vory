@@ -199,7 +199,7 @@ struct MoveToProjectSheet: View {
                                 }
                             } action: { move(p) }
                         }
-                        if projects.isEmpty { Text("This bot has no projects yet. Make one in Settings › Projects.").foregroundStyle(.secondary) }
+                        if projects.isEmpty { Text("This bot has no projects yet. Make one in \(SettingsPage.projects.path).").foregroundStyle(.secondary) }
                     } else if projects == nil {
                         Text(ProjectMover.notLoaded).foregroundStyle(.secondary)
                     } else {

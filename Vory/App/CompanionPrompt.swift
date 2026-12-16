@@ -74,7 +74,7 @@ struct CompanionPromptSheet: View {
     }
 
     /// The Companion's version on the gateway, or nil when it is not installed there. A quick
-    /// read of its manifest; the same check Settings › Status makes. Throws when the gateway couldn't be read: that is no
+    /// read of its manifest; the same check Status makes. Throws when the gateway couldn't be read: that is no
     /// reason to offer an install (#901).
     @MainActor static func installedVersion(on runtime: GatewayRuntime) async throws -> String? {
         let probe = PushSetupModel()

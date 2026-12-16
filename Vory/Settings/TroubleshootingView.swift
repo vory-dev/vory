@@ -38,7 +38,7 @@ struct TroubleshootingView: View {
             "Restart reports through the dashboard that is restarting, so its status often never comes back. The app watches for the Companion's first heartbeat instead; give it two minutes.",
             "If the restart says the session expired, the app renews it once and tries again. If it still fails, sign in again from the card; if Settings › Companion already shows it running, the restart happened.",
             "After a restart, the gateway must be able to start the plugin: run hermes serve by hand once and read its output if the Companion never reports in.",
-            "Update the Companion from Settings › Software Update whenever a build asks for it; old versions miss newer features.",
+            "Update the Companion from Settings › Companion › Software Update whenever a build asks for it; old versions miss newer features.",
             "After a Hermes update, sign in again here first. Then, in Settings › Companion, sign the companion in again if it has its own sign-in, and install it again.",
         ]),
         Topic(id: "push", title: DeviceWords.isMac ? "No notifications" : "No notifications or Live Activity", symbol: "bell.slash", checks: [
@@ -50,14 +50,14 @@ struct TroubleshootingView: View {
         ]),
         Topic(id: "interrupted", title: "A long task stops with \u{201C}Operation interrupted\u{201D}", symbol: "stop.circle", checks: [
             "The gateway stops a turn when no app has been connected to its chat for a while. " + (DeviceWords.isMac ? "A Mac that sleeps or loses its network drops the connection." : "iOS suspends Vory shortly after it leaves the screen, which drops the connection."),
-            "Update Hermes on the gateway (Settings › System). Versions since September 2026 leave a turn that is still working alone and only stop one that has done nothing for ten minutes.",
-            "On an older Hermes, make it wait longer: Settings › System › Keep work running. The dashboard service reads it when it starts, so restart it on the gateway machine afterwards.",
-            "\(AwayGrace.envKey) in the gateway's environment wins over that setting. If it is there (Settings › Environment), change or remove it.",
+            "Update Hermes on the gateway (\(SettingsPage.system.path)). Versions since September 2026 leave a turn that is still working alone and only stop one that has done nothing for ten minutes.",
+            "On an older Hermes, make it wait longer: \(SettingsPage.system.path) › Keep work running. The dashboard service reads it when it starts, so restart it on the gateway machine afterwards.",
+            "\(AwayGrace.envKey) in the gateway's environment wins over that setting. If it is there (\(SettingsPage.env.path)), change or remove it.",
             "Stop, pressed in any app that has the chat open, ends the turn with the same words.",
             "The chat is intact either way. Send a message such as \u{201C}continue\u{201D} and the bot carries on from what it had done.",
         ]),
         Topic(id: "approvals", title: "No approval cards", symbol: "checkmark.shield", checks: [
-            "Settings › Companion › This device › Approval requests says whether the gateway agreed to send them and how many arrived. \"Not acknowledged\" means an older Hermes: update it on the gateway.",
+            "\(SettingsPage.gateways.path) › Approval requests says whether the gateway agreed to send them and how many arrived. If it has not agreed, reconnect, or update Hermes on the gateway.",
             "Only actions the gateway's approval mode holds for a person reach \(DeviceWords.this). In a mode that approves low-risk commands on its own, most turns never ask.",
             "A card answered on another client (the dashboard, a terminal) disappears here too; the first answer wins.",
             DeviceWords.isMac ? "With Confirm from notifications on, an Allow once from a notification opens the chat and asks once more for risky actions. Settings › Security changes that." : "With Confirm from the Lock Screen on, an Allow once from the Live Activity opens the chat and asks once more for risky actions. Settings › Security changes that.",
@@ -73,6 +73,11 @@ struct TroubleshootingView: View {
                     Label("Crash and freeze reports", systemImage: "waveform.path.ecg")
                 }
                 .accessibilityIdentifier("troubleshooting.healthReports")
+            }
+            Section {
+                Button("Clear cached chats") { SessionCache.clearAll(); TranscriptCache.clearAll() }
+            } footer: {
+                Text("Vory keeps your chat list and recent messages on \(DeviceWords.this) so chats open instantly. Clearing them removes only these copies; your chats stay on the gateway and load again when you open them. A chat that is open now saves again after its next reply.")
             }
             ForEach(topics) { t in
                 Section {

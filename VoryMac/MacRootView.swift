@@ -351,7 +351,7 @@ private struct Sidebar: View {
 
     private func badge(_ tab: AppModel.AppTab) -> Int {
         switch tab {
-        case .chats, .approvals: return model.runtime?.needsAttention.count ?? 0
+        case .chats: return model.runtime?.needsAttention.count ?? 0
         // What the top of Settings lists (#824).
         case .settings: return SettingsAttention.reasons(for: model).count
         default: return 0
@@ -574,7 +574,7 @@ private struct GatewayFooter: View {
 }
 
 /// The gateway form as the Mac shows it everywhere: a sheet with its own Cancel and Save (the
-/// sidebar's gateway, Settings › Gateways, Status › Sign-in, Push setup's "Sign in again"),
+/// sidebar's gateway, Settings › Gateways and Status, Status › Sign-in, Push setup's "Sign in again"),
 /// never pushed beside a toolbar Back.
 struct GatewayFormSheet: View {
     var existing: GatewayConnection?

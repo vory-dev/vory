@@ -1,7 +1,7 @@
 import SwiftUI
 import VoryCore
 
-/// Settings › Projects, and Chats › Filters › Manage projects: the gateway's projects for the
+/// Settings › More › Projects, and Chats › Filters › Manage projects: the gateway's projects for the
 /// selected bot. A project is a name over folders on the gateway; a chat is in a project when
 /// it works inside one of those folders, so a new chat started in a project begins there.
 struct ProjectsView: View {
@@ -21,7 +21,7 @@ struct ProjectsView: View {
     /// The Projects tab's root under the phone's morph bar, which draws the + (and asks for it
     /// by `pageRequest`). Pushed from Settings or in Manage projects' sheet, the page has its own.
     private var barDrawsPlus: Bool { MorphTopBar.active(model) && barTab == .projects }
-    /// Pushed (Settings › Projects) under the morph bar: the bar draws the + beside its Back, in
+    /// Pushed (Settings › More › Projects) under the morph bar: the bar draws the + beside its Back, in
     /// the one morph as the page comes in (#435).
     private var pushedUnderBar: Bool { MorphTopBar.active(model) && barTab != .projects && !inSheet }
 
