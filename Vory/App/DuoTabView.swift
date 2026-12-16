@@ -1305,6 +1305,15 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
         return !frame.isEmpty && frame.intersects(window.bounds)
     }
 
+    static func isDescendant(_ vc: UIViewController, of ancestor: UIViewController) -> Bool {
+        var cur: UIViewController? = vc
+        while let c = cur {
+            if c === ancestor { return true }
+            cur = c.parent
+        }
+        return false
+    }
+
     final class Controller: UIViewController {
         private var active: Bool
         private var didCoordinateHide = false
@@ -1449,13 +1458,14 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
             applyHidesBottomBar()
             noteDidAppearForSettlement()
             stands = true
-            guard active, !didCoordinateHide,
+            guard active,
                   let pair = DuoTabBarHider.nearestNavStackChild(from: self),
                   pair.stackVC !== pair.nav.viewControllers.first,
                   let tbc = pair.nav.tabBarController else { return }
             coordinatedTBC = tbc
             coordinatedNav = pair.nav
             if #available(iOS 18.0, *), DuoTabBarHider.tabBarVisiblyOnScreen(tbc) {
+                didCoordinateHide = false
                 hideATurnLater()
             }
         }
@@ -1505,10 +1515,20 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
         override func viewDidDisappear(_ animated: Bool) {
             super.viewDidDisappear(animated)
             scheduleDisappearResetCheck()
-            guard didCoordinateHide else { return }
             let pair = DuoTabBarHider.nearestNavStackChild(from: self)
             let stillInStack = pair.map { p in p.nav.viewControllers.contains(where: { $0 === p.stackVC }) } ?? false
-            if !stillInStack {
+            let tbc = pair?.nav.tabBarController ?? coordinatedTBC ?? navigationController?.tabBarController ?? coordinatedNav?.tabBarController
+            let leftSelectedTab: Bool = {
+                guard let pair, let selected = tbc?.selectedViewController else { return false }
+                return !DuoTabBarHider.isDescendant(pair.nav, of: selected)
+            }()
+            // Restore when popped or when another tab was selected (the target tab may have a pushed page open
+            // over its root, so its root bar bridge does not run to bring the tab bar back).
+            if didCoordinateHide {
+                if !stillInStack || leftSelectedTab {
+                    restoreTabBarImmediately()
+                }
+            } else if active, leftSelectedTab, #available(iOS 18.0, *), tbc?.isTabBarHidden == true {
                 restoreTabBarImmediately()
             }
         }

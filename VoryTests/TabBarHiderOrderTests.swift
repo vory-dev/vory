@@ -213,6 +213,33 @@ import UIKit
         #expect(stage.tabs.isTabBarHidden, "the bar stands over the chat")
     }
 
+    /// Switching away from a chat to another tab that has a pushed non-hiding page left open must restore the
+    /// tab bar without relying on the target tab's root view appearing, and hide it again on return.
+    @Test func leavingForAPageOpenOnAnotherTabBringsTheBarBack() async throws {
+        let stage = try Stage()
+        defer { stage.close() }
+        let otherNav = UINavigationController(rootViewController: UIViewController())
+        otherNav.tabBarItem = UITabBarItem(title: "Two", image: UIImage(systemName: "circle"), tag: 1)
+        otherNav.pushViewController(UIViewController(), animated: false)
+        stage.tabs.viewControllers = [stage.nav, otherNav]
+        stage.window.layoutIfNeeded()
+
+        try await stage.bring(animated: false)
+        try #require(stage.tabs.isTabBarHidden, "NOT TESTED: the bar did not hide over the chat")
+
+        stage.tabs.selectedIndex = 1
+        stage.window.layoutIfNeeded()
+        try await stage.until(3) { !stage.tabs.isTabBarHidden && DuoTabBarHider.tabBarVisiblyOnScreen(stage.tabs) }
+        #expect(!stage.tabs.isTabBarHidden, "the tab bar stayed hidden over a pushed page on another tab")
+        #expect(DuoTabBarHider.tabBarVisiblyOnScreen(stage.tabs), "the tab bar is not visible on the other tab")
+
+        stage.page.appeared = false
+        stage.tabs.selectedIndex = 0
+        try await stage.until(3) { stage.page.appeared && stage.tabs.isTabBarHidden }
+        try #require(stage.page.appeared, "NOT TESTED: the chat page never came back")
+        #expect(stage.tabs.isTabBarHidden, "the tab bar did not hide again when returning to the open chat")
+    }
+
     @Test func withAMovementTheBarGoesAlongWithIt() async throws {
         let stage = try Stage()
         defer { stage.close() }
