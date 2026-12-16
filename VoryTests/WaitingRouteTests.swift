@@ -435,6 +435,20 @@ import Testing
         #expect(m.takeRoute(gatewayUp: true)?.storedSessionID == chat, "the chat left by Back isn't opened again")
     }
 
+    /// #949: New Chat's chat is in the page, and the page is made anew beside the list: the one that comes and the one that goes
+    /// are there together for a moment, in either order. The chat before still opens, in the same words too.
+    @Test(arguments: [true, false]) func newChatsPageMadeAnewStillOpensTheChatBefore(oldPageGoesFirst: Bool) throws {
+        let m = AppModel(), fresh = try someChat(other), old = UUID(), new = UUID()
+        m.openInChats(row(chat), path: path(of: m), beside: true)
+        m.chatAppeared(fresh, page: old, tab: .chats, chatsRoute: row(chat), isNewChats: true)
+        if oldPageGoesFirst { m.chatGone(fresh, page: old) }
+        m.chatAppeared(fresh, page: new, tab: .chats, chatsRoute: row(chat), isNewChats: true)
+        if !oldPageGoesFirst { m.chatGone(fresh, page: old) }
+        let was = m.chatPath
+        m.openInChats(row(chat), path: path(of: m), beside: true, coming: .stored(chat))
+        #expect(m.chatPath != was && m.chatPath.count == 1 && m.comingChat == .stored(chat), "the chat before isn't opened")
+    }
+
     /// Beside the list, the open chat's row or its link changes nothing, so nothing is on its way either: said to be, it would
     /// stay so, and every later link to that chat would be dropped.
     @Test func aChatOpenBesideTheListIsNotComingAgain() throws {

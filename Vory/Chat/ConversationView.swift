@@ -193,6 +193,8 @@ struct ConversationView: View {
     @State private var confirming: ApprovalConfirm?
     /// This route's chat, and what it begins with: a new one's, made once for all its pages, or the one New Chat put in here.
     @State private var start: ChatStart?
+    /// New Chat put its chat into this page, or into the one before it when the page was made anew (#949).
+    private var hasNewChat: Bool { (start ?? ChatStarts.shared.kept(for: route))?.isNewChats == true }
     private var confirmTitle: String { confirming?.choice == "deny" ? "Deny this action?" : "Allow this action?" }
     /// Read where the bot's name shows, so a name saved on its card (#315) redraws the pill.
     @AppStorage(BotNames.storageKey) private var namesRaw = ""
@@ -277,7 +279,8 @@ struct ConversationView: View {
                         pageLifecycle.isOnScreen = true
                         // On screen while one of its views is up: its re-attach gets the schedule and the line (#641).
                         chat.cameOnScreen()
-                        model.chatAppeared(chat, page: pageID, tab: ownTab, chatsRoute: inChats ? route : nil); LocalNotifier.clearDelivered(for: chat.storedID)
+                        model.chatAppeared(chat, page: pageID, tab: ownTab, chatsRoute: inChats ? route : nil, isNewChats: hasNewChat)
+                        LocalNotifier.clearDelivered(for: chat.storedID)
                         Perf.stamp("notifications: cleared for \(chat.storedID) (chat shown)")
                     }
                     // What arrived for this chat while it was away is read now: its notifications
@@ -658,7 +661,7 @@ struct ConversationView: View {
         loadError = why
         loadFailure = failure
         loadAsked = gateway
-        model.chatFailed(route, inChats: inChats)
+        model.chatFailed(route, inChats: inChats, isNewChats: hasNewChat)
     }
 
     // The thread, the dock, the header and the keyboard watcher live apart from the body: inside
@@ -881,7 +884,7 @@ struct ConversationView: View {
             kept.put(fresh)
             start = kept
             fresh.cameOnScreen()
-            model.chatAppeared(fresh, page: pageID, tab: ownTab, chatsRoute: inChats ? route : nil)
+            model.chatAppeared(fresh, page: pageID, tab: ownTab, chatsRoute: inChats ? route : nil, isNewChats: true)
         } catch { loadError = error.localizedDescription }
     }
 

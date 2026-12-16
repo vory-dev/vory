@@ -166,6 +166,9 @@ final class AppModel {
         var openFailed = false
         /// Its chat is of a gateway that isn't in use any more (`runtime`).
         var gatewayLeft = false
+        /// New Chat put its chat into the page, in place of the one `route` names (#949). Only the page can tell: a chat's own
+        /// id can change too.
+        var hasNewChat = false
         var id: String { chat?.storedID ?? shownID }
         /// It shows "Could not open chat": there is no chat, or its attach failed and this device has none of its messages.
         var failed: Bool { openFailed || (chat?.resumeError != nil && chat?.items.isEmpty == true) }
@@ -184,10 +187,11 @@ final class AppModel {
 
     /// How often each stored chat was asked for again where it couldn't be opened: its page tries again at each change.
     private(set) var openTries: [String: Int] = [:]
-    /// A chat page that couldn't open its chat. Only one in the Chats path (`inChats`) can be asked to try again.
-    func chatFailed(_ route: ChatRoute, inChats: Bool) {
+    /// A chat page that couldn't open its chat. Only one in the Chats path (`inChats`) can be asked to try again. With New
+    /// Chat's in it (`isNewChats`) it isn't the chat `route` names that failed: that one gets a page anew.
+    func chatFailed(_ route: ChatRoute, inChats: Bool, isNewChats: Bool = false) {
         guard inChats, let id = route.storedID else { return }
-        lastChatsPage = ChatsPage(route: route, shownID: id, chat: nil, openFailed: true)
+        lastChatsPage = ChatsPage(route: route, shownID: isNewChats ? "" : id, chat: nil, openFailed: true, hasNewChat: isNewChats)
         // It isn't on its way any more.
         if comingChat == .stored(id) { comingChat = nil }
     }
@@ -203,15 +207,21 @@ final class AppModel {
     }
     /// Opens a chat or a group chat on the Chats page's `path`: pushed over the list, or `beside` it in place of what is there.
     /// A chat whose page is open already and couldn't open it isn't opened over that page: the page tries again. Beside the
-    /// list that is when the path stays the same; asked for in other words (its bot named, say) it gets a page anew.
+    /// list that is when the path stays the same; asked for in other words (its bot named, say) it gets a page anew. A chat
+    /// that's there beside the list stays as it is, in whatever words it's asked for: New Chat's has the words of the one before.
+    /// Not with another bot than it's with, nor read-only where it isn't or the other way round.
     func openInChats(_ route: some Hashable, path: Binding<NavigationPath>, beside: Bool, coming: ComingChat? = nil) {
         let was = path.wrappedValue
-        // The page there has this chat from the gateway before: a page anew. In the same words it would stay the same page
-        // beside the list, so these are told apart.
-        if var asked = route as? ChatRoute, asked.token == nil, let page = chatsPage(at: was), page.gatewayLeft, page.id == asked.storedID {
-            asked.token = UUID()
-            openInChats(asked, path: path, beside: beside, coming: coming)
-            return
+        if var asked = route as? ChatRoute, asked.token == nil, let id = asked.storedID, let page = chatsPage(at: was) {
+            if beside, let chat = page.chat, chat.storedID == id, !page.failed, !page.gatewayLeft,
+               page.route.readOnly == asked.readOnly, asked.profile == nil || asked.profile == chat.profile { return }
+            // The page there has this chat from the gateway before, or New Chat put another into the page it had (#949): a page
+            // anew. In the same words it would stay the same page beside the list, so these are told apart.
+            if page.id == id ? page.gatewayLeft : page.hasNewChat && page.route.storedID == id {
+                asked.token = UUID()
+                openInChats(asked, path: path, beside: beside, coming: coming)
+                return
+            }
         }
         var next = was
         if beside { ChatNavigation.select(route, in: &next) } else { ChatNavigation.push(route, onto: &next) }
@@ -240,23 +250,24 @@ final class AppModel {
     /// Each chat page on show, by the page's own id, in the order they appeared (`chatAppeared`, `chatGone`), with the tab it's
     /// on: everywhere but on the Duo a page stays on show while another tab is in front.
     private var shownPages: [ShownPage] = []
-    private struct ShownPage { let page: UUID; let tab: AppTab; weak var chat: ChatSession?; let chatsRoute: ChatRoute? }
+    private struct ShownPage { let page: UUID; let tab: AppTab; weak var chat: ChatSession?; let chatsRoute: ChatRoute?; let isNewChats: Bool }
     /// The chat in front: the one of the last page still up on the tab in front. None when that tab shows no chat, whatever is
     /// left open on another one.
     var chatInFront: ChatSession? { shownPages.last { $0.tab == selectedTab && $0.chat != nil }?.chat }
     /// The page in the Chats path that shows its chat, from now on.
     private func shownOnChats(_ page: ShownPage) {
         guard let route = page.chatsRoute, let chat = page.chat else { return }
-        lastChatsPage = ChatsPage(route: route, shownID: chat.storedID, chat: chat)
+        lastChatsPage = ChatsPage(route: route, shownID: chat.storedID, chat: chat, hasNewChat: page.isNewChats)
         // Back in view after a switch, still with the chat of the gateway before.
         if let runtime, chat.runtime !== runtime { lastChatsPage?.gatewayLeft = true }
     }
     /// A chat page appearing: its chat is the one on screen. `tab`: the page's own, not the one in front: a chat that takes a
     /// while to open can appear behind another tab. `chatsRoute`: the page's route, when it stands in the Chats path.
     /// Only there does it end what is coming: a chat shown on Home's stack or a bot's isn't the one the list opened.
-    func chatAppeared(_ chat: ChatSession, page: UUID, tab: AppTab, chatsRoute: ChatRoute? = nil) {
+    /// `isNewChats`: New Chat put it into the page (`ChatStart.isNewChats`).
+    func chatAppeared(_ chat: ChatSession, page: UUID, tab: AppTab, chatsRoute: ChatRoute? = nil, isNewChats: Bool = false) {
         shownPages.removeAll { $0.page == page || $0.chat == nil }
-        let shown = ShownPage(page: page, tab: tab, chat: chat, chatsRoute: chatsRoute)
+        let shown = ShownPage(page: page, tab: tab, chat: chat, chatsRoute: chatsRoute, isNewChats: isNewChats)
         shownPages.append(shown)
         visibleChatID = chat.storedID
         visibleChat = chat

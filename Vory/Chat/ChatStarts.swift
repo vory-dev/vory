@@ -152,8 +152,12 @@ import VoryCore
         return fresh
     }
 
+    /// New Chat put a chat into the page (`put`): the route's words name the one before.
+    private(set) var isNewChats = false
+
     /// New Chat put `chat` into the page: it's the route's from here on, and nothing of the sheet goes into it.
     func put(_ chat: ChatSession) {
+        isNewChats = true
         let made = Made()
         made.keep(chat)
         chats[chat.runtime.connection.id] = made
