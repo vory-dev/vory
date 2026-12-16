@@ -424,6 +424,39 @@ final class GatewaySwitchUITests: XCTestCase {
         pause(5)
     }
 
+    /// Scheduled Tasks open under Settings and as a tab of its own. The tab's + opens one form, and with that one closed there is
+    /// no other: not on the tab, and not on the page under Settings. The first form has a name typed in, so that it isn't taken
+    /// for another one if it is still open.
+    func testOnlyTheTasksTabAnswersItsAddButton() throws {
+        try launch(tabs: "chats,cron,settings")
+        try open("settings.row.cron")
+        let add = any("cron.add"), form = app.navigationBars["New Task"].firstMatch, name = app.textFields["cron.new.name"].firstMatch
+        guard any("page.back").exists, wait(15, for: { add.exists && add.isHittable }) else { throw XCTSkip("NOT TESTED: Scheduled Tasks isn't open under Settings with its +") }
+        guard any("tab.cron").exists else { throw XCTSkip("NOT TESTED: no Scheduled Tasks tab") }
+        any("tab.cron").tap(); pause(2)
+        guard !any("page.back").exists, wait(15, for: { add.exists && add.isHittable }) else { throw XCTSkip("NOT TESTED: the Scheduled Tasks tab has no + to tap") }
+        add.tap()
+        guard form.waitForExistence(timeout: 5) else { return XCTFail("the tab's + doesn't open the form for a new task") }
+        pause(1)
+        guard name.exists, name.isHittable else { throw XCTSkip("NOT TESTED: the form has no name to type in") }
+        name.tap(); name.typeText("made up"); pause(0.5)
+        let cancel = form.buttons["Cancel"].firstMatch
+        guard (name.value as? String) == "made up", cancel.exists, cancel.isHittable else { throw XCTSkip("NOT TESTED: the form didn't take the name, or has no Cancel to tap") }
+        cancel.tap()
+        // A form that had to wait for this one comes up after it.
+        pause(4)
+        let onTheTab = form.exists
+        if onTheTab, (name.value as? String) == "made up" { throw XCTSkip("NOT TESTED: the tap on Cancel didn't close the form") }
+        var underSettings = false
+        if !onTheTab {
+            any("tab.settings").tap(); pause(4)
+            underSettings = form.exists
+            guard underSettings || any("page.back").exists else { throw XCTSkip("NOT TESTED: Scheduled Tasks isn't open under Settings any more") }
+        }
+        print("GATEWAY with the tab's form closed, another is up on the tab \(onTheTab), under Settings \(underSettings)")
+        XCTAssertFalse(onTheTab || underSettings, "the tab's + put up a second form for a new task")
+    }
+
     // MARK: Files
 
     private static let folder = "/home/hermes/shared", upload = "made-up-note.txt"
