@@ -101,7 +101,7 @@ final class HandsFreeSession {
     private var liveLevels: [Float] = []
     private var liveHeard = ""
     private var liveSaid = ""
-    private var livePlayback: AsyncThrowingStream<AudioChunk, Error>.Continuation?
+    private(set) var livePlayback: AsyncThrowingStream<AudioChunk, Error>.Continuation?
     private var livePlayTask: Task<Void, Never>?
     private var liveTimer: Timer?
     private var liveHearingUntil = Date.distantPast
@@ -465,7 +465,7 @@ final class HandsFreeSession {
         if Self.fakeInput { fakeInputIfListening() }
     }
 
-    private func liveEvent(_ event: LiveEvent) {
+    func liveEvent(_ event: LiveEvent) {
         switch event {
         case .ready:
             if state.phase == .thinking, liveToolsPending == 0 { setLivePhase(.listening) }
@@ -523,6 +523,8 @@ final class HandsFreeSession {
     /// quiet moment, so the screen cannot stay on Speaking.
     private var liveAudioWatchdog: Task<Void, Never>?
     private func pushLiveAudio(_ chunk: AudioChunk) {
+        // Paused: what the model still sends isn't said. The rest of it plays once the person goes on.
+        guard state.phase != .paused else { return }
         liveAudioWatchdog?.cancel()
         liveAudioWatchdog = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2.5))
