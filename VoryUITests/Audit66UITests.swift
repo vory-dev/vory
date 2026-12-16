@@ -106,10 +106,10 @@ final class Audit66UITests: XCTestCase {
             if wide { throw XCTSkip("NOT TESTED: the morph bar is the phone's (a wide window)") }
             // As PageOwnButtonsUITests' openSettingsRow: the row clear of the tab bar, the list moved up until it is.
             let row = any("settings.row.kanban")
-            XCTAssertTrue(any("settings.row.profile").waitForExistence(timeout: 20), "no Settings rows")
+            XCTAssertTrue(app.goToPage(with: "kanban"), "no More page to open the Board from")
             let limit = app.windows.firstMatch.frame.maxY - 150
             for _ in 0..<12 where !(row.exists && row.isHittable && row.frame.maxY < limit) { app.swipeUp(velocity: .slow); pause(0.5) }
-            XCTAssertTrue(row.exists && row.isHittable, "no Board row on Settings")
+            XCTAssertTrue(row.exists && row.isHittable, "no Board row on More")
             row.tap(); pause(1.5)
             let options = any("board.options"), add = any("board.new"), back = any("chat.back").exists ? any("chat.back") : app.buttons["Back"].firstMatch
             XCTAssertTrue(add.waitForExistence(timeout: 10), "no Add task in the bar")

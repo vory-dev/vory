@@ -28,7 +28,7 @@ final class TabDrag69UITests: XCTestCase {
         let start = from.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         let end = to.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         start.press(forDuration: 0.5, thenDragTo: end, withVelocity: XCUIGestureVelocity(rawValue: 150), thenHoldForDuration: 4.0)
-        let opened = app.descendants(matching: .any).matching(identifier: "settings.row.profile").firstMatch.waitForExistence(timeout: 5)
+        let opened = app.descendants(matching: .any).matching(identifier: "settings.row.gateways").firstMatch.waitForExistence(timeout: 5)
         print("DRAG69 released; Settings opened: \(opened)")
         let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); a.name = "drag69-after"; a.lifetime = .keepAlways; add(a)
     }

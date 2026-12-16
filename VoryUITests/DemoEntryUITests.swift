@@ -182,15 +182,17 @@ final class DemoEntryUITests: XCTestCase {
         XCTAssertTrue(text("Vory demo").firstMatch.waitForExistence(timeout: 10))
         XCTAssertFalse(text("Unlock Vory's full potential").firstMatch.exists, "Settings offered the Companion for the demo")
 
-        // Status is in the App section, below the fold: a row of a lazy list is only there once scrolled to.
-        let status = app.buttons["settings.row.status"].firstMatch
-        for _ in 0..<8 where !(status.exists && status.isHittable && status.frame.maxY < app.windows.firstMatch.frame.maxY - 120) {
-            app.swipeUp(velocity: .slow)
+        // Status stands under the gateways: a row of a lazy list is only there once scrolled to. Sign-in's would be between the
+        // Gateway row and the Companion's, so both of those are on screen when it is looked for.
+        app.buttons["settings.row.gateways"].firstMatch.tap()
+        func line(_ name: String) -> XCUIElement { app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", name + ":")).firstMatch }
+        XCTAssertTrue(app.descendants(matching: .any)["settings.addGateway"].firstMatch.waitForExistence(timeout: 10), "Gateways and Status did not open")
+        for _ in 0..<8 where !(line("Gateway").exists && line("Companion").exists && line("Companion").isHittable) {
+            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+            from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: -120)), withVelocity: .slow, thenHoldForDuration: 0.3)
         }
-        XCTAssertTrue(status.waitForExistence(timeout: 5), "no Status in Settings")
-        status.tap()
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Gateway:'")).firstMatch.waitForExistence(timeout: 10), "Status did not open")
-        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Sign-in'")).firstMatch.exists, "Status offered a sign-in for the demo")
+        XCTAssertTrue(line("Gateway").exists && line("Companion").exists, "no Gateway row and Companion row of Status together on screen")
+        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Sign-in'")).firstMatch.exists, "Status offered a sign-in for the demo")
         // The demo is never kept, so the next launch starts without it.
         app.terminate()
     }

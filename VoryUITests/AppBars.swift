@@ -171,6 +171,50 @@ extension XCUIApplication {
     }
 }
 
+/// Settings and More, its page for what the bots work on and what they can do. A row is `settings.row.<page>` on both.
+extension XCUIApplication {
+    /// The pages whose row is on More.
+    static let pagesOnMore: Set<String> = ["projects", "cron", "kanban", "sessions", "files", "plugins", "tools", "skills", "mcp", "channels", "system"]
+
+    private func element(_ id: String) -> XCUIElement { descendants(matching: .any).matching(identifier: id).firstMatch }
+
+    /// With Settings in front: opens More where `row` (a page, or its row's identifier) is on it, and stays for any other. True
+    /// when the page with the row is in front. The way to More is near Settings' top: the list is first brought back there, and
+    /// then down to the row where the text is so large that it starts below the first screen. Short drags that rest before the
+    /// finger lifts.
+    @discardableResult func goToPage(with row: String, timeout: TimeInterval = 20) -> Bool {
+        let page = row.hasPrefix("settings.row.") ? String(row.dropFirst("settings.row.".count)) : row
+        guard Self.pagesOnMore.contains(page) else { return true }
+        let more = element("settings.row.more"), top = element("settings.row.gateways")
+        _ = more.waitForExistence(timeout: timeout)
+        let limit = windows.firstMatch.frame.maxY - 150
+        func isClear() -> Bool { more.exists && more.isHittable && more.frame.maxY < limit }
+        func drag(_ points: CGFloat) {
+            let from = coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: points > 0 ? 0.4 : 0.6))
+            from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: points)), withVelocity: .slow, thenHoldForDuration: 0.3)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        }
+        for _ in 0..<30 where !isClear() && !(top.exists && top.isHittable) { drag(140) }
+        for _ in 0..<10 where !isClear() { drag(-140) }
+        guard isClear() else { return false }
+        more.tap()
+        let there = element("more.row.gateways").waitForExistence(timeout: 10)
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        return there
+    }
+
+    /// Back, one page at a time, until no Back can be tapped: from a page under More that is twice. Every tab's own bar stays in
+    /// the tree, so a Back that can't be tapped is another tab's.
+    func backToSettings() {
+        for _ in 0..<4 {
+            let backs = ["page.back", "BackButton"].flatMap { buttons.matching(identifier: $0).allElementsBoundByIndex }
+            guard let back = backs.first(where: { $0.exists && $0.isHittable }) else { return }
+            back.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        }
+    }
+}
+
 /// A phone window with no morph bar, where one belongs.
 struct MorphBarMissing: Error, CustomStringConvertible {
     let why: String

@@ -179,9 +179,10 @@ final class GatewaySwitchUITests: XCTestCase {
         guard back.waitForExistence(timeout: 10), back.isHittable else { throw XCTSkip("NOT TESTED: no Back on the page") }
         back.tap(); pause(1.5)
     }
-    /// Opens a page from Settings. A row further down is there only once the list has been scrolled to it, and the list stands
-    /// where the last page left it, so the row can be further up as well.
+    /// Opens a page from Settings, by way of More where its row is there. A row further down is there only once the list has been
+    /// scrolled to it, and the list stands where the last page left it, so the row can be further up as well.
     private func open(_ id: String) throws {
+        guard app.goToPage(with: id) else { throw XCTSkip("NOT TESTED: no More page with \(id)") }
         let row = any(id)
         _ = row.waitForExistence(timeout: 5)
         guard bringClear(row, id, orFurtherUp: true) else { throw XCTSkip("NOT TESTED: \(id) can't be tapped") }
@@ -504,7 +505,7 @@ final class GatewaySwitchUITests: XCTestCase {
         XCTAssertEqual(held(two, home), sent, "the upload didn't go to the folder on the page")
     }
 
-    // MARK: Profile
+    // MARK: Bots
 
     private func bots(_ base: String) -> [String] {
         (((ask(base, "GET", "/api/profiles") as? [String: Any])?["profiles"] as? [[String: Any]]) ?? []).compactMap { $0["name"] as? String }
@@ -515,20 +516,23 @@ final class GatewaySwitchUITests: XCTestCase {
         try launch(["-vory-demo-switch-on-return", Self.second])
         guard bots(one).contains("work"), bots(two).contains("work") else { throw XCTSkip("NOT TESTED: the mocks don't both have the work bot") }
         try addTheSecond()
-        try open("settings.row.profile")
-        let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'profile.row' AND label CONTAINS[c] 'work'")).firstMatch
-        guard row.waitForExistence(timeout: 15), bringClear(row, "the work bot") else { throw XCTSkip("NOT TESTED: the work bot can't be reached") }
-        row.swipeLeft(); pause(1)
-        let delete = app.buttons["Delete"].firstMatch
-        guard delete.waitForExistence(timeout: 5), delete.isHittable else { throw XCTSkip("NOT TESTED: no Delete on the bot's row") }
+        any("tab.bots").tap(); pause(2)
+        let card = any("bots.card.work")
+        guard card.waitForExistence(timeout: 15), bringClear(card, "the work bot") else { throw XCTSkip("NOT TESTED: the work bot can't be reached") }
+        // Its menu, whose Delete bot… asks first.
+        card.press(forDuration: 1.2); pause(1.5)
+        let delete = app.buttons["Delete bot…"].firstMatch
+        guard delete.waitForExistence(timeout: 5), delete.isHittable else { throw XCTSkip("NOT TESTED: no Delete bot… in the bot's menu") }
         delete.tap()
-        let question = app.alerts.matching(NSPredicate(format: "label BEGINSWITH 'Delete ' AND label CONTAINS[c] 'work'")).firstMatch
-        guard question.waitForExistence(timeout: 5) else { throw XCTSkip("NOT TESTED: Delete didn't ask about the work bot") }
+        let yes = app.buttons.matching(NSPredicate(format: "label == 'Delete bot'")).firstMatch
+        guard yes.waitForExistence(timeout: 5) else { throw XCTSkip("NOT TESTED: Delete bot… didn't ask") }
+        let about = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Delete ' AND label CONTAINS[c] 'work'")).firstMatch
+        guard about.exists else { throw XCTSkip("NOT TESTED: the question isn't about the work bot") }
         try switchFromOutside()
-        let still = question.exists
-        if still { question.buttons["Delete"].firstMatch.tap(); pause(5) }
+        let still = yes.exists
+        if still { yes.tap(); pause(5) }
         let left = [(one, Self.first), (two, Self.second)].filter { bots($0.0).contains("work") }.map(\.1)
-        print("GATEWAY after the switch the question \(still ? "is still there, and was answered with Delete" : "is gone"); the work bot is on \(left)")
+        print("GATEWAY after the switch the question \(still ? "is still there, and was answered with Delete bot" : "is gone"); the work bot is on \(left)")
         XCTAssertEqual(left, [Self.first, Self.second], "a bot was deleted on a gateway the question wasn't about")
         XCTAssertFalse(still, "the question about the first gateway's bot is still there")
     }
@@ -784,7 +788,7 @@ final class GatewaySwitchUITests: XCTestCase {
     func testTheSignInFormKeepsToItsGateway() throws {
         try launch(["-vory-demo-switch-on-return", Self.second])
         try addTheSecond()
-        try open("settings.row.status")
+        try open("settings.row.gateways")
         let signIn = keyRow("Sign-in")
         guard bringClear(signIn, "Sign-in") else { throw XCTSkip("NOT TESTED: no Sign-in to tap") }
         signIn.tap()
@@ -803,8 +807,9 @@ final class GatewaySwitchUITests: XCTestCase {
         pause(4)
         try back()
         try open("settings.row.gateways")
+        // The gateways' own rows, which are buttons: Status under them can name an address too.
         let saved = [(one, Self.first), (two, Self.second)].filter { gateway in
-            app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", gateway.0)).firstMatch.waitForExistence(timeout: 5)
+            app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND NOT (label BEGINSWITH 'Sign-in')", gateway.0)).firstMatch.waitForExistence(timeout: 5)
         }.map(\.1)
         print("GATEWAY the form showed \(shown == one ? "the first" : shown == two ? "the second" : "another") address; the addresses saved now are those of \(saved)")
         XCTAssertEqual(saved, [Self.first, Self.second], "one gateway's address was saved over the other's")

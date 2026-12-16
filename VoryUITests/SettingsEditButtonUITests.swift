@@ -17,7 +17,7 @@ final class SettingsEditButtonUITests: XCTestCase {
         app = XCUIApplication(bundleIdentifier: bundle)
         app.launchArguments = ["-vory-demo-gateway", url, token, "Workshop", "-companionPromptShown", "YES", "-launchTab", "settings", "-colorSchemePreference", "light"]
         app.launch()
-        XCTAssertTrue(any("settings.row.profile").waitForExistence(timeout: 30), "no Settings rows")
+        XCTAssertTrue(any("settings.row.gateways").waitForExistence(timeout: 30), "no Settings rows")
         var row = any("settings.row.appearance")
         for _ in 0..<8 where !(row.exists && row.isHittable) { app.swipeUp(velocity: .slow); pause(0.6); row = any("settings.row.appearance") }
         row.tap(); pause(1.5)

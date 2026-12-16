@@ -4,6 +4,7 @@ import XCTest
 /// Voice Control and Full Keyboard Access do. On the closed iPhone Duo such a walk made the system's own Back show in the
 /// side strip beside the bar's. Runs on the closed Duo and the iPhone; a still of each page after the walk. Skipped unless
 /// HERMES_E2E_URL / HERMES_E2E_TOKEN are set.
+@MainActor
 final class PushedPageBackUITests: XCTestCase {
     private var app: XCUIApplication!
 
@@ -35,15 +36,24 @@ final class PushedPageBackUITests: XCTestCase {
         app.launch()
     }
 
-    /// Settings' API Keys row, scrolled clear of the tab bar (it was "hittable" behind it, and the tap went to Home).
-    private func openAPIKeys() {
-        XCTAssertTrue(any("settings.row.profile").waitForExistence(timeout: 30), "no Settings rows")
-        let row = any("settings.row.env")
+    /// A row of Settings or of More, scrolled clear of the tab bar (it was "hittable" behind it, and the tap went to Home)
+    /// and tapped. On a narrow window its page covers the row: that, and a Back, is the page in front.
+    private func open(_ id: String) -> Bool {
+        guard any("settings.row.gateways").waitForExistence(timeout: 30) else { XCTFail("no Settings rows"); return false }
+        guard app.goToPage(with: id) else { XCTFail("no More page for \(id)"); return false }
+        let row = any("settings.row.\(id)")
         let limit = app.windows.firstMatch.frame.maxY - 150
-        for _ in 0..<12 where !(row.exists && row.isHittable && row.frame.maxY < limit) { app.swipeUp(velocity: .slow); pause(0.8) }
-        XCTAssertTrue(row.exists && row.isHittable, "no API Keys row")
+        for _ in 0..<14 where !(row.exists && row.isHittable && row.frame.maxY < limit) { app.swipeUp(velocity: .slow); pause(0.8) }
+        guard row.exists && row.isHittable else { XCTFail("no \(id) row"); return false }
         row.tap()
+        guard app.windows.firstMatch.frame.width <= 700 else { return true }
+        pause(1)
+        for _ in 0..<20 where onItsList(id) || !any("page.back").exists { pause(0.5) }
+        guard !onItsList(id), any("page.back").exists else { XCTFail("\(id): its page or its Back isn't there"); return false }
+        return true
     }
+    /// Whether the list with the row `id` is in front, on a narrow window.
+    private func onItsList(_ id: String) -> Bool { let row = any("settings.row.\(id)"); return row.exists && row.isHittable }
 
     /// The whole tree read, element by element, as an assistive technology reads it.
     private func walkTheTree() {
@@ -70,8 +80,7 @@ final class PushedPageBackUITests: XCTestCase {
     func testASettingsPageHasOneBackAfterAWalk() throws {
         try launch(tab: "settings")
         if app.windows.firstMatch.frame.width > 700 { throw XCTSkip("the bar is the narrow window's (the wide one's test covers it)") }
-        openAPIKeys()
-        XCTAssertTrue(any("page.back").waitForExistence(timeout: 10), "no Back on API Keys")
+        guard open("env") else { return }
         pause(2)
         walkTheTree()
         shot("pushed-back-env")
@@ -85,13 +94,7 @@ final class PushedPageBackUITests: XCTestCase {
         for id in ["config", "env", "skills", "sessions"] {
             try launch(tab: "settings")
             if app.windows.firstMatch.frame.width > 700 { throw XCTSkip("the bar is the narrow window's") }
-            XCTAssertTrue(any("settings.row.profile").waitForExistence(timeout: 30), "no Settings rows")
-            let row = any("settings.row.\(id)")
-            let limit = app.windows.firstMatch.frame.maxY - 150
-            for _ in 0..<14 where !(row.exists && row.isHittable && row.frame.maxY < limit) { app.swipeUp(velocity: .slow); pause(0.8) }
-            guard row.exists && row.isHittable else { XCTFail("no \(id) row"); continue }
-            row.tap()
-            guard any("page.back").waitForExistence(timeout: 10) else { XCTFail("\(id): no Back"); continue }
+            guard open(id) else { continue }
             pause(2)
             walkTheTree()
             shot("pushed-back-search-\(id)")
@@ -122,14 +125,13 @@ final class PushedPageBackUITests: XCTestCase {
                 .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: dx, dy: 0.5)), withVelocity: .slow, thenHoldForDuration: 0.3)
             pause(1.5)
         }
-        openAPIKeys()
-        XCTAssertTrue(any("page.back").waitForExistence(timeout: 10), "no Back on API Keys")
+        guard open("env") else { return }
         pause(1.5)
         swipe(to: 0.2)
         XCTAssertTrue(any("page.back").exists, "API Keys: a swipe let go early went back")
         swipe(to: 0.8)
         XCTAssertFalse(any("page.back").exists, "API Keys: the swipe did not go back")
-        XCTAssertTrue(any("settings.row.profile").waitForExistence(timeout: 5), "API Keys: not back on Settings")
+        XCTAssertTrue(any("settings.row.env").waitForExistence(timeout: 5), "API Keys: not back on Settings")
         shot("pushed-back-swipe-env")
 
         try launch(tab: "chats")
@@ -147,24 +149,19 @@ final class PushedPageBackUITests: XCTestCase {
     }
 
     /// The pages with a search field always shown hide their Back SwiftUI's way (#481), which in a navigation stack can
-    /// switch off the swipe back: each still goes back on a swipe let go past the middle, and stays on one let go early.
+    /// switch off the swipe back: each still goes back on a swipe let go past the middle, and stays on one let go early. Back
+    /// is the list with the page's row in front again: More has a Back of its own, so that one says nothing.
     func testTheSearchPagesStillSwipeBack() throws {
         for id in ["config", "env", "skills", "sessions"] {
             try launch(tab: "settings")
             if app.windows.firstMatch.frame.width > 700 { throw XCTSkip("the bar is the narrow window's") }
-            XCTAssertTrue(any("settings.row.profile").waitForExistence(timeout: 30), "no Settings rows")
-            let row = any("settings.row.\(id)")
-            let limit = app.windows.firstMatch.frame.maxY - 150
-            for _ in 0..<14 where !(row.exists && row.isHittable && row.frame.maxY < limit) { app.swipeUp(velocity: .slow); pause(0.8) }
-            guard row.exists && row.isHittable else { XCTFail("no \(id) row"); continue }
-            row.tap()
-            guard any("page.back").waitForExistence(timeout: 10) else { XCTFail("\(id): no Back"); continue }
+            guard open(id) else { continue }
             pause(1.5)
             for (dx, back) in [(0.2, false), (0.8, true)] {
                 app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
                     .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: dx, dy: 0.5)), withVelocity: .slow, thenHoldForDuration: 0.3)
                 pause(1.5)
-                XCTAssertEqual(!any("page.back").exists, back, "\(id): a swipe let go at \(Int(dx * 100))% \(back ? "did not go back" : "went back")")
+                XCTAssertEqual(onItsList(id), back, "\(id): a swipe let go at \(Int(dx * 100))% \(back ? "did not go back" : "went back")")
             }
         }
     }
@@ -174,7 +171,8 @@ final class PushedPageBackUITests: XCTestCase {
     func testAWideWindowsPageHasTheSystemsBackOnly() throws {
         try launch(tab: "settings")
         guard app.windows.firstMatch.frame.width > 700 else { throw XCTSkip("a wide window's") }
-        openAPIKeys(); pause(2)
+        guard open("env") else { return }
+        pause(2)
         walkTheTree()
         shot("pushed-back-wide-env")
         let system = app.descendants(matching: .any).matching(identifier: "BackButton").allElementsBoundByIndex.filter { $0.exists }

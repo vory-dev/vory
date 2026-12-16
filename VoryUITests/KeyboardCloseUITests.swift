@@ -328,7 +328,7 @@ final class KeyboardCloseUITests: XCTestCase {
     func testAppearanceWithTheNewRowPassesTheAudit() throws {
         try launch(["-launchTab", "settings"])
         var row = any("settings.row.appearance")
-        XCTAssertTrue(any("settings.row.profile").waitForExistence(timeout: 30), "no Settings rows")
+        XCTAssertTrue(any("settings.row.gateways").waitForExistence(timeout: 30), "no Settings rows")
         for _ in 0..<8 where !(row.exists && row.isHittable) { app.swipeUp(velocity: .slow); pause(0.6); row = any("settings.row.appearance") }
         row.tap(); pause(1.5)
         let toggle = any("settings.closeKeyboardAfterSend")

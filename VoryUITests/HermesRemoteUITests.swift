@@ -24,13 +24,14 @@ final class VoryUITests: XCTestCase {
         let h = XCTAttachment(string: app.debugDescription); h.name = "\(name)-hierarchy"; h.lifetime = .keepAlways; add(h)
     }
 
-    /// Opens a Settings row (`settings.row.<id>`) without letting the floating tab bar eat the tap.
+    /// Opens a row of Settings or of More (`settings.row.<id>`) without letting the floating tab bar eat the tap.
     /// XCUITest taps the centre of an element; a row scrolled under the bar is "hittable" yet the tap lands on
     /// the bar and switches tab. So scroll until the whole row is above the bar, tap, and check Settings is still
     /// the selected tab afterwards.
-    private func openSettingsRow(_ id: String, file: StaticString = #filePath, line: UInt = #line) {
+    @MainActor private func openSettingsRow(_ id: String, file: StaticString = #filePath, line: UInt = #line) {
         let row = app.descendants(matching: .any)["settings.row.\(id)"].firstMatch
         let tab = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tab.' AND label == 'Settings'")).firstMatch
+        XCTAssertTrue(app.goToPage(with: id), "no More page for \(id). \(hittableSummary())", file: file, line: line)
         XCTAssertTrue(row.waitForExistence(timeout: 15), "settings.row.\(id) missing. \(hittableSummary())", file: file, line: line)
         let window = app.windows.firstMatch.frame
         func drag(from y0: CGFloat, to y1: CGFloat) {
@@ -165,7 +166,7 @@ final class VoryUITests: XCTestCase {
         return (u, t, user, pw)
     }
 
-    func testOnboardingConnectChatAndSettings() throws {
+    @MainActor func testOnboardingConnectChatAndSettings() throws {
         guard let cfg = env else { throw XCTSkip("HERMES_E2E settings not found: \(envDiagnosis)") }
         shot("01-onboarding")
         // A fresh install opens on the first screen (Get Started / Restore from iCloud), then the
@@ -269,7 +270,7 @@ final class VoryUITests: XCTestCase {
         let anyToggle = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tool.toggle.'")).firstMatch
         XCTAssertTrue(anyToggle.waitForExistence(timeout: 30), "Tools page has no tool.toggle.* rows. \(hittableSummary())")
         shot("08-tools")
-        goBack()
+        app.backToSettings()
         openSettingsRow("config")
         // "general" is the first category; approvals.* is further down and off-screen on a long list.
         // The Config page lists the schema's categories and humanised field names ("General", "Command Allowlist", ...);

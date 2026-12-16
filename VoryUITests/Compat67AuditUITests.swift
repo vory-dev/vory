@@ -388,9 +388,9 @@ final class Compat67AuditUITests: XCTestCase {
         XCTAssertFalse(b.isEmpty, "no sign-in banner over the chat list, or none with its second line")
         try audit("chats", "token-refused", changed: b)
 
-        // 1: Status's Sign-in row.
-        try openSettings("status")
-        let signIn = try XCTUnwrap(hittable(labelled("label BEGINSWITH 'Sign-in: '"), timeout: 15), "no Sign-in row on Status")
+        // 1: Status's Sign-in row, under the gateways.
+        try openSettings("gateways")
+        let signIn = try XCTUnwrap(scrolledTo(labelled("label BEGINSWITH 'Sign-in: '")), "no Sign-in row under the gateways")
         try audit("status", "token-refused", changed: [signIn])
 
         // 3: the gateway form the row opens, after its connection test.
@@ -431,8 +431,8 @@ final class Compat67AuditUITests: XCTestCase {
         XCTAssertFalse(b.isEmpty, "no sign-in banner after the sign-in ended")
         XCTAssertTrue(labelled("label CONTAINS %@", ended).firstMatch.exists, "the banner doesn't say the sign-in ended")
         try audit("chats", "sign-in-ended", changed: b, phrases: [ended])
-        try openSettings("status")
-        let signIn = try XCTUnwrap(hittable(labelled("label BEGINSWITH 'Sign-in: '"), timeout: 15), "no Sign-in row on Status")
+        try openSettings("gateways")
+        let signIn = try XCTUnwrap(scrolledTo(labelled("label BEGINSWITH 'Sign-in: '")), "no Sign-in row under the gateways")
         try audit("status", "sign-in-ended", changed: [signIn])
         XCTAssertTrue(flagged.isEmpty, "the audit flags the changed elements: \(flagged)")
     }
@@ -459,8 +459,8 @@ final class Compat67AuditUITests: XCTestCase {
         let menuLine = try XCTUnwrap(line, "the Chats menu never said the gateway is restarting")
         try audit("chats-menu", "restarting", changed: [menuLine] + all(app.buttons.matching(NSPredicate(format: "label == 'Reconnect'"))))
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.8)).tap(); pause(0.8)
-        try openSettings("status")
-        let gateway = try XCTUnwrap(hittable(labelled("label BEGINSWITH 'Gateway: ' AND label CONTAINS[c] 'restarting'"), timeout: 20),
+        try openSettings("gateways")
+        let gateway = try XCTUnwrap(scrolledTo(labelled("label BEGINSWITH 'Gateway: ' AND label CONTAINS[c] 'restarting'")),
                                     "Status's Gateway row doesn't say the gateway is restarting")
         try audit("status", "restarting", changed: [gateway])
 
@@ -479,7 +479,9 @@ final class Compat67AuditUITests: XCTestCase {
         try need("D")
         let token = try XCTUnwrap(env["HERMES_E2E_TOKEN"].flatMap { $0.isEmpty ? nil : $0 }, "needs HERMES_E2E_TOKEN")
         launch(token: token, tab: "settings")
-        try openSettings("status")
+        try openSettings("gateways")
+        // The row is there at once, and its words once the Companion has been read.
+        XCTAssertNotNil(scrolledTo(labelled("label BEGINSWITH 'Companion: '")), "no Companion row under the gateways")
         let row = try XCTUnwrap(hittable(labelled("label BEGINSWITH 'Companion: ' AND label CONTAINS 'Update it from Settings'"), timeout: 30),
                                 "Status's Companion row doesn't ask for the update")
         try audit("status", "older-companion", changed: [row])

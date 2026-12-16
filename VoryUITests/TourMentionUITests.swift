@@ -6,6 +6,7 @@ import XCTest
 /// view. VoiceOver reads the bar as its words, not as a field. A still of the list, in each bot's own look, light and
 /// dark, on a first launch and in a replay over a gateway. The demo copy (HERMES_E2E_BUNDLE); the replay also needs the
 /// mock (HERMES_E2E_URL, HERMES_E2E_TOKEN).
+@MainActor
 final class TourMentionUITests: XCTestCase {
     private var app: XCUIApplication!
     private static let mention = "@gizmo can you keep an eye on disk space?"
@@ -38,7 +39,7 @@ final class TourMentionUITests: XCTestCase {
         app.launchArguments = args
         app.launch()
         if replay {
-            XCTAssertTrue(any("settings.row.profile").waitForExistence(timeout: 30), "no Settings rows")
+            XCTAssertTrue(any("settings.row.gateways").waitForExistence(timeout: 30), "no Settings rows")
             let row = any("settings.row.troubleshooting")
             let limit = app.windows.firstMatch.frame.maxY - 150
             for _ in 0..<16 where !(row.exists && row.isHittable && row.frame.maxY < limit) { app.swipeUp(velocity: .slow); pause(0.6) }

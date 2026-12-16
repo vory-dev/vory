@@ -1,10 +1,10 @@
 import XCTest
 
 /// #392 point 4: in the demo the pages whose changes it can't keep are read-only, under one line saying so
-/// (`demo.readonly`): Model, Config, API Keys & Environment, Tools, Skills, MCP Servers, Approvals, Profile, and a bot's
-/// SOUL.md. On each the line is there in its set words, nothing adds, changes or removes (no Add, no Create
-/// Profile, no Save, no switch enabled), and the page still reads. New bot, Edit bot… and Delete bot… are nowhere in the demo. Over the
-/// mock (HERMES_E2E_URL / TOKEN / BUNDLE) the same pages have no line and their controls are there.
+/// (`demo.readonly`): Model, Advanced (Config), API Keys & Environment, Approval rules, Tools, Skills, MCP Servers, and a bot's
+/// SOUL.md. On each the line is there in its set words, nothing adds, changes or removes (no Add, no Save, no switch enabled),
+/// the page still reads, and all of that holds for another bot picked on the page. New bot, Edit bot… and Delete bot… are
+/// nowhere in the demo. Over the mock (HERMES_E2E_URL / TOKEN / BUNDLE) the same pages have no line and their controls are there.
 /// `testTheDemosPagesAudit` opens each page in the demo and prints every audit finding (DEMO-RO-AUDIT) at every place
 /// down the page for a compare with the build before; HERMES_E2E_SHOTS keeps a still of each page (DEMO-RO still lines
 /// name them). `testTheDemosLineScalesWithTheTextSize` reads the line on Config at five text sizes (DEMO-RO sweep).
@@ -12,9 +12,10 @@ import XCTest
 final class DemoReadOnlyUITests: XCTestCase {
     private var app: XCUIApplication!
     static let words = "This is the demo's sample setup. Connect your own gateway to make changes."
-    static let pages = ["model", "config", "env", "tools", "skills", "mcp", "approvals", "profile"]
+    /// Settings' first, then More's.
+    static let pages = ["model", "config", "env", "approvals", "tools", "skills", "mcp"]
     /// What would add, change or remove on these pages, by label.
-    static let changers = ["Add variable", "Add profile", "Create Profile", "Save instructions", "Clear", "Remove", "Delete", "Delete profile…"]
+    static let changers = ["Add variable", "Save instructions", "Clear", "Remove", "Delete"]
 
     private func pause(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
     private func any(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
@@ -89,20 +90,21 @@ final class DemoReadOnlyUITests: XCTestCase {
         }
         print("DEMO-RO window: not full and still in 10 s (window \(f(last)), app \(f(full)))")
     }
-    /// A Settings row, tapped once it sits wholly below the header and above the bottom 150 pt; its frame and the
-    /// header's printed first. A first row the list can't bring below the header is reported, with a still. The window
+    /// A row of Settings or of More, tapped once it sits wholly below the header and above the bottom 150 pt; its frame and
+    /// the header's printed first. A first row the list can't bring below the header is reported, with a still. The window
     /// is let settle first; a row a drag carried past the top (where the list drops it from the tree) is looked for
     /// again from the top, once.
     private func openSettingsRow(_ id: String, firstWait: TimeInterval = 30) {
-        let row = any("settings.row.\(id)")
-        XCTAssertTrue(any("settings.row.profile").waitForExistence(timeout: firstWait), "no Settings rows")
+        let row = any("settings.row.\(id)"), top = any(XCUIApplication.pagesOnMore.contains(id) ? "more.row.gateways" : "settings.row.gateways")
+        XCTAssertTrue(any("settings.row.gateways").waitForExistence(timeout: firstWait), "no Settings rows")
         waitForFullWindow()
+        XCTAssertTrue(app.goToPage(with: id), "no More page for \(id)")
         let limit = app.windows.firstMatch.frame.maxY - 150
         for attempt in 1...2 {
             for _ in 0..<12 where !(row.exists && row.isHittable && row.frame.maxY < limit) { drag(up: true); pause(0.5) }
             if row.exists || attempt == 2 { break }
             print("DEMO-RO open \(id): not found going down, back to the top for a second look")
-            for _ in 0..<14 where !(any("settings.row.profile").exists && any("settings.row.profile").isHittable) { drag(up: false); pause(0.3) }
+            for _ in 0..<14 where !(top.exists && top.isHittable) { drag(up: false); pause(0.3) }
         }
         var lastTop: CGFloat = .nan
         for _ in 0..<8 where row.exists && row.frame.minY <= headerBottom + 4 {
@@ -111,7 +113,7 @@ final class DemoReadOnlyUITests: XCTestCase {
             nudge(up: false); pause(0.5)
         }
         printFrames("before tapping \(id)")
-        XCTAssertTrue(row.exists && row.isHittable, "no \(id) row on Settings")
+        XCTAssertTrue(row.exists && row.isHittable, "no \(id) row")
         if row.exists, row.frame.minY <= headerBottom + 4 {
             print("DEMO-RO tap \(id): UNDER THE HEADER, row \(f(row.frame)), header bottom \(String(format: "%.1f", headerBottom))")
             shot("392-\(device)-\(id)-under-header")
@@ -120,10 +122,8 @@ final class DemoReadOnlyUITests: XCTestCase {
         row.tap(); pause(2)
     }
     private func back() {
-        if any("page.back").exists { any("page.back").tap() }
-        else if app.navigationBars.buttons.firstMatch.exists { app.navigationBars.buttons.element(boundBy: 0).tap() }
-        pause(1.5)
-        for _ in 0..<10 where !(any("settings.row.profile").exists && any("settings.row.profile").isHittable) { drag(up: false); pause(0.3) }
+        app.backToSettings()
+        for _ in 0..<10 where !(any("settings.row.gateways").exists && any("settings.row.gateways").isHittable) { drag(up: false); pause(0.3) }
     }
     /// An audited element's enabled state, for the allowance file's join (read-392.py): unknown when the audit names no
     /// element, gone when it has left the tree.
@@ -138,9 +138,9 @@ final class DemoReadOnlyUITests: XCTestCase {
     }
 
     /// What stays enabled in the demo, exactly: the bar's Back and the tab bar (by identifier), Model's Refresh (it only
-    /// reads), and Profile's bot rows and the pages' Bot picker (choosing which bot Settings or a page shows is the app's own).
+    /// reads), and the pages' Bot picker (choosing which bot a page shows is the app's own).
     /// The search fields are search fields, not text fields, so no query below catches them. Each allowance is printed as it's used.
-    static let allowedIDs: Set<String> = ["page.back", "chat.back", "profile.row", "page.botPicker"]
+    static let allowedIDs: Set<String> = ["page.back", "chat.back", "page.botPicker"]
     static let allowedLabels: Set<String> = ["Refresh model list", "Asking the providers…"]
 
     /// Vory's own tab bar (VoryTabBar) is a view of the app's, not a UITabBar, so `app.tabBars` doesn't find it: its
@@ -219,6 +219,20 @@ final class DemoReadOnlyUITests: XCTestCase {
         print("DEMO-RO \(page): \(before.count) cells; \(moved.isEmpty ? "none to compare" : "they moved \(Int(moved[moved.count / 2])) pt by frame order") on a drag up\(fits ? " (the page fits above the tab bar)" : "")")
         drag(up: false); pause(0.4)
     }
+    /// Another bot picked on the page in front, which the picker then names. Skips where that can't be shown.
+    private func pickAnother(on page: String) throws {
+        let picker = any("page.botPicker")
+        for _ in 0..<10 where !(picker.exists && picker.isHittable) { drag(up: false); pause(0.4) }
+        guard picker.exists, picker.isHittable else { throw XCTSkip("NOT TESTED: \(page) has no Bot picker to tap in the demo") }
+        func says() -> String { "\(picker.label) \(picker.value ?? "")" }
+        let next = says().contains("Gizmo") ? "Quill" : "Gizmo"
+        picker.tap(); pause(0.7)
+        let name = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != 'page.botPicker'", next)).firstMatch
+        guard name.waitForExistence(timeout: 5), name.isHittable else { throw XCTSkip("NOT TESTED: \(page)'s Bot picker doesn't offer \(next)") }
+        name.tap(); pause(2)
+        guard says().contains(next) else { throw XCTSkip("NOT TESTED: \(next) wasn't picked on \(page): the picker says '\(says())'") }
+        print("DEMO-RO \(page): \(next) picked on the page")
+    }
     /// One place's own read, from one snapshot: the cell count, the lowest cell's frame, and the lowest static text above
     /// the tab bar (its label and frame), so a place that adds no control still shows how far down the page it is.
     private func placeReport() -> String {
@@ -253,6 +267,9 @@ final class DemoReadOnlyUITests: XCTestCase {
         for page in Self.pages {
             openSettingsRow(page)
             checkReadOnly(page)
+            // The same for another bot, as its page is made anew.
+            try pickAnother(on: page)
+            checkReadOnly("\(page), another bot")
             back()
         }
     }
@@ -326,7 +343,6 @@ final class DemoReadOnlyUITests: XCTestCase {
                 if let first { XCTAssertTrue(first.isEnabled, "\(page): '\(first.label)' isn't enabled over the mock") }
                 print("DEMO-RO mock \(page): first control '\(first?.label ?? "none")' enabled \(first?.isEnabled ?? false)")
             }
-            if page == "profile" { XCTAssertTrue(offered("Create Profile") || any("profile.add").exists, "profile: no way to make one over the mock") }
             if page == "env" { XCTAssertTrue(any("env.add").exists || offered("Add variable"), "env: no Add over the mock") }
             print("DEMO-RO mock \(page): line \(any("demo.readonly").exists ? "THERE" : "none"), \(switches.count) switches, first enabled \(switches.first?.isEnabled ?? false)")
             back()
@@ -389,7 +405,7 @@ final class DemoReadOnlyUITests: XCTestCase {
             while !note.waitForExistence(timeout: looks == 0 ? 20 : 2), looks < 6 { drag(up: true); pause(0.5); looks += 1 }
             shot("392-\(device)-sweep-\(size.name)")
             guard note.exists else {
-                let title = app.staticTexts.matching(NSPredicate(format: "label == 'Config'")).firstMatch
+                let title = app.staticTexts.matching(NSPredicate(format: "label == 'Advanced'")).firstMatch
                 print("DEMO-RO sweep \(size.name): line MISSING after \(looks) drags; Config's title \(title.exists ? f(title.frame) : "not there")")
                 XCTFail("config at \(size.name): no read-only line"); app.terminate(); continue
             }

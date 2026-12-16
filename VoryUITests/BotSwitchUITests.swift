@@ -84,6 +84,7 @@ final class BotSwitchUITests: XCTestCase {
                                "-launchTab", "settings", "-tabLayout", "chats,bots,settings", "-tabLayout.homeFirstApplied", "YES"]
         app.launch()
         let link = any(row)
+        guard any("settings.row.gateways").waitForExistence(timeout: 30), app.goToPage(with: row) else { throw XCTSkip("NOT TESTED: no page with \(row)") }
         guard link.waitForExistence(timeout: 30), bringClear(link) else { throw XCTSkip("NOT TESTED: \(row) can't be tapped") }
         link.tap(); pause(2)
     }
@@ -208,7 +209,7 @@ final class BotSwitchUITests: XCTestCase {
 
         any("page.back").tap(); pause(1.5)
         let tools = any("settings.row.tools")
-        guard bringClear(tools) else { throw XCTSkip("NOT TESTED: the Tools row can't be tapped") }
+        guard app.goToPage(with: "tools"), bringClear(tools) else { throw XCTSkip("NOT TESTED: the Tools row can't be tapped") }
         tools.tap()
         guard picker.waitForExistence(timeout: 20) else { throw XCTSkip("NOT TESTED: no Bot picker on Tools") }
         let says = "\(picker.label) \(picker.value ?? "")"

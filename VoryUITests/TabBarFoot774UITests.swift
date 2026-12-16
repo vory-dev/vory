@@ -61,8 +61,8 @@ final class TabBarFoot774UITests: XCTestCase {
         app.launch()
         let tab = any("tab.settings")
         XCTAssertTrue(tab.waitForExistence(timeout: 30), "no Settings tab")
-        if !any("settings.row.profile").waitForExistence(timeout: 5) { tab.tap() }
-        XCTAssertTrue(any("settings.row.profile").waitForExistence(timeout: 20), "Settings didn't open")
+        if !any("settings.row.gateways").waitForExistence(timeout: 5) { tab.tap() }
+        XCTAssertTrue(any("settings.row.gateways").waitForExistence(timeout: 20), "Settings didn't open")
         pause(1.0)
         // The end of the list: slow drags, held before the finger lifts, until the rows stop moving.
         let w = app.windows.firstMatch
@@ -72,7 +72,7 @@ final class TabBarFoot774UITests: XCTestCase {
             start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -min(400, w.frame.height * 0.4))),
                         withVelocity: XCUIGestureVelocity(rawValue: 300), thenHoldForDuration: 0.5)
             pause(0.8)
-            let now = rect(any("settings.row.profile")) + rect(app.cells.allElementsBoundByIndex.last ?? tab)
+            let now = rect(any("settings.row.gateways")) + rect(app.cells.allElementsBoundByIndex.last ?? tab)
             if now == last { break }
             last = now
         }

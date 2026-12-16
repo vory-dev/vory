@@ -7,7 +7,7 @@ import XCTest
 /// the Board pushed from Settings had no New Task, and Sessions no Options. The Scheduled Tasks
 /// tab's + asked a page that was not there and did nothing; it went, and came back with its form (#428).
 ///
-/// #428: every Settings page that can make something has its + at the top, "Add …" to VoiceOver: Profile, Gateways
+/// #428: every page of Settings and of More that can make something has its + at the top, "Add …" to VoiceOver: Gateways
 /// and Scheduled Tasks join API Keys, Projects and the Board. Scheduled Tasks' + makes a task through its new form, and
 /// a gateway that answers a create as a route it doesn't know loses the + (run with MOCK_NO_CRON_CREATE=404 and
 /// HERMES_E2E_ARGS=no-cron-create).
@@ -84,8 +84,8 @@ final class PageOwnButtonsUITests: XCTestCase {
     }
 
     /// One drag on Settings in window coordinates, the finger up the window's middle (`up`, toward the list's end) or down
-    /// it, held at its end so the list doesn't fling. `app.swipeUp` didn't move the list on the open Duo, where the first
-    /// screen ends at Skills, so the Board's row was never built.
+    /// it, held at its end so the list doesn't fling. `app.swipeUp` didn't move the list on the open Duo, so a row below the
+    /// first screen was never built.
     private func drag(up: Bool) {
         let w = app.windows.firstMatch
         let (from, to) = up ? (0.75, 0.3) : (0.3, 0.75)
@@ -93,36 +93,35 @@ final class PageOwnButtonsUITests: XCTestCase {
             .press(forDuration: 0.05, thenDragTo: w.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: to)), withVelocity: .slow, thenHoldForDuration: 0.2)
     }
 
-    /// Settings' row `id`, scrolled to and opened.
+    /// Settings' or More's row `id`, scrolled to and opened.
     private func openSettingsRow(_ id: String) {
         let row = any("settings.row.\(id)")
-        XCTAssertTrue(any("settings.row.profile").waitForExistence(timeout: 20), "no Settings rows")
+        XCTAssertTrue(any("settings.row.gateways").waitForExistence(timeout: 20), "no Settings rows")
+        XCTAssertTrue(app.goToPage(with: id), "no More page for \(id)")
         // Clear of the tab bar: a row behind it reads as hittable, and the tap goes to the bar.
         let limit = app.windows.firstMatch.frame.maxY - 150
         for _ in 0..<12 where !(row.exists && row.isHittable && row.frame.maxY < limit) { drag(up: true); pause(0.5) }
-        XCTAssertTrue(row.exists && row.isHittable, "no \(id) row on Settings")
+        XCTAssertTrue(row.exists && row.isHittable, "no \(id) row")
         row.tap(); pause(1.5)
     }
 
-    /// Back to Settings' root: the bar's Back on the phone, the system's elsewhere.
+    /// Back to Settings' root, by way of More from its pages: the bar's Back on the phone, the system's elsewhere.
     private func back() {
-        if any("page.back").exists { any("page.back").tap() }
-        else if app.navigationBars.buttons.firstMatch.exists { app.navigationBars.buttons.element(boundBy: 0).tap() }
-        pause(1.5)
-        for _ in 0..<10 where !(any("settings.row.profile").exists && any("settings.row.profile").isHittable) { drag(up: false); pause(0.3) }
+        app.backToSettings()
+        for _ in 0..<10 where !(any("settings.row.gateways").exists && any("settings.row.gateways").isHittable) { drag(up: false); pause(0.3) }
     }
 
-    /// The four pages opened from Settings each have their own control, and it does what it says.
+    /// The four pages opened from Settings and from More each have their own control, and it does what it says.
     func testPagesOpenedFromSettingsKeepTheirOwnButtons() throws {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = true
         launch(url: url, token: token, tab: "settings")
         let device = wide ? "ipad" : "iphone"
 
-        // Settings › Projects: its own +, which opens New Project (#426's screen).
+        // Settings › More › Projects: its own +, which opens New Project (#426's screen).
         openSettingsRow("projects")
         let plus = control("projects.new", "Add project")
-        XCTAssertTrue(plus.waitForExistence(timeout: 10) && plus.isHittable, "Settings › Projects has no +")
+        XCTAssertTrue(plus.waitForExistence(timeout: 10) && plus.isHittable, "More › Projects has no +")
         shot("426-\(device)-settings-projects")
         try checkBar("projects.new", "Add project", page: "Projects")
         if plus.exists {
@@ -145,7 +144,7 @@ final class PageOwnButtonsUITests: XCTestCase {
         }
         back()
 
-        // Settings › Board: its own New Task (the mock has the kanban plugin).
+        // Settings › More › Board: its own New Task (the mock has the kanban plugin).
         openSettingsRow("kanban")
         let newTask = control("board.new", "Add task")
         XCTAssertTrue(newTask.waitForExistence(timeout: 10) && newTask.isHittable, "the Board from Settings has no New Task")
@@ -158,7 +157,7 @@ final class PageOwnButtonsUITests: XCTestCase {
         }
         back()
 
-        // Settings › Sessions: its own Options, with Advanced in it.
+        // Settings › More › Sessions: its own Options, with Advanced in it.
         openSettingsRow("sessions")
         let options = control("sessions.options", "Options")
         XCTAssertTrue(options.waitForExistence(timeout: 10) && options.isHittable, "Sessions from Settings has no Options")
@@ -173,14 +172,14 @@ final class PageOwnButtonsUITests: XCTestCase {
         back()
     }
 
-    /// The Projects tab's + (the bar's) opens one New Project, on that tab, with Settings ›
+    /// The Projects tab's + (the bar's) opens one New Project, on that tab, with Settings › More ›
     /// Projects open on the Settings tab; and the Scheduled Tasks tab's + opens its form (#428).
     func testTheProjectsTabsPlusOpensOneSheetAndScheduledTasksHasItsOwn() throws {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "settings")
         try app.requireMorphBar()
         openSettingsRow("projects")
-        XCTAssertTrue(control("projects.new", "Add project").waitForExistence(timeout: 10), "Settings › Projects has no +")
+        XCTAssertTrue(control("projects.new", "Add project").waitForExistence(timeout: 10), "More › Projects has no +")
 
         // The Projects tab: the bar's +, one sheet.
         any("tab.projects").tap(); pause(1.5)
@@ -194,7 +193,7 @@ final class PageOwnButtonsUITests: XCTestCase {
         app.buttons["Cancel"].firstMatch.tap(); pause(1.5)
         // Settings' copy of the page did not answer the bar too: no New Project waiting there.
         any("tab.settings").tap(); pause(2)
-        XCTAssertFalse(app.navigationBars["New Project"].exists, "Settings › Projects opened a New Project for the Projects tab's +")
+        XCTAssertFalse(app.navigationBars["New Project"].exists, "More › Projects opened a New Project for the Projects tab's +")
         shot("426-settings-after-projects-tab-plus")
 
         // Scheduled Tasks: the bar's + opens the new-task form, once (#428).
@@ -209,7 +208,7 @@ final class PageOwnButtonsUITests: XCTestCase {
         app.buttons["Cancel"].firstMatch.tap(); pause(1)
     }
 
-    /// #428: Profile, Gateways and Scheduled Tasks, opened from Settings, each have their + at the top, read "Add …",
+    /// #428: Gateways and Scheduled Tasks, opened from Settings and from More, each have their + at the top, read "Add …",
     /// pass the audit in the bar's band, and open their form; Scheduled Tasks' makes a task that the list then shows.
     func testSettingsPagesThatMakeSomethingHaveTheirPlus() throws {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
@@ -217,18 +216,7 @@ final class PageOwnButtonsUITests: XCTestCase {
         launch(url: url, token: token, tab: "settings")
         let device = wide ? "ipad" : "iphone"
 
-        openSettingsRow("profile")
-        let addProfile = control("profile.add", "Add profile")
-        XCTAssertTrue(addProfile.waitForExistence(timeout: 10), "Settings › Profile has no +")
-        XCTAssertEqual(addProfile.label, "Add profile")
-        try checkBar("profile.add", "Add profile", page: "Profile")
-        addProfile.tap()
-        XCTAssertTrue(app.alerts["New profile"].waitForExistence(timeout: 5), "Add profile did not open New profile")
-        shot("428-\(device)-profile-new")
-        app.alerts["New profile"].buttons["Cancel"].tap(); pause(1)
-        back()
-
-        any("settings.row.gateways").tap(); pause(1.5)
+        openSettingsRow("gateways")
         let addGateway = control("gateways.add", "Add gateway")
         XCTAssertTrue(addGateway.waitForExistence(timeout: 10), "Settings › Gateways has no +")
         XCTAssertEqual(addGateway.label, "Add gateway")
@@ -241,7 +229,7 @@ final class PageOwnButtonsUITests: XCTestCase {
 
         openSettingsRow("cron")
         let addTask = control("cron.add", "Add scheduled task")
-        XCTAssertTrue(addTask.waitForExistence(timeout: 10), "Settings › Scheduled Tasks has no +")
+        XCTAssertTrue(addTask.waitForExistence(timeout: 10), "More › Scheduled Tasks has no +")
         XCTAssertEqual(addTask.label, "Add scheduled task")
         try checkBar("cron.add", "Add scheduled task", page: "Scheduled Tasks")
         addTask.tap()

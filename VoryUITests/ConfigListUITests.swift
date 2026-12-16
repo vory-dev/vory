@@ -102,6 +102,6 @@ final class ConfigListUITests: XCTestCase {
         let a = XCTAttachment(screenshot: app.screenshot()); a.name = "config-list"; a.lifetime = .keepAlways; add(a)
         XCTAssertFalse(field.exists, "the list can be typed in")
         XCTAssertEqual(more.count, 0, "the list was saved as \(more.map { $0["command_allowlist"] ?? "nothing" })")
-        XCTAssertTrue(app.staticTexts["Change this on the Approvals page."].exists, "the list doesn't say where it is changed")
+        XCTAssertTrue(app.staticTexts["Change this in Settings › Approval rules."].exists, "the list doesn't say where it is changed")
     }
 }

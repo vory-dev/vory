@@ -312,7 +312,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// bar's capsules must not stand over the pushed page, nor come back before the page has
     /// gone (2026-10-12: "swiping back on other pages is broken"), and the title capsule
     /// must be back and live once the page is at its root.
-    func testPushedPageSwipeBack() throws {
+    @MainActor func testPushedPageSwipeBack() throws {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "settings")
         pause(4)
@@ -335,8 +335,8 @@ final class SmoothnessPerfUITests: XCTestCase {
         XCTAssertTrue(title.waitForExistence(timeout: 5) && title.isHittable, "the Settings title capsule is not back")
         // A cancelled swipe: the pushed page stays, where it was, and the capsule stays away.
         openRow()
-        // The pushed page's own header (the first row is Gateways): it must not move.
-        let header = app.staticTexts["Gateways"].firstMatch
+        // The pushed page's own header (the first row is Gateways and Status): it must not move.
+        let header = app.staticTexts["Gateways and Status"].firstMatch
         let headerTop = header.waitForExistence(timeout: 3) ? header.frame.minY : nil
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5)).press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)), withVelocity: .slow, thenHoldForDuration: 0.3)
         pause(1.5); shot("settings-cancelled")
@@ -1024,7 +1024,7 @@ final class SmoothnessPerfUITests: XCTestCase {
         try app.requireMorphBar()
         func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
         pause(2); shot("settings-root")
-        // HERMES_E2E_ROW picks the row (settings.row.profile); the first row otherwise.
+        // HERMES_E2E_ROW picks the row (settings.row.model); the first row otherwise.
         let rowID = ProcessInfo.processInfo.environment["HERMES_E2E_ROW"] ?? ""
         let row = rowID.isEmpty ? app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'settings.row.'")).firstMatch : any(rowID)
         XCTAssertTrue(row.waitForExistence(timeout: 10), "no settings row")

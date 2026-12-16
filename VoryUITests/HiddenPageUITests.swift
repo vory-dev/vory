@@ -58,7 +58,7 @@ final class HiddenPageUITests: XCTestCase {
     /// On the Duo vertical strip, `chats.profile` and `chats.search` are shared strip controls on every root tab.
     private func otherTabIDs(duoStrip: Bool) -> [String] {
         var ids = ["chats.view", "chats.filters", "chats.sort", "chats.compose",
-                   "chats.noChat", "bots.newBot", "settings.row.profile", "settings.row.about"]
+                   "chats.noChat", "bots.newBot", "settings.row.gateways", "settings.row.about"]
         if !duoStrip {
             ids.append("chats.profile")
         }
@@ -164,7 +164,7 @@ final class HiddenPageUITests: XCTestCase {
                 ("chats", duo ? ["chats.view", "chats.filters", "chats.sort", "chats.compose", "chats.noChat"]
                               : ["chats.view", "chats.filters", "chats.sort", "chats.compose", "chats.profile", "chats.noChat"]),
                 ("bots", ["bots.newBot"]),
-                ("settings", ["settings.row.profile", "settings.row.about"])
+                ("settings", ["settings.row.gateways", "settings.row.about"])
             ]
             let allOwn = tabs.reduce(into: Set<String>()) { $0.formUnion($1.own) }
             visit(tabs.map(\.tab))

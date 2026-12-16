@@ -36,10 +36,11 @@ final class ScheduleRow783UITests: XCTestCase {
             .press(forDuration: 0.05, thenDragTo: w.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: to)), withVelocity: .slow, thenHoldForDuration: 0.2)
     }
 
-    /// Settings' row `id`, scrolled to clear of the tab bar and opened.
+    /// Settings' or More's row `id`, scrolled to clear of the tab bar and opened.
     private func openSettingsRow(_ id: String) {
         let row = any("settings.row.\(id)")
-        XCTAssertTrue(any("settings.row.profile").waitForExistence(timeout: 20), "no Settings rows")
+        XCTAssertTrue(any("settings.row.gateways").waitForExistence(timeout: 20), "no Settings rows")
+        XCTAssertTrue(app.goToPage(with: id), "no More page")
         let limit = app.windows.firstMatch.frame.maxY - 150
         for _ in 0..<12 where !(row.exists && row.isHittable && row.frame.maxY < limit) { drag(up: true); pause(0.5) }
         XCTAssertTrue(row.exists && row.isHittable, "no \(id) row on Settings")

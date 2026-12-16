@@ -6,6 +6,7 @@ import XCTest
 /// each come back with the app as it was (`AppFingerprint`, `-vory-app-fingerprint`: the settings, gateways, chats, looks
 /// and widgets); and with the demo already on, Try a demo is not offered. The demo copy over the mock (HERMES_E2E_URL,
 /// HERMES_E2E_TOKEN, HERMES_E2E_BUNDLE).
+@MainActor
 final class TourReplayUITests: XCTestCase {
     private var app: XCUIApplication!
 
@@ -36,7 +37,7 @@ final class TourReplayUITests: XCTestCase {
 
     /// Settings › Troubleshooting, scrolled down to the replay's row.
     private func openTroubleshooting() {
-        XCTAssertTrue(any("settings.row.profile").waitForExistence(timeout: 30), "no Settings rows")
+        XCTAssertTrue(any("settings.row.gateways").waitForExistence(timeout: 30), "no Settings rows")
         let row = any("settings.row.troubleshooting")
         let limit = app.windows.firstMatch.frame.maxY - 150
         for _ in 0..<16 where !(row.exists && row.isHittable && row.frame.maxY < limit) { app.swipeUp(velocity: .slow); pause(0.6) }

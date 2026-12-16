@@ -1,0 +1,257 @@
+import XCTest
+
+/// Settings › More and the pages that took rows in with it, over the mock gateway (HERMES_E2E_URL / TOKEN / BUNDLE): the search
+/// finds a page by the name it had and says where it is, the demo is entered on the gateway's page and left from More, Haptics
+/// and Files work from their new places, the bots' sheets open on Settings › Bots, and each new page passes the accessibility
+/// audit in both looks. A check whose starting point isn't there is skipped with "NOT TESTED".
+@MainActor
+final class MorePageUITests: XCTestCase {
+    private var app: XCUIApplication!
+
+    private func any(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
+    private func pause(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
+
+    private func launch(_ more: [String] = [], look: String = "light", tabs: String = "chats,bots,settings") throws {
+        let e = ProcessInfo.processInfo.environment
+        guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], let bundle = e["HERMES_E2E_BUNDLE"],
+              !url.isEmpty, !token.isEmpty, !bundle.isEmpty else { throw XCTSkip("NOT TESTED: needs the mock (HERMES_E2E_URL / TOKEN / BUNDLE)") }
+        app = XCUIApplication(bundleIdentifier: bundle)
+        app.launchArguments = ["-vory-demo-gateway", url, token, "Workshop", "-companionPromptShown", "YES", "-launchTab", "settings",
+                               "-tabLayout", tabs, "-tabLayout.homeFirstApplied", "YES", "-colorSchemePreference", look] + more
+        app.launch()
+        guard any("settings.row.gateways").waitForExistence(timeout: 30) else { throw XCTSkip("NOT TESTED: no Settings rows") }
+        pause(1.5)
+    }
+    /// Scrolls down until `element` is clear of the tab bar.
+    private func bringClear(_ element: XCUIElement) -> Bool {
+        let limit = app.windows.firstMatch.frame.maxY - 150
+        func isClear() -> Bool { element.exists && element.isHittable && element.frame.maxY < limit }
+        for _ in 0..<14 where !isClear() { app.swipeUp(velocity: .slow); pause(0.8) }
+        return isClear()
+    }
+    /// Opens a row of Settings or of More, from Settings.
+    private func open(_ id: String) throws {
+        let row = any("settings.row.\(id)")
+        guard app.goToPage(with: id), bringClear(row) else { throw XCTSkip("NOT TESTED: the \(id) row can't be tapped") }
+        row.tap(); pause(2)
+    }
+
+    // MARK: The search
+
+    /// Types `words` in the search field of the page in front, in place of what it has.
+    private func search(_ words: String) throws {
+        let field = app.searchFields.allElementsBoundByIndex.first { $0.exists && $0.isHittable }
+        guard let field else { throw XCTSkip("NOT TESTED: no search field in front") }
+        field.tap(); pause(1)
+        let clear = field.buttons["Clear text"].firstMatch
+        if clear.exists { clear.tap(); pause(1) }
+        let left = field.value as? String ?? ""
+        guard left.isEmpty || left == field.placeholderValue else { throw XCTSkip("NOT TESTED: the search field still reads '\(left)' after Clear") }
+        field.typeText(words); pause(1)
+        guard field.value as? String == words else { throw XCTSkip("NOT TESTED: the search field reads '\(field.value ?? "")', not '\(words)'") }
+    }
+    /// What the search's row for a page says, and whether there is one.
+    private func found(_ id: String) -> String? {
+        let row = any("settings.row.\(id)")
+        return row.waitForExistence(timeout: 5) ? "\(row.label) \(row.value ?? "")" : nil
+    }
+
+    /// The names and rows that went, typed on Settings: the page each is on now, and the place it is in. On More too, for a page
+    /// of Settings. A row found opens its page.
+    func testTheSearchFindsAPageByTheNameItHad() throws {
+        continueAfterFailure = true
+        try launch()
+        for (words, id, title, place) in [("Config", "config", "Advanced", "Settings"), ("Approvals", "approvals", "Approval rules", "Settings"),
+                                          ("Profile", "bots", "Bots", "Settings"), ("Status", "gateways", "Gateways and Status", "Settings"),
+                                          ("Clear cached", "troubleshooting", "Troubleshooting", "Settings"), ("Scheduled", "cron", "Scheduled Tasks", "More")] {
+            try search(words)
+            let says = found(id)
+            print("MORE '\(words)' finds \(id): \(says ?? "nothing")")
+            XCTAssertTrue(says?.contains(title) == true && says?.contains(place) == true, "'\(words)' doesn't find \(title) on \(place): \(says ?? "nothing")")
+            XCTAssertFalse(any("settings.row.more").exists, "'\(words)': the page's own rows are still there")
+        }
+        let cron = any("settings.row.cron")
+        guard cron.exists, cron.isHittable else { throw XCTSkip("NOT TESTED: the row found can't be tapped") }
+        cron.tap()
+        XCTAssertTrue(any("cron.add").waitForExistence(timeout: 15), "the row found doesn't open Scheduled Tasks")
+
+        try launch()
+        guard app.goToPage(with: "cron") else { throw XCTSkip("NOT TESTED: no More page") }
+        try search("Voice")
+        let says = found("voice")
+        XCTAssertTrue(says?.contains("Settings") == true, "a search on More doesn't find Voice on Settings: \(says ?? "nothing")")
+    }
+
+    // MARK: The demo
+
+    /// Into the demo on the gateway's page, and out of it on More: the gateway is the one in use again, with its own rows.
+    func testTheDemoIsEnteredOnTheGatewaysPageAndLeftFromMore() throws {
+        continueAfterFailure = true
+        try launch()
+        XCTAssertFalse(any("settings.leaveDemo").exists, "Leave demo is there with no demo")
+        try open("gateways")
+        let into = any("settings.tryDemo")
+        guard bringClear(into) else { return XCTFail("no Try the demo on the gateway's page") }
+        into.tap(); pause(4)
+        app.backToSettings()
+        guard any("settings.leaveDemo").waitForExistence(timeout: 20) else { return XCTFail("Try the demo didn't open the demo, or Settings has no Leave demo") }
+        XCTAssertTrue(any("settings.connectGateway").exists, "Settings has no Connect your gateway in the demo")
+
+        guard app.goToPage(with: "cron") else { throw XCTSkip("NOT TESTED: no More page") }
+        XCTAssertTrue(any("more.connectGateway").exists, "More has no Connect your gateway in the demo")
+        let out = any("more.leaveDemo")
+        guard out.exists, out.isHittable else { return XCTFail("More has no Leave demo to tap") }
+        out.tap()
+        XCTAssertTrue(out.waitForNonExistence(timeout: 20), "More still has Leave demo")
+        pause(2)
+        app.backToSettings()
+        let card = any("settings.row.gateways")
+        XCTAssertTrue(card.waitForExistence(timeout: 20) && card.label.contains("Workshop"), "the gateway from before the demo isn't in use: \(card.exists ? card.label : "no card")")
+        XCTAssertFalse(any("settings.leaveDemo").exists, "Settings still has Leave demo")
+    }
+
+    // MARK: The pages that moved
+
+    /// Both switches are on the Haptics page; the second is off while the first is.
+    func testHapticsHasAPageOfItsOwn() throws {
+        continueAfterFailure = true
+        for on in [true, false] {
+            try launch(["-hapticsEnabled", on ? "YES" : "NO"])
+            try open("haptics")
+            let all = app.switches["Haptics"].firstMatch, typing = app.switches.matching(NSPredicate(format: "label BEGINSWITH 'Typing haptics'")).firstMatch
+            guard all.waitForExistence(timeout: 10), typing.exists else { return XCTFail("Haptics doesn't have its two switches") }
+            XCTAssertEqual(all.value as? String, on ? "1" : "0", "Haptics doesn't show its setting")
+            XCTAssertEqual(typing.isEnabled, on, "Typing haptics is \(typing.isEnabled ? "on offer" : "off") with Haptics \(on ? "on" : "off")")
+        }
+    }
+
+    /// With no Bots tab on the bar, Settings › Bots has the sheets for a new bot and for each bot. Both are opened and cancelled:
+    /// nothing is made, changed or deleted.
+    func testTheBotsOpenInSettings() throws {
+        continueAfterFailure = true
+        try launch(["-bots.glassAll", "YES"], tabs: "chats,settings")
+        try open("bots")
+        let new = any("settings.bots.new"), work = any("settings.bots.bot.work"), name = app.textFields["botSheet.name"].firstMatch
+        let cancel = app.buttons["Cancel"].firstMatch
+        guard bringClear(new) else { return XCTFail("Settings › Bots has no New bot to tap") }
+        XCTAssertTrue(any("settings.bots.bot.default").exists, "the default bot isn't in the list")
+        guard work.exists, work.isHittable else { return XCTFail("the bot 'work' isn't in the list, or can't be tapped") }
+        print("BOTS the row says '\(work.label)', type \(work.elementType.rawValue)")
+        XCTAssertEqual(work.elementType, .button, "a bot's row isn't a button")
+        XCTAssertTrue(work.label.contains("work") && work.label.contains("Glass"), "a bot's row says '\(work.label)'")
+
+        new.tap()
+        XCTAssertTrue(app.navigationBars["New Bot"].waitForExistence(timeout: 10) && name.exists, "New bot doesn't open its sheet")
+        XCTAssertFalse(app.buttons["Create"].firstMatch.isEnabled, "Create is on with no name")
+        guard cancel.exists, cancel.isHittable else { return XCTFail("the New Bot sheet has no Cancel to tap") }
+        cancel.tap()
+        XCTAssertTrue(app.navigationBars["New Bot"].waitForNonExistence(timeout: 10), "the New Bot sheet stays")
+
+        pause(1)
+        work.tap()
+        XCTAssertTrue(app.navigationBars["Edit Bot"].waitForExistence(timeout: 10), "a bot's row doesn't open its sheet")
+        XCTAssertEqual(name.value as? String, "work", "the sheet is another bot's")
+        let delete = app.buttons["Delete work"].firstMatch
+        for _ in 0..<10 where !(delete.exists && delete.isHittable) { app.swipeUp(velocity: .slow); pause(0.8) }
+        XCTAssertTrue(delete.exists && delete.isEnabled, "the sheet has no Delete")
+        guard cancel.exists, cancel.isHittable else { return XCTFail("the Edit Bot sheet has no Cancel to tap") }
+        cancel.tap()
+        XCTAssertTrue(app.navigationBars["Edit Bot"].waitForNonExistence(timeout: 10), "the Edit Bot sheet stays")
+        XCTAssertTrue(work.exists && new.exists, "the list isn't as it was")
+    }
+
+    /// Files from More has the tab's buttons beside the bar's Back. Show hidden files changes its words, and is put back.
+    func testFilesFromMoreHasItsButtons() throws {
+        continueAfterFailure = true
+        try launch()
+        try open("files")
+        let options = any("files.options"), upload = any("files.upload"), back = any("page.back")
+        guard back.waitForExistence(timeout: 10) else { throw XCTSkip("NOT TESTED: no morph bar over the page") }
+        guard options.waitForExistence(timeout: 10), options.isHittable, upload.exists, upload.isHittable else { return XCTFail("Files from More has no Options or no Upload in the bar") }
+        XCTAssertLessThan(back.frame.midX, options.frame.midX, "Options comes before Back")
+        let words = ["Show hidden files", "Hide hidden files"]
+        func offered() -> String? { options.tap(); pause(1); return words.first { app.buttons[$0].exists } }
+        guard let first = offered() else { return XCTFail("Options doesn't offer the hidden files") }
+        XCTAssertTrue(app.buttons["Home"].exists, "Options has no Home")
+        app.buttons[first].tap(); pause(1.5)
+        guard let second = offered() else { return XCTFail("Options doesn't offer the hidden files a second time") }
+        XCTAssertNotEqual(first, second, "Options still says '\(first)' after it")
+        app.buttons[second].tap(); pause(1)
+        XCTAssertTrue(back.exists, "Files went away")
+    }
+
+    // MARK: The audit
+
+    /// Audits what is in front. Every finding is printed; one on an element that is in front counts.
+    private func audit(_ place: String, _ look: String) throws -> [String] {
+        let a = XCTAttachment(screenshot: app.screenshot()); a.name = "\(place)-\(look)"; a.lifetime = .keepAlways; add(a)
+        var flagged: [String] = [], others = 0
+        try app.performAccessibilityAudit(for: [.sufficientElementDescription, .hitRegion, .elementDetection]) { issue in
+            let el = issue.element, front = el.map { $0.exists && $0.isHittable } ?? false
+            let line = "\(look) \(place): \(issue.compactDescription) type \(el?.elementType.rawValue ?? 0) id '\(el?.identifier ?? "")' label '\(el?.label ?? "")' \(el.map { "\($0.frame)" } ?? "no element")"
+            print("MOREAUDIT \(front ? "FRONT" : "other") \(line)")
+            if front { flagged.append(line) } else { others += 1 }
+            return true
+        }
+        print("MOREAUDIT \(look) \(place) done: \(flagged.count) in front, \(others) others")
+        return flagged
+    }
+
+    func testTheNewPagesPassTheAudit() throws {
+        continueAfterFailure = true
+        var flagged: [String] = []
+        func notTested(_ why: String) -> XCTSkip { XCTSkip("NOT TESTED: \(why)") }
+        for look in ["light", "dark"] {
+            try launch(look: look)
+            guard any("settings.row.more").isHittable else { throw notTested("the way to More isn't on Settings' first screen") }
+            flagged += try audit("settings", look)
+            guard bringClear(any("settings.row.about")) else { throw notTested("Settings' last row can't be reached") }
+            flagged += try audit("settings-end", look)
+
+            guard app.goToPage(with: "cron") else { throw notTested("no More page") }
+            flagged += try audit("more", look)
+            guard bringClear(any("settings.row.system")) else { throw notTested("More's last row can't be reached") }
+            flagged += try audit("more-end", look)
+            app.backToSettings()
+
+            try open("files")
+            guard any("files.upload").waitForExistence(timeout: 10) else { throw notTested("Files didn't open from More") }
+            pause(1)
+            flagged += try audit("files", look)
+            app.backToSettings()
+
+            try open("gateways")
+            guard any("settings.addGateway").waitForExistence(timeout: 10) else { throw notTested("Gateways and Status didn't open") }
+            flagged += try audit("gateways", look)
+            let status = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Approval requests:'")).firstMatch
+            guard bringClear(status) else { throw notTested("Status isn't under the gateways") }
+            flagged += try audit("status", look)
+            app.backToSettings()
+
+            // Each from the top: Settings stands wherever the last page left it.
+            try launch(look: look)
+            try open("haptics")
+            guard app.switches["Haptics"].firstMatch.waitForExistence(timeout: 10) else { throw notTested("Haptics didn't open") }
+            flagged += try audit("haptics", look)
+
+            try launch(look: look)
+            try open("bots")
+            guard app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Default bot'")).firstMatch.waitForExistence(timeout: 10) else { throw notTested("Bots didn't open") }
+            flagged += try audit("bots", look)
+            guard bringClear(any("settings.bots.new")) else { throw notTested("no New bot on Settings › Bots") }
+            flagged += try audit("bots-end", look)
+
+            try launch(look: look)
+            try open("troubleshooting")
+            guard bringClear(app.buttons["Clear cached chats"].firstMatch) else { throw notTested("no Clear cached chats on Troubleshooting") }
+            flagged += try audit("troubleshooting", look)
+
+            try launch(look: look)
+            try search("Config")
+            app.typeText("\n"); pause(1.5)
+            guard any("settings.row.config").exists else { throw notTested("the search found nothing") }
+            flagged += try audit("search", look)
+        }
+        XCTAssertEqual(flagged, [], "the audit flags something on a new page")
+    }
+}

@@ -171,7 +171,7 @@ final class ConfigApprovalsAuditUITests: XCTestCase {
             guard rules.firstMatch.waitForExistence(timeout: 20) else { throw notTested("the Config page didn't show its list") }
             try bringClear(rules.firstMatch, "the list", clear: true)
             var rows = try find("the list", rules) + find("the list's name", labelled("label == 'command_allowlist'"))
-            rows += asText(["git status\ndocker ps", "Change this on the Approvals page.", "Command Allowlist", "Max Live Sessions",
+            rows += asText(["git status\ndocker ps", "Change this in Settings › Approval rules.", "Command Allowlist", "Max Live Sessions",
                             "Default model (e.g. anthropic/claude-sonnet-4.6)"])
             rows += try find("the text setting", app.textFields.matching(NSPredicate(format: "label == 'model' AND value == 'typed-here'")))
             try audit("config-list-and-text", changed: rows)
@@ -203,13 +203,14 @@ final class ConfigApprovalsAuditUITests: XCTestCase {
 
     // MARK: The Bot picker
 
-    /// The picker at the top of every page for one bot, in the order of Settings' rows.
+    /// The picker at the top of every page for one bot, in the order of Settings' rows and then of More's.
     func testEachPagesBotPicker() throws {
         try inBothLooks {
             try launch("settings", [:])
             guard any("settings.row.gateways").waitForExistence(timeout: 30) else { throw notTested("Settings isn't open") }
-            for page in ["plugins", "model", "config", "env", "tools", "skills", "mcp", "approvals", "sessions", "channels"] {
-                // One further down than Settings has drawn yet is there once it has been scrolled to.
+            for page in ["model", "config", "env", "approvals", "sessions", "plugins", "tools", "skills", "mcp", "channels"] {
+                guard app.goToPage(with: page) else { throw notTested("More isn't open for \(page)") }
+                // One further down than the list has drawn yet is there once it has been scrolled to.
                 let row = any("settings.row.\(page)")
                 try bringClear(row, "the \(page) row", clear: true)
                 row.tap()
@@ -217,7 +218,7 @@ final class ConfigApprovalsAuditUITests: XCTestCase {
                 guard picker.firstMatch.waitForExistence(timeout: 20) else { throw notTested("no Bot picker on \(page)") }
                 pause(1.5)
                 try audit("picker-\(page)", changed: find("the picker on \(page)", picker))
-                any("page.back").tap(); pause(1.5)
+                app.backToSettings()
             }
         }
     }

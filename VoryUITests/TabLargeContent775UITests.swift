@@ -25,7 +25,7 @@ final class TabLargeContent775UITests: XCTestCase {
         }
         print("LCV775 pressing tab.settings \(tab.frame)")
         tab.press(forDuration: 6.0)
-        let opened = app.descendants(matching: .any).matching(identifier: "settings.row.profile").firstMatch.waitForExistence(timeout: 5)
+        let opened = app.descendants(matching: .any).matching(identifier: "settings.row.gateways").firstMatch.waitForExistence(timeout: 5)
         print("LCV775 released; Settings opened: \(opened)")
         let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); a.name = "lcv775-after"; a.lifetime = .keepAlways; add(a)
     }

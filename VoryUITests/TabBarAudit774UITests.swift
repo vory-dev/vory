@@ -67,7 +67,7 @@ final class TabBarAudit774UITests: XCTestCase {
     func testSettingsWithTheBar() throws {
         for look in ["light", "dark"] {
             try launch(look, tab: "settings")
-            XCTAssertTrue(any("settings.row.profile").waitForExistence(timeout: 20), "Settings didn't open")
+            XCTAssertTrue(any("settings.row.gateways").waitForExistence(timeout: 20), "Settings didn't open")
             let w = app.windows.firstMatch
             for _ in 0..<10 {
                 let start = w.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))

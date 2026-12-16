@@ -68,7 +68,7 @@ final class BoardEditUITests: XCTestCase {
         print("CHAT-SHOT \(d.appendingPathComponent("\(name).png").path)")
     }
 
-    func testTheTaskSheetRenamesAndEditsTheDescription() throws {
+    @MainActor func testTheTaskSheetRenamesAndEditsTheDescription() throws {
         guard env != nil else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = false
         app = XCUIApplication()
@@ -85,15 +85,16 @@ final class BoardEditUITests: XCTestCase {
         if hittable(chips, timeout: 12) == nil {
             // Not in front after all (a fresh install applies its first-run bar before the
             // launch arguments are seen, now and then): the Board's tab if it is on the bar,
-            // else Settings › Hermes › Board, which opens the same page.
+            // else Settings › More › Board, which opens the same page.
             if let tab = hittable(app.buttons.matching(identifier: "tab.kanban"), timeout: 5) {
                 tab.tap()
             } else {
                 guard let settings = hittable(app.buttons.matching(identifier: "tab.settings"), timeout: 10) else { return XCTFail("no Settings tab") }
                 settings.tap()
+                app.goToPage(with: "kanban")
                 guard let row = hittable(app.buttons.matching(identifier: "settings.row.kanban"), timeout: 15) else {
                     shot("board-no-page")
-                    return XCTFail("no Board row in Settings (bars: \(app.navigationBars.allElementsBoundByIndex.map { $0.identifier }))")
+                    return XCTFail("no Board row on More (bars: \(app.navigationBars.allElementsBoundByIndex.map { $0.identifier }))")
                 }
                 row.tap()
             }

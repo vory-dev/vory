@@ -524,7 +524,7 @@ final class ReplyBar59UITests: XCTestCase {
             back.tap(); pause(1.0)
         }
         // The Settings tab once it's hittable (up to 2 s), then the Voice row by its own id, `settings.row.voice`
-        // (SettingsView: `Row(id: "voice", ...)` with `.accessibilityIdentifier("settings.row.\(row.id)")`), up to 3 s. No
+        // (SettingsPages: `SettingsPage.voice`, with `.accessibilityIdentifier("settings.row.\(page.rawValue)")`), up to 3 s. No
         // label search: a CONTAINS search can find the chat list's Voice chat (if the tab hasn't opened) and tap it.
         let settings = app.appTab("settings", title: "Settings", timeout: 2), t0 = Date()
         while !(settings?.isHittable ?? false), Date().timeIntervalSince(t0) < 2 { pause(0.1) }
@@ -533,7 +533,7 @@ final class ReplyBar59UITests: XCTestCase {
         guard let tab = settings, tab.isHittable else { say("VOID settings: the Settings tab not hittable after 2 s; nothing tapped"); return false }
         tab.tap(); pause(1.0)
         // The Settings page's own mark first (its first row, `settings.row.gateways`), up to 3 s. Then the Voice row:
-        // it's the ninth of the App section, below the Gateway and Hermes sections, so on a phone it's below the fold
+        // it's the ninth of the App section, below the Gateway section, More and Hermes setup, so on a phone it's below the fold
         // and the List may not have made it yet. Up to six swipes up on the list, a drag only (no tap), until it's
         // hittable. The list is the one that holds the Settings page's own first row (on the iPad,
         // collectionViews.firstMatch can be the sidebar's); none, VOID, with no swipe anywhere else.

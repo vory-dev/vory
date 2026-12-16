@@ -118,21 +118,21 @@ final class OwnBarPagesUITests: XCTestCase {
         assertTitleCopies("Settings again", 1)
     }
 
-    /// Settings › Status › Sign-in (Edit Gateway again, from another way in), Cancel back to Status.
+    /// Settings › Gateways and Status › Sign-in (Edit Gateway again, from another way in), Cancel back to the page.
     func testStatusSignInKeepsOwnBar() throws {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "settings")
         try app.requireMorphBar()
-        let status = any("settings.row.status")
-        XCTAssertTrue(any("settings.row.profile").waitForExistence(timeout: 15), "no Settings rows")
+        let status = any("settings.row.gateways")
+        XCTAssertTrue(status.waitForExistence(timeout: 15), "no Settings rows")
         pause(2)
-        // Far down a lazy list: in the tree only once scrolled near.
-        for _ in 0..<8 where !(status.exists && status.isHittable) { app.swipeUp(velocity: .slow); pause(0.6) }
-        XCTAssertTrue(status.exists, "no Status row")
         status.tap(); pause(1.5)
-        XCTAssertTrue(any("page.back").waitForExistence(timeout: 5), "Status has no bar Back")
+        XCTAssertTrue(any("page.back").waitForExistence(timeout: 5), "Gateways and Status has no bar Back")
+        // Under the gateways in a lazy list: in the tree only once scrolled near.
         let signIn = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Sign-in'")).firstMatch
-        XCTAssertTrue(signIn.waitForExistence(timeout: 5), "no Sign-in row on Status")
+        let limit = app.windows.firstMatch.frame.maxY - 150
+        for _ in 0..<8 where !(signIn.exists && signIn.isHittable && signIn.frame.maxY < limit) { app.swipeUp(velocity: .slow); pause(0.6) }
+        XCTAssertTrue(signIn.waitForExistence(timeout: 5), "no Sign-in row under the gateways")
         signIn.tap(); pause(1.5)
         shot("status-sign-in")
         assertOwnBar("Status › Sign-in", items: ["Cancel", "Save"], depth: 3)
@@ -140,15 +140,16 @@ final class OwnBarPagesUITests: XCTestCase {
         XCTAssertTrue(any("page.back").waitForExistence(timeout: 5), "the bar's Back did not come back on Status")
     }
 
-    /// Settings › Scheduled Tasks › a job (Save on the right, the system back on the left), back.
+    /// Settings › More › Scheduled Tasks › a job (Save on the right, the system back on the left), back.
     func testTaskDetailKeepsOwnBar() throws {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "settings")
         try app.requireMorphBar()
         let tasks = any("settings.row.cron")
-        XCTAssertTrue(any("settings.row.profile").waitForExistence(timeout: 15), "no Settings rows")
+        XCTAssertTrue(any("settings.row.gateways").waitForExistence(timeout: 15), "no Settings rows")
         pause(2)
-        // Far down a lazy list: in the tree only once scrolled near.
+        XCTAssertTrue(app.goToPage(with: "cron"), "no More page")
+        // Down a lazy list: in the tree only once scrolled near.
         for _ in 0..<8 where !(tasks.exists && tasks.isHittable) { app.swipeUp(velocity: .slow); pause(0.6) }
         XCTAssertTrue(tasks.exists, "no Scheduled Tasks row")
         tasks.tap(); pause(2)
@@ -160,7 +161,7 @@ final class OwnBarPagesUITests: XCTestCase {
         print("OWN-BAR task row \(job?.label ?? "")")
         job?.tap(); pause(1.5)
         shot("task-detail")
-        assertOwnBar("Task detail", items: ["Save"], depth: 3)
+        assertOwnBar("Task detail", items: ["Save"], depth: 4)
         let systemBack = app.navigationBars.buttons.matching(identifier: "BackButton").firstMatch
         XCTAssertTrue(systemBack.exists && systemBack.isHittable, "the task page has no system back")
         systemBack.tap(); pause(1.5)
