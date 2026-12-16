@@ -127,7 +127,7 @@ struct ModelMenuContent: View {
             } else if loading {
                 Text("Loading models…")
             } else if let error {
-                Text(RestartRequiredCallout.matches(error) ? "Hermes needs a restart — see \(SettingsPage.system.path)" : error)
+                Text(RestartRequiredCallout.matches(error) ? "Hermes needs a restart: see \(SettingsPage.system.path)" : error)
             }
             Divider()
             // Reasoning effort is its own item in the chat's menu (ReasoningEffortMenu, #301).

@@ -615,7 +615,7 @@ struct ApprovalsView: View {
         let bot = pageBot
         SettingsList {
             PageBotPickerSection(scope: .hermesSetup)
-            SettingsHeaderSection(title: SettingsPage.approvals.title, symbol: "checkmark.shield", color: .green, description: "How commands get approved — manual, smart or off — and what is always allowed.")
+            SettingsHeaderSection(title: SettingsPage.approvals.title, symbol: "checkmark.shield", color: .green, description: "How commands get approved (manual, smart or off) and what is always allowed.")
             DemoReadOnlyNote()
             if let bot {
                 // Nothing is shown as the bot's until its config has been read.

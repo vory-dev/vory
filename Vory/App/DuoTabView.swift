@@ -2655,8 +2655,11 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
             #endif
         }
 
+        /// Only for a chat or a group, which has the tab bar hidden. Any other page's first button can take over the picker's
+        /// own view in the strip, and would stay as invisible as the picker was made.
         private func hideBotPickerForPush(
             pair: (stackVC: UIViewController, nav: UINavigationController),
+            pushed: UIViewController,
             animated: Bool
         ) {
             let nav = pair.nav
@@ -2672,8 +2675,9 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
             let tc = pair.stackVC.transitionCoordinator ?? nav.transitionCoordinator
             if animated, let tc {
                 guard !initialScan.targets.isEmpty || !initialScan.singleSlotAncestors.isEmpty else { return }
-                let scheduled = tc.animate(alongsideTransition: { [weak self, weak nav] _ in
-                    guard let self, let nav,
+                let scheduled = tc.animate(alongsideTransition: { [weak self, weak nav, weak pushed] _ in
+                    // Read here: by now the pushed page has said whether it hides the tab bar (`DuoTabBarHider`).
+                    guard let self, let nav, pushed?.hidesBottomBarWhenPushed == true,
                           let liveWin = self.view.window ?? nav.viewIfLoaded?.window else { return }
                     let targets = DuoBotPickerLocator.resolveAlongsideTargets(
                         initialScan: initialScan,
@@ -2696,7 +2700,7 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
                 })
                 if scheduled { return }
             }
-            guard !initialScan.targets.isEmpty else { return }
+            guard pushed.hidesBottomBarWhenPushed, !initialScan.targets.isEmpty else { return }
             fadeBotPickerViews(initialScan.targets, animated: false, in: win, nav: nav)
         }
 
@@ -2721,7 +2725,7 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
                 }
                 #endif
             }
-            hideBotPickerForPush(pair: pair, animated: animated)
+            hideBotPickerForPush(pair: pair, pushed: pushed, animated: animated)
         }
 
         override func viewWillAppear(_ animated: Bool) {

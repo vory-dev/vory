@@ -152,7 +152,7 @@ enum SiriWords {
     static func answered(_ answer: ApprovalAnswer, _ outcome: ChatSession.AnswerOutcome) -> String {
         switch outcome {
         case .taken: return answer == .approve ? "Allowed." : "Denied."
-        case .over: return "That approval isn't waiting any more."
+        case .over: return "That approval isn't waiting anymore."
         case .notTaken: return "Your answer didn't go through. The approval is still waiting."
         case .unknown: return "The gateway hasn't answered, so I don't know if your answer went through."
         }

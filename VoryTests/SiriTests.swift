@@ -63,7 +63,7 @@ import Testing
         #expect(SiriWords.answered(.approve, .taken) == "Allowed.")
         #expect(SiriWords.answered(.deny, .taken) == "Denied.")
         for answer in [ApprovalAnswer.approve, .deny] {
-            #expect(SiriWords.answered(answer, .over) == "That approval isn't waiting any more.")
+            #expect(SiriWords.answered(answer, .over) == "That approval isn't waiting anymore.")
             #expect(SiriWords.answered(answer, .notTaken) == "Your answer didn't go through. The approval is still waiting.")
             #expect(SiriWords.answered(answer, .unknown) == "The gateway hasn't answered, so I don't know if your answer went through.")
         }
