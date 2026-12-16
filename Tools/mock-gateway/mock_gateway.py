@@ -2045,7 +2045,8 @@ async def bot_answer(connection, request, route: str):
         count["failed"] += 1
         response = _json_response(fault["status"], {"detail": f"mock: {bot}'s {route} failed on purpose"})
     else:
-        response = _process_request(connection, request)
+        answer = _process_request(connection, request)
+        response = await answer if asyncio.iscoroutine(answer) else answer
         if route == "config" and bot in BOT_FAULTS["config"] and response.status_code == 200:
             config = {**CONFIG}
             for key, value in BOT_FAULTS["config"][bot].items():
@@ -2311,7 +2312,8 @@ async def process_request(connection, request):
         # Held as the hold stood when the request came; counted only if that hold still stands when it goes out.
         seconds, empty, was = SESSIONS_HOLD["seconds"], SESSIONS_HOLD["empty"], SESSIONS_HOLD["set"]
         await asyncio.sleep(seconds)
-        response = _process_request(connection, request)
+        answer = _process_request(connection, request)
+        response = await answer if asyncio.iscoroutine(answer) else answer
         if empty and getattr(response, "status_code", 0) == 200:
             response = _json_response(200, {"sessions": [], "total": 0, "limit": 100, "offset": 0})
         if SESSIONS_HOLD["set"] == was:
@@ -2319,7 +2321,8 @@ async def process_request(connection, request):
             SESSIONS_HOLD["sent"] = (SESSIONS_HOLD["sent"] + [round(time.time(), 3)])[-50:]
         print(f"[mock] /api/sessions held {seconds:g} s{' and answered empty' if empty else ''}", flush=True)
         return response
-    return _process_request(connection, request)
+    answer = _process_request(connection, request)
+    return await answer if asyncio.iscoroutine(answer) else answer
 
 
 def _process_request(connection, request):
