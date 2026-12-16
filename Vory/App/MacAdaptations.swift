@@ -121,7 +121,9 @@ extension View {
         #if os(macOS)
         modifier(MacUntitledPage())
         #else
-        navigationTitle("").navigationBarTitleDisplayMode(.inline)
+        navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
+            .sheetChatDestination()
         #endif
     }
 
@@ -227,6 +229,7 @@ extension View {
         // One structure whether or not it is set, so a page whose answer changes (the Board, once
         // it knows it has several boards) keeps its state.
         background { if keepsOwnBar { OwnBarMarker().frame(width: 0, height: 0).accessibilityHidden(true) } }
+            .sheetChatDestination()
         #endif
     }
 }

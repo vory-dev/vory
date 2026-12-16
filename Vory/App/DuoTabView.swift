@@ -192,6 +192,68 @@ struct DuoComposeSheetRequest: Identifiable, Equatable, Sendable {
     var pendingComposePush: PendingComposePush?
     /// Active composed chat/group pushed onto each non-Chats tab's own `NavigationStack`.
     var composedPushByTab: [AppModel.AppTab: ComposedDestination] = [:]
+    #if os(iOS)
+    /// Stable identity token held in `@State` by each mounted page on a non-Chats tab.
+    final class SheetChatPageToken {
+        /// Unique identifier for this mounted page instance.
+        let id = UUID()
+    }
+    /// Weak reference to a mounted page token, paired with whether it marks the tab's first page.
+    struct WeakPageToken {
+        /// Weak reference to the page's token so deallocated pages drop out on their own.
+        weak var token: SheetChatPageToken?
+        /// True when this token belongs to the tab's first page (`DuoRootToolbar`).
+        var first = false
+    }
+    /// Weak owner of the active sheet chat on each non-Chats tab; nil means first-page fallback.
+    var sheetChatOwnerByTab: [AppModel.AppTab: WeakPageToken] = [:]
+    /// Live pages currently visible on each non-Chats tab, ordered oldest to frontmost.
+    @ObservationIgnored private var sheetChatPages: [AppModel.AppTab: [WeakPageToken]] = [:]
+    /// Identifier of the first-page token live when the active sheet chat opened, or nil if opened deeper.
+    @ObservationIgnored private var sheetChatOwnerFirstTokenByTab: [AppModel.AppTab: UUID] = [:]
+
+    /// Records `token` as the frontmost visible page on `tab`, clearing any stale sheet chat on a different first page.
+    func sheetChatPageAppeared(_ token: SheetChatPageToken, on tab: AppModel.AppTab, first: Bool = false) {
+        if first, sheetChatOwnerByTab[tab] != nil, sheetChatOwnerFirstTokenByTab[tab] != token.id {
+            clearSheetChat(on: tab)
+        }
+        sheetChatPages[tab] = (sheetChatPages[tab] ?? []).filter { $0.token != nil && $0.token !== token }
+            + [WeakPageToken(token: token, first: first)]
+    }
+
+    /// Removes `token` and any deallocated tokens from `tab`'s visible page list.
+    func sheetChatPageDisappeared(_ token: SheetChatPageToken, on tab: AppModel.AppTab) {
+        sheetChatPages[tab] = (sheetChatPages[tab] ?? []).filter { $0.token != nil && $0.token !== token }
+    }
+
+    /// Opens a chat or group started from the New Message sheet on `tab`, latching the frontmost live page when no live sheet chat is open.
+    func openSheetChat(_ destination: ComposedDestination, on tab: AppModel.AppTab) {
+        if !hasActiveSheetChat(on: tab) {
+            let live = (sheetChatPages[tab] ?? []).filter { $0.token != nil }
+            sheetChatPages[tab] = live
+            sheetChatOwnerByTab[tab] = live.last.map { WeakPageToken(token: $0.token) }
+            sheetChatOwnerFirstTokenByTab[tab] = live.last(where: { $0.first })?.token?.id
+        }
+        composedPushByTab[tab] = destination
+    }
+
+    /// Clears the active sheet chat slot and its owner tracking on `tab`.
+    func clearSheetChat(on tab: AppModel.AppTab) {
+        composedPushByTab[tab] = nil
+        sheetChatOwnerByTab[tab] = nil
+        sheetChatOwnerFirstTokenByTab[tab] = nil
+    }
+    #endif
+
+    /// Whether `tab` holds an active sheet chat whose owner is still alive, or that falls back to the first page.
+    func hasActiveSheetChat(on tab: AppModel.AppTab) -> Bool {
+        guard composedPushByTab[tab] != nil else { return false }
+        #if os(iOS)
+        return sheetChatOwnerByTab[tab].map { $0.token != nil } ?? true
+        #else
+        return true
+        #endif
+    }
     /// Per-tab `NavigationPath` container so mutating one tab's path never invalidates other tabs.
     @MainActor @Observable final class TabPathBox {
         var path = NavigationPath() {
@@ -344,11 +406,15 @@ extension AppModel {
                 NotificationCenter.default.post(name: .hermesSessionsChanged, object: nil)
             }
         } else {
-            DuoState.shared.composedPushByTab[pending.tab] = pending.destination
             #if os(iOS)
             if isDuo {
+                DuoState.shared.composedPushByTab[pending.tab] = pending.destination
                 DuoState.shared.appendComposed(pending.destination, on: pending.tab)
+            } else {
+                DuoState.shared.openSheetChat(pending.destination, on: pending.tab)
             }
+            #else
+            DuoState.shared.composedPushByTab[pending.tab] = pending.destination
             #endif
             if case .group = pending.destination {
                 NotificationCenter.default.post(name: .hermesSessionsChanged, object: nil)
@@ -380,8 +446,7 @@ extension AppModel {
 
 /// Wraps a non-Chats tab's root stack. `/new` and New Chat on a bot's page go on the stack's path (`TabChatPushes`),
 /// pushing via stock `.navigationDestination(for:)`, matching Chats' stack push/pop lifecycle; the New Message sheet uses
-/// the path on iPhone Duo (`model.isDuo`) and `.navigationDestination(item:)` on the tab's first page everywhere else
-/// (`DuoRootToolbar`), so the chat opens from the tab's first page.
+/// the path on iPhone Duo (`model.isDuo`), `.sheetChatDestination` on iOS off the Duo, and `DuoRootToolbar` on macOS.
 /// On iPhone Duo (`model.isDuo`) the path is `DuoState.shared.pathBinding(for: tab)`; everywhere else (other iPhones,
 /// iPad, macOS) the stack has its own, or the page's.
 struct DuoTabNavigationStack<Content: View>: View {
@@ -442,7 +507,8 @@ private struct TabChatPushes: ViewModifier {
             .onChange(of: model.newChatRequest?.id) { _, _ in
                 guard let r = model.takeNewChatRequest(on: tab) else { return }
                 let route = ChatRoute(storedID: nil, title: nil, profile: r.profile, token: UUID())
-                if !model.isDuo, let active = DuoState.shared.composedPushByTab[tab], case .chat = active {
+                if !model.isDuo, DuoState.shared.hasActiveSheetChat(on: tab),
+                   let active = DuoState.shared.composedPushByTab[tab], case .chat = active {
                     DuoState.shared.composedPushByTab[tab] = .chat(route)
                 } else {
                     DuoState.append(.chat(route), to: &path)
@@ -905,8 +971,8 @@ struct DuoComposeToolbarButton: View {
 /// - Vertical strip poses (`model.tabBarVertical`): Search (`.topBarPinnedTrailing`), Bot (`.topBarLeading`),
 ///   Compose (`.topBarTrailing`, `.verticalPreferred`), sitting top-to-bottom above Apple's stock `TabView`.
 /// - Open Duo upright (`!model.tabBarVertical`): Compose in the horizontal top bar.
-/// - For non-Chats tabs off the Duo, also hosts the `.navigationDestination(item:)` slot that opens a chat/group
-///   started from the New Message sheet from the tab's first page on this tab's own `NavigationStack` without changing
+/// - For non-Chats tabs off the Duo, hosts `.sheetChatDestination(tab: tab, first: true)` on iOS
+///   (`.navigationDestination(item:)` on macOS) for New Message sheet pushes without changing
 ///   `model.selectedTab`; on the Duo, hosts its pre-configured stock Back item and root bar bridge for clean strip
 ///   handover and interactive tab-bar return.
 struct DuoRootToolbar: ViewModifier {
@@ -916,6 +982,7 @@ struct DuoRootToolbar: ViewModifier {
     /// False where another bar on the page has Compose: the chat list's, standing over the empty detail column.
     var includeCompose: Bool = true
 
+    #if !os(iOS)
     private var composedDestination: Binding<DuoState.ComposedDestination?> {
         Binding(
             get: { DuoState.shared.composedPushByTab[tab] },
@@ -928,6 +995,7 @@ struct DuoRootToolbar: ViewModifier {
             }
         )
     }
+    #endif
 
     @MainActor @ToolbarContentBuilder private func stripToolbarItems() -> some ToolbarContent {
         if model.isDuo {
@@ -966,6 +1034,11 @@ struct DuoRootToolbar: ViewModifier {
                 .background(InteractivePopEnabler())
                 .toolbar { stripToolbarItems() }
         } else {
+            #if os(iOS)
+            content
+                .toolbar { stripToolbarItems() }
+                .sheetChatDestination(tab: tab, first: true)
+            #else
             content
                 .toolbar { stripToolbarItems() }
                 .navigationDestination(item: composedDestination) { destination in
@@ -976,6 +1049,7 @@ struct DuoRootToolbar: ViewModifier {
                         RoomView(room: route.room, initialText: route.initialText).id(route).pushedPage()
                     }
                 }
+            #endif
         }
     }
 }
@@ -985,6 +1059,62 @@ extension View {
         modifier(DuoRootToolbar(tab: tab, includeLeadingBot: includeLeadingBot, includeCompose: includeCompose))
     }
 }
+
+#if os(iOS)
+/// Hosts the `.navigationDestination(item:)` slot for chats started from the New Message sheet on iOS off the Duo,
+/// registering the page in `DuoState` while visible so the frontmost page opens the chat.
+private struct SheetChatDestination: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Environment(\.pageTab) private var pageTab
+    /// Identity token kept in state for this mounted page instance.
+    @State private var token = DuoState.SheetChatPageToken()
+    /// Explicit tab passed by the tab's first page; pushed pages leave this nil and read `\.pageTab`.
+    var tab: AppModel.AppTab? = nil
+    /// True only on the tab's first page, which acts as fallback owner and clears stale slots on return.
+    var first = false
+
+    /// Whether this modifier owns the sheet chat destination slot on `tab`.
+    private func answers(_ tab: AppModel.AppTab) -> Bool {
+        DuoState.shared.sheetChatOwnerByTab[tab].map { $0.token === token } ?? first
+    }
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if let tab = tab ?? pageTab, tab != .chats, !model.isDuo {
+            let _ = answers(tab) ? DuoState.shared.composedPushByTab[tab] : nil
+            content
+                .onAppear { DuoState.shared.sheetChatPageAppeared(token, on: tab, first: first) }
+                .onDisappear { DuoState.shared.sheetChatPageDisappeared(token, on: tab) }
+                .navigationDestination(item: Binding<DuoState.ComposedDestination?>(
+                    get: { answers(tab) ? DuoState.shared.composedPushByTab[tab] : nil },
+                    set: { value in
+                        guard answers(tab) else { return }
+                        if let value {
+                            DuoState.shared.composedPushByTab[tab] = value
+                        } else {
+                            DuoState.shared.clearSheetChat(on: tab)
+                        }
+                    }
+                )) { destination in
+                    switch destination {
+                    case .chat(let route):
+                        ConversationView(route: route).leaves(withBot: route.profile).id(route).pushedPage()
+                    case .group(let route):
+                        RoomView(room: route.room, initialText: route.initialText).id(route).pushedPage()
+                    }
+                }
+        } else {
+            content
+        }
+    }
+}
+
+extension View {
+    /// Attaches the iOS non-Duo destination slot for chats started from the New Message sheet.
+    func sheetChatDestination(tab: AppModel.AppTab? = nil, first: Bool = false) -> some View {
+        modifier(SheetChatDestination(tab: tab, first: first))
+    }
+}
+#endif
 
 /// Compact bot identity button for `ToolbarItem(placement: .principal)` in Open Duo Upright's stock horizontal
 /// navigation bar (`ConversationView`), replacing the custom `MorphTopBar` chat header there.

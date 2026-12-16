@@ -136,7 +136,7 @@ import UIKit
             DuoState.shared.pendingComposePush = prevPending
             DuoState.shared.composedPushByTab = prevPushes
         }
-        try onScreen(page, m) { nav in
+        try onScreen(page.environment(\.pageTab, tab), m) { nav in
             let deep = try openPages(nav)
             let before = nav.viewControllers
             try #require(before.count == deep + 1)
@@ -168,14 +168,68 @@ import UIKit
         }
     }
 
+    /// Pages opened by plain links, as in Settings, one deep and two: they aren't on the stack's path. The New Message
+    /// sheet's push (`DuoRootToolbar`) goes on top of them, Back leads to the page it was opened on, and one more Back to
+    /// the one before.
+    @Test(arguments: [1, 2]) func sheetChatOpensOverPlainLinks(deep: Int) throws {
+        try checkSheetChat(
+            on: .settings,
+            DuoTabNavigationStack(tab: .settings) { PlainLinks(deep: deep).duoRootToolbar(tab: .settings) },
+            withNew: false
+        ) { nav in
+            for _ in 0..<deep { try openTheLink(in: nav) }
+            return deep
+        }
+    }
+
     /// `/new` typed in a chat that came from the New Message sheet takes that chat's place on that tab, and Back leads to
-    /// the page before (tested at the tab's root).
-    @Test(arguments: [0]) func newInASheetsChatTakesItsPlace(deep: Int) throws {
+    /// the page before (tested at the tab's root and over a plain-link page).
+    @Test(arguments: [0, 1]) func newInASheetsChatTakesItsPlace(deep: Int) throws {
         try checkSheetChat(
             on: .settings,
             DuoTabNavigationStack(tab: .settings) { PlainLinks(deep: deep).duoRootToolbar(tab: .settings) },
             withNew: true
-        ) { _ in deep }
+        ) { nav in
+            for _ in 0..<deep { try openTheLink(in: nav) }
+            return deep
+        }
+    }
+
+    /// A page opened by value on the tab's path (as on Home and Bots), and a plain-link page over it (as a bot's card
+    /// over the bot's page): the New Message sheet's push goes on top without dropping either page, Back returns through
+    /// them in order, and `/new` in that sheet chat replaces it in place.
+    @Test(arguments: [false, true]) func sheetChatOpensOverAPageOnThePath(plainOverIt: Bool) throws {
+        for withNew in [false, true] {
+            let stack = PathBox()
+            try checkSheetChat(
+                on: .bots,
+                PathStackHost(tab: .bots, stack: stack, plainOverIt: plainOverIt),
+                withNew: withNew
+            ) { nav in
+                stack.path.append(1)
+                try #require(pages(nav) == 2 && stack.path.count == 1, "the page by value didn't open on the path")
+                if plainOverIt {
+                    try openTheLink(in: nav)
+                    try #require(nav.viewControllers.count == 3 && stack.path.count == 1)
+                    return 2
+                }
+                return 1
+            }
+        }
+    }
+
+    /// The link in the first row of the page in front, opened as the list does it for a tap.
+    private func openTheLink(in nav: UINavigationController) throws {
+        func list(in view: UIView) -> UICollectionView? {
+            if let list = view as? UICollectionView { return list }
+            for sub in view.subviews { if let found = list(in: sub) { return found } }
+            return nil
+        }
+        let count = nav.viewControllers.count, row = IndexPath(item: 0, section: 0)
+        let links = try #require(nav.topViewController.flatMap { list(in: $0.view) }, "no list to tap in")
+        links.delegate?.collectionView?(links, didSelectItemAt: row)
+        if pages(nav) == count { links.delegate?.collectionView?(links, performPrimaryActionForItemAt: row) }
+        try #require(pages(nav) == count + 1, "the plain link didn't open its page")
     }
 
     /// New Chat on a bot's page opens on Bots, by the same way.
@@ -198,7 +252,36 @@ private struct PlainLinks: View {
     var deep: Int
     var body: some View {
         List {
-            if deep > 0 { NavigationLink { PlainLinks(deep: deep - 1) } label: { Text("Open") } } else { Text("The last page") }
+            if deep > 0 { NavigationLink { PlainLinks(deep: deep - 1).pushedPage() } label: { Text("Open") } } else { Text("The last page") }
+        }
+    }
+}
+
+/// Holds a `NavigationPath` for a test stack whose pages open by value.
+@MainActor @Observable private final class PathBox {
+    var path = NavigationPath()
+}
+
+/// A tab stack whose first page pushes a page by value onto `stack.path`; when `plainOverIt` is true, that page's
+/// first row opens a plain-link page on top of it.
+private struct PathStackHost: View {
+    var tab: AppModel.AppTab
+    @Bindable var stack: PathBox
+    var plainOverIt: Bool
+    var body: some View {
+        DuoTabNavigationStack(tab: tab, path: $stack.path) {
+            Text("First page")
+                .duoRootToolbar(tab: tab)
+                .navigationDestination(for: Int.self) { _ in
+                    List {
+                        if plainOverIt {
+                            NavigationLink { Text("Plain page").pushedPage() } label: { Text("Open") }
+                        } else {
+                            Text("By value")
+                        }
+                    }
+                    .pushedPage()
+                }
         }
     }
 }
