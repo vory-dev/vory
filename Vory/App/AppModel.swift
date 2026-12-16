@@ -235,13 +235,15 @@ final class AppModel {
     /// The chat on screen right now (stored id), on any tab's stack. A chat asked for goes by the Chats path instead
     /// (`takeRoute`).
     var visibleChatID: String?
-    /// The chat on screen itself (a fresh one has no stored id yet), for the Mac's Chat menu:
-    /// Stop, Approve, Deny.
+    /// The chat on screen itself (a fresh one has no stored id yet): the one that came up last, on whichever tab.
     var visibleChat: ChatSession?
     /// Each chat page on show, by the page's own id, in the order they appeared (`chatAppeared`, `chatGone`), with the tab it's
     /// on: everywhere but on the Duo a page stays on show while another tab is in front.
-    @ObservationIgnored private var shownPages: [ShownPage] = []
+    private var shownPages: [ShownPage] = []
     private struct ShownPage { let page: UUID; let tab: AppTab; weak var chat: ChatSession?; let chatsRoute: ChatRoute? }
+    /// The chat in front: the one of the last page still up on the tab in front. None when that tab shows no chat, whatever is
+    /// left open on another one.
+    var chatInFront: ChatSession? { shownPages.last { $0.tab == selectedTab && $0.chat != nil }?.chat }
     /// The page in the Chats path that shows its chat, from now on.
     private func shownOnChats(_ page: ShownPage) {
         guard let route = page.chatsRoute, let chat = page.chat else { return }

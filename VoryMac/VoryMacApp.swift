@@ -41,10 +41,8 @@ struct VoryMacApp: App {
     @State private var voiceSession = HandsFreeSession.shared
     @Environment(\.openWindow) private var openWindow
 
-    /// The chat in front: the open chat while the Chats page shows. The Chats page stays
-    /// mounted behind the other pages (MacRootView), so `visibleChat` keeps its chat there;
-    /// the Chat menu acts only on the one on screen, as it did when the page was torn down.
-    private var frontChat: ChatSession? { model.selectedTab == .chats ? model.visibleChat : nil }
+    private var chatMenu: MacChatMenu { MacChatMenu(model: model) }
+    private var frontChat: ChatSession? { chatMenu.chat }
 
     /// Voice mode on the open chat; with none open, a new chat with the default bot, and the
     /// loop starts on it as soon as it is in front. The main window may be closed (the app
@@ -71,14 +69,6 @@ struct VoryMacApp: App {
     @MainActor private static var keptReply: [ObjectIdentifier: String] = [:]
     /// The Board page is the one showing: its menu's keys apply, the Chat menu's ⌘N and ⌘R do not.
     private var boardInFront: Bool { model.selectedTab == .kanban }
-
-    /// The approval the open chat waits on, if any.
-    private var pendingApproval: PendingCard? { frontChat?.cards.first { $0.method == "approval" } }
-
-    private func answerApproval(_ choice: String) {
-        guard let chat = frontChat, let card = pendingApproval else { return }
-        Task { await chat.respond(card: card, result: ["choice": .string(choice)]) }
-    }
 
     var body: some Scene {
         // One window: the app has one gateway, one selection, one open chat. Closing it leaves
@@ -166,12 +156,13 @@ struct VoryMacApp: App {
                 Button("Stop") { if let c = frontChat { Task { await c.stop() } } }
                     .keyboardShortcut(".", modifiers: .command)
                     .disabled(frontChat?.isRunning != true)
-                Button("Allow Once") { answerApproval("once") }
+                let asked = chatMenu.approval
+                Button("Allow Once") { Task { await chatMenu.answer(asked, "once") } }
                     .keyboardShortcut("y", modifiers: [.command, .shift])
-                    .disabled(pendingApproval == nil)
-                Button("Deny") { answerApproval("deny") }
+                    .disabled(asked == nil)
+                Button("Deny") { Task { await chatMenu.answer(asked, "deny") } }
                     .keyboardShortcut("d", modifiers: [.command, .shift])
-                    .disabled(pendingApproval == nil)
+                    .disabled(asked == nil)
                 Divider()
                 // The open chat's newest reply as markdown on the pasteboard (#255): the keyboard and
                 // VoiceOver way to the hover button's Copy.
@@ -243,6 +234,30 @@ struct VoryMacApp: App {
         .windowBackgroundDragBehavior(.enabled)
         .restorationBehavior(.disabled)
         .defaultSize(width: MacVoiceHUD.size.width, height: MacVoiceHUD.size.height)
+    }
+}
+
+/// What the Chat menu acts on: the chat beside the list, and the approval it waits on. The window's pages stay mounted behind
+/// the one on show (MacRootView), so a chat left open on another page is still up, and the menu leaves it alone.
+@MainActor struct MacChatMenu {
+    struct Approval {
+        let chat: ChatSession
+        let card: PendingCard
+    }
+
+    let model: AppModel
+
+    var chat: ChatSession? { model.selectedTab == .chats ? model.chatInFront : nil }
+
+    var approval: Approval? {
+        guard let chat, let card = chat.cards.first(where: { $0.method == "approval" }) else { return nil }
+        return Approval(chat: chat, card: card)
+    }
+
+    /// Answers the approval the menu was showing. With another chat in front by now, or that card no longer up, nothing is sent.
+    func answer(_ asked: Approval?, _ choice: String) async {
+        guard let asked, asked.chat === chat, asked.chat.cards.contains(where: { $0.id == asked.card.id }) else { return }
+        await asked.chat.respond(card: asked.card, result: ["choice": .string(choice)])
     }
 }
 
