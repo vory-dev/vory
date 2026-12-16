@@ -157,6 +157,13 @@ import UIKit
         #expect(!phone.hides, "\(phone)")
     }
 
+    /// A chat inside the Chats split detail column leaves tab bar visibility to the split view instead of `DuoTabBarHider`.
+    @MainActor @Test func aDetailColumnChatDoesNotHideApplesTabBarViaHider() throws {
+        let detail = ConversationView(route: ChatRoute(storedID: "a chat", title: "Soil"), inChats: true, inDetailColumn: true)
+        let result = try pushed(detail, isDuo: true)
+        #expect(!result.hides, "detail column chat should not activate DuoTabBarHider: \(result)")
+    }
+
     /// Group chats and the Companion's setup: nothing of it is on the page, on an iPhone or on the Duo.
     @MainActor @Test func aPageThatWillHideApplesTabBarHasNothingForItYet() throws {
         let there = try pushed(Color.clear.background(DuoTabBarHider(active: true)), isDuo: false)

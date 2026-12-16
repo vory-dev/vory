@@ -38,6 +38,8 @@ struct ConversationView: View {
     var route: ChatRoute
     /// This page stands in the Chats path, where a chat asked for from outside opens; not on Home's stack or a bot's.
     var inChats = false
+    /// This page stands in the Chats split view's detail column (`ChatDetailStack`).
+    var inDetailColumn = false
 
     @State private var chat: ChatSession?
     @State private var loadError: String?
@@ -195,7 +197,6 @@ struct ConversationView: View {
     /// The Mac keeps the Chats page mounted behind the others (`macPageShown`, MainSplitView).
     @Environment(\.macPageShown) private var pageShown
     @Environment(\.wideLayout) private var wide
-    @Environment(\.inChatsDetailColumn) private var inChatsDetailColumn
     /// The keyboard's height above the home-indicator area. Tracked by hand for the dock as the
     /// transcript does for itself: SwiftUI's own avoidance hands the inset to any scroll view in
     /// the dock (the command list) instead of lifting the dock, which left the composer under
@@ -240,7 +241,7 @@ struct ConversationView: View {
 
     private var duoTabBarHider: DuoTabBarHider {
         let base = DuoTabBarHider(
-            active: (model.isDuo && !wide && !inChatsDetailColumn) || nonDuoStockChatBar,
+            active: (model.isDuo && !wide && !inDetailColumn) || nonDuoStockChatBar,
             trackSettlement: model.isDuo && model.tabBarVertical,
             onStripSettledChanged: { settled in
                 if duoStripSettled != settled {
@@ -448,7 +449,7 @@ struct ConversationView: View {
         .background(duoTabBarHider)
         // The open chat's row: a new chat's once it has an id, and the one opened while the Duo was closed.
         .onChange(of: resolvedChat?.storedID, initial: true) { _, id in
-            guard inChatsDetailColumn, model.isDuo else { return }
+            guard inDetailColumn, model.isDuo else { return }
             let row = ChatNavigation.selection(shown: id, was: model.chatSelectionID)
             if model.chatSelectionID != row { model.chatSelectionID = row }
         }

@@ -699,10 +699,11 @@ struct BotDetailView: View {
 struct RoomView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(AppModel.self) private var model
-    @Environment(\.inChatsDetailColumn) private var inChatsDetailColumn
     var room: Room
     /// The first message, when the chat was started from the compose sheet.
     var initialText: String? = nil
+    /// This room stands in the Chats split view's detail column (`ChatDetailStack`).
+    var inDetailColumn = false
     @State private var events: [RoomEvent] = []
     @State private var text = ""
     @State private var error: String?
@@ -748,7 +749,7 @@ struct RoomView: View {
             .background(InteractivePopEnabler())
             // The group chat's row, also when it was opened while the Duo was closed.
             .onAppear {
-                guard inChatsDetailColumn, model.isDuo else { return }
+                guard inDetailColumn, model.isDuo else { return }
                 let row = ChatNavigation.selectionID(ofRoom: room.roomId)
                 if model.chatSelectionID != row { model.chatSelectionID = row }
             }

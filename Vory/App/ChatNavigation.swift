@@ -189,19 +189,18 @@ struct ChatDetailStack<Placeholder: View>: View {
         NavigationStack(path: settledPath) {
             placeholder()
                 .navigationDestination(for: ChatRoute.self) { route in
-                    ConversationView(route: route, inChats: true).id(route).navigationBarBackButtonHidden(true)
+                    ConversationView(route: route, inChats: true, inDetailColumn: true).id(route).navigationBarBackButtonHidden(true)
                         .onAppear { settling.wrappedValue = false }
                         #if DEBUG
                         .onAppear { ChatPathProbe.shared.note("shown split \(route.title ?? "-")") }
                         #endif
                 }
                 .navigationDestination(for: RoomRoute.self) { r in
-                    RoomView(room: r.room, initialText: r.initialText).id(r).navigationBarBackButtonHidden(true)
+                    RoomView(room: r.room, initialText: r.initialText, inDetailColumn: true).id(r).navigationBarBackButtonHidden(true)
                         .onAppear { settling.wrappedValue = false }
                 }
         }
         .id(made)
-        .environment(\.inChatsDetailColumn, true)
     }
 }
 
