@@ -71,10 +71,23 @@ public final class ProjectsStore {
     }
 
     /// Which chats are in which project. Cheap; called again when the session list changes.
-    public func refreshTree() async {
-        guard let runtime, available == true else { return }
-        guard let r: ProjectsTreeResponse = try? await runtime.rpc("projects.tree", ["preview_limit": .number(0), "session_limit": .number(2000)]).decode() else { return }
-        membership = Self.membership(from: r)
+    /// Returns the gateway's answer raw, before this device's pending moves are painted over it
+    /// (#963), so a caller can tell what the gateway actually said from what the app shows.
+    @discardableResult
+    public func refreshTree() async -> [String: String]? {
+        guard let runtime, available == true else { return nil }
+        guard let r: ProjectsTreeResponse = try? await runtime.rpc("projects.tree", ["preview_limit": .number(0), "session_limit": .number(2000)]).decode() else { return nil }
+        let served = Self.membership(from: r)
+        let fence = runtime.pendingMutations.edits
+        if fence.isEmpty { membership = served }
+        else {
+            // A move made here shows until a tree read agrees to it: an answer taken before the
+            // move (projects.db and the session list are separate stores) cannot flicker the
+            // chat's folder chip back (#963).
+            membership = PendingMutations.overlay(fence, on: served)
+            runtime.pendingMutations.treeProved(by: served)
+        }
+        return served
     }
 
     private static func membership(from r: ProjectsTreeResponse) -> [String: String] {
@@ -86,23 +99,31 @@ public final class ProjectsStore {
     }
 
     /// The projects and memberships of bots other than the selected one, for a list that
-    /// shows every bot's chats. Bots that are no longer asked for are dropped.
-    public func refreshOthers(_ profiles: [String]) async {
+    /// shows every bot's chats. Bots that are no longer asked for are dropped. Returns each
+    /// bot's raw answer before the fence (#963), like `refreshTree`.
+    @discardableResult
+    public func refreshOthers(_ profiles: [String]) async -> [String: [String: String]] {
         guard let runtime, available == true else {
             if available == false { others = [:] }
-            return
+            return [:]
         }
         let wanted = profiles.filter { $0 != runtime.selectedProfile }
         var out: [String: Scope] = [:]
+        var served: [String: [String: String]] = [:]
+        let fence = runtime.pendingMutations.edits
         for p in wanted {
             guard let list: ProjectsListResponse = try? await runtime.rpc("projects.list", profile: p).decode() else { continue }
             var scope = Scope(projects: list.projects)
             if let tree: ProjectsTreeResponse = try? await runtime.rpc("projects.tree", ["preview_limit": .number(0), "session_limit": .number(2000)], profile: p).decode() {
-                scope.membership = Self.membership(from: tree)
+                let raw = Self.membership(from: tree)
+                served[p] = raw
+                scope.membership = fence.isEmpty ? raw : PendingMutations.overlay(fence, on: raw)
             }
             out[p] = scope
         }
         others = out
+        if !fence.isEmpty { runtime.pendingMutations.treeProved(by: served.values.reduce(into: [:]) { $0.merge($1) { _, n in n } }) }
+        return served
     }
 
     public enum MoveError: LocalizedError {
@@ -161,18 +182,29 @@ public final class ProjectsStore {
                 throw error
             }
             moved += 1
-            // Shown at once; the tree read below is the truth.
+            // Shown at once, and fenced: a tree read taken before the move landed must not put
+            // the chat's old folder back on its chip (#963).
             if own { membership[id] = project?.id } else if let profile { others[profile, default: Scope()].membership[id] = project?.id }
+            runtime.pendingMutations.fenceProject(id, to: project?.id)
         }
-        await refreshAfterMove(profile: profile)
-        if project == nil, let id = sessionIDs.first, let still = self.project(forSession: id) { throw MoveError.stillInProject(folder, still.name) }
+        let served = await refreshAfterMove(profile: profile)
+        // The gateway's raw answer decides, not the fenced view: a move out that the gateway
+        // undid must still say so, and this device's fence for it is void (#963).
+        if project == nil, let id = sessionIDs.first, let pid = served?[id] {
+            let still = project(id: pid) ?? others.values.compactMap { s in s.projects.first { $0.id == pid } }.first
+            if let still {
+                runtime.pendingMutations.undoProject(id)
+                throw MoveError.stillInProject(folder, still.name)
+            }
+        }
         return moved
     }
 
-    private func refreshAfterMove(profile: String?) async {
-        guard let runtime else { return }
-        if profile == nil || profile == runtime.selectedProfile { await refreshTree() }
-        else { await refreshOthers(Array(others.keys)) }
+    @discardableResult
+    private func refreshAfterMove(profile: String?) async -> [String: String]? {
+        guard let runtime else { return nil }
+        if profile == nil || profile == runtime.selectedProfile { return await refreshTree() }
+        return await refreshOthers(Array(others.keys))[profile ?? ""]
     }
 
     private func rt() throws -> GatewayRuntime {

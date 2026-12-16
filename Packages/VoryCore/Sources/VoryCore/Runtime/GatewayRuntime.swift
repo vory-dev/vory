@@ -150,6 +150,10 @@ public final class GatewayRuntime {
 
     /// The gateway's projects for the selected bot, and which chat is in which.
     public let projects = ProjectsStore()
+    /// Edits made on this device the gateway has not been heard agreeing to (#963): the chat
+    /// list and the project tree paint from it, so an answer taken before the edit cannot
+    /// undo what was just done.
+    public let pendingMutations = PendingMutations()
     /// The gateway's kanban board (its bundled plugin), when it has one.
     public let kanban = KanbanStore()
     /// Speech in and out, by the Speech setting: the gateway's providers or this device's engines.

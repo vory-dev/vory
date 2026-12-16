@@ -611,10 +611,13 @@ struct BotDetailView: View {
     private func delete(_ s: StoredSession) async {
         guard let rt = model.runtime else { return }
         if let chat = rt.chatForStored(s.id) { rt.closeChat(chat) }
+        // Fenced on the connection: the Chats list must not ghost this row from an answer taken
+        // before the delete (#963).
+        rt.pendingMutations.fenceDeletion(s.id)
         // A refusal is said; swallowed, the chat came back with the list as if never deleted (#467).
         var failure: String?
         do { try await SessionMutation.delete(rt.api, id: s.id, profile: profile.name) }
-        catch { failure = SessionMutation.message(for: error) ?? error.localizedDescription }
+        catch { failure = SessionMutation.message(for: error) ?? error.localizedDescription; rt.pendingMutations.undo(s.id) }
         await load()
         if let failure { error = "Could not delete \u{201C}\(s.displayTitle)\u{201D}: \(failure)" }
     }
