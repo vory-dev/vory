@@ -44,6 +44,7 @@ final class DuoFiveTabsUITests: XCTestCase {
         guard win.height > win.width, let strip = app.sideStrip() else {
             throw XCTSkip("NOT TESTED: requires closed iPhone Duo side strip (window \(Int(win.width))x\(Int(win.height)))")
         }
+        print("DUO5TABS POSE closed window \(Int(win.width))x\(Int(win.height)) edge=\(strip.edge) tabs=\(strip.labels.joined(separator: ","))")
         return strip
     }
 
@@ -98,11 +99,23 @@ final class DuoFiveTabsUITests: XCTestCase {
         return true
     }
 
-    private func popBackToMore(stage: String) {
+    private func popBackToMore(stage: String, rowID: String) {
         let back = app.buttons.matching(identifier: "BackButton").firstMatch
         XCTAssertTrue(back.waitForExistence(timeout: 10) && back.isHittable, "\(stage): BackButton missing on pushed page")
         back.tap()
-        XCTAssertTrue(any("more.row.gateways").waitForExistence(timeout: 10), "\(stage): Back did not return to More")
+        let deadline = Date().addingTimeInterval(10)
+        var returned = false
+        while Date() < deadline {
+            if any(rowID).exists || any("more.row.gateways").exists {
+                returned = true
+                break
+            }
+            pause(0.3)
+        }
+        if !returned {
+            DuoTestHelpers.captureFailureDiagnostics(self, tag: "duo5tabs-pop-\(stage)", app: app)
+        }
+        XCTAssertTrue(returned, "\(stage): Back did not return to More (neither '\(rowID)' nor 'more.row.gateways' appeared)")
         pause(0.5)
     }
 
@@ -197,7 +210,7 @@ final class DuoFiveTabsUITests: XCTestCase {
                               "Settings page missing Hermes setup rows")
             }
             opened.append(entry.id)
-            popBackToMore(stage: entry.id)
+            popBackToMore(stage: entry.id, rowID: entry.id)
         }
         print("DUO5TABS opened \(opened.count) More pages: \(opened.joined(separator: ", "))")
         XCTAssertGreaterThanOrEqual(opened.count, 12, "Expected at least 12 More pages opened, got \(opened.count)")

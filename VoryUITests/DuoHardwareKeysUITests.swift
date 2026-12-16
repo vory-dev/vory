@@ -153,6 +153,7 @@ final class DuoHardwareKeysUITests: XCTestCase {
         closed = window.width < 550 && (says.contains("bar trailing") || says.contains("bar leading"))
         let upright = abs(window.width - 669) < 2 && abs(window.height - 951) < 2
         guard closed || upright else { throw nothing(step, "not a Duo closed or upright: \(Int(window.width))x\(Int(window.height)) '\(says)'") }
+        print("DUOHIDE POSE \(closed ? "closed" : "open-upright") window \(Int(window.width))x\(Int(window.height))")
 
         row.tap()
         guard byID("chat.titlePill").waitForExistence(timeout: 20) else { throw nothing(step, "the demo chat didn't open") }

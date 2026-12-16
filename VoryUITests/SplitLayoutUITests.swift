@@ -15,9 +15,16 @@ final class SplitLayoutUITests: XCTestCase {
 
     override func setUp() async throws {
         continueAfterFailure = true
-        app = XCUIApplication()
+        let e = ProcessInfo.processInfo.environment
+        let bundle = (e["HERMES_E2E_BUNDLE"] ?? e["VORY_E2E_BUNDLE"]).flatMap { $0.isEmpty ? nil : $0 }
+        app = bundle.map { XCUIApplication(bundleIdentifier: $0) } ?? XCUIApplication()
         // The finder's readout says whether the device is a Duo (`onADuo`).
-        app.launchArguments = ["-launchTab", "chats", "-vory-strip-finder"]
+        var args = ["-companionPromptShown", "YES", "-launchTab", "chats", "-restore.openChat", "none",
+                    "-colorSchemePreference", "light", "-vory-strip-finder"]
+        if let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty, !token.isEmpty, bundle != nil {
+            args = ["-vory-demo-gateway", url, token, "Workshop"] + args
+        }
+        app.launchArguments = args
         app.launch()
     }
 
@@ -29,9 +36,12 @@ final class SplitLayoutUITests: XCTestCase {
         return value.split(separator: "\n").contains("device|duo")
     }
 
+    private var flatShots: [String] = []
+
     private func shot(_ name: String) {
-        let s = XCUIScreen.main.screenshot()
-        let a = XCTAttachment(screenshot: s); a.name = name; a.lifetime = .keepAlways; add(a)
+        let check = DuoTestHelpers.capturePicture(self, name: name, app: app)
+        if check.flat { flatShots.append(name) }
+        let s = app.windows.firstMatch.screenshot()
         try? s.pngRepresentation.write(to: shotDir.appendingPathComponent("\(name).png"))
         print("CHAT-SHOT \(shotDir.appendingPathComponent("\(name).png").path)")
     }
@@ -44,9 +54,9 @@ final class SplitLayoutUITests: XCTestCase {
 
     @discardableResult
     private func scrollUntilVisible(_ element: XCUIElement, swipes: Int = 6) -> Bool {
-        for _ in 0..<swipes {
+        for i in 0..<swipes {
             if element.exists && element.isHittable { return true }
-            app.swipeUp(velocity: .slow)
+            _ = DuoTestHelpers.swipeWindow(app, up: true, tag: "split-scroll-\(i + 1)")
         }
         return element.exists
     }
@@ -82,7 +92,9 @@ final class SplitLayoutUITests: XCTestCase {
         // On a tall window the whole form is in view and nothing scrolls; a swipe there could
         // land on a row, so only swipe while the button sits in the lower half.
         while !wsResult.exists, Date() < deadline {
-            if test.exists, test.frame.midY > app.windows.firstMatch.frame.height * 0.5 { app.swipeUp(velocity: .slow) }
+            if test.exists, test.frame.midY > app.windows.firstMatch.frame.height * 0.5 {
+                _ = DuoTestHelpers.swipeWindow(app, up: true, tag: "split-connect")
+            }
             _ = wsResult.waitForExistence(timeout: 2)
         }
         if !wsResult.exists { shot("split-0-connection-test") }

@@ -26,6 +26,7 @@ import UIKit
 
         let split = UISplitViewController(style: .doubleColumn)
         split.preferredDisplayMode = .oneBesideSecondary
+        split.preferredSplitBehavior = .tile
         split.setViewController(UINavigationController(rootViewController: UIViewController()), for: .primary)
         split.setViewController(UINavigationController(rootViewController: UIViewController()), for: .secondary)
         host.addChild(split)
@@ -33,6 +34,8 @@ import UIKit
         host.view.addSubview(split.view)
         split.didMove(toParent: host)
         window.layoutIfNeeded()
+        split.view.layoutIfNeeded()
+        split.show(.primary)
         split.view.layoutIfNeeded()
         try #require(!split.isCollapsed)
         try #require(split.displayMode != .secondaryOnly)

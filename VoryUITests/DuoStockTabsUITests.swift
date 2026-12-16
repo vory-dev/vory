@@ -143,14 +143,11 @@ final class DuoStockTabsUITests: XCTestCase {
     }
 
     private func attachStill(_ name: String) {
-        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        shot.name = name
-        shot.lifetime = .keepAlways
-        add(shot)
+        _ = DuoTestHelpers.capturePicture(self, name: name, app: app)
     }
 
     private func attachStripCropStill(_ name: String, strip: (minX: CGFloat, maxX: CGFloat), windowFrame: CGRect) {
-        let full = XCUIScreen.main.screenshot()
+        let full = app.windows.firstMatch.screenshot()
         let img = full.image
         if let cg = img.cgImage {
             let scale = img.scale > 0 ? img.scale : 1
@@ -179,7 +176,7 @@ final class DuoStockTabsUITests: XCTestCase {
     }
 
     private func attachTabBarCropStill(_ name: String, strip: (minX: CGFloat, maxX: CGFloat), tabFrames: [CGRect], windowFrame: CGRect) {
-        let full = XCUIScreen.main.screenshot()
+        let full = app.windows.firstMatch.screenshot()
         let img = full.image
         let validFrames = tabFrames.filter { !$0.isEmpty }
         if let cg = img.cgImage, let first = validFrames.first {
@@ -1325,6 +1322,8 @@ final class DuoStockTabsUITests: XCTestCase {
         case "Bots":
             let botCard = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'bots.card.'")).firstMatch
             XCTAssertTrue(botCard.waitForExistence(timeout: 8), "\(stage): Back/swipe did not return to Bots root")
+        case "Tasks":
+            XCTAssertTrue(byID("cron.add").waitForExistence(timeout: 8), "\(stage): Back/swipe did not return to Tasks root")
         case "More":
             XCTAssertTrue(byID("more.row.gateways").waitForExistence(timeout: 8), "\(stage): Back/swipe did not return to More root")
         default:
@@ -1404,7 +1403,8 @@ final class DuoStockTabsUITests: XCTestCase {
         XCTAssertTrue(more.waitForExistence(timeout: 10), "Composed chat on \(tabTitle) missing chat.more")
         XCTAssertTrue(pill.waitForExistence(timeout: 10), "Composed chat on \(tabTitle) missing chat.titlePill")
         pause(0.6)
-        assertStockBackXCUIElementLabel(back, stage: "compose-open-\(tabTitle)-\(look)", allowedLabels: ["Back", tabTitle])
+        let allowedBackLabels: Set<String> = tabTitle == "Tasks" ? ["Back", "Tasks", "Scheduled Tasks"] : ["Back", tabTitle]
+        assertStockBackXCUIElementLabel(back, stage: "compose-open-\(tabTitle)-\(look)", allowedLabels: allowedBackLabels)
         let tabProbeAfterPush = byID("debug.motionprobe.tab")
         XCTAssertTrue(tabProbeAfterPush.waitForExistence(timeout: 5), "debug.motionprobe.tab missing while composed chat is open on \(tabTitle)")
         XCTAssertEqual(tabProbeAfterPush.value as? String, rawID, "Selected tab changed when composed chat pushed on \(tabTitle)")
@@ -1579,6 +1579,7 @@ final class DuoStockTabsUITests: XCTestCase {
         let composeTabs: [(title: String, rawID: String)] = [
             ("Home", "dashboard"),
             ("Bots", "bots"),
+            ("Tasks", "cron"),
             ("More", "settings"),
             ("Chats", "chats"),
         ]
@@ -2287,10 +2288,10 @@ final class DuoStockTabsUITests: XCTestCase {
         print("STOCKTABS_CODE AUDIT-POSE \(tag)-\(look) window \(Int(winFrame.width))x\(Int(winFrame.height)) uikitItems=\(uikitChats.count) geometryProbe=off pose=\(pose.rawValue)")
         attachStill("duo-stocktabs-audit-chats-\(tag)-\(look)")
 
-        // Include Duo split bar controls, placeholder, Scheduled row, and Duo title pill (standard iPhone's morph bar title is separate).
+        // Include Duo split bar controls, placeholder, and Duo title pill (standard iPhone's morph bar title and the Chats list's Scheduled section header are [OTHER]).
         let touchedIDs: Set<String> = Set([
             "chats.search", "chats.profile", "chats.new", "chats.view",
-            "chats.noChat", "chats.scheduled",
+            "chats.noChat",
             "BackButton", "chat.back", "chat.context", "chat.more", "bots.newBot",
             "settings.duoComposeTap", "settings.duoComposeMenu",
             "debug.liveactivity.count",
@@ -2350,19 +2351,18 @@ final class DuoStockTabsUITests: XCTestCase {
                     return true
                 }
                 // Inside the upright sidebar column, audit top-bar/navigation chrome (including the "Chats" title and
-                // search bar), buttons, and the Scheduled row header, while leaving ordinary two-line chat preview
-                // cells logged as [OTHER] just as on closed Duo, side Duo, and standard iPhones.
+                // search bar) and bar buttons, while leaving chat preview cells and the list's Scheduled section header
+                // logged as [OTHER] (matching Audit81ScreensUITests).
                 let inChatCell = f.map { rect in !rect.isEmpty && chatCells.contains(where: { $0.insetBy(dx: -2, dy: -2).contains(rect) }) } ?? false
-                let inColumnListChrome = (columnListFrame != nil && f != nil && !f!.isEmpty
-                    && columnListFrame!.insetBy(dx: -2, dy: -2).contains(f!)
-                    && (f!.maxY <= columnListFrame!.minY + 160 || (isButtonLike && !inChatCell)))
                 let inScheduledRow = (scheduledFrame != nil && f != nil && !f!.isEmpty
                     && scheduledFrame!.insetBy(dx: -2, dy: -2).contains(f!))
+                let inColumnListChrome = (!inScheduledRow && columnListFrame != nil && f != nil && !f!.isEmpty
+                    && columnListFrame!.insetBy(dx: -2, dy: -2).contains(f!)
+                    && (f!.maxY <= columnListFrame!.minY + 160 || (isButtonLike && !inChatCell)))
                 let touched = touchedIDs.contains(id)
                     || uikitIDs.contains(id)
                     || inUIKitItem
                     || inColumnListChrome
-                    || inScheduledRow
                     || (isDuo && isButtonLike && (inStrip || tabNames.contains(label) || self.isOverflowButton(id: id, label: label, frame: f)))
                 print("STOCKTABS_CODE AUDIT \(stage)-\(tag)-\(look) [\(touched ? "TOUCHED" : "OTHER")] | \(line)")
                 if touched {

@@ -22,11 +22,41 @@ final class MorePageUITests: XCTestCase {
         guard any("settings.row.gateways").waitForExistence(timeout: 30) else { throw XCTSkip("NOT TESTED: no Settings rows") }
         pause(1.5)
     }
-    /// Scrolls down until `element` is clear of the tab bar.
+    /// Scrolls down until `element` is clear of the tab bar. Accepts a last-row element that is
+    /// hittable with its middle above the tab bar once two swipes in a row move it less than 2 pt.
     private func bringClear(_ element: XCUIElement) -> Bool {
-        let limit = app.windows.firstMatch.frame.maxY - 150
+        let win = app.windows.firstMatch.frame
+        let limit = win.maxY - 150
+        let tabBarTop: CGFloat = {
+            // The app's own tab bar, by its Settings button: `morph.bar` is the bar at the top.
+            let ownTab = any("tab.settings")
+            if ownTab.exists && !ownTab.frame.isEmpty { return ownTab.frame.minY }
+            let stockBar = app.tabBars.firstMatch
+            if stockBar.exists && !stockBar.frame.isEmpty { return stockBar.frame.minY }
+            return win.maxY - 84
+        }()
         func isClear() -> Bool { element.exists && element.isHittable && element.frame.maxY < limit }
-        for _ in 0..<14 where !isClear() { app.swipeUp(velocity: .slow); pause(0.8) }
+        var lastMidY: CGFloat?
+        var stalled = 0
+        for i in 0..<14 {
+            if isClear() { return true }
+            let beforeMidY = element.exists ? element.frame.midY : nil
+            _ = DuoTestHelpers.swipeWindow(app, up: true, tag: "more-bringClear-\(i + 1)", anchor: element.exists ? element : nil, pauseSeconds: 0.8)
+            if isClear() { return true }
+            if element.exists && element.isHittable && element.frame.midY < tabBarTop {
+                let nowMidY = element.frame.midY
+                if let prev = beforeMidY ?? lastMidY, abs(nowMidY - prev) < 2.0 {
+                    stalled += 1
+                    if stalled >= 2 { return true }
+                } else {
+                    stalled = 0
+                }
+                lastMidY = nowMidY
+            } else {
+                stalled = 0
+                lastMidY = element.exists ? element.frame.midY : nil
+            }
+        }
         return isClear()
     }
     /// Opens a row of Settings or of More, from Settings.
@@ -152,7 +182,9 @@ final class MorePageUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Edit Bot"].waitForExistence(timeout: 10), "a bot's row doesn't open its sheet")
         XCTAssertEqual(name.value as? String, "work", "the sheet is another bot's")
         let delete = app.buttons["Delete work"].firstMatch
-        for _ in 0..<10 where !(delete.exists && delete.isHittable) { app.swipeUp(velocity: .slow); pause(0.8) }
+        for i in 0..<10 where !(delete.exists && delete.isHittable) {
+            _ = DuoTestHelpers.swipeWindow(app, up: true, tag: "more-editbot-\(i + 1)", pauseSeconds: 0.8)
+        }
         XCTAssertTrue(delete.exists && delete.isEnabled, "the sheet has no Delete")
         guard cancel.exists, cancel.isHittable else { return XCTFail("the Edit Bot sheet has no Cancel to tap") }
         cancel.tap()
