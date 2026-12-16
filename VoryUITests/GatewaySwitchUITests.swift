@@ -10,8 +10,8 @@ final class GatewaySwitchUITests: XCTestCase {
     private static let first = "Workshop", second = "Cabin"
     /// One key only the first gateway has, one only the second has, and one both list and neither has set.
     private static let firstKey = "WORKSHOP_TEST_KEY", secondKey = "CABIN_TEST_KEY", emptyKey = "MADE_UP_TEST_KEY"
-    /// A setting in words and one in a number, side by side on the Config page. The tests go by the words: a number's field
-    /// keeps its old text while the page stays, whatever the page has loaded since (#891), so it is only printed.
+    /// A setting in words and one in a number, side by side on the Config page. A switch of gateways is told by the words; a
+    /// switch of bots by both, since a number's field kept its old text while the page stayed (#891).
     private static let text = "model", number = "model_context_length"
     private var app: XCUIApplication!
     private var one = "", two = ""
@@ -354,6 +354,8 @@ final class GatewaySwitchUITests: XCTestCase {
         try open("settings.row.config")
         let before = shownModel()
         guard before == "workshop-model" else { throw XCTSkip("NOT TESTED: Config started with '\(before)', not the first bot's model") }
+        let number = configField(Self.number)
+        guard number.exists, number.value as? String == "4242" else { throw XCTSkip("NOT TESTED: Config didn't start with the first bot's number") }
         any("tab.bots").tap()
         let work = any("bots.card.work")
         guard work.waitForExistence(timeout: 20) else { throw XCTSkip("NOT TESTED: no work card on the Bots page") }
@@ -366,6 +368,8 @@ final class GatewaySwitchUITests: XCTestCase {
         let after = shownModel()
         print("GATEWAY Config shows \(after) with the work bot in use on the same gateway")
         XCTAssertEqual(after, "workshop-work-model", "Config doesn't show the model of the bot in use")
+        guard number.exists else { throw XCTSkip("NOT TESTED: the number's field isn't on screen after the switch") }
+        XCTAssertEqual(number.value as? String, "6363", "Config doesn't show the number of the bot in use")
     }
 
     // MARK: Scheduled Tasks

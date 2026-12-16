@@ -136,6 +136,8 @@ struct ConfigFormView: View {
     @State private var error: String?
     @State private var search = ""
     @State private var saving: Set<String> = []
+    /// What the gateway has taken since the config was last read, by key.
+    @State private var saved: [String: JSONValue] = [:]
 
     let rt: GatewayRuntime?
 
@@ -193,7 +195,12 @@ struct ConfigFormView: View {
             case .number:
                 if model.isInDemo { LabeledContent(key, value: NumberField.shown(current?.doubleValue ?? 0)) } else {
                     LabeledContent(key) {
-                        NumberField(value: current?.doubleValue ?? 0) { v in Task { await write(key, .number(v)) } }
+                        NumberField(value: current?.doubleValue ?? 0) { v in
+                            await write(key, .number(v))
+                            return value(at: key)?.doubleValue ?? 0
+                        }
+                        // A new field when the bot changes: a number typed for one doesn't stay on the next one's page.
+                        .id(rt?.selectedProfile)
                     }
                 }
             case .text:
@@ -211,15 +218,16 @@ struct ConfigFormView: View {
             }
             if let d = field.description, !d.isEmpty { Text(d).font(.caption).foregroundStyle(.secondary).accessibilityRespondsToUserInteraction(false) }
         }
-        .opacity(saving.contains(key) ? 0.5 : 1)
+        .waitsForSave(saving.contains(key))
     }
 
-    private func value(at dotted: String) -> JSONValue? { ConfigSetting.value(at: dotted, in: config["config"] ?? config) }
+    private func value(at dotted: String) -> JSONValue? { saved[dotted] ?? ConfigSetting.value(at: dotted, in: config["config"] ?? config) }
 
     private func load() async {
         guard let rt else { return }
         do {
             config = try await rt.api.get("/api/config", profile: rt.selectedProfile)
+            saved = [:]
             schema = try await rt.api.get("/api/config/schema", profile: rt.selectedProfile)
             error = nil
         } catch { self.error = error.localizedDescription }
@@ -233,10 +241,13 @@ struct ConfigFormView: View {
             return
         }
         saving.insert(dotted); defer { saving.remove(dotted) }
+        let bot = rt.selectedProfile
         var nested: JSONValue = v
         for part in dotted.split(separator: ".").reversed() { nested = .object([String(part): nested]) }
         do {
-            let _: JSONValue = try await rt.api.send("PUT", "/api/config", profile: rt.selectedProfile, json: .object(["config": nested]))
+            let _: JSONValue = try await rt.api.send("PUT", "/api/config", profile: bot, json: .object(["config": nested]))
+            // The page shows what was saved even if reading it back fails.
+            if rt.selectedProfile == bot { saved[dotted] = v }
             await load()
         } catch { self.error = "\(dotted): \(error.localizedDescription)" }
     }
@@ -254,19 +265,67 @@ struct StringField: View {
     }
 }
 
+/// A number in a settings row. Return saves it, and the field keeps it until the save is answered. Then, and when it is left
+/// without Return, the field shows the saved number.
 struct NumberField: View {
     var value: Double
-    var commit: (Double) -> Void
-    @State private var text = ""
+    /// Saves a number, and gives back the one that is saved after that.
+    var commit: @MainActor (Double) async -> Double
+    @State private var entry = Entry()
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        // The number pads have no Return key, so nothing typed on one could be saved.
+        TextField("", text: $entry.text).keyboardType(.numbersAndPunctuation).autocorrectionDisabled().multilineTextAlignment(.trailing)
+            .focused($focused)
+            .onAppear { entry.show(value, typing: focused) }
+            .onChange(of: value) { _, new in entry.show(new, typing: focused) }
+            .onChange(of: focused) { _, now in entry.show(value, typing: now) }
+            .onSubmit {
+                guard let typed = entry.submit(over: value) else { return }
+                Task {
+                    let saved = await commit(typed)
+                    entry.answered(with: saved)
+                }
+            }
+    }
+
+    /// What the field holds: the saved number, one being typed, or one whose save isn't answered yet.
+    struct Entry {
+        var text = ""
+        /// The number sent and not answered. One at most: its row is disabled meanwhile.
+        private var sent: Double?
+
+        /// The saved number came in, or the field was left. Never over what somebody is typing.
+        mutating func show(_ saved: Double, typing: Bool) {
+            if !typing { text = NumberField.shown(sent ?? saved) }
+        }
+        /// Return: the number to save. With no number in the field, or the saved one written another way, nothing is saved and
+        /// the field shows the saved one.
+        mutating func submit(over saved: Double) -> Double? {
+            guard sent == nil, let typed = NumberField.number(text), typed != saved else { show(saved, typing: false); return nil }
+            sent = typed
+            show(saved, typing: false)
+            return typed
+        }
+        /// The save is over, and this is the saved number now: the one sent, or the one from before if it was refused.
+        mutating func answered(with saved: Double) {
+            sent = nil
+            show(saved, typing: false)
+        }
+    }
+
     /// A whole number without its ".0"; anything Int can't hold (infinite, NaN or past 1e15) as Double prints it. Also
     /// the demo's read-only rows' value.
-    static func shown(_ value: Double) -> String {
+    nonisolated static func shown(_ value: Double) -> String {
         value.isFinite && abs(value) < 1e15 && value.rounded() == value ? String(Int(value)) : String(value)
     }
-    var body: some View {
-        TextField("", text: $text).keyboardType(.decimalPad).multilineTextAlignment(.trailing)
-            .onAppear { text = Self.shown(value) }
-            .onSubmit { if let d = Double(text), d != value { commit(d) } }
+    /// What was typed, as a number a config can hold: "nan" and "inf" are words here. A comma counts as the decimal point
+    /// where the region writes it so; elsewhere "1,000" is no number.
+    nonisolated static func number(_ typed: String, decimal: String = Locale.current.decimalSeparator ?? ".") -> Double? {
+        let plain = typed.trimmingCharacters(in: .whitespaces)
+        guard let d = Double(decimal == "," ? plain.replacingOccurrences(of: ",", with: ".") : plain), d.isFinite else { return nil }
+        return d
     }
 }
 
@@ -580,7 +639,10 @@ struct ApprovalsView: View {
             }
             if model.isInDemo { LabeledContent("Timeout (seconds)", value: NumberField.shown(values.timeout)) } else {
                 LabeledContent("Timeout (seconds)") {
-                    NumberField(value: values.timeout) { v in save(.timeout(v)) }
+                    NumberField(value: values.timeout) { v in
+                        _ = await rules.save(.timeout(v), drawn: bot, page: pageBot)?.value
+                        return rules.values(for: bot)?.timeout ?? values.timeout
+                    }
                 }
                 .waitsForSave(rules.isSaving(.timeout, for: bot))
             }
@@ -621,7 +683,7 @@ struct ApprovalsView: View {
 }
 
 private extension View {
-    /// Dim while a row's save is on its way, as the config page's rows, and not picked again until it is answered.
+    /// Dim while a row's save is on its way, and not changed again until it is answered: the Config and Approvals pages' rows.
     func waitsForSave(_ saving: Bool) -> some View { opacity(saving ? 0.5 : 1).disabled(saving) }
 }
 
