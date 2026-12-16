@@ -135,7 +135,10 @@ struct RootView: View {
             if MorphFramesProbe.isOn { MorphFramesProbe.Readout().frame(width: 1, height: 1).allowsHitTesting(false) }
             if MorphFramesProbe.isOn && MorphFramesProbe.logs { MorphFramesProbe.LogReadout().frame(width: 1, height: 1).allowsHitTesting(false) }
             // `-vory-strip-finder`: the system's bar controls standing in the side strip on the page in front (#792).
-            if StripItemsFinder.isOn { StripItemsFinder.Readout().frame(width: 1, height: 1).allowsHitTesting(false) }
+            if StripItemsFinder.isOn {
+                StripItemsFinder.Readout().frame(width: 1, height: 1).allowsHitTesting(false)
+                StripItemsFinder.LayoutReadout(isDuo: model.isDuo).frame(width: 1, height: 1).allowsHitTesting(false)
+            }
             // `-vory-live-activity-count`: Vory's own active Live Activity count on demand, for UI tests.
             if LiveActivityCountProbe.isOn { LiveActivityCountProbe.Readout().frame(width: 1, height: 1).allowsHitTesting(false) }
             // `-vory-pop-probe`: interactive-pop state of the navigation controller holding the open chat, for UI tests.
@@ -1298,6 +1301,7 @@ enum StripItemsFinder {
                 if let hostView = tbc.viewIfLoaded?.superview, hostView !== window {
                     for sibling in hostView.subviews where sibling !== tbc.viewIfLoaded {
                         if sibling is StripItemsReadoutView
+                            || sibling is StripLayoutReadoutView
                             || sibling is DuoStripImageProbe.ReadoutView
                             || sibling is PopProbe.ReadoutView
                             || sibling is DuoMotionProbe.MotionReadoutView
@@ -1352,6 +1356,7 @@ enum StripItemsFinder {
         let frontView = front.viewIfLoaded
         for sub in window.subviews where sub !== frontView {
             if sub is StripItemsReadoutView
+                || sub is StripLayoutReadoutView
                 || sub is DuoStripImageProbe.ReadoutView
                 || sub is PopProbe.ReadoutView
                 || sub is DuoMotionProbe.MotionReadoutView
@@ -1648,6 +1653,7 @@ enum StripItemsFinder {
             guard !excluded.contains(oid),
                   !StripItemsFinder.isMuted(view),
                   !(view is StripItemsReadoutView),
+                  !(view is StripLayoutReadoutView),
                   !(view is DuoStripImageProbe.ReadoutView),
                   !(view is PopProbe.ReadoutView),
                   !(view is DuoMotionProbe.MotionReadoutView),
@@ -1749,6 +1755,112 @@ enum StripItemsFinder {
     struct Readout: UIViewRepresentable {
         func makeUIView(context: Context) -> StripItemsReadoutView { StripItemsReadoutView() }
         func updateUIView(_ uiView: StripItemsReadoutView, context: Context) {}
+    }
+
+    /// The visible primary column view's frame in window points for the frontmost active
+    /// `UISplitViewController`, or `nil` when no split is showing its primary column.
+    static func primaryColumnFrame(in window: UIWindow) -> CGRect? {
+        guard var front = window.rootViewController else { return nil }
+        while let presented = front.presentedViewController, !presented.isBeingDismissed { front = presented }
+
+        var visited: Set<ObjectIdentifier> = []
+        var queue: [(vc: UIViewController, depth: Int)] = [(front, 0)]
+        while !queue.isEmpty {
+            let (current, depth) = queue.removeFirst()
+            guard visited.insert(ObjectIdentifier(current)).inserted else { continue }
+
+            if let tbc = current as? UITabBarController {
+                guard depth < 24 else { continue }
+                var selectedVCs: [UIViewController] = []
+                if let svc = tbc.selectedViewController { selectedVCs.append(svc) }
+                if #available(iOS 18.0, *) {
+                    if let stvc = tbc.selectedTab?.viewController { selectedVCs.append(stvc) }
+                    if let mnav = tbc.selectedTab?.managingTabGroup?.managingNavigationController { selectedVCs.append(mnav) }
+                }
+                if !selectedVCs.isEmpty {
+                    for svc in selectedVCs { queue.append((svc, depth + 1)) }
+                } else {
+                    for child in tbc.children { queue.append((child, depth + 1)) }
+                }
+                continue
+            }
+
+            if let split = current as? UISplitViewController {
+                let primary: UIViewController? = split.style == .unspecified
+                    ? split.viewControllers.first
+                    : split.viewController(for: .primary)
+                if shown(split.viewIfLoaded, in: window),
+                   !split.isCollapsed,
+                   split.displayMode != .secondaryOnly,
+                   let primaryView = primary?.viewIfLoaded,
+                   shown(primaryView, in: window) {
+                    let frame = primaryView.convert(primaryView.bounds, to: window)
+                    let visible = frame.intersection(window.bounds)
+                    if !visible.isNull, visible.width > 1, visible.height > 1 {
+                        return frame
+                    }
+                }
+                continue
+            }
+
+            if depth < 24 {
+                if let nav = current as? UINavigationController {
+                    if let top = nav.topViewController { queue.append((top, depth + 1)) }
+                    if let vis = nav.visibleViewController { queue.append((vis, depth + 1)) }
+                }
+                for child in current.children {
+                    queue.append((child, depth + 1))
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Readout for the sibling `debug.striplayout` element: prints `device|duo` or `device|phone`,
+    /// followed by `column list|x,y,w,h` (two fields, window points) whenever a split's primary column is shown.
+    static func layoutReadout(in window: UIWindow, isDuo: Bool) -> String {
+        var lines = ["device|\(isDuo ? "duo" : "phone")"]
+        if let frame = primaryColumnFrame(in: window) {
+            let numbers = [frame.minX, frame.minY, frame.width, frame.height]
+                .map { String(format: "%.1f", Double($0)) }
+                .joined(separator: ",")
+            lines.append("column list|\(numbers)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Sibling read-only element carrying the device and split-column lines so `debug.stripitems` stays unchanged.
+    final class StripLayoutReadoutView: UIView {
+        var isDuo = false
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            accessibilityRespondsToUserInteraction = false
+        }
+        required init?(coder: NSCoder) { nil }
+        override var isAccessibilityElement: Bool { get { true } set {} }
+        override var accessibilityIdentifier: String? { get { "debug.striplayout" } set {} }
+        override var accessibilityLabel: String? { get { "Debug strip layout" } set {} }
+        override var accessibilityValue: String? {
+            get {
+                let deviceLine = "device|\(isDuo ? "duo" : "phone")"
+                guard let window else { return deviceLine }
+                return StripItemsFinder.layoutReadout(in: window, isDuo: isDuo)
+            }
+            set {}
+        }
+    }
+
+    struct LayoutReadout: UIViewRepresentable {
+        var isDuo: Bool
+        func makeUIView(context: Context) -> StripLayoutReadoutView {
+            let view = StripLayoutReadoutView()
+            view.isDuo = isDuo
+            return view
+        }
+        func updateUIView(_ uiView: StripLayoutReadoutView, context: Context) {
+            uiView.isDuo = isDuo
+        }
     }
 }
 

@@ -70,6 +70,11 @@ final class DuoStockTabsUITests: XCTestCase {
         app.buttons.matching(identifier: "BackButton").firstMatch
     }
 
+    /// System sidebar toggle in the Chats split view ("Show Sidebar" or "Hide Sidebar").
+    private var sidebarToggle: XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label IN %@", ["Show Sidebar", "Hide Sidebar"])).firstMatch
+    }
+
     private func assertStockBackXCUIElementLabel(_ back: XCUIElement, stage: String, allowedLabels: Set<String> = ["Back", "Chats"]) {
         let label = back.label.trimmingCharacters(in: .whitespacesAndNewlines)
         XCTAssertFalse(label.isEmpty, "\(stage): XCUITest BackButton.label must be non-empty")
@@ -93,23 +98,28 @@ final class DuoStockTabsUITests: XCTestCase {
         return nil
     }
 
-    /// A chat's way back in each pose (ConversationView.swift:382-405, ChatNavigation.swift:58, ChatsSplitPage.swift:100).
-    /// One column on the Duo (closed, open upright): UIKit's BackButton, no custom chat.back. On its side beside the
-    /// list: neither (the detail column hides the system one; chat.back comes only with the list hidden), shown with
-    /// the chat open and the list still there. The standard iPhone: MorphTopBar's chat.back.
+    /// A chat's way back in each pose.
+    /// Single column on the closed Duo: UIKit's BackButton, no custom chat.back.
+    /// Open Duo (upright or on its side): Chats split detail column, where a chat is selected rather than pushed
+    /// (no BackButton and no chat.back) and the split's system sidebar toggle returns to the list.
+    /// Standard iPhone: MorphTopBar's chat.back.
     private func assertWayBack(_ pose: ChatPose, look: String, stage: String, listRow: XCUIElement? = nil, timeout: TimeInterval = 15) {
         let tag = "\(stage) \(pose.rawValue)-\(look)"
         switch pose {
-        case .closed, .openUpright:
+        case .closed:
             XCTAssertTrue(stockChatBack.waitForExistence(timeout: timeout), "\(tag): stock BackButton missing")
             XCTAssertFalse(byID("chat.back").exists, "\(tag): custom chat.back must be absent in one column on the Duo")
-        case .openSide:
-            XCTAssertTrue(byID("chat.more").waitForExistence(timeout: timeout), "\(tag): the chat didn't open beside the list")
-            if let listRow {
+        case .openUpright, .openSide:
+            XCTAssertTrue(byID("chat.more").waitForExistence(timeout: timeout), "\(tag): the chat didn't open in the detail column")
+            if pose == .openSide, let listRow {
                 XCTAssertTrue(listRow.exists && listRow.isHittable, "\(tag): the list isn't beside the chat")
             }
-            XCTAssertFalse(stockChatBack.exists, "\(tag): no BackButton beside the list (the detail column hides it)")
-            XCTAssertFalse(byID("chat.back").exists, "\(tag): chat.back comes only with the list hidden")
+            XCTAssertFalse(stockChatBack.exists, "\(tag): no BackButton in the split's detail column")
+            XCTAssertFalse(byID("chat.back").exists, "\(tag): no chat.back in the split's detail column")
+            if pose == .openUpright, !sidebarToggle.waitForExistence(timeout: 5) {
+                print("STOCKTABS_CODE WAYBACK NOT TESTED \(tag): no Show Sidebar or Hide Sidebar label")
+                XCTFail("NOT TESTED: \(tag): no Show Sidebar or Hide Sidebar label")
+            }
         case .phone:
             XCTAssertTrue(byID("chat.back").waitForExistence(timeout: timeout), "\(tag): MorphTopBar chat.back missing")
         }
@@ -377,6 +387,66 @@ final class DuoStockTabsUITests: XCTestCase {
         return out
     }
 
+    private enum DeviceKind: String {
+        case duo
+        case phone
+    }
+
+    private struct StripLayoutReadout {
+        var raw: String
+        var device: DeviceKind?
+        var columnListFrame: CGRect?
+    }
+
+    private struct GeometrySplitState {
+        var split: String?
+        var overlay: String?
+        var columns: String?
+    }
+
+    private func parseRect(_ raw: String) -> CGRect? {
+        let nums = raw.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+        guard nums.count == 4 else { return nil }
+        return CGRect(x: nums[0], y: nums[1], width: nums[2], height: nums[3])
+    }
+
+    private func readStripLayoutReadout(stage: String) -> StripLayoutReadout {
+        let el = byID("debug.striplayout")
+        let raw = el.exists ? ((el.value as? String) ?? "none: nil value") : "missing"
+        print("STOCKTABS_CODE STRIPLAYOUT \(stage) | \(raw.replacingOccurrences(of: "\n", with: " / "))")
+        var result = StripLayoutReadout(raw: raw, device: nil, columnListFrame: nil)
+        guard raw != "missing", !raw.hasPrefix("none") else { return result }
+        for line in raw.split(separator: "\n") {
+            let parts = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            guard parts.count == 2 else { continue }
+            switch parts[0] {
+            case "device":
+                result.device = DeviceKind(rawValue: parts[1].trimmingCharacters(in: .whitespaces))
+            case "column list":
+                result.columnListFrame = parseRect(parts[1])
+            default:
+                continue
+            }
+        }
+        return result
+    }
+
+    private func readGeometrySplitState() -> GeometrySplitState {
+        guard let text = elementText("geometry.window") else {
+            return GeometrySplitState(split: nil, overlay: nil, columns: nil)
+        }
+        let tokens = text.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        func value(after key: String) -> String? {
+            guard let idx = tokens.lastIndex(of: key), idx + 1 < tokens.count else { return nil }
+            return tokens[idx + 1]
+        }
+        return GeometrySplitState(
+            split: value(after: "split"),
+            overlay: value(after: "overlay"),
+            columns: value(after: "columns")
+        )
+    }
+
     private func readStripImageKinds(stage: String) -> (items: [(id: String, label: String, kind: String, width: Double, height: Double)], raw: String) {
         let el = byID("debug.stripitems.images")
         let raw = el.exists ? ((el.value as? String) ?? "none: nil value") : "missing"
@@ -426,6 +496,23 @@ final class DuoStockTabsUITests: XCTestCase {
             }
         }
         return out
+    }
+
+    /// Chats list row cells matching `label`.
+    private func rowQuery(_ label: NSPredicate) -> XCUIElementQuery {
+        app.chatListRows(label)
+    }
+
+    /// The hittable row cell matching `label`, read again at each call: a closed overlay column can keep a non-hittable
+    /// copy with the same title out of sight. Falls back to the first match when none is hittable.
+    private func hittableRow(_ label: NSPredicate) -> XCUIElement {
+        let query = rowQuery(label)
+        return query.allElementsBoundByIndex.first(where: { $0.isHittable }) ?? query.firstMatch
+    }
+
+    /// Whether any row cell matching `label` is currently hittable.
+    private func anyRowHittable(_ label: NSPredicate) -> Bool {
+        rowQuery(label).allElementsBoundByIndex.contains(where: { $0.isHittable })
     }
 
     /// Finds a stock `TabView` tab button by its title (matching UIKit's tabBar buttons first).
@@ -2142,8 +2229,9 @@ final class DuoStockTabsUITests: XCTestCase {
         launchDemo(look: look, geometryProbe: false)
         defer { app.terminate() }
 
-        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Packing list' AND NOT (identifier BEGINSWITH 'chat.')")).firstMatch
-        guard row.waitForExistence(timeout: 30) else {
+        let rowLabel = NSPredicate(format: "label CONTAINS[c] 'Packing list'")
+        var row: XCUIElement { hittableRow(rowLabel) }
+        guard rowQuery(rowLabel).firstMatch.waitForExistence(timeout: 30) else {
             try voidAndSkip("no demo chat row")
         }
         XCTAssertFalse(byID("geometry.window").exists, "DEBUG geometry.window must be absent during audit")
@@ -2165,17 +2253,34 @@ final class DuoStockTabsUITests: XCTestCase {
             try voidAndSkip("pose not known (\(Int(winFrame.width))x\(Int(winFrame.height)), morph.bar \(byID("morph.bar").exists), strip items \(uikitChats.count))")
         }
         let isDuo = pose != .phone
+        // The pose decides the stage; the app's device line, when present, must agree with it.
+        let chatsLayout = readStripLayoutReadout(stage: "audit-chats-\(look)")
+        let deviceLinePresent = chatsLayout.device != nil
+        if let device = chatsLayout.device {
+            if (device == .duo) != isDuo {
+                print("STOCKTABS_CODE AUDIT-DEVICE \(look) | device \(device.rawValue) against pose \(pose.rawValue)")
+                XCTFail("device line \(device.rawValue) disagrees with the pose \(pose.rawValue)")
+            }
+        } else {
+            print("STOCKTABS_CODE AUDIT-DEVICE \(look) | device line missing")
+            print("STOCKTABS_CODE AUDIT-STAGE upright-\(look) NOT TESTED: device line missing")
+        }
+        let isUprightWindow = pose == .openUpright
+        let isUprightDuo = deviceLinePresent && isUprightWindow
         let tag = isDuo ? "duo" : "17pro"
         print("STOCKTABS_CODE AUDIT-POSE \(tag)-\(look) window \(Int(winFrame.width))x\(Int(winFrame.height)) uikitItems=\(uikitChats.count) geometryProbe=off pose=\(pose.rawValue)")
         attachStill("duo-stocktabs-audit-chats-\(tag)-\(look)")
 
-        let touchedIDs: Set<String> = [
+        // Include Duo split bar controls, placeholder, Scheduled row, and Duo title pill (standard iPhone's morph bar title is separate).
+        let touchedIDs: Set<String> = Set([
             "chats.search", "chats.profile", "chats.new", "chats.view",
+            "chats.noChat", "chats.scheduled",
             "BackButton", "chat.back", "chat.context", "chat.more", "bots.newBot",
             "settings.duoComposeTap", "settings.duoComposeMenu",
             "debug.liveactivity.count",
-        ]
+        ]).union(isDuo ? ["chat.titlePill"] : [])
         let tabNames: Set<String> = ["Home", "Chats", "Bots", "Settings"]
+        let sidebarToggleLabels: Set<String> = ["Show Sidebar", "Hide Sidebar"]
         let buttonTypes: Set<XCUIElement.ElementType> = [.button, .menuButton, .popUpButton]
 
         func computeStripBand(from uikitItems: [(label: String, id: String, frame: CGRect)]) -> (minX: CGFloat, maxX: CGFloat)? {
@@ -2194,10 +2299,19 @@ final class DuoStockTabsUITests: XCTestCase {
             return (winFrame.maxX - 86, winFrame.maxX)
         }
 
-        func runAudit(stage: String, uikitItems: [(label: String, id: String, frame: CGRect)]) throws {
+        func runAudit(stage: String, uikitItems: [(label: String, id: String, frame: CGRect)], columnListFrame: CGRect? = nil) throws {
             let uikitFrames = uikitItems.map(\.frame)
             let uikitIDs = Set(uikitItems.map(\.id).filter { !$0.isEmpty })
             let stripBand = computeStripBand(from: uikitItems)
+            let toggleFrame: CGRect? = sidebarToggle.exists ? sidebarToggle.frame : nil
+            let scheduledEl = byID("chats.scheduled")
+            let scheduledFrame: CGRect? = (scheduledEl.exists && !scheduledEl.frame.isEmpty) ? scheduledEl.frame : nil
+            // The chats' own cells in the list's column: each is a button as a whole, which makes it no bar control.
+            let chatCells: [CGRect] = columnListFrame.map { col in
+                app.collectionViews.cells.allElementsBoundByIndex.map(\.frame).filter { cell in
+                    !cell.isEmpty && cell.intersects(col) && !(scheduledFrame.map { cell.insetBy(dx: -2, dy: -2).contains($0) } ?? false)
+                }
+            } ?? []
             var total = 0
             var flagged: [String] = []
             try app.performAccessibilityAudit { issue in
@@ -2211,9 +2325,28 @@ final class DuoStockTabsUITests: XCTestCase {
                 let isButtonLike = elType.map { buttonTypes.contains($0) } ?? false
                 let inUIKitItem = f.map { rect in !rect.isEmpty && uikitFrames.contains(where: { $0.insetBy(dx: -2, dy: -2).contains(rect) }) } ?? false
                 let inStrip = (stripBand != nil && f != nil && !f!.isEmpty && f!.midX >= stripBand!.minX && f!.midX <= stripBand!.maxX)
+                // System sidebar toggle findings are logged as NOT TESTED rather than counted as touched app controls.
+                let isSidebarToggle = sidebarToggleLabels.contains(label)
+                    || (toggleFrame != nil && f != nil && !f!.isEmpty && toggleFrame!.insetBy(dx: -2, dy: -2).contains(f!))
+                if isSidebarToggle {
+                    print("STOCKTABS_CODE AUDIT \(stage)-\(tag)-\(look) [TOGGLE] | \(line)")
+                    print("STOCKTABS_CODE AUDIT-TOGGLE NOT TESTED \(stage)-\(tag)-\(look) | \(line)")
+                    return true
+                }
+                // Inside the upright sidebar column, audit top-bar/navigation chrome (including the "Chats" title and
+                // search bar), buttons, and the Scheduled row header, while leaving ordinary two-line chat preview
+                // cells logged as [OTHER] just as on closed Duo, side Duo, and standard iPhones.
+                let inChatCell = f.map { rect in !rect.isEmpty && chatCells.contains(where: { $0.insetBy(dx: -2, dy: -2).contains(rect) }) } ?? false
+                let inColumnListChrome = (columnListFrame != nil && f != nil && !f!.isEmpty
+                    && columnListFrame!.insetBy(dx: -2, dy: -2).contains(f!)
+                    && (f!.maxY <= columnListFrame!.minY + 160 || (isButtonLike && !inChatCell)))
+                let inScheduledRow = (scheduledFrame != nil && f != nil && !f!.isEmpty
+                    && scheduledFrame!.insetBy(dx: -2, dy: -2).contains(f!))
                 let touched = touchedIDs.contains(id)
                     || uikitIDs.contains(id)
                     || inUIKitItem
+                    || inColumnListChrome
+                    || inScheduledRow
                     || (isDuo && isButtonLike && (inStrip || tabNames.contains(label) || self.isOverflowButton(id: id, label: label)))
                 print("STOCKTABS_CODE AUDIT \(stage)-\(tag)-\(look) [\(touched ? "TOUCHED" : "OTHER")] | \(line)")
                 if touched {
@@ -2225,7 +2358,128 @@ final class DuoStockTabsUITests: XCTestCase {
             XCTAssertTrue(flagged.isEmpty, "Accessibility audit flagged touched controls on \(stage)-\(tag)-\(look): \(flagged)")
         }
 
+        if isUprightDuo {
+            guard let col = chatsLayout.columnListFrame else {
+                print("STOCKTABS_CODE AUDIT-STAGE upright-chats-\(look) NOT TESTED: column list line missing")
+                throw XCTSkip("NOT TESTED: upright chats audit (column list line missing)")
+            }
+            try assertNewChatState(.listOverNoChat, layout: chatsLayout, winFrame: winFrame, look: look)
+            try runAudit(stage: "chats", uikitItems: uikitChats, columnListFrame: col)
+
+            // State 2: no chat open, list overlay closed. Under `.prominentDetail` (`UISplitViewController` `.overlay`
+            // mode), UIKit places `Hide Sidebar` in the detail navigation bar underneath the open primary overlay, so
+            // only tap `Hide Sidebar` when it is uncovered; otherwise dismiss the overlay via the dimmed detail backdrop
+            // outside `columnListFrame` (or a leftward edge drag across the overlay's trailing edge).
+            let win = app.windows.firstMatch
+            let hideSidebar = app.buttons["Hide Sidebar"].firstMatch
+            if hideSidebar.exists && hideSidebar.isHittable {
+                hideSidebar.tap()
+            } else {
+                let backdropX = min(0.92, max(0.55, (((col.maxX + winFrame.maxX) * 0.5) - winFrame.minX) / winFrame.width))
+                win.coordinate(withNormalizedOffset: CGVector(dx: backdropX, dy: 0.50)).tap()
+            }
+            pause(0.8)
+            var noChatLayout = readStripLayoutReadout(stage: "audit-upright-nochat-check-\(look)")
+            if noChatLayout.columnListFrame != nil {
+                let dragFromX = min(0.90, max(0.20, (col.maxX - 16 - winFrame.minX) / winFrame.width))
+                let dragToX = max(0.04, (winFrame.minX + 24) / winFrame.width)
+                win.coordinate(withNormalizedOffset: CGVector(dx: dragFromX, dy: 0.50))
+                    .press(forDuration: 0.05, thenDragTo: win.coordinate(withNormalizedOffset: CGVector(dx: dragToX, dy: 0.50)))
+                pause(0.8)
+                noChatLayout = readStripLayoutReadout(stage: "audit-upright-nochat-\(look)")
+            }
+
+            let showSidebar = app.buttons["Show Sidebar"].firstMatch
+            if noChatLayout.columnListFrame == nil {
+                XCTAssertTrue(byID("chats.noChat").waitForExistence(timeout: 10), "upright-\(look): chats.noChat missing in State 2")
+                let uikitNoChat = readUIKitStripItems(stage: "audit-upright-nochat-\(look)")
+                try assertNewChatState(.closedNoChat, layout: noChatLayout, winFrame: winFrame, look: look)
+                attachStill("duo-stocktabs-audit-nochat-\(tag)-\(look)")
+                try runAudit(stage: "upright-nochat", uikitItems: uikitNoChat)
+
+                guard showSidebar.waitForExistence(timeout: 10) else {
+                    print("STOCKTABS_CODE AUDIT-STAGE upright-\(look) NOT TESTED: Show Sidebar label missing in State 2")
+                    XCTFail("NOT TESTED: upright-\(look): Show Sidebar label missing in State 2")
+                    return
+                }
+                XCTAssertTrue(showSidebar.isHittable, "upright-\(look): Show Sidebar not hittable in State 2")
+                showSidebar.tap()
+                let showListDeadline = Date().addingTimeInterval(6)
+                while Date() < showListDeadline, !(row.exists && row.isHittable) { pause(0.2) }
+            } else {
+                print("STOCKTABS_CODE AUDIT-STAGE upright-nochat-\(look) NOT TESTED: overlay did not dismiss without selecting a row")
+                XCTFail("NOT TESTED: upright-\(look): State 2 (closedNoChat) could not be reached without selecting a row")
+            }
+
+            // Select the first chat -> State 4: list closed over an open chat.
+            XCTAssertTrue(row.exists && row.isHittable, "upright-\(look): demo chat row not hittable before opening chat")
+            row.tap()
+            XCTAssertTrue(byID("chat.titlePill").waitForExistence(timeout: 15), "upright-\(look): chat.titlePill missing after selecting chat")
+            XCTAssertFalse(stockChatBack.exists, "upright-\(look): stock BackButton must not exist on split select")
+            XCTAssertFalse(byID("chat.back").exists, "upright-\(look): chat.back must not exist on split select")
+            pause(1.0)
+            let chatLayout = readStripLayoutReadout(stage: "audit-chat-\(look)")
+            let uikitChat = readUIKitStripItems(stage: "audit-chat-\(look)")
+            noteOnePageCountsNotTested(stage: "upright-chat-1-\(look)")
+            try assertNewChatState(.closedOverChat, layout: chatLayout, winFrame: winFrame, look: look)
+            attachStill("duo-stocktabs-audit-chat-\(tag)-\(look)")
+            try runAudit(stage: "chat", uikitItems: uikitChat)
+
+            // State 3: list overlay open over an open chat.
+            guard showSidebar.waitForExistence(timeout: 10) else {
+                print("STOCKTABS_CODE AUDIT-STAGE upright-\(look) NOT TESTED: Show Sidebar label missing over open chat")
+                XCTFail("NOT TESTED: upright-\(look): Show Sidebar label missing over open chat")
+                return
+            }
+            XCTAssertTrue(showSidebar.isHittable, "upright-\(look): Show Sidebar not hittable over open chat")
+            showSidebar.tap()
+            let overlayDeadline = Date().addingTimeInterval(6)
+            while Date() < overlayDeadline, !(row.exists && row.isHittable) { pause(0.2) }
+            XCTAssertTrue(row.exists && row.isHittable, "upright-\(look): list did not come back over open chat")
+            pause(0.8)
+            let overlayLayout = readStripLayoutReadout(stage: "audit-upright-chat-overlay-\(look)")
+            let uikitOverlay = readUIKitStripItems(stage: "audit-upright-chat-overlay-\(look)")
+            guard overlayLayout.columnListFrame != nil else {
+                print("STOCKTABS_CODE AUDIT-STAGE upright-chat-overlay-\(look) NOT TESTED: column list line missing")
+                throw XCTSkip("NOT TESTED: upright chat overlay audit (column list line missing)")
+            }
+            try assertNewChatState(.listOverChat, layout: overlayLayout, winFrame: winFrame, look: look)
+            attachStill("duo-stocktabs-audit-chat-overlay-\(tag)-\(look)")
+            try runAudit(stage: "upright-chat-overlay", uikitItems: uikitOverlay, columnListFrame: overlayLayout.columnListFrame)
+
+            // Re-tap the already-open chat row in State 3: closes the overlay and returns to State 4 with the same chat open.
+            row.tap()
+            let retapCloseDeadline = Date().addingTimeInterval(6)
+            while Date() < retapCloseDeadline, anyRowHittable(rowLabel) { pause(0.2) }
+            pause(0.6)
+            let retapLayout = readStripLayoutReadout(stage: "audit-upright-chat-retap-\(look)")
+            XCTAssertNil(retapLayout.columnListFrame, "upright-\(look): re-tapping the open chat row did not close the list overlay")
+            XCTAssertFalse(anyRowHittable(rowLabel), "upright-\(look): list row remained hittable after re-tap dismiss")
+            try assertNewChatState(.closedOverChat, layout: retapLayout, winFrame: winFrame, look: look)
+
+            // Reopen the overlay and select a second chat: replaces the open chat without pushing Back and closes the overlay.
+            XCTAssertTrue(showSidebar.waitForExistence(timeout: 10) && showSidebar.isHittable, "upright-\(look): Show Sidebar not hittable after re-tap dismiss")
+            showSidebar.tap()
+            let secondLabel = NSPredicate(format: "label CONTAINS[c] 'Soil for the raised beds'")
+            let secondOpenDeadline = Date().addingTimeInterval(6)
+            while Date() < secondOpenDeadline, !anyRowHittable(secondLabel) { pause(0.2) }
+            let secondRow = hittableRow(secondLabel)
+            XCTAssertTrue(secondRow.exists && secondRow.isHittable, "upright-\(look): second demo chat row missing in State 3 overlay")
+            secondRow.tap()
+            let secondPill = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'chat.titlePill' AND label CONTAINS[c] 'Soil for the raised beds'")).firstMatch
+            XCTAssertTrue(secondPill.waitForExistence(timeout: 15), "upright-\(look): second chat did not replace first chat")
+            XCTAssertFalse(stockChatBack.exists, "upright-\(look): stock BackButton appeared on second split select")
+            XCTAssertFalse(byID("chat.back").exists, "upright-\(look): chat.back appeared on second split select")
+            pause(0.8)
+            let secondChatLayout = readStripLayoutReadout(stage: "audit-upright-chat-2-\(look)")
+            noteOnePageCountsNotTested(stage: "upright-chat-2-\(look)")
+            try assertNewChatState(.closedOverChat, layout: secondChatLayout, winFrame: winFrame, look: look)
+            return
+        }
         try runAudit(stage: "chats", uikitItems: uikitChats)
+        if !deviceLinePresent && isUprightWindow {
+            throw XCTSkip("NOT TESTED: upright stage (device line missing)")
+        }
 
         // Also audit an open chat.
         row.tap()
@@ -2234,5 +2488,221 @@ final class DuoStockTabsUITests: XCTestCase {
         let uikitChat = readUIKitStripItems(stage: "audit-chat-\(look)")
         attachStill("duo-stocktabs-audit-chat-\(tag)-\(look)")
         try runAudit(stage: "chat", uikitItems: uikitChat)
+    }
+
+    private enum UprightNewChatState: String {
+        case listOverNoChat = "state1-list-nochat"
+        case closedNoChat = "state2-closed-nochat"
+        case listOverChat = "state3-list-chat"
+        case closedOverChat = "state4-closed-chat"
+    }
+
+    private func assertNewChatState(
+        _ state: UprightNewChatState,
+        layout: StripLayoutReadout,
+        winFrame: CGRect,
+        look: String
+    ) throws {
+        let hits = dedupFrames(
+            app.descendants(matching: .any)
+                .matching(identifier: "chats.new")
+                .allElementsBoundByIndex
+                .compactMap { el -> CGRect? in
+                    guard el.exists, el.isHittable else { return nil }
+                    let f = el.frame
+                    return f.isEmpty ? nil : f
+                },
+            frame: { $0 }
+        )
+        let geo = readGeometrySplitState()
+        let splitDesc = geo.split ?? "unavailable"
+        let overlayDesc = geo.overlay ?? "unavailable"
+        let colsDesc = geo.columns ?? "unavailable"
+        let framesDesc = hits.isEmpty ? "none" : hits.map(formatRect).joined(separator: ",")
+        let colDesc = layout.columnListFrame.map(formatRect) ?? "none"
+        print("STOCKTABS_CODE NEWCHAT \(state.rawValue)-\(look) | split=\(splitDesc) overlay=\(overlayDesc) columns=\(colsDesc) columnList=\(colDesc) count=\(hits.count) frame=\(framesDesc)")
+        if let cols = geo.columns {
+            XCTAssertNotEqual(cols, "automatic", "\(state.rawValue)-\(look): split columns must not be automatic")
+        }
+
+        switch state {
+        case .listOverNoChat, .listOverChat:
+            guard let col = layout.columnListFrame else {
+                print("STOCKTABS_CODE NEWCHAT NOT TESTED \(state.rawValue)-\(look): column list line missing")
+                throw XCTSkip("NOT TESTED: \(state.rawValue)-\(look) (column list line missing)")
+            }
+            XCTAssertEqual(hits.count, 1, "\(state.rawValue)-\(look): expected 1 hittable chats.new, got \(hits.count) (\(framesDesc))")
+            let f = try XCTUnwrap(hits.first)
+            XCTAssertTrue(
+                col.insetBy(dx: -2, dy: -2).contains(f),
+                "\(state.rawValue)-\(look): chats.new \(formatRect(f)) must lie inside column list \(formatRect(col))"
+            )
+            // Stock `.topBarTrailing` placement puts New Chat in the sidebar's top navigation bar band.
+            XCTAssertLessThanOrEqual(
+                f.maxY,
+                col.minY + 140,
+                "\(state.rawValue)-\(look): chats.new \(formatRect(f)) must sit in the list's top navigation bar band of \(formatRect(col))"
+            )
+        case .closedNoChat:
+            XCTAssertNil(layout.columnListFrame, "\(state.rawValue)-\(look): columnListFrame must be nil when list overlay is closed")
+            let noChat = byID("chats.noChat")
+            XCTAssertTrue(noChat.waitForExistence(timeout: 10), "\(state.rawValue)-\(look): chats.noChat placeholder missing")
+            XCTAssertEqual(hits.count, 1, "\(state.rawValue)-\(look): expected 1 hittable chats.new, got \(hits.count) (\(framesDesc))")
+            let f = try XCTUnwrap(hits.first)
+            // Stock `.topBarTrailing` placement on `NoChatPlaceholder` puts New Chat in the detail navigation bar when the overlay is closed.
+            XCTAssertLessThanOrEqual(
+                f.maxY,
+                winFrame.minY + 140,
+                "\(state.rawValue)-\(look): chats.new \(formatRect(f)) must sit in the top navigation bar band of \(formatRect(winFrame))"
+            )
+            XCTAssertGreaterThanOrEqual(f.minX, winFrame.minX - 1, "\(state.rawValue)-\(look): chats.new \(formatRect(f)) must lie inside window \(formatRect(winFrame))")
+            XCTAssertLessThanOrEqual(f.maxX, winFrame.maxX + 1, "\(state.rawValue)-\(look): chats.new \(formatRect(f)) must lie inside window \(formatRect(winFrame))")
+        case .closedOverChat:
+            XCTAssertNil(layout.columnListFrame, "\(state.rawValue)-\(look): columnListFrame must be nil over an open chat with list closed")
+            XCTAssertEqual(hits.count, 0, "\(state.rawValue)-\(look): expected 0 hittable chats.new over a chat with list closed, got \(hits.count) (\(framesDesc))")
+        }
+    }
+
+    private func noteOnePageCountsNotTested(stage: String) {
+        print("STOCKTABS_CODE ONE-PAGE NOT TESTED \(stage): audit runs without -vory-path-probe")
+    }
+
+    private func hittableStockTabTitles() -> [String] {
+        tabTitles.compactMap { entry in
+            let tab = app.tabBars.buttons[entry.title].firstMatch
+            return (tab.exists && tab.isHittable) ? entry.title : nil
+        }
+    }
+
+    // MARK: - 5. Deep Link vory://home (Duo upright)
+
+    /// Verifies vory://home switches from an open upright chat (bar hidden) to Home
+    /// and back to Chats with the open chat and closed list preserved. Launched with
+    /// -tabLayout dashboard,chats,bots,settings and -tabLayout.homeFirstApplied YES.
+    func testDuoHomeDeepLink() throws {
+        let look = ProcessInfo.processInfo.environment["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"
+        launchDemo(
+            look: look,
+            launchTab: "chats",
+            tabLayout: "dashboard,chats,bots,settings",
+            geometryProbe: true
+        )
+        defer { app.terminate() }
+
+        let rowLabel = NSPredicate(format: "label CONTAINS[c] 'Packing list'")
+        var row: XCUIElement { hittableRow(rowLabel) }
+        guard rowQuery(rowLabel).firstMatch.waitForExistence(timeout: 30) else {
+            try voidAndSkip("no demo chat row")
+        }
+        guard byID("debug.stripitems").waitForExistence(timeout: 5) else {
+            try voidAndSkip("no debug.stripitems readout (-vory-strip-finder)")
+        }
+        pause(0.8)
+
+        let startLayout = readStripLayoutReadout(stage: "deeplink-home-start-\(look)")
+        guard let device = startLayout.device else {
+            print("STOCKTABS_CODE DEEPLINK-HOME \(look) | device line missing")
+            throw XCTSkip("NOT TESTED: vory://home step (device line missing)")
+        }
+        guard device == .duo else {
+            throw XCTSkip("NOT TESTED: vory://home step on non-Duo device (\(device.rawValue))")
+        }
+
+        let winFrame = app.windows.firstMatch.frame
+        let isUprightWindow = readChatPose(stripItems: 0) == .openUpright
+        guard isUprightWindow else {
+            throw XCTSkip("NOT TESTED: vory://home step requires upright Duo pose (\(Int(winFrame.width))x\(Int(winFrame.height)))")
+        }
+
+        let homeTabAtLaunch = app.tabBars.buttons["Home"].firstMatch
+        guard homeTabAtLaunch.waitForExistence(timeout: 10), homeTabAtLaunch.isHittable else {
+            print("STOCKTABS_CODE DEEPLINK-HOME NOT TESTED \(look): Home not on the bar at launch")
+            throw XCTSkip("NOT TESTED: vory://home step (Home not on the bar at launch)")
+        }
+
+        let beforeTabs = selectedStockTabTitles()
+        print("STOCKTABS_CODE DEEPLINK-HOME \(look) | before=\(beforeTabs)")
+        XCTAssertEqual(beforeTabs, ["Chats"], "Expected launch on Chats before vory://home, got \(beforeTabs)")
+
+        // Control: upright, a chat open, the list closed, no tab hittable.
+        let rowDeadline = Date().addingTimeInterval(6)
+        while Date() < rowDeadline, !(row.exists && row.isHittable) { pause(0.2) }
+        XCTAssertTrue(row.exists && row.isHittable, "vory://home control: demo chat row not hittable at launch")
+        row.tap()
+        let packingPill = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'chat.titlePill' AND label CONTAINS[c] 'Packing list'")).firstMatch
+        XCTAssertTrue(packingPill.waitForExistence(timeout: 15), "vory://home control: Packing list chat did not open")
+        let controlTabsDeadline = Date().addingTimeInterval(5)
+        while Date() < controlTabsDeadline, !hittableStockTabTitles().isEmpty { pause(0.2) }
+        pause(0.6)
+
+        let controlLayout = readStripLayoutReadout(stage: "deeplink-home-control-\(look)")
+        let controlGeo = readGeometrySplitState()
+        let controlTabs = hittableStockTabTitles()
+        print("STOCKTABS_CODE DEEPLINK-HOME CONTROL \(look) | split=\(controlGeo.split ?? "unavailable") overlay=\(controlGeo.overlay ?? "unavailable") columns=\(controlGeo.columns ?? "unavailable") columnList=\(controlLayout.columnListFrame.map(formatRect) ?? "none") hittableTabs=\(controlTabs)")
+        if let cols = controlGeo.columns {
+            XCTAssertNotEqual(cols, "automatic", "vory://home control: split columns must not be automatic")
+            XCTAssertEqual(cols, "detailOnly", "vory://home control: expected list closed (detailOnly), got \(cols)")
+        }
+        XCTAssertNil(controlLayout.columnListFrame, "vory://home control: list column must be closed over open chat")
+        XCTAssertFalse(anyRowHittable(rowLabel), "vory://home control: chat list row must not be hittable while list is closed")
+        XCTAssertTrue(controlTabs.isEmpty, "vory://home control: expected no hittable tabs over open chat with list closed, got \(controlTabs)")
+        let homeHeading = byID("home.heading")
+        XCTAssertFalse(homeHeading.exists, "vory://home control: home.heading must not exist before opening vory://home")
+
+        // Open vory://home; if iOS asks to confirm, report NOT TESTED without tapping any system prompt.
+        let url = try XCTUnwrap(URL(string: "vory://home"))
+        app.open(url)
+
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let expectedTabs = tabTitles.map(\.title)
+        var sawPrompt = false
+        let homeDeadline = Date().addingTimeInterval(10)
+        while Date() < homeDeadline {
+            if springboard.alerts.firstMatch.exists || app.alerts.firstMatch.exists {
+                sawPrompt = true
+                break
+            }
+            if homeHeading.exists && !homeHeading.frame.isEmpty && winFrame.intersects(homeHeading.frame) && hittableStockTabTitles() == expectedTabs {
+                break
+            }
+            pause(0.2)
+        }
+        if sawPrompt {
+            print("STOCKTABS_CODE DEEPLINK-HOME NOT TESTED \(look): iOS asked to confirm vory://home")
+            throw XCTSkip("NOT TESTED: vory://home step (iOS confirmation prompt shown; not tapped)")
+        }
+
+        // After the link: on Home by Home's own root marker (home.heading) and all four tabs hittable.
+        let afterSelected = selectedStockTabTitles()
+        let afterTabs = hittableStockTabTitles()
+        print("STOCKTABS_CODE DEEPLINK-HOME AFTER \(look) | homeHeading=\(homeHeading.exists) frame=\(homeHeading.exists ? formatRect(homeHeading.frame) : "none") selected=\(afterSelected) hittableTabs=\(afterTabs)")
+        XCTAssertTrue(
+            homeHeading.exists && !homeHeading.frame.isEmpty && winFrame.intersects(homeHeading.frame),
+            "vory://home did not land on Home (home.heading missing or off-screen)"
+        )
+        XCTAssertEqual(afterSelected, ["Home"], "vory://home did not select Home tab, got \(afterSelected)")
+        XCTAssertEqual(afterTabs, expectedTabs, "vory://home on Home must show all four tabs hittable, got \(afterTabs)")
+
+        // Back on Chats through the tab bar: the chat still open with the list closed, and no tab hittable.
+        let chatsTab = app.tabBars.buttons["Chats"].firstMatch
+        XCTAssertTrue(chatsTab.exists && chatsTab.isHittable, "vory://home: Chats tab not hittable on Home")
+        chatsTab.tap()
+
+        XCTAssertTrue(packingPill.waitForExistence(timeout: 10), "vory://home return: Packing list chat did not stay open on Chats")
+        let returnTabsDeadline = Date().addingTimeInterval(5)
+        while Date() < returnTabsDeadline, !hittableStockTabTitles().isEmpty { pause(0.2) }
+        pause(0.6)
+
+        let returnLayout = readStripLayoutReadout(stage: "deeplink-home-return-\(look)")
+        let returnGeo = readGeometrySplitState()
+        let returnTabs = hittableStockTabTitles()
+        print("STOCKTABS_CODE DEEPLINK-HOME RETURN \(look) | split=\(returnGeo.split ?? "unavailable") overlay=\(returnGeo.overlay ?? "unavailable") columns=\(returnGeo.columns ?? "unavailable") columnList=\(returnLayout.columnListFrame.map(formatRect) ?? "none") hittableTabs=\(returnTabs)")
+        if let cols = returnGeo.columns {
+            XCTAssertNotEqual(cols, "automatic", "vory://home return: split columns must not be automatic")
+            XCTAssertEqual(cols, "detailOnly", "vory://home return: expected list closed (detailOnly), got \(cols)")
+        }
+        XCTAssertNil(returnLayout.columnListFrame, "vory://home return: list column must stay closed over open chat")
+        XCTAssertFalse(anyRowHittable(rowLabel), "vory://home return: chat list row must not be hittable while list is closed")
+        XCTAssertTrue(returnTabs.isEmpty, "vory://home return: expected no hittable tabs over open chat with list closed, got \(returnTabs)")
     }
 }

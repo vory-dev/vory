@@ -903,6 +903,8 @@ struct DuoRootToolbar: ViewModifier {
     @Environment(AppModel.self) private var model
     var tab: AppModel.AppTab
     var includeLeadingBot: Bool = true
+    /// False where another bar on the page has Compose: the chat list's, standing over the empty detail column.
+    var includeCompose: Bool = true
 
     private var composedDestination: Binding<DuoState.ComposedDestination?> {
         Binding(
@@ -933,10 +935,12 @@ struct DuoRootToolbar: ViewModifier {
                 }
                 .duoAxisVerticalPreferred(true)
             }
-            ToolbarItem(id: DuoStripItemID.trailing, placement: .topBarTrailing) {
-                DuoComposeToolbarButton()
+            if includeCompose {
+                ToolbarItem(id: DuoStripItemID.trailing, placement: .topBarTrailing) {
+                    DuoComposeToolbarButton()
+                }
+                .duoAxisVerticalPreferred(model.tabBarVertical)
             }
-            .duoAxisVerticalPreferred(model.tabBarVertical)
         }
     }
 
@@ -967,8 +971,8 @@ struct DuoRootToolbar: ViewModifier {
 }
 
 extension View {
-    func duoRootToolbar(tab: AppModel.AppTab, includeLeadingBot: Bool = true) -> some View {
-        modifier(DuoRootToolbar(tab: tab, includeLeadingBot: includeLeadingBot))
+    func duoRootToolbar(tab: AppModel.AppTab, includeLeadingBot: Bool = true, includeCompose: Bool = true) -> some View {
+        modifier(DuoRootToolbar(tab: tab, includeLeadingBot: includeLeadingBot, includeCompose: includeCompose))
     }
 }
 

@@ -547,7 +547,11 @@ final class DuoStockCodeUITests: XCTestCase {
                 return (winFrame.minX, maxX)
             }
         }()
-        let addedIDs: Set<String> = ["BackButton", "chat.back", "chat.context", "chat.more", "debug.liveactivity.count"]
+        // The Duo's title pill counts too (the standard iPhone's morph bar title is separate), and the words inside it.
+        let pillFrame: CGRect? = pose != .phone && pill.exists ? pill.frame : nil
+        let pillLabel = pillFrame == nil ? "" : pill.label
+        let addedIDs = Set(["BackButton", "chat.back", "chat.context", "chat.more", "debug.liveactivity.count"])
+            .union(pose == .phone ? [] : ["chat.titlePill"])
         let buttonTypes: Set<XCUIElement.ElementType> = [.button, .menuButton, .popUpButton]
 
         func isTouchedElement(id: String, label: String, frame: CGRect?, type: XCUIElement.ElementType?) -> Bool {
@@ -564,6 +568,8 @@ final class DuoStockCodeUITests: XCTestCase {
                 if let bf = backFrame, nearFrame(f, bf) || (isButton && bf.insetBy(dx: -2, dy: -2).contains(f)) { return true }
                 if let cf = contextFrame, nearFrame(f, cf) || (isButton && cf.insetBy(dx: -2, dy: -2).contains(f)) { return true }
                 if let mf = moreFrame, nearFrame(f, mf) || (isButton && mf.insetBy(dx: -2, dy: -2).contains(f)) { return true }
+                if let pf = pillFrame, nearFrame(f, pf)
+                    || (pf.insetBy(dx: -2, dy: -2).contains(f) && (isButton || (!label.isEmpty && pillLabel.contains(label)))) { return true }
             }
             return false
         }
@@ -611,154 +617,7 @@ final class DuoStockCodeUITests: XCTestCase {
             return
         }
 
-        func fmt(_ v: CGFloat) -> String { String(format: "%.1f", Double(v)) }
-
-        let win = app.windows.firstMatch
-        let winFrame = win.frame
-        guard winFrame.width > 0, winFrame.height > 0 else {
-            print("DUOSTOCK_CODE ROWTOP NOT TESTED \(poseTag) | empty window frame")
-            XCTFail("NOT TESTED: ROWTOP \(poseTag): empty window frame")
-            return
-        }
-
-        let pill = byID("chat.titlePill")
-        let pillFrame: CGRect? = pill.exists ? pill.frame : nil
-        let hasPill = pillFrame.map { !$0.isEmpty } ?? false
-        let composer = byID("composer.text")
-        let composerMidX: CGFloat? = (composer.exists && !composer.frame.isEmpty) ? composer.frame.midX : nil
-        let fallbackChatX = pose == .openSide ? (winFrame.minX + winFrame.width * 0.65) : winFrame.midX
-        let chatX = (hasPill ? pillFrame?.midX : nil) ?? composerMidX ?? fallbackChatX
-
-        // Only count horizontal navigation bars that actually span the chat column (`chatX`), excluding the left
-        // sidebar's navigation bar on `open-side` (which holds the sidebar's search drawer and does not cover the chat).
-        let chatNavbars = app.navigationBars.allElementsBoundByIndex.compactMap { bar -> CGRect? in
-            guard bar.exists else { return nil }
-            let f = bar.frame
-            guard !f.isEmpty, f.width > f.height else { return nil }
-            guard f.minX <= chatX && f.maxX >= chatX else { return nil }
-            return f
-        }
-        let hasNavbar = !chatNavbars.isEmpty
-        let pillBottom: CGFloat? = hasPill ? pillFrame?.maxY : nil
-        let navbarBottom: CGFloat? = chatNavbars.map(\.maxY).max()
-        guard let chromeBottom = [pillBottom, navbarBottom].compactMap({ $0 }).max() else {
-            print("DUOSTOCK_CODE ROWTOP NOT TESTED \(poseTag) | no chrome")
-            XCTFail("NOT TESTED: ROWTOP \(poseTag): neither chat.titlePill nor chat navigation bar exists")
-            return
-        }
-
-        func readFirstRow() -> (row: (id: String, minY: CGFloat)?, hasOlder: Bool) {
-            var root = try? app.snapshot()
-            if root == nil {
-                pause(0.25)
-                root = try? app.snapshot()
-            }
-            guard let root else { return (nil, false) }
-            var nodes: [(node: any XCUIElementSnapshot, keyboard: Bool)] = []
-            walk(root, inKeyboard: false, into: &nodes)
-            var best: (id: String, minY: CGFloat)?
-            var hasOlder = false
-            for entry in nodes where !entry.keyboard {
-                let id = entry.node.identifier
-                guard id.hasPrefix("thread.row.") || id == "thread.older" else { continue }
-                let r = entry.node.frame
-                guard !r.isEmpty, r.intersects(winFrame) else { continue }
-                if id == "thread.older" { hasOlder = true }
-                if let current = best {
-                    if r.minY < current.minY || (r.minY == current.minY && id < current.id) {
-                        best = (id, r.minY)
-                    }
-                } else {
-                    best = (id, r.minY)
-                }
-            }
-            return (best, hasOlder)
-        }
-
-        var restRead = readFirstRow()
-        if restRead.row == nil {
-            let deadline = Date().addingTimeInterval(3.0)
-            while restRead.row == nil && Date() < deadline {
-                pause(0.25)
-                restRead = readFirstRow()
-            }
-        }
-        guard let restRow = restRead.row else {
-            print("DUOSTOCK_CODE ROWTOP NOT TESTED \(poseTag) | no row")
-            XCTFail("NOT TESTED: ROWTOP \(poseTag): no on-screen thread.row.* or thread.older element at rest")
-            return
-        }
-
-        // Scroll downward inside `win` using normalized window coordinates so landscape split poses (`951x669`) resolve
-        // in the window's oriented coordinate space instead of unrotated screen offsets.
-        let nx = min(0.88, max(0.12, (chatX - winFrame.minX) / winFrame.width))
-        let chromeNormY = max(0, min(0.65, (chromeBottom - winFrame.minY) / winFrame.height))
-        let nyStart = max(0.28, chromeNormY + 0.12)
-        let nyEnd = min(0.80, max(nyStart + 0.34, 0.76))
-        let dragStart = win.coordinate(withNormalizedOffset: CGVector(dx: nx, dy: nyStart))
-        let dragEnd = win.coordinate(withNormalizedOffset: CGVector(dx: nx, dy: nyEnd))
-        let transcriptScroll = app.scrollViews.allElementsBoundByIndex.first { sv in
-            guard sv.exists else { return false }
-            let f = sv.frame
-            return !f.isEmpty && f.minX <= chatX && f.maxX >= chatX && f.height > 180
-        }
-
-        // When the thread starts scrolled past the first user message (for example on `open-side` 951x669 or `closed`
-        // 466x678), reaching the top requires real scroll movement.
-        let requiresScroll = (pose == .openSide) || (restRow.id != "thread.row.user" && !restRead.hasOlder)
-        var currentRow = restRow
-        var hasOlderAtTop = restRead.hasOlder
-        var swipes = 0
-        var everMoved = false
-        var reachedTop = false
-
-        for step in 1...10 {
-            if step % 2 == 0, !everMoved, let transcriptScroll {
-                transcriptScroll.swipeDown()
-            } else {
-                dragStart.press(forDuration: 0.05, thenDragTo: dragEnd)
-            }
-            swipes = step
-            pause(0.8)
-            var nextRead = readFirstRow()
-            if nextRead.row == nil {
-                pause(0.25)
-                nextRead = readFirstRow()
-            }
-            guard let nextRow = nextRead.row else {
-                print("DUOSTOCK_CODE ROWTOP NOT TESTED \(poseTag) | no row after swipe \(step)")
-                XCTFail("NOT TESTED: ROWTOP \(poseTag): no on-screen thread.row.* or thread.older element after swipe \(step)")
-                return
-            }
-            hasOlderAtTop = nextRead.hasOlder
-            if nextRow.id != currentRow.id || abs(nextRow.minY - currentRow.minY) > 0.5 {
-                everMoved = true
-            } else if !requiresScroll || everMoved {
-                currentRow = nextRow
-                reachedTop = true
-                break
-            }
-            currentRow = nextRow
-        }
-
-        if requiresScroll && !everMoved {
-            print("DUOSTOCK_CODE ROWTOP NOT TESTED \(poseTag) | swipe did not scroll thread from \(restRow.id) minY \(fmt(restRow.minY))")
-            XCTFail("NOT TESTED: ROWTOP \(poseTag): swipe gestures did not scroll thread from \(restRow.id) minY \(fmt(restRow.minY))")
-            return
-        }
-
-        guard reachedTop else {
-            print("DUOSTOCK_CODE ROWTOP NOT TESTED \(poseTag) | top not reached")
-            XCTFail("NOT TESTED: ROWTOP \(poseTag): top not reached within \(swipes) swipes (last \(currentRow.id) minY \(fmt(currentRow.minY)))")
-            return
-        }
-
-        print("DUOSTOCK_CODE ROWTOP \(poseTag) | chrome bottom \(fmt(chromeBottom)) (pill \(hasPill), navbar \(app.navigationBars.firstMatch.exists) counted \(hasNavbar)) | at rest \(restRow.id) minY \(fmt(restRow.minY)) | at top \(currentRow.id) minY \(fmt(currentRow.minY)) | swipes \(swipes) | older \(hasOlderAtTop)")
-        XCTAssertGreaterThanOrEqual(
-            currentRow.minY,
-            chromeBottom - 0.5,
-            "ROWTOP \(poseTag): first row '\(currentRow.id)' at top minY \(fmt(currentRow.minY)) is more than 0.5 pt above chrome bottom \(fmt(chromeBottom))"
-        )
+        app.assertRowTopClearsChrome(log: "DUOSTOCK_CODE", pose: poseTag, beside: pose == .openSide)
     }
 
     private func liveActivityCount() -> Int? {

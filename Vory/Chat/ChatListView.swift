@@ -270,7 +270,8 @@ struct ChatListView: View {
             // In two columns as well: the list column is narrow, and the system's centred
             // inline title had 30 pt between the bot circle and the trailing group ("Ch…" on
             // the open Duo, 2026-10-12). The morph bar draws the title itself on one column.
-            .pageHeading(selecting ? (selection.isEmpty ? "Select Chats" : "\(selection.count) Selected") : "Chats", on: !MorphTopBar.active(model))
+            .pageHeading(selecting ? (selection.isEmpty ? "Select Chats" : "\(selection.count) Selected") : "Chats", on: !MorphTopBar.active(model),
+                         narrow: detailPath != nil && model.chatsListOverlays)
             #endif
             #if os(iOS)
             .modifier(ChatsIOSBarChrome(inSplitColumn: detailPath != nil, searchPresented: $searchPresented))
@@ -498,7 +499,9 @@ struct ChatListView: View {
                     .accessibilityIdentifier("chats.view")
                 }
                 .duoAxisHorizontalOnly(true)
-                if detailPath == nil {
+                // Beside the chat Compose stands in the side strip, the detail column's. Over it (the open Duo upright)
+                // the list covers that bar and has its own.
+                if detailPath == nil || model.chatsListOverlays {
                     ToolbarItem(id: DuoStripItemID.trailing, placement: .topBarTrailing) {
                         DuoComposeToolbarButton()
                     }

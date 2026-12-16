@@ -118,7 +118,7 @@ struct ChatsSplitPage: View {
                     // modifier, the split no longer read it and gave the list its own 320 pt.
                     .navigationSplitViewColumnWidth(min: listWidth.min, ideal: listWidth.ideal, max: 480)
             } detail: {
-                ChatDetailStack(path: chatPath("split-detail")) { NoChatPlaceholder() }
+                ChatDetailStack(path: chatPath("split-detail")) { NoChatPlaceholder(listOver: listOverlays && columns != .detailOnly) }
             }
             .modifier(ChatsSplitStyle(overlays: listOverlays))
             #if os(iOS)
@@ -230,6 +230,8 @@ private struct ChatsSplitStyle: ViewModifier {
 
 /// The detail column before a chat is chosen (only in a split view; in one column the list is in front).
 struct NoChatPlaceholder: View {
+    /// The list stands over this page, with Compose in its own bar.
+    var listOver = false
     private static let vory = BotLookSpec(shape: "cloud", eyes: "classic", hex: "#3B7BFF", finish: "flat")
 
     var body: some View {
@@ -244,7 +246,8 @@ struct NoChatPlaceholder: View {
         #if os(iOS)
         // On the open Duo on its side or as a book, the detail column owns the vertical side strip
         // while no chat is open, so Search, Bot and Compose stay in the strip above the stock TabView.
-        .duoRootToolbar(tab: .chats)
+        // Upright its bar has Compose only once the list is put away.
+        .duoRootToolbar(tab: .chats, includeCompose: !listOver)
         #endif
     }
 }
