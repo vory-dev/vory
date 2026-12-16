@@ -92,7 +92,7 @@ enum BotRename {
         // The bot came up again under its new name; the socket may have gone with the old one.
         await rt.loadProfiles()
         await rt.reconnectNow()
-        NotificationCenter.default.post(name: .hermesBotRenamed, object: nil, userInfo: ["old": old, "new": final])
+        NotificationCenter.default.post(name: .hermesBotRenamed, object: nil, userInfo: ["old": old, "new": final, "connectionID": rt.connection.id])
         NotificationCenter.default.post(name: .hermesSessionsChanged, object: nil)
         return final
     }

@@ -67,11 +67,16 @@ struct RestartRequiredBanner: View {
 
 struct MaintenanceButtons: View {
     var runtime: GatewayRuntime
+    /// The bot whose gateway Restart restarts; nil for the app's current one. Update is for the whole install.
+    var profile: String? = nil
     var compact = false
     /// Just the restart row, for places that only need the gateway bounced.
     var restartOnly = false
     @State private var confirmRestart = false
     @State private var confirmUpdate = false
+    /// The bot Restart was tapped for, the page's or the app's current one, whatever either is by the time the alert is
+    /// answered.
+    @State private var restartProfile: String?
 
     var body: some View {
         let m = runtime.maintenance
@@ -82,7 +87,10 @@ struct MaintenanceButtons: View {
                 Button { confirmUpdate = true } label: { Label("Update Hermes", systemImage: "arrow.down.circle") }
                     .disabled(m.isBusy || m.check?.canApply == false)
             }
-            Button { confirmRestart = true } label: { Label("Restart gateway", systemImage: "arrow.clockwise") }
+            Button {
+                restartProfile = profile ?? runtime.selectedProfile
+                confirmRestart = true
+            } label: { Label("Restart gateway", systemImage: "arrow.clockwise") }
                 .disabled(m.isBusy)
             switch m.phase {
             case .idle: EmptyView()
@@ -95,7 +103,10 @@ struct MaintenanceButtons: View {
             }
         }
         .alert("Restart the gateway?", isPresented: $confirmRestart) {
-            Button("Restart", role: .destructive) { Task { await m.restartGateway(runtime: runtime) } }
+            Button("Restart", role: .destructive) {
+                let bot = restartProfile
+                Task { await m.restartGateway(runtime: runtime, profile: bot) }
+            }
             Button("Cancel", role: .cancel) {}
         } message: { Text("Runs `hermes gateway restart` on the gateway machine. Running turns are interrupted and this app reconnects when it is back.") }
         .alert("Update Hermes?", isPresented: $confirmUpdate) {

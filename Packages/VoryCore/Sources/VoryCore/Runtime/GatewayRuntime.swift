@@ -875,8 +875,11 @@ public extension Notification.Name {
     /// A reply finished (`storedID`, `text`: the whole assistant turn), for reading it aloud.
     public static let hermesReplyCompleted = Notification.Name("hermesReplyCompleted")
     public static let hermesCronChanged = Notification.Name("hermesCronChanged")
-    /// A bot's folder was renamed on the gateway (#315): userInfo "old" and "new". Open chats
+    /// A bot's folder was renamed on a gateway (#315): userInfo "old", "new" and the gateway's "connectionID". Open chats
     /// of the old name are stale; the lists reload on `hermesSessionsChanged` as usual.
     public static let hermesBotRenamed = Notification.Name("hermesBotRenamed")
+    /// A bot was deleted on a gateway: userInfo "name" and the gateway's "connectionID". What is kept or open for that bot
+    /// is done with, also when another bot gets the name later.
+    static let hermesBotDeleted = Notification.Name("hermesBotDeleted")
     public static let hermesOpenSession = Notification.Name("hermesOpenSession")
 }

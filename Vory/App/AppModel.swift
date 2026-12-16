@@ -101,6 +101,10 @@ final class AppModel {
             if let page = lastChatsPage, !page.openFailed || (oldValue != nil && page.route.profile?.isEmpty == false) { lastChatsPage?.gatewayLeft = true }
         }
     }
+    /// The bots chosen on More's pages and on Settings' Hermes setup pages, apart from the app's current one.
+    private let moreBots = PageBotStore(scope: .more)
+    private let hermesSetupBots = PageBotStore(scope: .hermesSetup)
+    func botStore(for scope: PageBotScope) -> PageBotStore { scope == .more ? moreBots : hermesSetupBots }
     /// A chat asked for from outside the chat list (a link, a notification, Siri, the reopening at launch), waiting for
     /// the list to take it (`takeRoute`).
     var pendingRoute: PendingRoute? {
