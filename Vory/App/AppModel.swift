@@ -335,19 +335,33 @@ final class AppModel {
     /// directly on the user's chosen launch tab with zero post-first-layout selection flip.
     nonisolated static func initialLaunchTab(
         defaults: UserDefaults = .standard,
-        hiddenTabs: Set<AppTab> = [.kanban]
+        hiddenTabs: Set<AppTab> = [.kanban],
+        isDuo: Bool? = nil
     ) -> AppTab {
-        var layoutRaw = defaults.string(forKey: TabLayout.storageKey)
-        if !defaults.bool(forKey: TabLayout.homeFirstAppliedKey) {
-            layoutRaw = TabLayout.default.encoded
+        let duo: Bool
+        #if os(iOS)
+        duo = isDuo ?? defaults.bool(forKey: DuoDeviceMemory.detectedKey)
+        #else
+        duo = false
+        #endif
+        let layout: TabLayout
+        if !duo, !defaults.bool(forKey: TabLayout.homeFirstAppliedKey) {
+            layout = .default
+        } else {
+            layout = TabLayout.load(from: defaults, isDuo: duo)
         }
         let raw = defaults.string(forKey: "launchTab") ?? AppTab.chats.rawValue
         if let tab = AppTab(rawValue: raw),
-           TabLayout.parse(layoutRaw).visible().contains(tab),
+           layout.visible().contains(tab),
            !hiddenTabs.contains(tab) {
             return tab
         }
         return .chats
+    }
+
+    /// The tab `vory://home` opens: Home when it is on this device's bar, else Chats.
+    nonisolated static func homeURLTarget(defaults: UserDefaults = .standard, isDuo: Bool) -> AppTab {
+        TabLayout.load(from: defaults, isDuo: isDuo).visible().contains(.dashboard) ? .dashboard : .chats
     }
     /// The Chats tab's detail path: the chat (or group chat) open beside the list on a wide
     /// window, pushed over the list on a narrow one. Held here, not in a view, so folding the
@@ -1032,7 +1046,7 @@ final class AppModel {
         guard url.scheme == "vory" else { return }
         if url.host == "home" {
             // From the Overview widget: Home when it is on the bar, else Chats.
-            selectedTab = TabLayout.parse(UserDefaults.standard.string(forKey: TabLayout.storageKey)).visible().contains(.dashboard) ? .dashboard : .chats
+            selectedTab = Self.homeURLTarget(defaults: .standard, isDuo: isDuo)
             return
         }
         if url.host == "voice" {

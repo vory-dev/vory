@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import Observation
+import os
 import SwiftUI
 import VoryCore
 #if os(iOS)
@@ -151,16 +152,29 @@ struct DuoComposeSheetRequest: Identifiable, Equatable, Sendable {
 /// Observable Duo-only state shared across root views without adding iOS-only stored fields to `AppModel`.
 @MainActor @Observable final class DuoState {
     static let shared = DuoState()
+    /// Thread-safe mirror of `shared.isDuo` for nonisolated callers such as `SettingsPage.path`.
+    nonisolated private static let isDuoFlag = OSAllocatedUnfairLock(initialState: false)
+    nonisolated static var isDuoCurrent: Bool { isDuoFlag.withLock { $0 } }
+
     /// True once this device is recognized as an iPhone Duo (seeded from `DuoDeviceMemory` on cold launch
     /// and latched across all poses so stock `TabView` and its vertical strip mount from frame 0 without
     /// flipping after first layout). Always false on non-Duo iPhones, iPads and macOS.
-    var isDuo: Bool = {
+    var isDuo: Bool {
+        didSet {
+            let now = isDuo
+            Self.isDuoFlag.withLock { $0 = now }
+        }
+    }
+
+    init() {
         #if os(iOS)
-        DuoDeviceMemory.shared.isRemembered
+        let remembered = DuoDeviceMemory.shared.isRemembered
         #else
-        false
+        let remembered = false
         #endif
-    }()
+        self.isDuo = remembered
+        Self.isDuoFlag.withLock { $0 = remembered }
+    }
     /// Raised when the user taps Search in the Duo vertical strip on a tab with its own search bar (Bots, Settings).
     struct TabSearchRequest: Equatable {
         let tab: AppModel.AppTab
@@ -573,8 +587,8 @@ extension ToolbarContent {
 /// Duo upright start in stock `TabView` from the first frame before reserved regions settle.
 @MainActor final class DuoDeviceMemory {
     static let shared = DuoDeviceMemory()
-    static let detectedKey = "vory.duo.detected"
-    static let windowKey = "vory.duo.lastWindow"
+    nonisolated static let detectedKey = "vory.duo.detected"
+    nonisolated static let windowKey = "vory.duo.lastWindow"
 
     private let defaults: UserDefaults
 

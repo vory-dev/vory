@@ -552,6 +552,7 @@ struct AppearanceView: View {
     @Environment(AppModel.self) private var model
     @AppStorage("colorSchemePreference") private var scheme = "system"
     @AppStorage(TabLayout.storageKey) private var layoutRaw = ""
+    @AppStorage(TabLayout.duoStorageKey) private var duoLayoutRaw = ""
     @AppStorage(ChatStyle.showToolCalls) private var showToolCalls = true
     @AppStorage(ChatStyle.showReasoning) private var showReasoning = true
     @AppStorage(ChatStyle.showTurnStats) private var showTurnStats = true
@@ -577,7 +578,13 @@ struct AppearanceView: View {
     @AppStorage(ComposeAction.holdKey) private var composeHold = ComposeAction.holdDefault.rawValue
     @Environment(\.editMode) private var editMode
 
-    private var layout: TabLayout { TabLayout.parse(layoutRaw) }
+    private var layout: TabLayout { TabLayout.resolved(raw: layoutRaw, duoRaw: duoLayoutRaw, isDuo: model.isDuo) }
+
+    #if !os(macOS)
+    private func saveLayout(_ next: TabLayout) {
+        TabLayout.store(next, raw: &layoutRaw, duoRaw: &duoLayoutRaw, isDuo: model.isDuo)
+    }
+    #endif
 
     @AppStorage(ChatStyle.headerShowsTitle) private var headerShowsTitle = false
     #if os(macOS)
@@ -661,15 +668,15 @@ struct AppearanceView: View {
                     }
                     .deleteDisabled(TabLayout.required.contains(tab))
                 }
-                .onMove { from, to in var l = layout; l.move(fromOffsets: from, toOffset: to); layoutRaw = l.encoded }
+                .onMove { from, to in var l = layout; l.move(fromOffsets: from, toOffset: to); saveLayout(l) }
                 .onDelete { offsets in
                     var l = layout
                     for i in offsets.sorted(by: >) { l.set(l.tabs[i], enabled: false) }
-                    layoutRaw = l.encoded
+                    saveLayout(l)
                 }
             } header: {
                 HStack {
-                    Text("Tab bar · \(layout.tabs.count) of \(TabLayout.maxTabs)"); Spacer()
+                    Text("Tab bar · \(layout.tabs.count) of \(layout.maxTabs)"); Spacer()
                     // Edit and Done as EditButton had them, at their own size in the header, with a 44 pt hit area of the
                     // button's own laid over it (the audit's minimum; a frame around EditButton left its own 22 by 14): the
                     // header keeps its height and the word its place.
@@ -684,6 +691,8 @@ struct AppearanceView: View {
             } footer: {
                 Text(editMode?.wrappedValue.isEditing == true
                      ? "Drag to reorder, swipe or − to remove. Chats and Settings can move but not go."
+                     : model.isDuo
+                     ? "\(DeviceWords.Tap) Edit to reorder or add tabs. Five fit on the bar."
                      : "\(DeviceWords.Tap) Edit to reorder or add tabs. Four fit on the bar; New Chat floats beside it.")
             }
             // Hidden tabs only appear while editing, like the Messages/Music tab editors.
@@ -695,7 +704,7 @@ struct AppearanceView: View {
                         // A page the gateway cannot show (the Board without its plugin) is listed
                         // greyed, with the one line that says what it needs.
                         let unavailable = model.hiddenTabs.contains(tab)
-                        Button { var l = layout; l.set(tab, enabled: true); layoutRaw = l.encoded } label: {
+                        Button { var l = layout; l.set(tab, enabled: true); saveLayout(l) } label: {
                             HStack {
                                 Image(systemName: "plus.circle.fill").foregroundStyle(layout.isFull || unavailable ? .gray : .green)
                                 VStack(alignment: .leading, spacing: 2) {

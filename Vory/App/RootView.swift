@@ -79,8 +79,6 @@ struct RootView: View {
     }()
     /// Shown once, right after the first gateway is saved: install the Companion now or later.
     @AppStorage("companionPromptShown") private var companionPromptShown = false
-    @AppStorage("launchTab") private var launchTab = "chats"
-    @AppStorage(TabLayout.storageKey) private var rootLayoutRaw = ""
     @AppStorage("notificationsSetupCardDone") private var setupCardDone = false
     @State private var showCompanionPrompt = false
     /// The first gateway was just saved: the Companion prompt is owed once the gateway is
@@ -89,10 +87,6 @@ struct RootView: View {
     @State private var showInstaller = false
     /// The Companion's version when the gateway already runs one: the prompt then only asks to allow notifications.
     @State private var companionFound: String?
-    /// The chosen first screen while its page is still hidden: the Board is off the bar until
-    /// the plugin's probe answers, so "Open Vory on: Board" opened on Chats. It waits for the
-    /// answer, a few seconds at most, as the Mac's launch page does.
-    @State private var launchTabPending: AppModel.AppTab?
 
     var body: some View {
         ZStack {
@@ -110,6 +104,7 @@ struct RootView: View {
             }
             LockOverlay()
         }
+        .background { DuoDetector() }
         #if os(iOS)
         // The welcome tour again, over the app as it is (#487, Settings › Troubleshooting, test builds only).
         .fullScreenCover(isPresented: Binding(get: { model.replayingTour }, set: { model.replayingTour = $0 })) {
@@ -225,39 +220,12 @@ struct RootView: View {
         // Belt and braces: the same value again once the layout has settled after a change of
         // shape (the Duo's turn from one column to two).
         .task(id: wide) { model.wideLayout = wide }
-        // The probe answered and the chosen page is on the bar now: open on it, unless the
-        // person has already gone somewhere else or a chat was asked for meanwhile.
-        .onChange(of: model.hiddenTabs) { was, hidden in
-            guard let tab = launchTabPending, was.contains(tab), !hidden.contains(tab) else { return }
-            launchTabPending = nil
-            if model.selectedTab == TabLayout.parse(rootLayoutRaw).visible(hiding: hidden).first || model.selectedTab == .chats { model.openOnLaunchTab(tab) }
-        }
         // The bar steps aside for the keyboard (a name field in Settings had it floating on top).
         // A keyboard is up when its frame overlaps the window now (`WindowGeometry`), not when a
         // will-show was seen: a turn of the open Duo took the keyboard away without a will-hide
         // and the bar stayed hidden behind it; the iPad's hardware-keyboard bar counts the same way.
         .onChange(of: windowGeometry.keyboardOverlap > 0, initial: true) { _, up in model.keyboardUp = up }
         .onAppear {
-            // Once per phone: the bar becomes Home, Chats, Bots, Settings. It can be changed after.
-            if !UserDefaults.standard.bool(forKey: TabLayout.homeFirstAppliedKey) {
-                rootLayoutRaw = TabLayout.default.encoded
-                UserDefaults.standard.set(true, forKey: TabLayout.homeFirstAppliedKey)
-            }
-            // The chosen first screen (Settings › Home), when it is still on the bar.
-            // A page the gateway cannot show (the Board without its plugin) is not opened on: it drew blank.
-            // `AppModel.init()` already resolves `launchTab` before the first `TabView` mounts so
-            // `UITabBarController` lands on the right tab from frame 0 with no post-layout flip.
-            if let tab = AppModel.AppTab(rawValue: launchTab), TabLayout.parse(rootLayoutRaw).visible().contains(tab) {
-                if !model.hiddenTabs.contains(tab) {
-                    model.openOnLaunchTab(tab)
-                } else {
-                    launchTabPending = tab
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .seconds(8))
-                        launchTabPending = nil
-                    }
-                }
-            }
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("-vory-show-companion-prompt") { showCompanionPrompt = true }
             if ProcessInfo.processInfo.arguments.contains("-vory-show-setup") { showInstaller = true }
@@ -468,14 +436,47 @@ private struct HardwareKeys: View {
 }
 #endif
 
+/// Latches Duo recognition as soon as the window's reserved regions or vertical bar edge arrive,
+/// even during onboarding before `MainTabView` mounts.
+private struct DuoDetector: View {
+    @Environment(\.windowGeometry) private var windowGeometry
+    @Environment(\.reservedRegions) private var regions
+
+    var body: some View {
+        VerticalBarEdge { edge in
+            let isDuoLive = DuoPoseRules.isDuo(
+                barsVertical: edge != nil,
+                statusStrip: StatusStrip.side(of: windowGeometry.safeArea) != nil,
+                hasFold: regions.reported.contains { $0.kind == .fold },
+                statusInCorner: regions.statusInCorner(width: windowGeometry.bounds.width),
+                remembered: DuoDeviceMemory.shared.isRemembered
+            )
+            Color.clear
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
+                .onChange(of: isDuoLive, initial: true) { _, now in
+                    if now {
+                        if !DuoState.shared.isDuo { DuoState.shared.isDuo = true }
+                        DuoDeviceMemory.shared.markDuo()
+                    }
+                }
+        }
+    }
+}
+
 struct MainTabView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.windowGeometry) private var windowGeometry
     @Environment(\.reservedRegions) private var regions
+    @AppStorage("launchTab") private var launchTab = "chats"
     @AppStorage(TabLayout.storageKey) private var layoutRaw = ""
+    @AppStorage(TabLayout.duoStorageKey) private var duoLayoutRaw = ""
+    /// The chosen first screen while its page is still hidden: the Board is off the bar until
+    /// the plugin's probe answers, so "Open Vory on: Board" opened on Chats. It waits for the
+    /// answer, a few seconds at most, as the Mac's launch page does.
+    @State private var launchTabPending: AppModel.AppTab?
 
     var body: some View {
-        let tabs = TabLayout.parse(layoutRaw).visible(hiding: model.hiddenTabs)
         VerticalBarEdge { edge in
             let vertical = edge != nil
             let isDuoLive = DuoPoseRules.isDuo(
@@ -486,6 +487,7 @@ struct MainTabView: View {
                 remembered: DuoDeviceMemory.shared.isRemembered
             )
             let useStockDuo = model.isDuo || isDuoLive
+            let tabs = TabLayout.resolved(raw: layoutRaw, duoRaw: duoLayoutRaw, isDuo: useStockDuo).visible(hiding: model.hiddenTabs)
             Group {
                 if useStockDuo {
                     // iPhone Duo in every pose: Apple's stock TabView (vertical at the foot of
@@ -512,6 +514,28 @@ struct MainTabView: View {
                     if !DuoState.shared.isDuo { DuoState.shared.isDuo = true }
                     DuoDeviceMemory.shared.markDuo()
                 }
+            }
+            .onChange(of: windowGeometry.bounds.width > 0, initial: true) { _, measured in
+                // Once per non-Duo phone: the bar becomes Home, Chats, Bots, Settings. Never written on a Duo.
+                guard measured, !useStockDuo, !UserDefaults.standard.bool(forKey: TabLayout.homeFirstAppliedKey) else { return }
+                layoutRaw = TabLayout.default.encoded
+                UserDefaults.standard.set(true, forKey: TabLayout.homeFirstAppliedKey)
+                applyLaunchTab(isDuo: false)
+            }
+            .onChange(of: useStockDuo, initial: true) { _, duo in
+                applyLaunchTab(isDuo: duo)
+            }
+            // The probe answered and the chosen page is on the bar now: open on it, unless the
+            // person has already gone somewhere else or a chat was asked for meanwhile.
+            .onChange(of: model.hiddenTabs) { was, hidden in
+                guard let tab = launchTabPending, was.contains(tab), !hidden.contains(tab) else { return }
+                launchTabPending = nil
+                let visible = TabLayout.resolved(raw: layoutRaw, duoRaw: duoLayoutRaw, isDuo: useStockDuo).visible(hiding: hidden)
+                if model.selectedTab == visible.first || model.selectedTab == .chats { model.openOnLaunchTab(tab) }
+            }
+            .onChange(of: tabs) { _, now in
+                // The selected tab was removed from the layout: fall back to Chats instead of a blank pane.
+                if !now.contains(model.selectedTab) { model.selectedTab = .chats }
             }
             .onChange(of: windowGeometry.bounds) { _, b in
                 if DuoState.shared.isDuo, !windowGeometry.seeded, !windowGeometry.holding {
@@ -551,10 +575,6 @@ struct MainTabView: View {
                 }
             }
         }
-        .onChange(of: tabs) { _, now in
-            // The selected tab was removed from the layout: fall back to Chats instead of a blank pane.
-            if !now.contains(model.selectedTab) { model.selectedTab = .chats }
-        }
         #if os(iOS)
         // iPad hardware keys (#816): hidden buttons carry the Cmd-N and Cmd-Shift-P shortcuts at the
         // app's root, where they answer from any page. The Mac's own menu (VoryMacApp) holds its Cmd-N;
@@ -569,6 +589,24 @@ struct MainTabView: View {
             }
         }) { request in
             DuoComposeSheetHost(request: request).withAppModel()
+        }
+    }
+
+    private func applyLaunchTab(isDuo: Bool) {
+        // The chosen first screen (Settings › Home), when it is still on the bar.
+        // A page the gateway cannot show (the Board without its plugin) is not opened on: it drew blank.
+        // `AppModel.init()` already resolves `launchTab` before the first `TabView` mounts so
+        // `UITabBarController` lands on the right tab from frame 0 with no post-layout flip.
+        guard let tab = AppModel.AppTab(rawValue: launchTab),
+              TabLayout.resolved(raw: layoutRaw, duoRaw: duoLayoutRaw, isDuo: isDuo).visible().contains(tab) else { return }
+        if !model.hiddenTabs.contains(tab) {
+            model.openOnLaunchTab(tab)
+        } else {
+            launchTabPending = tab
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(8))
+                launchTabPending = nil
+            }
         }
     }
 

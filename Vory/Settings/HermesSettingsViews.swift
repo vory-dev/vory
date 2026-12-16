@@ -727,7 +727,15 @@ struct CronView: View {
         // it beside its Back (`morphPageActions`); as its own tab the bar draws it as the tab's + (`tabChrome`, asked
         // through `pageRequest`); elsewhere (a wide window, the Mac) the page's own toolbar has it. None where the gateway
         // can't make a task.
-        .pageToolbar { ToolbarItem(placement: .primaryAction) { if !MorphTopBar.active(model), canCreate { Button { showCreate = true } label: { Label("Add scheduled task", systemImage: "plus") }.accessibilityIdentifier("cron.add") } } }
+        .pageToolbar {
+            if !MorphTopBar.active(model), canCreate {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { showCreate = true } label: { Label("Add scheduled task", systemImage: "plus") }
+                        .accessibilityIdentifier("cron.add")
+                }
+                .duoAxisHorizontalOnly(model.isDuo)
+            }
+        }
         .morphPageActions([MorphPageAction(id: "cron.add", symbol: "plus", label: "Add scheduled task") { showCreate = true }],
                           on: MorphTopBar.active(model) && barTab != .cron && canCreate)
         // Only the tab's own page answers the tab's +: one open under Settings as well would put up its form too.
