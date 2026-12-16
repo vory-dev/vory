@@ -20,8 +20,11 @@ final class DuoUprightListFlashUITests: XCTestCase {
         let rowHittable: Bool
         let rowFrame: CGRect
         let rowVisible: Bool
+        let tabBarFrame: CGRect
+        let tabBarVisible: Bool
         let columns: String
         var shown: Bool { !onHome && (colVisible || rowHittable || rowVisible) }
+        var tabBarShown: Bool { !onHome && tabBarVisible }
     }
 
     private struct FlashSpan {
@@ -139,6 +142,10 @@ final class DuoUprightListFlashUITests: XCTestCase {
             let isSidebarWidth = !win.isEmpty && rowFrame.width > 100 && rowFrame.width < win.width - 100
             let rowHittable = rowExists && isSidebarWidth && row.isHittable
             let rowVisible = rowExists && isSidebarWidth && rowFrame.intersects(win) && rowFrame.maxX > win.minX + 1
+            let tabBar = app.tabBars.firstMatch
+            let tabBarExists = !onHome && tabBar.exists
+            let tabBarFrame = tabBarExists ? tabBar.frame : .zero
+            let tabBarVisible = tabBarExists && !win.isEmpty && !tabBarFrame.isEmpty && tabBarFrame.intersects(win) && tabBar.isHittable
             let columns = readColumnsState()
 
             let sample = Sample(
@@ -149,11 +156,13 @@ final class DuoUprightListFlashUITests: XCTestCase {
                 rowHittable: rowHittable,
                 rowFrame: rowFrame,
                 rowVisible: rowVisible,
+                tabBarFrame: tabBarFrame,
+                tabBarVisible: tabBarVisible,
                 columns: columns
             )
             samples.append(sample)
             print(String(
-                format: "FLASH_SAMPLE %@ t=%.3fs home=%@ columns=%@ col=(%.0f,%.0f,%.0f,%.0f) rowHit=%@ row=(%.0f,%.0f,%.0f,%.0f) shown=%@",
+                format: "FLASH_SAMPLE %@ t=%.3fs home=%@ columns=%@ col=(%.0f,%.0f,%.0f,%.0f) rowHit=%@ row=(%.0f,%.0f,%.0f,%.0f) shown=%@ tabBar=(%.0f,%.0f,%.0f,%.0f) tabShown=%@",
                 tag,
                 elapsed,
                 onHome ? "yes" : "no",
@@ -161,7 +170,9 @@ final class DuoUprightListFlashUITests: XCTestCase {
                 Double(colFrame.minX), Double(colFrame.minY), Double(colFrame.width), Double(colFrame.height),
                 rowHittable ? "yes" : "no",
                 Double(rowFrame.minX), Double(rowFrame.minY), Double(rowFrame.width), Double(rowFrame.height),
-                sample.shown ? "yes" : "no"
+                sample.shown ? "yes" : "no",
+                Double(tabBarFrame.minX), Double(tabBarFrame.minY), Double(tabBarFrame.width), Double(tabBarFrame.height),
+                sample.tabBarShown ? "yes" : "no"
             ))
 
             nextAt = nextAt.addingTimeInterval(step)
@@ -176,36 +187,53 @@ final class DuoUprightListFlashUITests: XCTestCase {
         return samples
     }
 
-    private func summarize(tag: String, samples: [Sample]) -> (flashed: Bool, lengthMs: Int, line: String) {
-        var spans: [FlashSpan] = []
+    private func spans(in samples: [Sample], where predicate: (Sample) -> Bool) -> [FlashSpan] {
+        var out: [FlashSpan] = []
         var openStart: TimeInterval?
         var openEnd: TimeInterval = 0
         var openCount = 0
 
         for s in samples {
-            if s.shown {
+            if predicate(s) {
                 if openStart == nil { openStart = s.time }
                 openEnd = s.time
                 openCount += 1
             } else if let start = openStart {
-                spans.append(FlashSpan(start: start, end: openEnd, count: openCount))
+                out.append(FlashSpan(start: start, end: openEnd, count: openCount))
                 openStart = nil
                 openCount = 0
             }
         }
         if let start = openStart {
-            spans.append(FlashSpan(start: start, end: openEnd, count: openCount))
+            out.append(FlashSpan(start: start, end: openEnd, count: openCount))
         }
+        return out
+    }
 
-        let maxMs = spans.map(\.lengthMs).max() ?? 0
-        let totalMs = spans.reduce(0) { $0 + $1.lengthMs }
+    private func summarize(tag: String, samples: [Sample]) -> (flashed: Bool, lengthMs: Int, line: String) {
+        let found = spans(in: samples, where: \.shown)
+        let maxMs = found.map(\.lengthMs).max() ?? 0
+        let totalMs = found.reduce(0) { $0 + $1.lengthMs }
         let colCount = samples.filter { !$0.onHome && $0.colVisible }.count
         let hitCount = samples.filter(\.rowHittable).count
-        let flashed = !spans.isEmpty
-        let spanText = spans.map {
+        let flashed = !found.isEmpty
+        let spanText = found.map {
             String(format: "%.3f..%.3fs(%dms)", $0.start, $0.end, $0.lengthMs)
         }.joined(separator: ",")
-        let line = "FLASH \(flashed ? "yes" : "no") \(tag) length=\(maxMs)ms total=\(totalMs)ms spans=\(spans.count)[\(spanText)] samples=\(samples.count) colVisible=\(colCount) rowHittable=\(hitCount)"
+        let line = "FLASH \(flashed ? "yes" : "no") \(tag) length=\(maxMs)ms total=\(totalMs)ms spans=\(found.count)[\(spanText)] samples=\(samples.count) colVisible=\(colCount) rowHittable=\(hitCount)"
+        return (flashed, maxMs, line)
+    }
+
+    private func summarizeTabBar(tag: String, samples: [Sample]) -> (flashed: Bool, lengthMs: Int, line: String) {
+        let found = spans(in: samples, where: \.tabBarShown)
+        let maxMs = found.map(\.lengthMs).max() ?? 0
+        let totalMs = found.reduce(0) { $0 + $1.lengthMs }
+        let tabCount = samples.filter(\.tabBarShown).count
+        let flashed = !found.isEmpty
+        let spanText = found.map {
+            String(format: "%.3f..%.3fs(%dms)", $0.start, $0.end, $0.lengthMs)
+        }.joined(separator: ",")
+        let line = "FLASH \(flashed ? "yes" : "no") \(tag)-tabbar length=\(maxMs)ms total=\(totalMs)ms spans=\(found.count)[\(spanText)] samples=\(samples.count) tabVisible=\(tabCount)"
         return (flashed, maxMs, line)
     }
 
@@ -235,8 +263,11 @@ final class DuoUprightListFlashUITests: XCTestCase {
         }
 
         let result = summarize(tag: "cold", samples: samples)
+        let tabResult = summarizeTabBar(tag: "cold", samples: samples)
         print(result.line)
+        print(tabResult.line)
         XCTAssertFalse(result.flashed, "Chat list flashed over cold-launched chat: \(result.line)")
+        XCTAssertFalse(tabResult.flashed, "Tab bar flashed over cold-launched chat: \(tabResult.line)")
     }
 
     func testLinkFromHomeIntoChatListFlash() throws {
@@ -277,7 +308,10 @@ final class DuoUprightListFlashUITests: XCTestCase {
         }
 
         let result = summarize(tag: "link", samples: samples)
+        let tabResult = summarizeTabBar(tag: "link", samples: samples)
         print(result.line)
+        print(tabResult.line)
         XCTAssertFalse(result.flashed, "Chat list flashed over linked chat: \(result.line)")
+        XCTAssertFalse(tabResult.flashed, "Tab bar flashed over linked chat: \(tabResult.line)")
     }
 }

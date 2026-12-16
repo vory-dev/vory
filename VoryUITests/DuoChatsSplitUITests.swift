@@ -206,10 +206,12 @@ final class DuoChatsSplitUITests: XCTestCase {
         for wait in [2.0, 2.0] {
             pause(wait)
             let geo = readGeometrySplitState()
-            print("DUO_SPLIT LINK upright-\(look) | split=\(geo.split ?? "?") overlay=\(geo.overlay ?? "?") columns=\(geo.columns ?? "?") list=\(anyRowHittable(packing)) tabs=\(hittableTabTitles())")
+            let tabs = hittableTabTitles()
+            print("DUO_SPLIT LINK upright-\(look) | split=\(geo.split ?? "?") overlay=\(geo.overlay ?? "?") columns=\(geo.columns ?? "?") list=\(anyRowHittable(packing)) tabs=\(tabs)")
             XCTAssertEqual(geo.split, "yes", "upright-\(look): expected the split")
             XCTAssertEqual(geo.columns, "detailOnly", "upright-\(look): the list must stay away from a chat a link opened")
             XCTAssertFalse(anyRowHittable(packing), "upright-\(look): the list stands over the chat")
+            XCTAssertTrue(tabs.isEmpty, "upright-\(look): the tab bar must stay away over a chat a link opened (saw \(tabs))")
         }
         let show = app.buttons["Show Sidebar"].firstMatch
         guard becomesHittable(show) else {
@@ -223,6 +225,172 @@ final class DuoChatsSplitUITests: XCTestCase {
         XCTAssertNotEqual(shown.columns ?? "detailOnly", "detailOnly", "upright-\(look): Show Sidebar must bring the list")
         XCTAssertTrue(anyRowHittable(packing), "upright-\(look): the list a tap brought must stay")
         print("DUO_SPLIT LINK DONE upright-\(look)")
+    }
+
+    // MARK: - 4. Turn From Side to Upright With a Chat Open
+
+    /// Open Duo on its side with a chat open, turned upright: the chat stays at count 1, the list stays away,
+    /// and the tab bar stays hidden over the open upright chat.
+    func testTurnFromSideToUprightHidesTabBarOverOpenChat() throws {
+        let look = ProcessInfo.processInfo.environment["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"
+        let savedOrientation = XCUIDevice.shared.orientation
+        launchDemo(look: look, probes: true)
+        defer {
+            XCUIDevice.shared.orientation = savedOrientation
+            app.terminate()
+        }
+
+        let packing = NSPredicate(format: "label CONTAINS[c] 'Packing list'")
+        guard app.chatListRows(packing).firstMatch.waitForExistence(timeout: 30) else {
+            XCTFail("NOT TESTED: demo chat rows did not load within 30 s")
+            return
+        }
+        pause(1.0)
+        let startWin = app.windows.firstMatch.frame
+        let startLayout = readStripLayoutReadout(stage: "turn-start-\(look)")
+        guard startLayout.device == "duo", startWin.width > startWin.height, startWin.height >= 600, startWin.height < 700 else {
+            throw XCTSkip("NOT TESTED: requires the open Duo on its side (got \(Int(startWin.width))x\(Int(startWin.height)), device '\(startLayout.device ?? "missing")')")
+        }
+
+        hittableRow(packing).tap()
+        let packingPill = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'chat.titlePill' AND label CONTAINS[c] 'Packing list'"))
+            .firstMatch
+        guard packingPill.waitForExistence(timeout: 15), byID("chat.dock").waitForExistence(timeout: 10) else {
+            XCTFail("NOT TESTED: chat did not open on open-side before turning")
+            return
+        }
+        pause(1.0)
+        XCTAssertEqual(pathCount(), "count 1", "open-side-\(look): expected count 1 before turn")
+        DuoTestHelpers.capturePicture(self, name: "duo-split-turn-side-\(look)", app: app)
+
+        XCUIDevice.shared.orientation = .portrait
+        let turnDeadline = Date().addingTimeInterval(10)
+        var reachedUpright = false
+        while Date() < turnDeadline {
+            let f = app.windows.firstMatch.frame
+            if f.width >= 600, f.width < 700, f.height > f.width {
+                reachedUpright = true
+                break
+            }
+            pause(0.2)
+        }
+        guard reachedUpright else {
+            let f = app.windows.firstMatch.frame
+            throw XCTSkip("NOT TESTED: turn from side to upright did not take (window \(Int(f.width))x\(Int(f.height)))")
+        }
+        pause(1.5)
+        DuoTestHelpers.capturePicture(self, name: "duo-split-turn-upright-\(look)", app: app)
+
+        let geo = readGeometrySplitState()
+        let tabs = hittableTabTitles()
+        print("DUO_SPLIT TURN upright-\(look) | columns=\(geo.columns ?? "?") path=\(pathCount() ?? "?") list=\(anyRowHittable(packing)) tabs=\(tabs)")
+        XCTAssertEqual(pathCount(), "count 1", "turn-upright-\(look): chat must stay at count 1 after turning from side")
+        XCTAssertTrue(packingPill.exists, "turn-upright-\(look): open chat pill disappeared after turning from side")
+        XCTAssertEqual(geo.columns, "detailOnly", "turn-upright-\(look): list must stay away after turning from side")
+        XCTAssertFalse(anyRowHittable(packing), "turn-upright-\(look): list row stands over the open chat after turn")
+        XCTAssertTrue(tabs.isEmpty, "turn-upright-\(look): tab bar must stay away over open chat after turning from side (saw \(tabs))")
+
+        let show = app.buttons["Show Sidebar"].firstMatch
+        XCTAssertTrue(becomesHittable(show, timeout: 6), "turn-upright-\(look): Show Sidebar must be reachable after turn")
+    }
+
+    // MARK: - 5. Fold and Reopen With a Chat Open
+
+    /// Open Duo with a chat open, folded to closed and reopened (driven by the runner on READY lines):
+    /// the chat stays open throughout and the tab bar stays hidden when closed and when upright.
+    func testFoldAndReopenKeepsChatAndHidesTabBar() throws {
+        let look = ProcessInfo.processInfo.environment["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"
+        launchDemo(look: look, probes: true)
+        defer { app.terminate() }
+
+        let packing = NSPredicate(format: "label CONTAINS[c] 'Packing list'")
+        guard app.chatListRows(packing).firstMatch.waitForExistence(timeout: 30) else {
+            XCTFail("NOT TESTED: demo chat rows did not load within 30 s")
+            return
+        }
+        pause(1.0)
+        let startWin = app.windows.firstMatch.frame
+        let startStrip = readUIKitStripItemCount()
+        guard let startPose = readChatPose(stripItems: startStrip), startPose == .openUpright || startPose == .openSide else {
+            throw XCTSkip("NOT TESTED: fold/reopen test requires starting on the open Duo (got \(Int(startWin.width))x\(Int(startWin.height)))")
+        }
+        let startLayout = readStripLayoutReadout(stage: "fold-start-\(look)")
+        guard startLayout.device == "duo" else {
+            throw XCTSkip("NOT TESTED: requires Duo device readout (got '\(startLayout.device ?? "missing")')")
+        }
+
+        hittableRow(packing).tap()
+        let packingPill = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'chat.titlePill' AND label CONTAINS[c] 'Packing list'"))
+            .firstMatch
+        guard packingPill.waitForExistence(timeout: 15), byID("chat.dock").waitForExistence(timeout: 10) else {
+            XCTFail("NOT TESTED: chat did not open before fold")
+            return
+        }
+        pause(1.0)
+        XCTAssertEqual(pathCount(), "count 1", "fold-open-\(look): expected count 1 before fold")
+        if startPose == .openUpright {
+            XCTAssertTrue(hittableTabTitles().isEmpty, "fold-open-\(look): tab bar must hide over upright open chat before fold")
+        }
+        DuoTestHelpers.capturePicture(self, name: "duo-split-fold-before-\(look)", app: app)
+
+        print("DUO_SPLIT FOLD-READY-\(look)")
+        fflush(nil)
+        let foldDeadline = Date().addingTimeInterval(60)
+        var reachedClosed = false
+        while Date() < foldDeadline {
+            let f = app.windows.firstMatch.frame
+            if f.width < 500, f.height > f.width {
+                reachedClosed = true
+                break
+            }
+            pause(0.25)
+        }
+        guard reachedClosed else {
+            throw XCTSkip("NOT TESTED: fold to closed Duo pose did not arrive within 60 s")
+        }
+        pause(1.5)
+        DuoTestHelpers.capturePicture(self, name: "duo-split-fold-closed-\(look)", app: app)
+        let closedTabs = hittableTabTitles()
+        print("DUO_SPLIT FOLD closed-\(look) | path=\(pathCount() ?? "?") back=\(stockChatBack.exists) tabs=\(closedTabs)")
+        XCTAssertEqual(pathCount(), "count 1", "fold-closed-\(look): chat must stay at count 1 after folding")
+        XCTAssertTrue(packingPill.exists, "fold-closed-\(look): chat pill missing after folding")
+        XCTAssertTrue(stockChatBack.waitForExistence(timeout: 5), "fold-closed-\(look): closed Duo must show stock BackButton")
+        XCTAssertFalse(byID("chat.back").exists, "fold-closed-\(look): custom chat.back must not appear")
+        XCTAssertTrue(closedTabs.isEmpty, "fold-closed-\(look): tab bar must stay hidden over chat when closed (saw \(closedTabs))")
+        XCTAssertNil(app.sideStrip(), "fold-closed-\(look): side strip tabs must stay hidden over open chat when closed")
+
+        print("DUO_SPLIT REOPEN-READY-\(look)")
+        fflush(nil)
+        let reopenDeadline = Date().addingTimeInterval(60)
+        var reachedOpen = false
+        while Date() < reopenDeadline {
+            let f = app.windows.firstMatch.frame
+            if min(f.width, f.height) >= 600 {
+                reachedOpen = true
+                break
+            }
+            pause(0.25)
+        }
+        guard reachedOpen else {
+            throw XCTSkip("NOT TESTED: reopen to open Duo pose did not arrive within 60 s")
+        }
+        pause(1.5)
+        DuoTestHelpers.capturePicture(self, name: "duo-split-fold-reopened-\(look)", app: app)
+        let reopenWin = app.windows.firstMatch.frame
+        let reopenGeo = readGeometrySplitState()
+        let reopenTabs = hittableTabTitles()
+        print("DUO_SPLIT REOPEN \(Int(reopenWin.width))x\(Int(reopenWin.height))-\(look) | columns=\(reopenGeo.columns ?? "?") path=\(pathCount() ?? "?") list=\(anyRowHittable(packing)) tabs=\(reopenTabs)")
+        XCTAssertEqual(pathCount(), "count 1", "fold-reopen-\(look): chat must stay at count 1 after reopening")
+        XCTAssertTrue(packingPill.exists, "fold-reopen-\(look): chat pill missing after reopening")
+        XCTAssertFalse(stockChatBack.exists, "fold-reopen-\(look): stock BackButton must not appear in open split detail")
+        XCTAssertFalse(byID("chat.back").exists, "fold-reopen-\(look): custom chat.back must not appear after reopening")
+        if reopenWin.width >= 600, reopenWin.width < 700, reopenWin.height > reopenWin.width {
+            XCTAssertEqual(reopenGeo.columns, "detailOnly", "fold-reopen-upright-\(look): list must stay away over reopened upright chat")
+            XCTAssertFalse(anyRowHittable(packing), "fold-reopen-upright-\(look): list row stands over reopened upright chat")
+            XCTAssertTrue(reopenTabs.isEmpty, "fold-reopen-upright-\(look): tab bar must stay away over reopened upright chat (saw \(reopenTabs))")
+        }
     }
 
     // MARK: - 1. Row Selection (Side & Upright) and Upright Re-Tap Overlay Dismiss
