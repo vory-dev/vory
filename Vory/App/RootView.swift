@@ -67,17 +67,15 @@ struct RootView: View {
                 // whose first gateway would be saved over them.
                 ContentUnavailableView("Waiting for Unlock", systemImage: "lock",
                                        description: Text("Vory reads your saved gateways once \(DeviceWords.this) is unlocked."))
+                    .modifier(LockAccessibilityHidden())
             } else if !model.hasConnections || Self.forceTour || Self.forceWelcome {
                 OnboardingView(skipWelcome: Self.forceTour)
+                    .modifier(LockAccessibilityHidden())
             } else {
                 MainTabView()
             }
-            if model.lock.isLocked {
-                LockScreenView()
-                    .transition(.opacity)
-            }
+            LockOverlay()
         }
-        .animation(.default, value: model.lock.isLocked)
         #if os(iOS)
         // The welcome tour again, over the app as it is (#487, Settings › Troubleshooting, test builds only).
         .fullScreenCover(isPresented: Binding(get: { model.replayingTour }, set: { model.replayingTour = $0 })) {
@@ -113,6 +111,12 @@ struct RootView: View {
                 Text((["count \(model.chatPath.count)"] + ChatPathProbe.shared.lines).joined(separator: "\n"))
                     .frame(width: 1, height: 1).allowsHitTesting(false)
                     .accessibilityIdentifier("debug.chatpath")
+            }
+            // `-vory-lock-test`: how often the lock asked, and whether it and its cover are up.
+            if LockTest.isOn {
+                Text("asked \(LockTest.shared.asked) locked \(model.lock.isLocked ? "yes" : "no") covered \(model.lock.isCovered ? "yes" : "no")")
+                    .frame(width: 1, height: 1).allowsHitTesting(false)
+                    .accessibilityIdentifier("debug.lock")
             }
             // `-vory-motion-probe`: push/pop transition and reply-bar/keyboard timing readouts, for UI tests.
             if DuoMotionProbe.isOn {
@@ -295,6 +299,36 @@ extension RootView {
     }
 }
 
+/// Hosts the lock cover in its own view so cover changes animate the cover alone and never invalidate or animate
+/// `MainTabView` behind it. Hit-testing stops the moment the cover begins to fade out.
+private struct LockOverlay: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        ZStack {
+            if model.lock.isCovered {
+                LockScreenView()
+                    .transition(.opacity)
+            }
+        }
+        .allowsHitTesting(model.lock.isCovered)
+        // There at once, for the picture the app switcher keeps as the app leaves; it fades only as it goes.
+        .animation(model.lock.isCovered ? nil : .default, value: model.lock.isCovered)
+    }
+}
+
+/// Hides a view from VoiceOver while the app is locked without making its enclosing view depend on `model.lock.isLocked`.
+private struct LockAccessibilityHidden: ViewModifier {
+    @Environment(AppModel.self) private var model
+    var hidden = false
+
+    func body(content: Content) -> some View {
+        content.accessibilityHidden(hidden || model.lock.isLocked)
+    }
+}
+
+/// The lock's cover over the pages. Its words, its button and the question come once the app is locked: a cover that only
+/// hides the pages from the app switcher goes by itself.
 struct LockScreenView: View {
     @Environment(AppModel.self) private var model
 
@@ -303,14 +337,36 @@ struct LockScreenView: View {
             Rectangle().fill(.regularMaterial).ignoresSafeArea()
             VStack(spacing: 20) {
                 Image(systemName: "lock.fill").font(.system(size: 44)).foregroundStyle(.secondary).accessibilityHidden(true)
-                Text("Vory is locked").font(.title2.weight(.semibold))
-                if let e = model.lock.lastError { Text(e).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center) }
-                Button("Unlock with \(model.lock.biometryName)") { Task { await model.lock.unlock() } }
-                    .buttonStyle(.glassProminent)
+                Group {
+                    Text("Vory is locked").font(.title2.weight(.semibold))
+                    if let e = model.lock.lastError { Text(e).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center) }
+                    Button("Unlock with \(model.lock.biometryName)") { Task { await model.lock.unlock() } }
+                        .buttonStyle(.glassProminent)
+                }
+                .opacity(model.lock.isLocked ? 1 : 0)
+                .accessibilityHidden(!model.lock.isLocked)
             }
             .padding()
         }
-        .task { await model.lock.unlock() }
+        .task(id: model.lock.isLocked) { if model.lock.isLocked { await model.lock.unlock() } }
+        .onChange(of: model.lock.isLocked, initial: true) { _, locked in
+            guard locked else { return }
+            putKeyboardAway()
+            UIAccessibility.post(notification: .screenChanged, argument: nil)
+        }
+        // No field behind the lock takes the keyboard while it's up.
+        .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidBeginEditingNotification)) { _ in keepKeyboardAway() }
+        .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidBeginEditingNotification)) { _ in keepKeyboardAway() }
+    }
+
+    /// From whichever field has it, one in a sheet too.
+    private func putKeyboardAway() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
+    /// A turn later, once the field is through with taking it.
+    private func keepKeyboardAway() {
+        DispatchQueue.main.async { if model.lock.isLocked { putKeyboardAway() } }
     }
 }
 
@@ -319,7 +375,7 @@ struct LockScreenView: View {
 /// they answer from any page. A view of their own, so the chat on screen is read here and MainTabView's body doesn't
 /// depend on it. Zero-sized and clipped, they stay out of the layout, the screen-reader order and the taps; their
 /// titles are what the iPad's list of shortcuts (hold Cmd) shows. The identifiers let tests tell them from the real
-/// New Chat controls, since XCUITest still lists a hidden button.
+/// New Chat controls, since XCUITest still lists a hidden button. Off under the lock's cover.
 private struct HardwareKeys: View {
     @Environment(AppModel.self) private var model
 
@@ -327,11 +383,11 @@ private struct HardwareKeys: View {
         ZStack {
             Button("New Chat") { model.isDuo ? model.duoStartNewChat() : model.nonDuoStartNewChat() }
                 .keyboardShortcut("n", modifiers: .command)
-                .disabled(model.runtime == nil)
+                .disabled(model.runtime == nil || model.lock.isCovered)
                 .accessibilityIdentifier("keys.newChat")
             Button("Pin or Unpin Chat") { Task { await togglePin() } }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
-                .disabled(model.runtime == nil || model.visibleChatID?.isEmpty != false)
+                .disabled(model.runtime == nil || model.visibleChatID?.isEmpty != false || model.lock.isCovered)
                 .accessibilityIdentifier("keys.pinChat")
         }
         .frame(width: 0, height: 0)
@@ -529,7 +585,7 @@ private struct NonDuoTabHost<Content: View>: View {
                     // every page, and a page's own moves (a pinned chat going up, #372) jumped.
                     .transaction(value: model.selectedTab) { if MorphTopBar.cutsPages { $0.animation = nil } }
                     .allowsHitTesting(model.selectedTab == tab)
-                    .accessibilityHidden(model.selectedTab != tab)
+                    .modifier(LockAccessibilityHidden(hidden: model.selectedTab != tab))
                     // A hidden page's faces hold still: at opacity 0 they kept their
                     // timelines running (the Bots grid's fourteen behind the Chats list).
                     .environment(\.botsLive, model.selectedTab == tab)
@@ -540,14 +596,16 @@ private struct NonDuoTabHost<Content: View>: View {
         // A hidden page's navigation and split controllers stay mounted at opacity 0, and the hiding above stops at
         // their edge: their bars, search fields, banners and pushed pages stayed in the accessibility tree (#792).
         .background {
-            TabPageAccessibility.Host(selected: model.selectedTab, tabs: tabs, wide: model.wideLayout)
-                .frame(width: 0, height: 0)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+            NonDuoAccessibilityHost(tabs: tabs)
         }
         #endif
         // The morph prototype's top controls, over every page and outside the stacks.
-        .overlay(alignment: .top) { if MorphTopBar.active(model) { MorphBarHost() } }
+        .overlay(alignment: .top) {
+            if MorphTopBar.active(model) {
+                MorphBarHost()
+                    .modifier(LockAccessibilityHidden())
+            }
+        }
         // Reserves the bar's height so lists end before it; the bar itself is hidden (slid off the
         // bottom edge) inside a chat and the setup wizard, and the pages then use the full height.
         let bar = VoryTabBar(tabs: tabs, compose: compose, composeFull: composeFull, voice: voice)
@@ -563,7 +621,7 @@ private struct NonDuoTabHost<Content: View>: View {
             .frame(height: model.tabBarReserved ? barHeight : 0, alignment: .bottom)
             // Not tappable while it slides away: a tap then switched tabs under an open chat.
             .allowsHitTesting(!model.tabBarHidden)
-            .accessibilityHidden(model.tabBarHidden)
+            .modifier(LockAccessibilityHidden(hidden: model.tabBarHidden))
         pages
             .safeAreaInset(edge: .bottom, spacing: 0) { bar }
             // Lists on every page (roots and the pages pushed over them) do not pick up the bar's
@@ -574,6 +632,21 @@ private struct NonDuoTabHost<Content: View>: View {
             .onChange(of: model.tabBarHidden) { _, h in Perf.stamp("pop: tabBarHidden=\(h)") }
     }
 }
+
+#if os(iOS)
+/// Reads `model.lock.isLocked` in a view of its own so locking and unlocking do not re-evaluate `NonDuoTabHost` or `VoryTabBar`.
+private struct NonDuoAccessibilityHost: View {
+    @Environment(AppModel.self) private var model
+    var tabs: [AppModel.AppTab]
+
+    var body: some View {
+        TabPageAccessibility.Host(selected: model.selectedTab, locked: model.lock.isLocked, tabs: tabs, wide: model.wideLayout)
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+#endif
 
 
 #if os(iOS)
@@ -743,6 +816,9 @@ private enum HingeProbe {
 /// its list goes back to nil, the default, never a saved one. A container that has a list of its own at its first mute is
 /// left alone. A tab's controller is the outermost navigation or split controller above the `TopBarRoomProbe` its root page
 /// carries; nothing without one is touched (the strip readers, the tab bar, sheets).
+///
+/// With the app locked no tab is in front (`selected` nil), and every page is muted, whether or not it has a probe, with
+/// the system's tab bar. One ledger for both: a tab chosen while it's locked comes back as any other.
 @MainActor
 enum TabPageAccessibility {
     /// A container view muted here (or left alone), and its hidden flag before.
@@ -785,11 +861,22 @@ enum TabPageAccessibility {
         return found.filter { (tabsByContainer[ObjectIdentifier($0.value)]?.count ?? 0) == 1 }
     }
 
+    /// Every page there is, for the app's lock: each outermost tab bar, navigation or split controller under `host`.
+    static func outermost(under host: UIViewController) -> [UIViewController] {
+        var found: [UIViewController] = []
+        var queue = host.children
+        while !queue.isEmpty {
+            let current = queue.removeFirst()
+            if isContainer(current) || current is UITabBarController { found.append(current) } else { queue += current.children }
+        }
+        return found
+    }
+
     /// The container views of a tab's controller: its own view, and in a split each column's navigation controller's view.
     /// Everything else of the tab (pages, bars, search fields, the strip's items) sits inside these, so it leaves the tree
     /// with them without being written.
     static func targetViews(for container: UIViewController) -> [UIView] {
-        guard isContainer(container), let root = container.viewIfLoaded, !(root is UIWindow) else { return [] }
+        guard isContainer(container) || container is UITabBarController, let root = container.viewIfLoaded, !(root is UIWindow) else { return [] }
         var seen: Set<ObjectIdentifier> = []
         var views: [UIView] = []
         func add(_ candidate: UIView?) {
@@ -806,12 +893,14 @@ enum TabPageAccessibility {
         return views
     }
 
-    /// Mutes every hidden tab's container views under `host` and gives back each muted view that is no longer one (its tab
-    /// selected, or its controller gone or shared). Returns how many views stand muted (not counting any left alone).
+    /// Mutes every hidden tab's container views under `host`, every page's with no tab in front, and gives back each muted
+    /// view that is no longer one (its tab selected, or its controller gone or shared). Returns how many views stand muted
+    /// (not counting any left alone).
     @discardableResult
-    static func apply(selected: AppModel.AppTab, under host: UIViewController, muted: inout [ObjectIdentifier: Muted]) -> Int {
+    static func apply(selected: AppModel.AppTab?, under host: UIViewController, muted: inout [ObjectIdentifier: Muted]) -> Int {
         var want: [ObjectIdentifier: UIView] = [:]
-        for (tab, container) in tabContainers(under: host) where tab != selected {
+        let hidden = selected == nil ? outermost(under: host) : tabContainers(under: host).filter { $0.key != selected }.map(\.value)
+        for container in hidden {
             for view in targetViews(for: container) { want[ObjectIdentifier(view)] = view }
         }
         for (id, entry) in muted {
@@ -853,12 +942,17 @@ enum TabPageAccessibility {
         /// every evaluation of the tab view's body (a streaming reply re-evaluates it many times a second).
         struct Inputs: Equatable {
             var selected: AppModel.AppTab
+            var locked: Bool
             var tabs: [AppModel.AppTab]
             var wide: Bool
         }
         var inputs: Inputs?
-        var selected: AppModel.AppTab = .chats
+        /// Nil with the app locked: no tab is in front.
+        var selected: AppModel.AppTab? = .chats
         private var shown: AppModel.AppTab?
+        private var hasSynced = false
+        /// Its Host is gone: an update that was still on its way mutes nothing.
+        private var isDown = false
         private var muted: [ObjectIdentifier: Muted] = [:]
 
         override func loadView() {
@@ -875,18 +969,27 @@ enum TabPageAccessibility {
 
         /// From the window's root, never across a presented sheet; the parent when not in a window yet.
         func sync() {
-            guard let host = viewIfLoaded?.window?.rootViewController ?? parent else { return }
-            let switched = shown != nil && shown != selected
+            guard !isDown, let host = viewIfLoaded?.window?.rootViewController ?? parent else { return }
+            let switched = hasSynced && shown != selected
+            hasSynced = true
             shown = selected
             TabPageAccessibility.apply(selected: selected, under: host, muted: &muted)
             if switched, UIAccessibility.isVoiceOverRunning { UIAccessibility.post(notification: .layoutChanged, argument: nil) }
         }
 
-        func restoreAll() { TabPageAccessibility.restoreAll(&muted) }
+        /// The Host goes (on the Duo as the app is opened): every view as it was, and VoiceOver looks again.
+        func takeDown() {
+            isDown = true
+            guard !muted.isEmpty else { return }
+            TabPageAccessibility.restoreAll(&muted)
+            if UIAccessibility.isVoiceOverRunning { UIAccessibility.post(notification: .layoutChanged, argument: nil) }
+        }
     }
 
     struct Host: UIViewControllerRepresentable {
         var selected: AppModel.AppTab
+        /// The app is locked: no tab is in front. The one selected meanwhile is still looked at, as its page may be new.
+        var locked: Bool
         /// Read only as a change: either changes when the tabs' controllers do (a tab added or removed, the Chats split
         /// and stack swapped on a resize), so the controllers are looked for again.
         var tabs: [AppModel.AppTab]
@@ -894,22 +997,22 @@ enum TabPageAccessibility {
 
         func makeUIViewController(context: Context) -> Controller {
             let c = Controller()
-            c.selected = selected
+            c.selected = locked ? nil : selected
             return c
         }
 
         func updateUIViewController(_ c: Controller, context: Context) {
-            let now = Controller.Inputs(selected: selected, tabs: tabs, wide: wide)
+            let now = Controller.Inputs(selected: selected, locked: locked, tabs: tabs, wide: wide)
             guard c.inputs != now else { return }
             c.inputs = now
-            c.selected = selected
+            c.selected = locked ? nil : selected
             c.sync()
             // The controllers SwiftUI puts up for this change are in place a turn later.
             DispatchQueue.main.async { [weak c] in c?.sync() }
         }
 
         static func dismantleUIViewController(_ c: Controller, coordinator: ()) {
-            c.restoreAll()
+            c.takeDown()
         }
     }
 }

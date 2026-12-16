@@ -31,6 +31,11 @@ final class AppLock {
     /// On the device's own clock, which goes on in sleep.
     private var backgroundedAt: ContinuousClock.Instant?
 
+    /// Whether the pages are out of sight behind the lock's cover: while it's locked, and with the lock on from the moment
+    /// the app is in the background, so the app switcher shows none of them. Back within `grace` the cover goes by itself.
+    /// `isLocked` stays the question for whether the app may act.
+    var isCovered: Bool { isLocked || (isEnabled && backgroundedAt != nil) }
+
     /// A test has settings, answers and times of its own.
     init(defaults: UserDefaults = .standard, ask: @escaping @MainActor () async -> Answer = { await AppLock.askSystem() }) {
         self.defaults = defaults
@@ -52,8 +57,8 @@ final class AppLock {
     func didEnterBackground(at now: ContinuousClock.Instant = .now) { backgroundedAt = now }
 
     func willEnterForeground(at now: ContinuousClock.Instant = .now) {
-        guard isEnabled else { return }
-        if let t = backgroundedAt, now - t > Self.grace { isLocked = true }
+        if isEnabled, let t = backgroundedAt, now - t > Self.grace { isLocked = true }
+        // With the lock off too: turned on later, it starts with the next trip.
         backgroundedAt = nil
     }
 

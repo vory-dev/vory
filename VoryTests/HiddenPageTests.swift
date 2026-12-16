@@ -244,6 +244,78 @@ import UIKit
         window.isHidden = true
     }
 
+    /// No tab in front is the app locked: every page is quiet, the selected one and one with no probe too, and the lock's
+    /// own screen beside them is not. A tab chosen meanwhile (a notification's chat) is there once it's open again, and
+    /// the others are hidden as before.
+    @Test func withTheAppLockedEveryPageIsQuietAndComesBack() throws {
+        let (window, host) = try makeHost()
+        let home = makeStack(tab: .dashboard)
+        let chats = makeStack(tab: .chats, withSearch: true, pushed: UIViewController())
+        let bare = UINavigationController(rootViewController: UIViewController())
+        let lock = UIViewController()
+        attach(home.nav, to: host)
+        attach(chats.nav, to: host)
+        attach(bare, to: host)
+        attach(lock, to: host)
+        settle(window, host.view)
+
+        var muted: [ObjectIdentifier: TabPageAccessibility.Muted] = [:]
+        TabPageAccessibility.apply(selected: .dashboard, under: host, muted: &muted)
+        #expect(!quiet(home.nav.view) && quiet(chats.nav.view))
+
+        TabPageAccessibility.apply(selected: nil, under: host, muted: &muted)
+        #expect(quiet(home.nav.view) && quiet(home.nav.navigationBar) && quiet(home.root.view))
+        #expect(quiet(chats.nav.view) && quiet(bare.view))
+        #expect(!quiet(host.view) && !quiet(lock.view))
+
+        TabPageAccessibility.apply(selected: .chats, under: host, muted: &muted)
+        #expect(!quiet(chats.nav.view) && !quiet(chats.nav.navigationBar) && !quiet(bare.view))
+        #expect(chats.nav.view.accessibilityElements == nil && !chats.nav.view.accessibilityElementsHidden)
+        #expect(quiet(home.nav.view))
+        window.isHidden = true
+    }
+
+    /// The system's tab bar (the iPhone Duo): its whole controller, the bar with it.
+    @Test func withTheAppLockedTheSystemsTabBarIsQuietToo() throws {
+        let (window, host) = try makeHost()
+        let home = UINavigationController(rootViewController: UIViewController())
+        let chats = UINavigationController(rootViewController: UIViewController())
+        let tabs = UITabBarController()
+        tabs.viewControllers = [home, chats]
+        attach(tabs, to: host)
+        settle(window, host.view)
+
+        var muted: [ObjectIdentifier: TabPageAccessibility.Muted] = [:]
+        TabPageAccessibility.apply(selected: nil, under: host, muted: &muted)
+        #expect(quiet(tabs.view) && quiet(tabs.tabBar) && quiet(home.view))
+        #expect(!quiet(host.view))
+        TabPageAccessibility.restoreAll(&muted)
+        #expect(muted.isEmpty && !quiet(tabs.view) && !quiet(tabs.tabBar) && !quiet(home.view))
+        #expect(tabs.view.accessibilityElements == nil && !tabs.view.accessibilityElementsHidden)
+        window.isHidden = true
+    }
+
+    /// The helper goes as the app is opened, with an update of its own still on its way: that one mutes nothing.
+    @Test func anUpdateThatComesAfterItsHostIsGoneMutesNothing() throws {
+        let (window, host) = try makeHost()
+        let home = UINavigationController(rootViewController: UIViewController())
+        let tabs = UITabBarController()
+        tabs.viewControllers = [home]
+        attach(tabs, to: host)
+        let helper = TabPageAccessibility.Controller()
+        helper.selected = nil
+        attach(helper, to: host)
+        settle(window, host.view)
+        helper.sync()
+        try #require(quiet(tabs.view) && quiet(home.view), "nothing was muted before")
+
+        TabPageAccessibility.Host.dismantleUIViewController(helper, coordinator: ())
+        #expect(!quiet(tabs.view) && !quiet(home.view))
+        helper.sync()
+        #expect(!quiet(tabs.view) && !quiet(tabs.tabBar) && !quiet(home.view), "muted again after it was taken down")
+        window.isHidden = true
+    }
+
     @Test func aControllerAboveTheTabsIsLeftAlone() throws {
         let (window, host) = try makeHost()
         // One navigation controller holding two tabs' root pages: it is no tab's own, and muting it would mute the

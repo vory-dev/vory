@@ -112,6 +112,8 @@ struct ComposerView: View {
     @State private var keyboardFallbackTask: Task<Void, Never>?
     /// Duo only: the mounted field, whose own state says whether the keyboard going away ends its focus (#845).
     @State private var fieldState = ComposerFieldState()
+    /// When the cursor comes back on a return, and when it waits for the lock's cover to go.
+    @State private var awayBar = ComposerAwayFocus.Bar()
     /// True only on the iPhone Duo (`DuoState.shared.isDuo`, identical to `AppModel.isDuo` without requiring
     /// `@Environment(AppModel.self)` in onboarding/sheet/preview hosts). Non-Duo iPhones and the iPad keep 74's composer.
     private var duoReplyBar: Bool { DuoState.shared.isDuo }
@@ -601,12 +603,14 @@ struct ComposerView: View {
         // The cursor comes back after a layout switch rebuilt the chat (`ChatViewMemory`), or when this chat had it as the
         // app went to the background and the return was just now (`ComposerAwayFocus`, 60). The keyboard is asked for
         // too: the card's field can be inserted before it has a window, and a field that's already first responder can
-        // come back with no keyboard.
+        // come back with no keyboard. Under the lock's cover it waits until that has gone (`ComposerAwayFocus.Bar`).
         .onAppear {
             guard !chat.isDraft else { return }
             // Taken here only in front: a rebuild while the app is in the background leaves it for the return.
-            let away = UIApplication.shared.applicationState == .active && ComposerAwayFocus.take(for: chat)
-            if away || ChatViewMemory.focused.contains(ChatViewMemory.key(for: chat)) { focused = true; refocus += 1 }
+            let inFront = UIApplication.shared.applicationState == .active
+            let away = inFront && ComposerAwayFocus.take(for: chat)
+            let wanting = away || ChatViewMemory.focused.contains(ChatViewMemory.key(for: chat))
+            if awayBar.appears(wantingCursor: wanting, inFront: inFront, covered: AppModel.shared.lock.isCovered) { focused = true; refocus += 1 }
         }
         // 60: a cursor given back by the return isn't remembered by a chat that leaves the screen just after it (a link
         // or a notification opening another chat): 58 remembered none there.
@@ -618,14 +622,17 @@ struct ComposerView: View {
         // put away before leaving stays down; another chat opened on the return doesn't take it, and neither does this
         // chat when the reader opens it again later.
         .onReceive(NotificationCenter.default.publisher(for: UIScene.willDeactivateNotification)) { _ in
+            awayBar.leavesFront()
             if !chat.isDraft { ComposerAwayFocus.leaving(focused, for: chat) }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIScene.didEnterBackgroundNotification)) { _ in
             ComposerAwayFocus.wentToBackground()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIScene.didActivateNotification)) { _ in
-            ComposerAwayFocus.activated()
-            if !chat.isDraft, ComposerAwayFocus.take(for: chat) { focused = true; refocus += 1 }
+            if awayBar.comesToFront(chat, covered: AppModel.shared.lock.isCovered), !chat.isDraft { focused = true; refocus += 1 }
+        }
+        .onChange(of: AppModel.shared.lock.isCovered) { _, covered in
+            if !covered, awayBar.coverGone(chat), !chat.isDraft { focused = true; refocus += 1 }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
             guard duoReplyBar, focused else { return }
@@ -1769,7 +1776,7 @@ private struct BarMatch: ViewModifier {
     private static var activatedAt = Date.distantPast
     /// The return's own updates and a layout switch's rebuild come well inside it; a reader opening a chat comes after.
     static let window: TimeInterval = 1.5
-    private static var inWindow: Bool { Date().timeIntervalSince(activatedAt) <= window }
+    private static func inWindow(_ now: Date) -> Bool { now.timeIntervalSince(activatedAt) <= window }
     static func leaving(_ focused: Bool, for chat: ChatSession) {
         let key = ChatViewMemory.key(for: chat)
         if focused { leavingFocused.insert(key) } else { leavingFocused.remove(key) }
@@ -1777,16 +1784,50 @@ private struct BarMatch: ViewModifier {
     static func wentToBackground() { kept = leavingFocused; leavingFocused = []; fromBackground = true }
     /// Back in front. Every composer hears it: the first starts the window, the rest find it started. A return that
     /// didn't follow the background (a passing deactivation) keeps nothing.
-    static func activated() {
-        guard !inWindow else { return }
+    static func activated(at now: Date = Date()) {
+        guard !inWindow(now) else { return }
         if !fromBackground { kept = [] }
         fromBackground = false
         leavingFocused = []
-        activatedAt = Date()
+        activatedAt = now
     }
     /// This chat gets the keyboard back: its key was kept and the return was just now.
-    static func take(for chat: ChatSession) -> Bool { inWindow && kept.contains(ChatViewMemory.key(for: chat)) }
+    static func take(for chat: ChatSession, at now: Date = Date()) -> Bool { inWindow(now) && kept.contains(ChatViewMemory.key(for: chat)) }
     /// This chat's cursor came from the return just now (a view leaving now isn't remembered as focused for it).
     static func givenJustNow(_ chat: ChatSession) -> Bool { take(for: chat) }
+
+    /// One bar's part in it, with the lock's cover over the chat or not. The scene comes to the front and the cover goes
+    /// in either order, and only once both have happened the return counts. Each says whether the chat's cursor comes back
+    /// now.
+    @MainActor struct Bar {
+        private var inFront = false
+        /// Under the cover: the return, and a cursor this bar was to have as it appeared.
+        private var returnWaits = false
+        private var cursorWaits = false
+
+        mutating func appears(wantingCursor: Bool, inFront: Bool, covered: Bool) -> Bool {
+            self.inFront = inFront
+            // The bar it took the place of may have been waiting for the return.
+            returnWaits = covered
+            cursorWaits = covered && wantingCursor
+            return wantingCursor && !covered
+        }
+        mutating func leavesFront() { inFront = false }
+        mutating func comesToFront(_ chat: ChatSession, covered: Bool, at now: Date = Date()) -> Bool {
+            inFront = true
+            returnWaits = covered
+            return covered ? false : back(chat, at: now)
+        }
+        mutating func coverGone(_ chat: ChatSession, at now: Date = Date()) -> Bool {
+            guard inFront, returnWaits || cursorWaits else { return false }
+            return back(chat, at: now)
+        }
+        private mutating func back(_ chat: ChatSession, at now: Date) -> Bool {
+            let waited = cursorWaits
+            (returnWaits, cursorWaits) = (false, false)
+            ComposerAwayFocus.activated(at: now)
+            return ComposerAwayFocus.take(for: chat, at: now) || waited
+        }
+    }
 }
 #endif

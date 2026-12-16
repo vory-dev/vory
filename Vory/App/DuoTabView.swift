@@ -650,6 +650,16 @@ struct DuoTabView<Content: View>: View {
             }
         }
         .tabBarMinimizeBehavior(.automatic)
+        // With the app locked the whole tab view is out of VoiceOver's reach, pages and bar. Open, the system hides the
+        // tabs that aren't in front by itself.
+        .background {
+            if model.lock.isLocked {
+                TabPageAccessibility.Host(selected: model.selectedTab, locked: true, tabs: tabs, wide: model.wideLayout)
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
         #if DEBUG
         .overlay(alignment: .topLeading) {
             if DuoStripImageProbe.isOn {
