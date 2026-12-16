@@ -127,6 +127,7 @@ struct PushSetupView: View {
         .background(Color(.systemGroupedBackground))
         .toolbar(.hidden, for: .navigationBar)
         .hidesTabBar()
+        .hidesStockTabBar(alsoWide: true)
         .navigationBarBackButtonHidden(true)
         .fileImporter(isPresented: $showKeyPicker, allowedContentTypes: [UTType(filenameExtension: "p8") ?? .data, .data]) { result in
             if case .success(let url) = result { setup.importKey(url) }

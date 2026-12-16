@@ -240,7 +240,7 @@ struct ConversationView: View {
 
     private var duoTabBarHider: DuoTabBarHider {
         let base = DuoTabBarHider(
-            active: model.isDuo && !wide && !inChatsDetailColumn,
+            active: (model.isDuo && !wide && !inChatsDetailColumn) || nonDuoStockChatBar,
             trackSettlement: model.isDuo && model.tabBarVertical,
             onStripSettledChanged: { settled in
                 if duoStripSettled != settled {

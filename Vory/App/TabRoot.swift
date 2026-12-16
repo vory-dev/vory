@@ -72,8 +72,24 @@ extension UIView {
     }
 }
 
+/// Takes Apple's tab bar away while this pushed page is in front (`StockBars.pageHidesTabBar`). With the switch off nothing is
+/// put on the page.
+private struct HidesStockTabBar: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Environment(\.wideLayout) private var wide
+    var alsoWide: Bool
+    @ViewBuilder func body(content: Content) -> some View {
+        if StockBars.enabled {
+            content.background(DuoTabBarHider(active: StockBars.pageHidesTabBar(isDuo: model.isDuo, wide: wide, alsoWide: alsoWide)))
+        } else {
+            content
+        }
+    }
+}
+
 extension View {
     func tabRoot(_ tab: AppModel.AppTab) -> some View { modifier(TabRoot(tab: tab)) }
+    func hidesStockTabBar(alsoWide: Bool = false) -> some View { modifier(HidesStockTabBar(alsoWide: alsoWide)) }
 }
 
 extension AppModel {

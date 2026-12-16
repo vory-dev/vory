@@ -747,6 +747,7 @@ struct RoomView: View {
             }
             // A chat: the tab bar steps aside so the composer sits at the bottom, as in a single chat.
             .hidesTabBar()
+            .hidesStockTabBar()
             .safeAreaInset(edge: .bottom) {
                 HStack {
                     TextField("Message the group", text: $text, axis: .vertical).lineLimit(1...4).padding(.vertical, 6)

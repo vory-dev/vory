@@ -15,4 +15,10 @@ enum StockBars {
     /// Whether an open chat has Apple's bar along the top because of the switch: on an iPhone and in an iPad's narrow window.
     /// A chat in a wide window keeps its own header, and the Duo's bar doesn't depend on the switch.
     nonisolated static func chatHasBar(isDuo: Bool, wide: Bool, enabled: Bool = StockBars.enabled) -> Bool { enabled && !isDuo && !wide }
+
+    /// Whether a pushed page takes Apple's tab bar away because of the switch. A wide window keeps it, unless the page has
+    /// `alsoWide`. On the Duo only a chat takes it away, and that doesn't depend on the switch.
+    nonisolated static func pageHidesTabBar(isDuo: Bool, wide: Bool, alsoWide: Bool, enabled: Bool = StockBars.enabled) -> Bool {
+        enabled && !isDuo && (alsoWide || !wide)
+    }
 }

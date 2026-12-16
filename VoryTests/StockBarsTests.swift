@@ -25,6 +25,27 @@ import UIKit
         #expect(!StockBars.chatHasBar(isDuo: true, wide: true, enabled: true))
     }
 
+    @Test func noPageHidesApplesTabBarForTheSwitch() {
+        for isDuo in [false, true] {
+            for wide in [false, true] {
+                for alsoWide in [false, true] {
+                    #expect(!StockBars.pageHidesTabBar(isDuo: isDuo, wide: wide, alsoWide: alsoWide), "isDuo \(isDuo), wide \(wide), alsoWide \(alsoWide)")
+                }
+            }
+        }
+    }
+
+    /// With the switch on: in a narrow window, in a wide one only for a page that asks for it, and never on the Duo.
+    @Test func withTheSwitchOnAPageHidesItOffTheDuo() {
+        #expect(StockBars.pageHidesTabBar(isDuo: false, wide: false, alsoWide: false, enabled: true))
+        #expect(StockBars.pageHidesTabBar(isDuo: false, wide: false, alsoWide: true, enabled: true))
+        #expect(!StockBars.pageHidesTabBar(isDuo: false, wide: true, alsoWide: false, enabled: true))
+        #expect(StockBars.pageHidesTabBar(isDuo: false, wide: true, alsoWide: true, enabled: true))
+        for wide in [false, true] {
+            #expect(!StockBars.pageHidesTabBar(isDuo: true, wide: wide, alsoWide: true, enabled: true))
+        }
+    }
+
     /// Read in the source, since these tests run in a DEBUG build: without its DEBUG lines the switch only says off.
     @Test func theSwitchIsOffInARelease() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -106,6 +127,44 @@ import UIKit
         #expect(duo.buttons > 0, "nothing read: \(duo)")
         let phone = try bar(over: page, isDuo: false)
         #expect(phone.buttons == 0, "\(phone)")
+    }
+
+    /// `page` pushed over an empty one: whether it takes Apple's tab bar away, and whether the view that does it is there.
+    @MainActor private func pushed<Page: View>(_ page: Page, isDuo: Bool) throws -> (hides: Bool, hider: Bool) {
+        let stack = NavigationStack(path: .constant([1])) {
+            Color.clear.navigationDestination(for: Int.self) { _ in page }
+        }
+        return try read(stack, isDuo: isDuo) { nav in
+            try #require(nav.viewControllers.count == 2, "the page wasn't pushed")
+            let top = try #require(nav.topViewController)
+            var queue = [top]
+            var hider = false
+            while !hider, !queue.isEmpty {
+                let controller = queue.removeFirst()
+                hider = controller is DuoTabBarHider.Controller
+                queue.append(contentsOf: controller.children)
+            }
+            return (top.hidesBottomBarWhenPushed, hider)
+        }
+    }
+
+    /// A chat on the Duo comes first: it takes the bar away, so this reads it.
+    @MainActor @Test func anIPhonesChatLeavesApplesTabBarAlone() throws {
+        let page = ConversationView(route: ChatRoute(storedID: "a chat", title: "Soil"))
+        let duo = try pushed(page, isDuo: true)
+        #expect(duo.hides && duo.hider, "nothing read: \(duo)")
+        let phone = try pushed(page, isDuo: false)
+        #expect(!phone.hides, "\(phone)")
+    }
+
+    /// Group chats and the Companion's setup: nothing of it is on the page, on an iPhone or on the Duo.
+    @MainActor @Test func aPageThatWillHideApplesTabBarHasNothingForItYet() throws {
+        let there = try pushed(Color.clear.background(DuoTabBarHider(active: true)), isDuo: false)
+        #expect(there.hides && there.hider, "nothing read: \(there)")
+        for isDuo in [false, true] {
+            let page = try pushed(Color.clear.hidesStockTabBar(alsoWide: true), isDuo: isDuo)
+            #expect(!page.hides && !page.hider, "isDuo \(isDuo): \(page)")
+        }
     }
 
     @MainActor @Test func anIPhoneKeepsVorysBarsAndTheirRoom() {
