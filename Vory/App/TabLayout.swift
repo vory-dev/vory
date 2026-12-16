@@ -20,11 +20,11 @@ struct TabLayout: Equatable, Sendable {
     /// Five on the iPhone Duo's bar, in every pose.
     static let duoMaxTabs = 5
 
-    static func maxTabs(isDuo: Bool) -> Int {
+    static func maxTabs(isDuo: Bool, stockBars: Bool = StockBars.enabled) -> Int {
         #if os(macOS)
         return maxTabs
         #else
-        return isDuo ? duoMaxTabs : maxTabs
+        return StockBars.usesMore(isDuo: isDuo, enabled: stockBars) ? duoMaxTabs : maxTabs
         #endif
     }
 
@@ -57,13 +57,18 @@ struct TabLayout: Equatable, Sendable {
     /// On a Duo, reads `tabLayout.duo`; while unset, returns `duoDefault` if `tabLayout` is unset
     /// or equals the old four-tab default in its exact order, and otherwise keeps the person's own
     /// picks in their order with the five-tab cap.
-    static func resolved(raw: String?, duoRaw: String?, isDuo: Bool) -> TabLayout {
+    /// Off the Duo with `stockBars` on, reads `tabLayout` with the same five-tab cap and default
+    /// upgrade rule so fresh installs get five tabs while custom picks stay in order.
+    static func resolved(raw: String?, duoRaw: String?, isDuo: Bool, stockBars: Bool = StockBars.enabled) -> TabLayout {
         #if os(macOS)
         return parse(raw)
         #else
-        guard isDuo else { return parse(raw) }
-        if let duoRaw, !duoRaw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return parse(duoRaw, maxTabs: duoMaxTabs, defaultLayout: .duoDefault)
+        if isDuo {
+            if let duoRaw, !duoRaw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return parse(duoRaw, maxTabs: duoMaxTabs, defaultLayout: .duoDefault)
+            }
+        } else if !stockBars {
+            return parse(raw)
         }
         guard let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .duoDefault }
         let legacy = parse(raw, maxTabs: duoMaxTabs, defaultLayout: .duoDefault)
@@ -73,11 +78,12 @@ struct TabLayout: Equatable, Sendable {
     }
 
     /// Single reader from `UserDefaults`.
-    static func load(from defaults: UserDefaults = .standard, isDuo: Bool) -> TabLayout {
+    static func load(from defaults: UserDefaults = .standard, isDuo: Bool, stockBars: Bool = StockBars.enabled) -> TabLayout {
         resolved(
             raw: defaults.string(forKey: storageKey),
             duoRaw: defaults.string(forKey: duoStorageKey),
-            isDuo: isDuo
+            isDuo: isDuo,
+            stockBars: stockBars
         )
     }
 

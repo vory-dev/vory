@@ -21,4 +21,14 @@ enum StockBars {
     nonisolated static func pageHidesTabBar(isDuo: Bool, wide: Bool, alsoWide: Bool, enabled: Bool = StockBars.enabled) -> Bool {
         enabled && !isDuo && (alsoWide || !wide)
     }
+
+    /// Whether this device uses the five-tab bar with More in place of Settings: always on the Duo, and on other iPhones
+    /// and iPads when the switch is on. macOS keeps its sidebar with Settings.
+    nonisolated static func usesMore(isDuo: Bool, enabled: Bool = StockBars.enabled) -> Bool {
+        #if os(macOS)
+        return false
+        #else
+        return isDuo || enabled
+        #endif
+    }
 }

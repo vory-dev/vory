@@ -458,14 +458,14 @@ final class AppModel {
             }
         }
 
-        /// The tab's name on this device: the Settings tab is More on the iPhone Duo.
-        func title(isDuo: Bool) -> String {
-            isDuo && self == .settings ? "More" : title
+        /// The tab's name on this device: the Settings tab is More on the iPhone Duo and with stock bars on.
+        func title(isDuo: Bool, stockBars: Bool = StockBars.enabled) -> String {
+            StockBars.usesMore(isDuo: isDuo, enabled: stockBars) && self == .settings ? "More" : title
         }
 
-        /// The tab's icon on this device: the Settings tab uses ellipsis.circle on the iPhone Duo.
-        func symbol(isDuo: Bool) -> String {
-            isDuo && self == .settings ? "ellipsis.circle" : symbol
+        /// The tab's icon on this device: the Settings tab uses ellipsis.circle on the iPhone Duo and with stock bars on.
+        func symbol(isDuo: Bool, stockBars: Bool = StockBars.enabled) -> String {
+            StockBars.usesMore(isDuo: isDuo, enabled: stockBars) && self == .settings ? "ellipsis.circle" : symbol
         }
 
         /// Pages that exist only when the gateway has the plugin behind them.

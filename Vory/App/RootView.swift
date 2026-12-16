@@ -484,8 +484,9 @@ struct MainTabView: View {
                 }
             }
             .onChange(of: windowGeometry.bounds.width > 0, initial: true) { _, measured in
-                // Once per non-Duo phone: the bar becomes Home, Chats, Bots, Settings. Never written on a Duo.
-                guard measured, !useStockDuo, !UserDefaults.standard.bool(forKey: TabLayout.homeFirstAppliedKey) else { return }
+                // Once per non-Duo phone on the old four-tab bar: the bar becomes Home, Chats, Bots, Settings.
+                // Never written on a Duo or with Apple's five-tab bar enabled.
+                guard measured, !useStockDuo, !StockBars.enabled, !UserDefaults.standard.bool(forKey: TabLayout.homeFirstAppliedKey) else { return }
                 layoutRaw = TabLayout.default.encoded
                 UserDefaults.standard.set(true, forKey: TabLayout.homeFirstAppliedKey)
                 applyLaunchTab(isDuo: false)

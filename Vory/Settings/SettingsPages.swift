@@ -44,9 +44,9 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case settings, more
         var title: String { self == .more ? "More" : "Settings" }
         /// The way there.
-        var path: String { path(isDuo: false) }
-        func path(isDuo: Bool) -> String {
-            if isDuo { return self == .more ? "More" : "More › Settings" }
+        var path: String { path(isDuo: false, stockBars: false) }
+        func path(isDuo: Bool, stockBars: Bool = StockBars.enabled) -> String {
+            if StockBars.usesMore(isDuo: isDuo, enabled: stockBars) { return self == .more ? "More" : "More › Settings" }
             return self == .more ? "Settings › More" : "Settings"
         }
     }
@@ -67,12 +67,12 @@ enum SettingsPage: String, CaseIterable, Identifiable {
 
     var place: Place { group.place }
 
-    /// The way to the page on this device, as a sentence says it: "Settings › More › System", or "More › System" on a Duo.
+    /// The way to the page on this device, as a sentence says it: "Settings › More › System", or "More › System" with More as the tab.
     var path: String { path(isDuo: DuoState.isDuoCurrent) }
 
-    func path(isDuo: Bool) -> String {
-        if isDuo, self == .gateways { return "More › \(title)" }
-        return "\(place.path(isDuo: isDuo)) › \(title)"
+    func path(isDuo: Bool, stockBars: Bool = StockBars.enabled) -> String {
+        if StockBars.usesMore(isDuo: isDuo, enabled: stockBars), self == .gateways { return "More › \(title)" }
+        return "\(place.path(isDuo: isDuo, stockBars: stockBars)) › \(title)"
     }
 
     var title: String {
@@ -245,7 +245,7 @@ struct SettingsPageRow: View {
     var body: some View {
         NavigationLink { page.destination.untitledPage() } label: {
             if saysPlace {
-                LabeledContent { Text(page == .gateways && model.isDuo ? "More" : page.place.title) } label: { label }
+                LabeledContent { Text(page == .gateways && StockBars.usesMore(isDuo: model.isDuo) ? "More" : page.place.title) } label: { label }
             } else {
                 label
             }

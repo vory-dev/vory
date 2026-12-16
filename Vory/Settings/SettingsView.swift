@@ -13,7 +13,7 @@ struct SettingsView: View {
     var body: some View {
         if asRoot {
             DuoTabNavigationStack(tab: .settings) {
-                if model.isDuo {
+                if StockBars.usesMore(isDuo: model.isDuo) {
                     MoreView(asRoot: true)
                 } else {
                     settingsList
@@ -264,7 +264,7 @@ struct GatewaysView: View {
                 // The way into the demo with a gateway saved (#392): Leave demo switches back.
                 if !model.isInDemo, !model.store.connections.isEmpty {
                     Button { Task { await model.startDemo() } } label: { Label("Try the demo", systemImage: "sparkles") }
-                        .accessibilityHint("Opens Vory with demo bots. Leave demo in \(model.isDuo ? "More" : "Settings") brings your gateway back.")
+                        .accessibilityHint("Opens Vory with demo bots. Leave demo in \(StockBars.usesMore(isDuo: model.isDuo) ? "More" : "Settings") brings your gateway back.")
                         .accessibilityIdentifier("settings.tryDemo")
                 }
             }
@@ -724,9 +724,10 @@ struct AppearanceView: View {
                         }
                 }
             } footer: {
+                let usesMore = StockBars.usesMore(isDuo: model.isDuo)
                 Text(editMode?.wrappedValue.isEditing == true
-                     ? "Drag to reorder, swipe or − to remove. Chats and \(model.isDuo ? "More" : "Settings") can move but not go."
-                     : model.isDuo
+                     ? "Drag to reorder, swipe or − to remove. Chats and \(usesMore ? "More" : "Settings") can move but not go."
+                     : usesMore
                      ? "\(DeviceWords.Tap) Edit to reorder or add tabs. Five fit on the bar."
                      : "\(DeviceWords.Tap) Edit to reorder or add tabs. Four fit on the bar; New Chat floats beside it.")
             }

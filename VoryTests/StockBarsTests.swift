@@ -46,6 +46,34 @@ import UIKit
         }
     }
 
+    @Test func fiveTabsAndMoreWithTheSwitchOn() {
+        #expect(StockBars.usesMore(isDuo: true, enabled: false))
+        #expect(StockBars.usesMore(isDuo: true, enabled: true))
+        #if os(macOS)
+        #expect(!StockBars.usesMore(isDuo: false, enabled: true))
+        #else
+        #expect(!StockBars.usesMore(isDuo: false, enabled: false))
+        #expect(StockBars.usesMore(isDuo: false, enabled: true))
+        #expect(TabLayout.maxTabs(isDuo: false, stockBars: false) == 4)
+        #expect(TabLayout.maxTabs(isDuo: false, stockBars: true) == 5)
+        // Fresh install and untouched old 4-tab default get the five-tab default.
+        let fresh = TabLayout.resolved(raw: nil, duoRaw: nil, isDuo: false, stockBars: true)
+        #expect(fresh.tabs == [.bots, .chats, .cron, .dashboard, .settings])
+        #expect(fresh.maxTabs == 5)
+        let oldDefault = TabLayout.resolved(raw: "dashboard,chats,bots,settings", duoRaw: nil, isDuo: false, stockBars: true)
+        #expect(oldDefault.tabs == [.bots, .chats, .cron, .dashboard, .settings])
+        // Custom picks stay in their saved order with the five-tab cap and More in place of Settings.
+        let custom = TabLayout.resolved(raw: "chats,files,projects,settings", duoRaw: nil, isDuo: false, stockBars: true)
+        #expect(custom.tabs == [.chats, .files, .projects, .settings])
+        #expect(custom.maxTabs == 5)
+        #expect(AppModel.AppTab.settings.title(isDuo: false, stockBars: true) == "More")
+        #expect(AppModel.AppTab.settings.symbol(isDuo: false, stockBars: true) == "ellipsis.circle")
+        #expect(SettingsPage.gateways.path(isDuo: false, stockBars: true) == "More › Gateways and Status")
+        #expect(SettingsPage.system.path(isDuo: false, stockBars: true) == "More › System")
+        #expect(SettingsPage.appearance.path(isDuo: false, stockBars: true) == "More › Settings › Appearance")
+        #endif
+    }
+
     /// Read in the source, since these tests run in a DEBUG build: without its DEBUG lines the switch only says off.
     @Test func theSwitchIsOffInARelease() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
