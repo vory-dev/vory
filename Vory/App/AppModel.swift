@@ -74,7 +74,17 @@ final class AppModel {
     let rememberedSignIn: RememberedSignInCoordinator
     let lock = AppLock()
     let push = PushRegistrar()
-    private(set) var runtime: GatewayRuntime?
+    private(set) var runtime: GatewayRuntime? {
+        // Another gateway, or none any more: the chat on its way and the one open on Chats are the one before's. They don't
+        // stand in for a chat asked for on this one, which can have the same id (a gateway deleted and added again). A page
+        // that couldn't open its chat shows nothing of that gateway, and can still try again on this one. Not one that names
+        // a bot: it's a bot of the gateway before, and the page would ask for it here.
+        didSet {
+            guard oldValue !== runtime else { return }
+            if oldValue != nil { comingChat = nil }
+            if let page = lastChatsPage, !page.openFailed || (oldValue != nil && page.route.profile?.isEmpty == false) { lastChatsPage?.gatewayLeft = true }
+        }
+    }
     /// A chat asked for from outside the chat list (a link, a notification, Siri, the reopening at launch), waiting for
     /// the list to take it (`takeRoute`).
     var pendingRoute: PendingRoute?
@@ -89,16 +99,33 @@ final class AppModel {
     /// The waiting request, for the chat list to open now; nil when there is none, or its chat is on screen or on its way.
     /// Whoever takes it clears it, so a list made anew (a fold, a turn) finds nothing left. The list asks when it appears
     /// too: the Duo's tab view makes the Chats page when it's first shown, after the request was made. With no gateway up
-    /// the request waits: there is nothing to open the chat on yet.
+    /// the request waits: there is nothing to open the chat on yet. So it does while its own gateway takes over (`routeWaits`).
     /// `path`: the Chats page's own, for the Mac, where its window holds it.
     func takeRoute(gatewayUp: Bool, path: NavigationPath? = nil) -> PendingRoute? {
-        guard gatewayUp, let r = pendingRoute else { return nil }
+        guard gatewayUp, !routeWaits, let r = pendingRoute else { return nil }
         pendingRoute = nil
         // The Chats page has that chat open, or the same one was asked for twice while it opens: a second copy used to land
         // on top, and a confirmation asked there could go to the covered one. A chat that couldn't be opened is asked for
         // again. One open on another tab's stack (Home's, a bot's) doesn't count: Chats comes to the front.
-        if let page = chatsPage(at: path ?? chatPath), page.id == r.storedSessionID { return page.failed ? r : nil }
+        if let page = chatsPage(at: path ?? chatPath), !page.gatewayLeft, page.id == r.storedSessionID { return page.failed ? r : nil }
         return comingChat == .stored(r.storedSessionID) ? nil : r
+    }
+
+    /// The notification whose gateway is being brought up (`ensureConnection`): from the tap until that gateway is in use, or
+    /// the try has ended without it.
+    private var bringingUp: PendingRoute?
+    /// The waiting request is for another gateway than the one in use, and that one is on its way: taken now, the chat would be
+    /// looked for on the wrong gateway (#907). The list watches this too, since a gateway is up before and after.
+    var routeWaits: Bool {
+        guard let r = pendingRoute, r == bringingUp, let target = gateway(for: r) else { return false }
+        return runtime?.connection.id != target.id
+    }
+    /// The gateway a request is for: the one it names by its id here or by its address, else the one in use. One that was
+    /// deleted on this device is named by neither, so its request doesn't wait.
+    private func gateway(for r: PendingRoute) -> GatewayConnection? {
+        r.connectionID.flatMap { store.connection(id: $0) }
+            ?? store.connections.first { c in r.gateway.map { c.gateway.description == $0 } ?? false }
+            ?? store.active
     }
 
     /// The page in the Chats path that last showed a chat or said it couldn't open one. It outlives the page's time on show:
@@ -110,6 +137,8 @@ final class AppModel {
         let shownID: String
         weak var chat: ChatSession?
         var openFailed = false
+        /// Its chat is of a gateway that isn't in use any more (`runtime`).
+        var gatewayLeft = false
         var id: String { chat?.storedID ?? shownID }
         /// It shows "Could not open chat": there is no chat, or its attach failed and this device has none of its messages.
         var failed: Bool { openFailed || (chat?.resumeError != nil && chat?.items.isEmpty == true) }
@@ -138,7 +167,7 @@ final class AppModel {
     /// The page the Chats path ends with couldn't open this chat, and tries again; false when it's no such page, or when the
     /// chat is asked for with another bot than the page has.
     func openAgain(_ route: ChatRoute?, path: NavigationPath? = nil) -> Bool {
-        guard let route, let id = route.storedID, let page = chatsPage(at: path ?? chatPath), page.failed,
+        guard let route, let id = route.storedID, let page = chatsPage(at: path ?? chatPath), page.failed, !page.gatewayLeft,
               page.id == id, page.route.storedID == id, page.route.readOnly == route.readOnly,
               route.profile == nil || route.profile == page.route.profile else { return false }
         lastChatsPage?.openFailed = false
@@ -150,6 +179,13 @@ final class AppModel {
     /// list that is when the path stays the same; asked for in other words (its bot named, say) it gets a page anew.
     func openInChats(_ route: some Hashable, path: Binding<NavigationPath>, beside: Bool, coming: ComingChat? = nil) {
         let was = path.wrappedValue
+        // The page there has this chat from the gateway before: a page anew. In the same words it would stay the same page
+        // beside the list, so these are told apart.
+        if var asked = route as? ChatRoute, asked.token == nil, let page = chatsPage(at: was), page.gatewayLeft, page.id == asked.storedID {
+            asked.token = UUID()
+            openInChats(asked, path: path, beside: beside, coming: coming)
+            return
+        }
         var next = was
         if beside { ChatNavigation.select(route, in: &next) } else { ChatNavigation.push(route, onto: &next) }
         if !beside || next == was, openAgain(route as? ChatRoute, path: was) { return }
@@ -188,6 +224,8 @@ final class AppModel {
         guard let chatsRoute else { return }
         comingChat = nil
         lastChatsPage = ChatsPage(route: chatsRoute, shownID: chat.storedID, chat: chat)
+        // Back in view after a switch, still with the chat of the gateway before.
+        if let runtime, chat.runtime !== runtime { lastChatsPage?.gatewayLeft = true }
     }
     /// A chat page going. Across a fold the page going and the page coming can show the same chat, in either order: while
     /// another page still shows it, it stays the chat on screen and this returns true. Cleared by the page going, the side
@@ -469,8 +507,8 @@ final class AppModel {
         return !isDuo && !hidden && !(selectedTab == .chats && !wideLayout && chatsOnScreen > 0)
     }
 
-    init() {
-        let store = ConnectionStore()
+    /// `store`: the saved gateways (tests give their own).
+    init(store: ConnectionStore = ConnectionStore()) {
         self.store = store
         rememberedSignIn = RememberedSignInCoordinator(vault: store.remembered)
         rememberedSignIn.canPromptNow = { [weak self] in self?.canAskForSignInNow ?? false }
@@ -920,6 +958,7 @@ final class AppModel {
         lock.isEnabled = false
         selectedTab = .chats
         pendingRoute = nil
+        bringingUp = nil
         comingChat = nil
         newChatAsk = nil
         openTries = [:]
@@ -965,11 +1004,14 @@ final class AppModel {
         guard var r = PendingRoute(notification: userInfo) else { return }
         r.action = action
         r.replyText = replyText
+        bringingUp = r
         pendingRoute = r
         selectedTab = .chats
         if Self.opensApp(action: action, confirms: ApprovalConfirm.isOn) { chatAsked = true }
-        Task { await ensureConnection(for: r) }
+        routing = Task { await ensureConnection(for: r) }
     }
+    /// What the last notification set off, its gateway's start included. The tests wait for its end.
+    @ObservationIgnored private(set) var routing: Task<Void, Never>?
 
     /// Whether a notification answered this way opens the app: tapped, it does. A reply goes out without it, and so does
     /// an Approve or a Deny unless it's confirmed in the chat (`LocalNotifier.registerCategories`).
@@ -985,11 +1027,16 @@ final class AppModel {
         defer { time.end() }
         #endif
         if runtime == nil { await activateSavedConnection() }
-        let target: GatewayConnection? = r.connectionID.flatMap { store.connection(id: $0) }
-            ?? store.connections.first { c in r.gateway.map { c.gateway.description == $0 } ?? false }
-            ?? store.active
+        let target = gateway(for: r)
+        if let target, runtime?.connection.id != target.id { await activate(target) }
+        // Up, or not coming: the request doesn't wait any longer. A later one has its own.
+        if bringingUp == r { bringingUp = nil }
         guard let target else { return }
-        if runtime?.connection.id != target.id { await activate(target) }
+        // Another one was picked meanwhile: the chat isn't looked for there, and nothing is sent or answered there.
+        if let rt = runtime, rt.connection.id != target.id {
+            if pendingRoute == r { pendingRoute = nil }
+            return
+        }
         if let p = r.profile, !p.isEmpty, runtime?.selectedProfile != p { runtime?.selectedProfile = p }
         if let action = r.action, let rt = runtime {
             // Quick actions from the notification: reply or answer the approval without opening the chat.

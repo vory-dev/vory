@@ -408,7 +408,7 @@ struct ChatListView: View {
             // A chat asked for from outside, or a new one asked for by Siri: taken as soon as the list is here and a
             // gateway is up, and once. The same one asked for again opens its chat again: the same "Messaged X" notice
             // after Back did nothing (#448).
-            .onChange(of: AskedFor(route: model.pendingRoute, newChat: model.newChatAsk, gatewayUp: runtime != nil), initial: true) { _, asked in
+            .onChange(of: AskedFor(route: model.pendingRoute, waits: model.routeWaits, newChat: model.newChatAsk, gatewayUp: runtime != nil), initial: true) { _, asked in
                 if let r = model.takeRoute(gatewayUp: asked.gatewayUp, path: path.wrappedValue) {
                     open(ChatRoute(storedID: r.storedSessionID, title: r.title ?? (r.kind == "readonly" ? "Bot Chat" : nil), profile: r.profile, readOnly: r.kind == "readonly"),
                          returningTo: r.returnTab, coming: .stored(r.storedSessionID))
@@ -2268,9 +2268,11 @@ struct ListedRooms: Equatable {
 }
 #endif
 
-/// What the chat list watches for chats asked for from outside it: the requests, and whether a gateway is up.
+/// What the chat list watches for chats asked for from outside it: the requests, whether the first one waits for its own
+/// gateway, and whether a gateway is up.
 private struct AskedFor: Equatable {
     let route: PendingRoute?
+    let waits: Bool
     let newChat: AppModel.NewChatAsk?
     let gatewayUp: Bool
 }
