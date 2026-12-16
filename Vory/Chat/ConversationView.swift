@@ -390,15 +390,15 @@ struct ConversationView: View {
         // Where a chat is pushed (the closed Duo, and the open Duo upright outside the Chats page), keep UIKit's own
         // system back button (`BackButton`) rather than hiding it with a custom `.topBarLeading` item, so UIKit
         // owns the edge swipe, content swipe (iOS 26+), and Back/More morph both ways natively.
-        // In the Chats page's detail column there is no Back: the split view's own Show Sidebar brings the list. On a wide
-        // Duo elsewhere a `.topBarLeading` Back item comes by the pane's place (`VerticalChatBar.showsBack`).
+        // On a wide Chats page (`inChats`, always the split) there is no Back: the split view's own Show Sidebar brings the
+        // list. On a wide Duo elsewhere a `.topBarLeading` Back item comes by the pane's place (`VerticalChatBar.showsBack`).
         // Everywhere else (standard iPhones, iPad) the navigation bar stays hidden as before, unless Apple's bars are on
         // there (`nonDuoStockChatBar`): then it is the open Duo upright's bar.
         .navigationTitle(usesStockNavBar ? "" : (pageShown ? (resolvedChat?.title ?? route.title ?? "") : model.selectedTab.title))
         .toolbar(usesStockNavBar ? .visible : .hidden, for: .navigationBar)
         .toolbar {
             if usesStockNavBar {
-                if model.isDuo, wide, VerticalChatBar.showsBack(barsVertical: model.tabBarVertical, wide: wide, paneMeasured: paneMeasured, paneMinX: paneMinX, safeLeading: windowGeometry.safeArea.leading, sidebarButton: inChatsDetailColumn) {
+                if model.isDuo, wide, VerticalChatBar.showsBack(barsVertical: model.tabBarVertical, wide: wide, paneMeasured: paneMeasured, paneMinX: paneMinX, safeLeading: windowGeometry.safeArea.leading, sidebarButton: inChats) {
                     ToolbarItem(id: DuoStripItemID.leading, placement: .topBarLeading) {
                         Button { dismiss() } label: { Label("Back", systemImage: "chevron.left") }
                             .accessibilityLabel("Back")

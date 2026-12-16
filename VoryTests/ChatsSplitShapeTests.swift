@@ -45,6 +45,15 @@ import Testing
         #expect(closed.columns == .doubleColumn); #expect(closed.held == nil)
     }
 
+    /// A new split view writes "all" a moment after it was made. A chat that opened before that keeps the window.
+    @Test func theSplitsFirstAnswerGivesWayToAnOpenChat() {
+        #expect(Page.firstAnswerYields(.all, inTime: true, overlays: true, pathEmpty: false))
+        #expect(!Page.firstAnswerYields(.all, inTime: true, overlays: true, pathEmpty: true))      // no chat: the list shows
+        #expect(!Page.firstAnswerYields(.all, inTime: true, overlays: false, pathEmpty: false))    // beside the chat
+        #expect(!Page.firstAnswerYields(.all, inTime: false, overlays: true, pathEmpty: false))    // later it's a tap on the button
+        #expect(!Page.firstAnswerYields(.detailOnly, inTime: true, overlays: true, pathEmpty: false))
+    }
+
     @Test func besideTheChatChoosingMovesNothing() {
         for columns in [NavigationSplitViewVisibility.doubleColumn, .detailOnly, .all] {
             let held = H(columns: .all)

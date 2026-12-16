@@ -14,6 +14,9 @@ import XCTest
 ///      - Opens the demo thread on Duo poses, scrolls downward in the chat column's window-normalized coordinate space
 ///        until the top row settles, requires actual scroll movement when the thread starts scrolled past its first
 ///        message (such as on `open-side`), and asserts the top row clears the chat column's top chrome within 0.5 pt.
+///   3. `testUprightLinkFromHomeOpensTheChatAlone`:
+///      - Open upright, on Home before Chats was ever in front: a link opens its chat with no list over it, and
+///        `Show Sidebar` then brings the list, which stays.
 ///   - Every check that lacks the required pose, probe readout, row, toggle, chrome, or scroll movement reports
 ///     `NOT TESTED` and either skips (`XCTSkip`) or fails (`XCTFail`), never passing silently.
 @MainActor
@@ -68,14 +71,14 @@ final class DuoChatsSplitUITests: XCTestCase {
         return CGRect(x: nums[0], y: nums[1], width: nums[2], height: nums[3])
     }
 
-    private func launchDemo(look: String, probes: Bool) {
+    private func launchDemo(look: String, probes: Bool, tab: String = "chats") {
         let env = ProcessInfo.processInfo.environment
         let bundle = (env["HERMES_E2E_BUNDLE"] ?? env["VORY_E2E_BUNDLE"]).flatMap { $0.isEmpty ? nil : $0 }
         app = bundle.map { XCUIApplication(bundleIdentifier: $0) } ?? XCUIApplication()
         var args = [
             "-vory-demo",
             "-companionPromptShown", "YES",
-            "-launchTab", "chats",
+            "-launchTab", tab,
             "-restore.openChat", "none",
             "-colorSchemePreference", look,
             "-tabLayout", "",
@@ -170,6 +173,56 @@ final class DuoChatsSplitUITests: XCTestCase {
             let tab = app.tabBars.buttons[title].firstMatch
             return tab.exists && tab.isHittable
         }
+    }
+
+    // MARK: - 3. A Link From Home (Upright)
+
+    /// The chat opens as the Chats page first comes up, before the split view has said how its columns stand. The list must
+    /// not come over the chat a moment later.
+    func testUprightLinkFromHomeOpensTheChatAlone() throws {
+        let look = ProcessInfo.processInfo.environment["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"
+        launchDemo(look: look, probes: true, tab: "dashboard")
+        defer { app.terminate() }
+        guard byID("home.heading").waitForExistence(timeout: 30) else {
+            XCTFail("NOT TESTED: Home did not come up within 30 s")
+            return
+        }
+        let win = app.windows.firstMatch.frame
+        guard win.width >= 600, win.width < 700, win.height > win.width else {
+            throw XCTSkip("NOT TESTED: requires the open Duo upright (got \(Int(win.width))x\(Int(win.height)))")
+        }
+        pause(2.0)
+        guard let before = elementText("debug.chatpath"), !before.contains("page appear") else {
+            XCTFail("NOT TESTED: the Chats page was made before the link, or its notes are missing")
+            return
+        }
+        let packing = NSPredicate(format: "label CONTAINS[c] 'Packing list'")
+        app.open(URL(string: "vory://chat/20261014_081500_sprout?profile=default")!)
+        guard byID("chat.dock").waitForExistence(timeout: 30) else {
+            XCTFail("upright-\(look): the link opened no chat")
+            return
+        }
+        // The split view's late answer came within half a second in every start read. Looked at twice after that.
+        for wait in [2.0, 2.0] {
+            pause(wait)
+            let geo = readGeometrySplitState()
+            print("DUO_SPLIT LINK upright-\(look) | split=\(geo.split ?? "?") overlay=\(geo.overlay ?? "?") columns=\(geo.columns ?? "?") list=\(anyRowHittable(packing)) tabs=\(hittableTabTitles())")
+            XCTAssertEqual(geo.split, "yes", "upright-\(look): expected the split")
+            XCTAssertEqual(geo.columns, "detailOnly", "upright-\(look): the list must stay away from a chat a link opened")
+            XCTAssertFalse(anyRowHittable(packing), "upright-\(look): the list stands over the chat")
+        }
+        let show = app.buttons["Show Sidebar"].firstMatch
+        guard becomesHittable(show) else {
+            XCTFail("upright-\(look): no Show Sidebar over the chat")
+            return
+        }
+        show.tap()
+        pause(2.5)
+        let shown = readGeometrySplitState()
+        print("DUO_SPLIT LINK shown upright-\(look) | columns=\(shown.columns ?? "?") list=\(anyRowHittable(packing))")
+        XCTAssertNotEqual(shown.columns ?? "detailOnly", "detailOnly", "upright-\(look): Show Sidebar must bring the list")
+        XCTAssertTrue(anyRowHittable(packing), "upright-\(look): the list a tap brought must stay")
+        print("DUO_SPLIT LINK DONE upright-\(look)")
     }
 
     // MARK: - 1. Row Selection (Side & Upright) and Upright Re-Tap Overlay Dismiss

@@ -35,8 +35,19 @@ struct ChatsSplitPage: View {
     /// button) every write is taken.
     @State private var columnsBeforeBackground: HeldColumns?
     private var columnsBinding: Binding<NavigationSplitViewVisibility> {
-        Binding(get: { columns }, set: { if Self.takesSplitWrite(held: columnsBeforeBackground) { columns = $0 } })
+        Binding(get: { columns }, set: { new in
+            guard Self.takesSplitWrite(held: columnsBeforeBackground) else { return }
+            columns = new
+            takeFirstAnswer(new)
+        })
     }
+    /// Until when the split view on screen still owes its first answer to the columns it was made with; nil once that came.
+    /// It is made with the list there, and a moment later it writes "all". A chat that opened in between (a link from
+    /// Home, a launch into a chat) had put the list away already, and that write stood the list over it. A button tapped
+    /// later writes "all" as well, and that one is the person's: so one answer only, and only right after it was made.
+    @State private var firstAnswerDue: ContinuousClock.Instant?
+    /// The split view on screen has appeared before: coming back to the tab doesn't make it again.
+    @State private var splitMade = false
     /// The split view's leading edge in the window (a bar down the leading side moves it in).
     @State private var leading: CGFloat = 0
 
@@ -98,6 +109,15 @@ struct ChatsSplitPage: View {
         if next.columns != columns { columns = next.columns }
     }
 
+    /// A write by the split view. The first one that shows the list ends the wait; with a chat open the list goes again,
+    /// on the next turn, once the split view is through with its own change.
+    private func takeFirstAnswer(_ answer: NavigationSplitViewVisibility) {
+        guard let due = firstAnswerDue, answer != .detailOnly else { return }
+        firstAnswerDue = nil
+        guard Self.firstAnswerYields(answer, inTime: ContinuousClock.now < due, overlays: listOverlays, pathEmpty: model.chatPath.isEmpty) else { return }
+        Task { @MainActor in overlayFollowsPath() }
+    }
+
     private func overlayFollowsPath() {
         take(Self.columnsOnOpen(overlays: listOverlays, pathEmpty: model.chatPath.isEmpty, columns: columns, held: columnsBeforeBackground))
     }
@@ -127,6 +147,11 @@ struct ChatsSplitPage: View {
             .toolbarVisibility(model.isDuo && listOverlays && columns == .detailOnly && !model.chatPath.isEmpty ? .hidden : .automatic, for: .tabBar)
             #endif
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: { leading = $0 }
+            .onAppear {
+                guard !splitMade else { return }
+                splitMade = true
+                firstAnswerDue = ContinuousClock.now.advanced(by: .seconds(3))
+            }
             #if DEBUG
             .onAppear { ChatPathProbe.shared.note("split appear") }
             #endif
@@ -158,7 +183,7 @@ struct ChatsSplitPage: View {
             // Two columns again for the next wide window: collapsing on a turn upright, the split view writes "detail only",
             // and with the pages no longer rebuilt as the bar moves (#533) the next turn on its side came back with the
             // list hidden (#547). The open chat is the model's path, so nothing the person had goes with it.
-            .onAppear { columns = .doubleColumn }
+            .onAppear { columns = .doubleColumn; splitMade = false; firstAnswerDue = nil }
         }
     }
 }
@@ -203,6 +228,11 @@ extension ChatsSplitPage {
         guard overlays else { return (columns, held) }
         let want = columnsFor(overlays: true, pathEmpty: pathEmpty)
         return (want, held == nil ? nil : HeldColumns(columns: want, overlays: true))
+    }
+
+    /// The split view's first answer ("all") gives way to a chat that opened before it came, where the list stands over it.
+    nonisolated static func firstAnswerYields(_ answer: NavigationSplitViewVisibility, inTime: Bool, overlays: Bool, pathEmpty: Bool) -> Bool {
+        inTime && answer != .detailOnly && columnsFor(overlays: overlays, pathEmpty: pathEmpty) == .detailOnly
     }
 
     /// The split view's own writes are taken only while nothing is held.
