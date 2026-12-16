@@ -109,11 +109,6 @@ struct VoryMacApp: App {
                 .onChange(of: model.lock.isLocked) { _, locked in
                     if !locked { model.lockOpened(); Task { await model.signInAgainIfExpired() } }
                 }
-                // The lock arms when the Mac sleeps or the screen locks, not on every app switch.
-                .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in model.lock.didEnterBackground() }
-                .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidSleepNotification)) { _ in model.lock.didEnterBackground(); BotAmbient.shared.displayAsleep = true }
-                .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in model.lock.willEnterForeground() }
-                .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidWakeNotification)) { _ in model.lock.willEnterForeground(); BotAmbient.shared.displayAsleep = false }
         }
         .defaultSize(width: 980, height: 700)
         // Opening Vory always shows its window (#328: a window closed before quitting meant a
