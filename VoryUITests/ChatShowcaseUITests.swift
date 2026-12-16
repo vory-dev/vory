@@ -172,10 +172,7 @@ final class ChatShowcaseUITests: XCTestCase {
         shot("20-chat-opened")
 
         // Back: the tab bar has to be there at once.
-        // The hidden navigation bar still has an (inert) "Back" button; use the glass one, by
-        // coordinate (an overlay button's AX tap can land on the scroll view under it).
-        let back = app.buttons["chat.back"].firstMatch
-        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        let back = try XCTUnwrap(app.appBack(timeout: 5), "no Back button")
         back.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         usleep(150_000); shot("21a-back-150ms")
         usleep(550_000); shot("21-after-back")
@@ -185,7 +182,7 @@ final class ChatShowcaseUITests: XCTestCase {
                 .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)))
             usleep(800_000); shot("21c-after-edge-swipe")
         }
-        XCTAssertTrue(app.tabBars.firstMatch.exists || app.buttons["Settings"].firstMatch.exists, "tab bar missing after Back")
+        XCTAssertNotNil(app.appTab("settings", title: "Settings", timeout: 5), "tab bar missing after Back")
 
         // Peek.
         XCTAssertTrue(row.waitForExistence(timeout: 10))

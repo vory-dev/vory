@@ -93,7 +93,11 @@ final class DuoStockTabsUITests: XCTestCase {
     private func readChatPose(stripItems: Int) -> ChatPose? {
         let f = app.windows.firstMatch.frame
         if byID("morph.bar").exists { return f.width < 550 ? .phone : nil }
-        if f.width < 550 { return stripItems > 0 ? .closed : nil }
+        if f.width < 550 {
+            if stripItems > 0 { return .closed }
+            if app.tabBars.firstMatch.exists { return .phone }
+            return nil
+        }
         if f.width >= 600, f.width < 700, f.height > f.width { return .openUpright }
         if f.width > f.height, f.height < 700 { return .openSide }
         return nil
@@ -122,7 +126,7 @@ final class DuoStockTabsUITests: XCTestCase {
                 XCTFail("NOT TESTED: \(tag): no Show Sidebar or Hide Sidebar label")
             }
         case .phone:
-            XCTAssertTrue(byID("chat.back").waitForExistence(timeout: timeout), "\(tag): MorphTopBar chat.back missing")
+            XCTAssertNotNil(app.appBack(ids: ["chat.back", "BackButton"], timeout: timeout), "\(tag): chat Back button missing")
         }
     }
 

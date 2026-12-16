@@ -110,10 +110,11 @@ final class SymbolLabelsUITests: XCTestCase {
         let stated = stops().filter { $0.label.hasPrefix("Done, ") }
         for s in stated.prefix(4) { print("SYMBOL-STATE '\(s.label.prefix(120))'") }
         XCTAssertFalse(stated.isEmpty, "no tool card or step read with its state as 'Done'")
-        if app.buttons["chat.back"].exists { app.buttons["chat.back"].tap(); pause(1) }
+        if let back = app.appBack(timeout: 1) { back.tap(); pause(1) }
 
         // Settings: the pages whose header tile was read by its own description.
-        any("tab.settings").tap(); pause(1.5)
+        try XCTUnwrap(app.appTab("settings", title: "Settings", timeout: 10), "no Settings tab").tap(); pause(1.5)
+        _ = app.goToPage(with: "model")
         read += symbolsRead("Settings")
         for page in ["model", "bots"] {
             let r = any("settings.row.\(page)")
@@ -122,7 +123,7 @@ final class SymbolLabelsUITests: XCTestCase {
             guard r.waitForExistence(timeout: 5) else { XCTFail("no Settings row \(page)"); continue }
             r.tap(); pause(1.5)
             read += symbolsRead("Settings › \(page)")
-            if app.buttons["page.back"].exists { app.buttons["page.back"].tap() } else {
+            if let back = app.appBack(timeout: 2) { back.tap() } else {
                 app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)))
             }
             pause(1.2)
@@ -165,7 +166,8 @@ final class SymbolLabelsUITests: XCTestCase {
         // Settings › Model and › Bots: their header tiles.
         launch(url: url, token: token)
         XCTAssertTrue(any("chats.new").waitForExistence(timeout: 40))
-        any("tab.settings").tap(); pause(1.5)
+        try XCTUnwrap(app.appTab("settings", title: "Settings", timeout: 10), "no Settings tab").tap(); pause(1.5)
+        _ = app.goToPage(with: "model")
         for page in ["model", "bots"] {
             let r = any("settings.row.\(page)")
             for _ in 0..<6 where !(r.exists && r.isHittable) { app.swipeUp(velocity: .slow); pause(0.6) }
@@ -173,7 +175,7 @@ final class SymbolLabelsUITests: XCTestCase {
             r.tap(); pause(1.5)
             // The header card: the tile, the title and its line, at the top of the page.
             flagged += audit("Settings › \(page)", region: CGRect(x: 0, y: 100, width: app.frame.width, height: 220))
-            if app.buttons["page.back"].exists { app.buttons["page.back"].tap() } else {
+            if let back = app.appBack(timeout: 2) { back.tap() } else {
                 app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)))
             }
             pause(1.2)

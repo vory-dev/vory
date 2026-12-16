@@ -273,8 +273,7 @@ final class Crash371UITests: XCTestCase {
     }
 
     private func backToList() {
-        let back = app.buttons.matching(identifier: "chat.back").firstMatch
-        if back.waitForExistence(timeout: 10) { back.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+        if let back = app.appBack(timeout: 10) { back.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
         XCTAssertTrue(app.buttons["chats.new"].firstMatch.waitForExistence(timeout: 15), "not back on the list")
         sleep(1)
     }

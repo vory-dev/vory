@@ -62,7 +62,11 @@ final class DuoStockCodeUITests: XCTestCase {
     private func readChatPose(stripItems: Int) -> ChatPose? {
         let f = app.windows.firstMatch.frame
         if byID("morph.bar").exists { return f.width < 550 ? .phone : nil }
-        if f.width < 550 { return stripItems > 0 ? .closed : nil }
+        if f.width < 550 {
+            if stripItems > 0 { return .closed }
+            if app.tabBars.firstMatch.exists { return .phone }
+            return nil
+        }
         if f.width >= 600, f.width < 700, f.height > f.width { return .openUpright }
         if f.width > f.height, f.height < 700 { return .openSide }
         return nil
@@ -91,7 +95,7 @@ final class DuoStockCodeUITests: XCTestCase {
                 XCTFail("NOT TESTED: \(tag): no Show Sidebar or Hide Sidebar label")
             }
         case .phone:
-            XCTAssertTrue(byID("chat.back").waitForExistence(timeout: timeout), "\(tag): MorphTopBar chat.back missing")
+            XCTAssertNotNil(app.appBack(ids: ["chat.back", "BackButton"], timeout: timeout), "\(tag): chat Back button missing")
         }
     }
 
@@ -450,10 +454,10 @@ final class DuoStockCodeUITests: XCTestCase {
         }
 
         row.tap()
-        let back = byID("chat.back"), more = byID("chat.more"), pill = byID("chat.titlePill")
-        XCTAssertTrue(back.waitForExistence(timeout: 20), "MorphTopBar chat.back missing")
-        XCTAssertTrue(more.waitForExistence(timeout: 10), "MorphTopBar chat.more missing")
-        XCTAssertTrue(pill.waitForExistence(timeout: 10), "MorphTopBar chat.titlePill missing")
+        let back = try XCTUnwrap(app.appBack(ids: ["chat.back", "BackButton"], timeout: 20), "standard iPhone chat Back missing")
+        let more = byID("chat.more"), pill = byID("chat.titlePill")
+        XCTAssertTrue(more.waitForExistence(timeout: 10), "chat.more missing")
+        XCTAssertTrue(pill.waitForExistence(timeout: 10), "chat.titlePill missing")
         pause(1.0)
 
         let rawUIKit = byID("debug.stripitems").exists ? ((byID("debug.stripitems").value as? String) ?? "none: nil value") : "missing"
@@ -461,21 +465,23 @@ final class DuoStockCodeUITests: XCTestCase {
         attachStill("duostock-code-17pro-\(look)")
 
         XCTAssertTrue(rawUIKit.hasPrefix("none: no strip"), "Standard iPhone must have no vertical strip items, got '\(rawUIKit)'")
-        XCTAssertEqual(back.label, "Back")
         XCTAssertEqual(more.label, "Chat options")
-        XCTAssertLessThan(back.frame.minY, 150, "MorphTopBar Back must remain in top horizontal row")
-        XCTAssertLessThan(more.frame.minY, 150, "MorphTopBar More must remain in top horizontal row")
-        XCTAssertEqual(back.frame.height, 44, accuracy: 2, "MorphTopBar Back must keep 44 pt circle")
-        XCTAssertEqual(more.frame.height, 44, accuracy: 2, "MorphTopBar More must keep 44 pt circle")
-        try assertBarVoiceOverOrder(stage: "phone-\(look)")
+        XCTAssertLessThan(back.frame.minY, 150, "Back must remain in top horizontal row")
+        XCTAssertLessThan(more.frame.minY, 150, "More must remain in top horizontal row")
+        if !app.hasStockBars {
+            XCTAssertEqual(back.label, "Back")
+            XCTAssertEqual(back.frame.height, 44, accuracy: 2, "MorphTopBar Back must keep 44 pt circle")
+            XCTAssertEqual(more.frame.height, 44, accuracy: 2, "MorphTopBar More must keep 44 pt circle")
+            try assertBarVoiceOverOrder(stage: "phone-\(look)")
+        }
 
         more.tap()
-        XCTAssertTrue(app.buttons["Rename chat"].firstMatch.waitForExistence(timeout: 5), "MorphTopBar More menu missing Rename chat")
+        XCTAssertTrue(app.buttons["Rename chat"].firstMatch.waitForExistence(timeout: 5), "More menu missing Rename chat")
         app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).tap()
         pause(0.6)
 
         back.tap()
-        XCTAssertTrue(row.waitForExistence(timeout: 10), "MorphTopBar Back did not pop to list")
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "Back did not pop to list")
     }
 
     /// Accessibility audit on the chat screen (runs on closed Duo, open Duo upright and on its side (from Device Hub),
@@ -522,7 +528,7 @@ final class DuoStockCodeUITests: XCTestCase {
         // Standard iPhone uses chat.back; closed Duo uses BackButton; open Duo split detail column has no back button.
         let back: XCUIElement?
         switch pose {
-        case .phone: back = byID("chat.back")
+        case .phone: back = app.appBack(ids: ["chat.back", "BackButton"], timeout: 1)
         case .closed: back = stockChatBack
         case .openUpright, .openSide: back = nil
         }

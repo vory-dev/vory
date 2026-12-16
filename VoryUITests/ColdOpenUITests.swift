@@ -40,7 +40,6 @@ final class ColdOpenUITests: XCTestCase {
             app.launch()
             let rows = ["long": app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup' AND NOT (identifier BEGINSWITH 'chat.')")).firstMatch,
                         "botchat": app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Bot Chat' AND NOT (identifier BEGINSWITH 'chat.')")).firstMatch]
-            let back = app.buttons["chat.back"].firstMatch
             XCTAssertTrue(rows["long"]!.waitForExistence(timeout: 40), "no chat list")
             pause(2)
             for kind in ["long", "botchat"] {
@@ -56,7 +55,7 @@ final class ColdOpenUITests: XCTestCase {
                 XCTAssertLessThanOrEqual(r.moves, most[kind]!, "\(kind) \(c): \(r.moves) moves as it opened")
                 XCTAssertLessThanOrEqual(r.settle, 1600, "\(kind) \(c): still moving at \(r.settle) ms")
                 settles[kind, default: []].append(r.settle)
-                if back.waitForExistence(timeout: 5) { back.tap() }
+                if let back = app.appBack(timeout: 5) { back.tap() }
                 pause(1.5)
             }
             app.terminate()

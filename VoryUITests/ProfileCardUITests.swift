@@ -149,7 +149,7 @@ final class ProfileCardUITests: XCTestCase {
         // saves; the header and, back in the list, the row show the new name at once.
         field.typeText("Named by the test\n")
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Named by the test'")).firstMatch.waitForExistence(timeout: 10), "the header does not show the new name")
-        app.buttons["chat.back"].firstMatch.tap()
+        try XCTUnwrap(app.appBack(), "no Back button").tap()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Named by the test'")).firstMatch.waitForExistence(timeout: 10), "the list row does not show the new name")
         shot("rename-in-list")
 

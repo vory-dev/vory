@@ -59,7 +59,7 @@ final class ApprovalsPageUITests: XCTestCase {
     }
     /// Makes "work" the current bot on the Bots page, and comes back.
     private func switchToWork() throws {
-        any("tab.bots").tap()
+        try XCTUnwrap(app.appTab("bots", title: "Bots"), "no Bots tab").tap()
         let work = any("bots.card.work")
         guard work.waitForExistence(timeout: 20) else { throw XCTSkip("NOT TESTED: no work card on the Bots page") }
         pause(1.5)
@@ -67,7 +67,7 @@ final class ApprovalsPageUITests: XCTestCase {
         let makeActive = app.buttons["Make active"].firstMatch
         guard makeActive.exists else { throw XCTSkip("NOT TESTED: no Make active in the work bot's menu") }
         makeActive.tap(); pause(1.5)
-        any("tab.approvals").tap(); pause(3)
+        try XCTUnwrap(app.appTab("approvals", title: "Approvals"), "no Approvals tab").tap(); pause(3)
     }
     /// Scrolls `row` clear of the tab bar, as far as the page goes: a row behind the bar reads as hittable, and the touch
     /// goes to the bar. Prints where it ends; false when it can't be touched.

@@ -32,6 +32,7 @@ final class CloudSyncPageUITests: XCTestCase {
         // do not exist to the test until scrolled to.
         var row = hittable(app.buttons.matching(identifier: "settings.row.icloud"), timeout: 8)
         var swipes = 0
+        _ = app.goToPage(with: "icloud")
         while row == nil, swipes < 6 {
             app.swipeUp(velocity: .slow)
             swipes += 1
@@ -47,9 +48,10 @@ final class CloudSyncPageUITests: XCTestCase {
         shot("icloud-page-end")
         let footer = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Stays on each device'")).firstMatch
         XCTAssertTrue(footer.waitForExistence(timeout: 5), "the page's last footer is not there")
-        let bar = app.buttons["tab.settings"].firstMatch
-        XCTAssertTrue(bar.exists)
-        // The footer's bottom edge is above the bar's top edge.
-        XCTAssertLessThanOrEqual(footer.frame.maxY, bar.frame.minY + 1, "the last footer ends under the tab bar (footer \(footer.frame), bar \(bar.frame))")
+        guard let bar = app.appTab("settings", title: "Settings", timeout: 5) else { return XCTFail("no Settings tab") }
+        // The footer's bottom edge is above the bar's top edge when the bar sits at the bottom.
+        if bar.frame.minY > app.windows.firstMatch.frame.midY {
+            XCTAssertLessThanOrEqual(footer.frame.maxY, bar.frame.minY + 1, "the last footer ends under the tab bar (footer \(footer.frame), bar \(bar.frame))")
+        }
     }
 }

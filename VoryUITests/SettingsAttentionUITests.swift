@@ -112,7 +112,11 @@ final class SettingsAttentionUITests: XCTestCase {
         let edge = app.windows.firstMatch.frame.maxX - 120
         let strip = app.buttons.matching(NSPredicate(format: "(label == 'Settings' OR label == 'More') AND identifier == ''"))
             .allElementsBoundByIndex.filter { $0.isHittable && $0.frame.midX >= edge }
-        return (strip.count == 1 ? strip[0] : nil, "strip", bars, strip.count)
+        if !strip.isEmpty { return (strip.count == 1 ? strip[0] : nil, "strip", bars, strip.count) }
+        if let top = app.appTab("settings", title: "Settings", timeout: 0.2), top.isHittable {
+            return (top, "system top", bars, 1)
+        }
+        return (nil, "strip", bars, 0)
     }
 
     /// The Settings tab's button, waited for up to `timeout` until exactly one is hittable: the system's tab bar can be

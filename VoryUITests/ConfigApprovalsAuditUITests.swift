@@ -207,7 +207,7 @@ final class ConfigApprovalsAuditUITests: XCTestCase {
     func testEachPagesBotPicker() throws {
         try inBothLooks {
             try launch("settings", [:])
-            guard any("settings.row.gateways").waitForExistence(timeout: 30) else { throw notTested("Settings isn't open") }
+            guard app.waitForSettingsRoot(timeout: 30) else { throw notTested("Settings isn't open") }
             for page in ["model", "config", "env", "approvals", "sessions", "plugins", "tools", "skills", "mcp", "channels"] {
                 guard app.goToPage(with: page) else { throw notTested("More isn't open for \(page)") }
                 // One further down than the list has drawn yet is there once it has been scrolled to.
@@ -293,7 +293,7 @@ final class ConfigApprovalsAuditUITests: XCTestCase {
         try inBothLooks {
             // The page with its mode and rules first, then the bot whose config fails.
             _ = try openApprovals(bots: ["work": ["status": 500, "routes": ["config"]]])
-            any("tab.bots").tap()
+            try XCTUnwrap(app.appTab("bots", title: "Bots"), "no Bots tab").tap()
             let work = any("bots.card.work")
             guard work.waitForExistence(timeout: 20) else { throw notTested("no work card on the Bots page") }
             pause(1.5)
@@ -301,7 +301,7 @@ final class ConfigApprovalsAuditUITests: XCTestCase {
             let makeActive = app.buttons["Make active"].firstMatch
             guard makeActive.exists else { throw notTested("no Make active in the work bot's menu") }
             makeActive.tap(); pause(1.5)
-            any("tab.approvals").tap(); pause(3)
+            try XCTUnwrap(app.appTab("approvals", title: "Approvals"), "no Approvals tab").tap(); pause(3)
             // It may stand under the other bot's rules, the last thing on the page.
             let error = labelled("label CONTAINS 'failed on purpose'")
             try bringClear(error.firstMatch, "the error")

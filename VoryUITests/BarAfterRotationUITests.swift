@@ -75,8 +75,7 @@ final class BarAfterRotationUITests: XCTestCase {
             XCUIDevice.shared.orientation = .portrait
             settle(2.5)
             shot("bar-4-portrait-chat")
-            let back = app.buttons["chat.back"].firstMatch
-            if back.exists, back.isHittable, !compose.isHittable { back.tap(); settle(1.5) }
+            if let back = app.appBack(timeout: 2), back.isHittable, !compose.isHittable { back.tap(); settle(1.5) }
             checkBar("portrait after the chat")
             XCUIDevice.shared.orientation = .landscapeLeft
             settle(2.5)
@@ -90,7 +89,7 @@ final class BarAfterRotationUITests: XCTestCase {
                 if app.buttons["profile.close"].firstMatch.exists { app.buttons["profile.close"].firstMatch.tap(); settle(1) }
                 XCUIDevice.shared.orientation = .portrait
                 settle(2.5)
-                if back.exists, back.isHittable, !compose.isHittable { back.tap(); settle(1.5) }
+                if let back = app.appBack(timeout: 2), back.isHittable, !compose.isHittable { back.tap(); settle(1.5) }
                 shot("bar-6-portrait-after-keyboard")
                 checkBar("portrait after a turn with the keyboard up")
                 XCUIDevice.shared.orientation = .landscapeLeft

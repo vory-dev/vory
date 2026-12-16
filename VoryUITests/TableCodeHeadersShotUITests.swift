@@ -51,8 +51,7 @@ final class TableCodeHeadersShotUITests: XCTestCase {
         // a step at a time, eight at most.
         let table = app.buttons.matching(NSPredicate(format: "label IN %@", Self.tableSwitch)).firstMatch
         let code = app.buttons.matching(NSPredicate(format: "label IN %@", Self.codeSwitch)).firstMatch
-        let back = app.buttons["chat.back"].firstMatch
-        let barBottom = back.exists ? back.frame.maxY : win.minY + 100
+        let barBottom = app.appBack(timeout: 1)?.frame.maxY ?? win.minY + 100
         let inView = { (b: XCUIElement) in b.exists && b.frame.minY >= barBottom + 4 && b.frame.maxY <= composer.frame.minY - 4 }
         for _ in 0..<8 where !(inView(table) && inView(code)) {
             let step = win.height * 0.2, from = at(composer.frame.minX + 10, win.minY + win.height * 0.5)

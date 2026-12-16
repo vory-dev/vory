@@ -85,7 +85,7 @@ final class BotSwitchUITests: XCTestCase {
                                "-launchTab", "settings", "-tabLayout", "chats,bots,settings", "-tabLayout.homeFirstApplied", "YES"]
         app.launch()
         let link = any(row)
-        guard any("settings.row.gateways").waitForExistence(timeout: 30), app.goToPage(with: row) else { throw XCTSkip("NOT TESTED: no page with \(row)") }
+        guard app.waitForSettingsRoot(timeout: 30), app.goToPage(with: row) else { throw XCTSkip("NOT TESTED: no page with \(row)") }
         guard link.waitForExistence(timeout: 30), bringClear(link) else { throw XCTSkip("NOT TESTED: \(row) can't be tapped") }
         link.tap(); pause(2)
     }
@@ -98,7 +98,7 @@ final class BotSwitchUITests: XCTestCase {
     }
     /// Makes the work bot the one in use, from its card on the Bots page, with `fault` set just before, and goes back to the page.
     private func switchToWork(_ fault: [String: Any]) throws {
-        any("tab.bots").tap()
+        try XCTUnwrap(app.appTab("bots", title: "Bots"), "no Bots tab").tap()
         let work = any("bots.card.work")
         guard work.waitForExistence(timeout: 20) else { throw XCTSkip("NOT TESTED: no work card on the Bots page") }
         pause(1.5)
@@ -107,7 +107,7 @@ final class BotSwitchUITests: XCTestCase {
         guard makeActive.exists else { throw XCTSkip("NOT TESTED: no Make active in the work bot's menu") }
         try give(fault)
         makeActive.tap(); pause(0.5)
-        any("tab.settings").tap()
+        try XCTUnwrap(app.appTab("settings", title: "Settings"), "no Settings tab").tap()
     }
     /// The refusal the page itself got, in its own red line.
     private var refusal: XCUIElement { app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'failed on purpose'")).firstMatch }
@@ -163,7 +163,7 @@ final class BotSwitchUITests: XCTestCase {
         try switchToWork(["seconds": 9, "routes": ["config"]])
         guard wait(8, for: { (self.count("config")?.asked ?? 0) > 0 }) else { throw XCTSkip("NOT TESTED: the work bot's config wasn't asked for") }
         pause(0.5)
-        let model = shown(Self.text), number = shown(Self.number), there = any("page.back").exists
+        let model = shown(Self.text), number = shown(Self.number), there = app.appBack(timeout: 1) != nil
         guard let answers = count("config")?.sent else { throw XCTSkip("NOT TESTED: the mock didn't say what it sent") }
         print("BOTS before the work bot's config is there the page shows \(model) and \(number), \(answers) answer(s) sent")
         guard there, answers == 0 else { throw XCTSkip("NOT TESTED: Config wasn't on screen while the work bot's values were on their way") }
@@ -210,7 +210,7 @@ final class BotSwitchUITests: XCTestCase {
         XCTAssertTrue(wait(20) { self.shows("work-model", "6363") }, "after the third pick Config shows \(shown(Self.text)) and \(shown(Self.number))")
         XCTAssertEqual(try saves(), ["work 7777"], "a pick saved something")
 
-        any("page.back").tap(); pause(1.5)
+        try XCTUnwrap(app.appBack(), "no Back button").tap(); pause(1.5)
         let tools = any("settings.row.tools")
         guard app.goToPage(with: "tools"), bringClear(tools) else { throw XCTSkip("NOT TESTED: the Tools row can't be tapped") }
         tools.tap()
@@ -282,7 +282,7 @@ final class BotSwitchUITests: XCTestCase {
         try switchToWork(["seconds": 9, "routes": ["sessions"]])
         guard wait(8, for: { (self.count("sessions")?.asked ?? 0) > 0 }) else { throw XCTSkip("NOT TESTED: the work bot's chats weren't asked for") }
         pause(0.5)
-        let left = row(title).exists, there = any("page.back").exists
+        let left = row(title).exists, there = app.appBack(timeout: 1) != nil
         guard let answers = count("sessions")?.sent else { throw XCTSkip("NOT TESTED: the mock didn't say what it sent") }
         guard there, answers == 0 else { throw XCTSkip("NOT TESTED: Sessions wasn't on screen while the work bot's chats were on their way") }
         try theFirstBotsChatStays(title, chat, left: left)

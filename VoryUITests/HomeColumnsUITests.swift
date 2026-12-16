@@ -133,6 +133,9 @@ final class HomeColumnsUITests: XCTestCase {
                     print("COLS chrome \(id) \(e.frame)")
                 }
             }
+            for tab in app.tabList().tabs {
+                print("COLS chrome tab.\(tab.id) \(tab.button.frame)")
+            }
             let stops: [(label: String, frame: CGRect)] = ((o.value as? String) ?? "").split(separator: "\n").compactMap { line in
                 let parts = line.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
                 let n = parts.count > 1 ? parts[1].split(separator: ",").compactMap { Double($0) } : []

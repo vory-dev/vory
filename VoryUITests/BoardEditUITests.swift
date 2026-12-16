@@ -86,10 +86,10 @@ final class BoardEditUITests: XCTestCase {
             // Not in front after all (a fresh install applies its first-run bar before the
             // launch arguments are seen, now and then): the Board's tab if it is on the bar,
             // else Settings › More › Board, which opens the same page.
-            if let tab = hittable(app.buttons.matching(identifier: "tab.kanban"), timeout: 5) {
+            if let tab = app.appTab("kanban", title: "Board", timeout: 5) {
                 tab.tap()
             } else {
-                guard let settings = hittable(app.buttons.matching(identifier: "tab.settings"), timeout: 10) else { return XCTFail("no Settings tab") }
+                guard let settings = app.appTab("settings", title: "Settings", timeout: 10) else { return XCTFail("no Settings tab") }
                 settings.tap()
                 app.goToPage(with: "kanban")
                 guard let row = hittable(app.buttons.matching(identifier: "settings.row.kanban"), timeout: 15) else {

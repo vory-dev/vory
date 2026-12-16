@@ -185,7 +185,7 @@ final class MathAuditUITests: XCTestCase {
         var findings: [Finding] = [], regions: [Int: CGRect] = [:], cardsOn: [Int: [CGRect]] = [:]
         for screen in 1...12 {
             pause(1)
-            regions[screen] = region(screen, top: ["chat.back", "chat.titlePill"], bottom: ["chat.dock"])
+            regions[screen] = region(screen, top: ["BackButton", "chat.back", "chat.titlePill"], bottom: ["chat.dock"])
             collectStops(in: regions[screen]!)
             let views = app.webViews.allElementsBoundByIndex.filter { $0.exists && $0.frame.intersects(win) }
             for v in views {
@@ -247,6 +247,7 @@ final class MathAuditUITests: XCTestCase {
 
     func testTheAcknowledgementsPassTheAudit() throws {
         try launch(tab: "settings")
+        _ = app.goToPage(with: "about")
         let about = app.buttons.matching(identifier: "settings.row.about").firstMatch
         // Up to 24 swipes: at the largest accessibility size the rows are many screens long.
         var swipes = 0
@@ -270,7 +271,7 @@ final class MathAuditUITests: XCTestCase {
         for screen in 1...80 {
             used = screen
             pause(0.8)
-            regions[screen] = region(screen, top: ["morph.title", "Back"], bottom: ["tab.chats", "tab.settings", "chats.voice", "chats.new"])
+            regions[screen] = region(screen, top: ["morph.title", "BackButton", "Back"], bottom: ["tab.chats", "tab.settings", "chats.voice", "chats.new", "Chats", "More"])
             collectStops(in: regions[screen]!)
             findings += try audit(screen)
             if end.exists && end.isHittable && end.frame.maxY <= win.maxY { break }

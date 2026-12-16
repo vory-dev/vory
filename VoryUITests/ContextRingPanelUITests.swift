@@ -551,11 +551,11 @@ final class ContextRingPanelUITests: XCTestCase {
         XCTAssertFalse(byID("chat.context").exists, "17 Pro Chats list must not show chat.context")
         try openDemoChat()
 
-        let back = byID("chat.back")
+        let back = try XCTUnwrap(app.appBack(timeout: 10), "17 Pro missing Back button")
         let titlePill = byID("chat.titlePill")
         let ring = byID("chat.context")
         let more = byID("chat.more")
-        XCTAssertTrue(back.waitForExistence(timeout: 10), "17 Pro missing chat.back")
+        XCTAssertTrue(back.exists, "17 Pro missing Back button")
         XCTAssertTrue(titlePill.waitForExistence(timeout: 10), "17 Pro missing chat.titlePill")
         XCTAssertTrue(ring.waitForExistence(timeout: 10), "17 Pro missing chat.context in top bar")
         XCTAssertTrue(more.waitForExistence(timeout: 10), "17 Pro missing chat.more in top bar")
@@ -566,11 +566,13 @@ final class ContextRingPanelUITests: XCTestCase {
         XCTAssertLessThanOrEqual(abs(ring.frame.midY - more.frame.midY), 4, "17 Pro chat.context and chat.more must share top row")
         let titleCenterOffset = abs(titlePill.frame.midX - winFrame.midX)
         print("CONTEXT_RING TITLE_CENTER 17pro-\(currentLook) | pill=\(formatRect(titlePill.frame)) winMidX=\(String(format: "%.1f", winFrame.midX)) offset=\(String(format: "%.2f", titleCenterOffset))")
-        XCTAssertLessThanOrEqual(
-            titleCenterOffset,
-            1.0,
-            "17 Pro chat.titlePill center offset \(String(format: "%.2f", titleCenterOffset)) pt exceeds 1 pt (\(formatRect(titlePill.frame)) in \(formatRect(winFrame)))"
-        )
+        if !app.hasStockBars {
+            XCTAssertLessThanOrEqual(
+                titleCenterOffset,
+                1.0,
+                "17 Pro chat.titlePill center offset \(String(format: "%.2f", titleCenterOffset)) pt exceeds 1 pt (\(formatRect(titlePill.frame)) in \(formatRect(winFrame)))"
+            )
+        }
         assertContextRingLabel(ring, stage: "17pro-\(currentLook)")
 
         // Focusing composer must not show composer.context on standard iPhone.

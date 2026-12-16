@@ -105,7 +105,7 @@ final class ChatRestUITests: XCTestCase {
         any("composer.send").tap()
         XCTAssertTrue(app.buttons["Dictate"].firstMatch.waitForExistence(timeout: 60), "the reply did not end")
         pause(1)
-        any("chat.back").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); pause(2)
+        try XCTUnwrap(app.appBack(), "no Back button").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); pause(2)
         open("marathon")
         check("one-screen")
     }
@@ -126,7 +126,7 @@ final class ChatRestUITests: XCTestCase {
         any("composer.send").tap()
         XCTAssertTrue(app.buttons["Dictate"].firstMatch.waitForExistence(timeout: 60), "the reply did not end")
         check("reasoning-only")
-        any("chat.back").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); pause(2)
+        try XCTUnwrap(app.appBack(), "no Back button").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); pause(2)
         open("power rankings")
         check("reasoning-only-reopened")
     }

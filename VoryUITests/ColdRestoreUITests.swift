@@ -39,8 +39,7 @@ final class ColdRestoreUITests: XCTestCase {
     /// On the list to start with: a test before may have left a chat for the restore to reopen.
     private func fromTheList() {
         if dock.waitForExistence(timeout: 4) {
-            let back = app.buttons.matching(identifier: "chat.back").firstMatch
-            if back.waitForExistence(timeout: 5) { back.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+            if let back = app.appBack(timeout: 5) { back.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
         }
         XCTAssertTrue(app.buttons["chats.new"].firstMatch.waitForExistence(timeout: 15), "not on the list")
     }
@@ -124,8 +123,7 @@ final class ColdRestoreUITests: XCTestCase {
         url = u; token = t
         launch()
         fromTheList()
-        let home = app.descendants(matching: .any).matching(identifier: "tab.dashboard").firstMatch
-        XCTAssertTrue(home.waitForExistence(timeout: 10), "no Home tab")
+        let home = try XCTUnwrap(app.appTab("dashboard", title: "Home", timeout: 10), "no Home tab")
         home.tap()
         XCTAssertTrue(app.staticTexts["Pick up where you left off"].firstMatch.waitForExistence(timeout: 20), "Home isn't in front")
         let link = URL(string: "vory://chat/20260921_154212_a1b2c3?profile=default")!
@@ -135,8 +133,7 @@ final class ColdRestoreUITests: XCTestCase {
             let pill = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Chat info: Disk cleanup'")).firstMatch
             XCTAssertTrue(pill.waitForExistence(timeout: 10), "the \(time) link's chat isn't the one it names")
             sleep(2)
-            let back = app.buttons.matching(identifier: "chat.back").firstMatch
-            XCTAssertTrue(back.waitForExistence(timeout: 10), "no Back")
+            let back = try XCTUnwrap(app.appBack(timeout: 10), "no Back")
             back.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
             XCTAssertTrue(app.buttons["chats.new"].firstMatch.waitForExistence(timeout: 10), "Back from the \(time) link's chat isn't the list")
             sleep(3)
@@ -150,8 +147,7 @@ final class ColdRestoreUITests: XCTestCase {
         launch()
         fromTheList()
         openDiskCleanup()
-        let back = app.buttons.matching(identifier: "chat.back").firstMatch
-        XCTAssertTrue(back.waitForExistence(timeout: 10))
+        let back = try XCTUnwrap(app.appBack(timeout: 10), "no Back")
         back.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(app.buttons["chats.new"].firstMatch.waitForExistence(timeout: 10), "not back on the list")
         sleep(1)

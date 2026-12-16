@@ -37,7 +37,7 @@ final class TourReplayUITests: XCTestCase {
 
     /// Settings › Troubleshooting, scrolled down to the replay's row.
     private func openTroubleshooting() {
-        XCTAssertTrue(any("settings.row.gateways").waitForExistence(timeout: 30), "no Settings rows")
+        XCTAssertTrue(app.waitForSettingsRoot(timeout: 30) && app.goToPage(with: "troubleshooting"), "no Settings rows")
         let row = any("settings.row.troubleshooting")
         let limit = app.windows.firstMatch.frame.maxY - 150
         for _ in 0..<16 where !(row.exists && row.isHittable && row.frame.maxY < limit) { app.swipeUp(velocity: .slow); pause(0.6) }
@@ -181,9 +181,9 @@ final class TourReplayUITests: XCTestCase {
         XCTAssertFalse(app.buttons["onboarding.addGateway"].exists, "the tour stayed up over the demo")
         XCTAssertEqual(fingerprint()["demo"], "true", "Try a demo did not start the demo")
         // Leave demo, on Settings.
-        any("tab.settings").tap(); pause(1)
-        for _ in 0..<4 where any("page.back").exists { any("page.back").tap(); pause(1) }
-        let leave = any("settings.leaveDemo")
+        try XCTUnwrap(app.appTab("settings", title: "Settings", timeout: 10), "no Settings tab").tap(); pause(1)
+        app.backToSettings()
+        let leave = app.descendants(matching: .any).matching(NSPredicate(format: "identifier IN {'settings.leaveDemo', 'more.leaveDemo'}")).firstMatch
         for _ in 0..<8 where !(leave.exists && leave.isHittable) { app.swipeDown(velocity: .fast); pause(0.4) }
         XCTAssertTrue(leave.waitForExistence(timeout: 10), "no Leave demo on Settings")
         leave.tap(); pause(3)

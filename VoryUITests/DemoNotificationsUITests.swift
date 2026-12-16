@@ -90,12 +90,10 @@ final class DemoNotificationsUITests: XCTestCase {
         // Out of the chat (its bar hides the tabs), then Settings, Leave demo.
         // A touch at Back's centre, not the element tap: XCTest can't compute Back's activation point
         // here ("Activation point invalid"), while a touch, the app's hit test and VoiceOver all reach it.
-        let back = app.buttons["chat.back"].firstMatch
-        if back.waitForExistence(timeout: 5) { back.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); pause(1) }
-        let settings = app.buttons["tab.settings"].firstMatch
-        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        if let back = app.appBack(timeout: 5) { back.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); pause(1) }
+        let settings = try XCTUnwrap(app.appTab("settings", title: "Settings", timeout: 10), "no Settings tab")
         settings.tap()
-        let leave = app.buttons["settings.leaveDemo"].firstMatch
+        let leave = app.buttons.matching(NSPredicate(format: "identifier IN {'settings.leaveDemo', 'more.leaveDemo'}")).firstMatch
         XCTAssertTrue(leave.waitForExistence(timeout: 10))
         leave.tap()
         pause(2.5)

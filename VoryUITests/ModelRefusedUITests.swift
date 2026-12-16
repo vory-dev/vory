@@ -39,7 +39,7 @@ final class ModelRefusedUITests: XCTestCase {
                                "-tabLayout", "chats,bots,settings", "-tabLayout.homeFirstApplied", "YES"]
         app.launch()
         let row = any("settings.row.model"), limit = app.windows.firstMatch.frame.maxY - 150
-        guard any("settings.row.gateways").waitForExistence(timeout: 30) else { throw XCTSkip("NOT TESTED: no Settings rows") }
+        guard app.waitForSettingsRoot(timeout: 30), app.goToPage(with: "model") else { throw XCTSkip("NOT TESTED: no Settings rows") }
         for _ in 0..<10 where !(row.exists && row.isHittable && row.frame.maxY < limit) { app.swipeUp(velocity: .slow); pause(0.8) }
         guard row.exists, row.isHittable else { throw XCTSkip("NOT TESTED: the Model row can't be tapped") }
         row.tap()

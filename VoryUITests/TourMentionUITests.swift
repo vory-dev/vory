@@ -39,7 +39,7 @@ final class TourMentionUITests: XCTestCase {
         app.launchArguments = args
         app.launch()
         if replay {
-            XCTAssertTrue(any("settings.row.gateways").waitForExistence(timeout: 30), "no Settings rows")
+            XCTAssertTrue(app.waitForSettingsRoot(timeout: 30) && app.goToPage(with: "troubleshooting"), "no Settings rows")
             let row = any("settings.row.troubleshooting")
             let limit = app.windows.firstMatch.frame.maxY - 150
             for _ in 0..<16 where !(row.exists && row.isHittable && row.frame.maxY < limit) { app.swipeUp(velocity: .slow); pause(0.6) }
@@ -179,7 +179,7 @@ final class TourMentionUITests: XCTestCase {
         let done = app.buttons["onboarding.done"].firstMatch
         XCTAssertTrue(done.waitForExistence(timeout: 10), "Skip in a replay did not reach the last page")
         done.tap(); pause(1.5)
-        app.buttons["tab.chats"].firstMatch.tap(); pause(1.5)
+        try XCTUnwrap(app.appTab("chats", title: "Chats", timeout: 10), "no Chats tab").tap(); pause(1.5)
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup' AND identifier != 'chat.titlePill'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 20), "no Disk cleanup chat")
         row.tap()

@@ -96,18 +96,27 @@ final class Compat67AuditUITests: XCTestCase {
         return nil
     }
 
-    /// The floating tab bar's area while its buttons can be tapped: from the top of its buttons to the foot of the screen,
-    /// across the screen; nothing when there is no bar, or when a sheet is over it (its buttons are there but not hittable).
+    /// The tab bar's area while its buttons can be tapped; empty when there is no bottom bar or a sheet covers it.
     private func tabBarArea() -> CGRect {
-        let buttons = all(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tab.' OR identifier == 'chats.new'")))
+        let own = all(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tab.' OR identifier == 'chats.new'")))
             .filter(\.isHittable)
-        guard let top = buttons.map(\.frame.minY).min() else { return .null }
-        let screen = app.frame
-        return CGRect(x: screen.minX, y: top - 4, width: screen.width, height: screen.maxY - top + 4)
+        if let top = own.map(\.frame.minY).min(), top > app.frame.midY {
+            let screen = app.frame
+            return CGRect(x: screen.minX, y: top - 4, width: screen.width, height: screen.maxY - top + 4)
+        }
+        let stock = app.tabBars.firstMatch
+        if stock.exists, !stock.frame.isEmpty, stock.frame.minY > app.frame.midY {
+            let screen = app.frame
+            return CGRect(x: screen.minX, y: stock.frame.minY - 4, width: screen.width, height: screen.maxY - stock.frame.minY + 4)
+        }
+        return .null
     }
 
     /// One of the tab bar's own buttons, which the bar's area never hides.
-    private func isBarButton(_ e: XCUIElement) -> Bool { e.identifier.hasPrefix("tab.") || e.identifier == "chats.new" }
+    private func isBarButton(_ e: XCUIElement) -> Bool {
+        if e.identifier.hasPrefix("tab.") || e.identifier == "chats.new" { return true }
+        return app.tabBars.firstMatch.exists && app.tabBars.firstMatch.frame.contains(CGPoint(x: e.frame.midX, y: e.frame.midY))
+    }
 
     private func tap(_ query: XCUIElementQuery, _ what: String, timeout: TimeInterval = 10) throws {
         try XCTUnwrap(hittable(query, timeout: timeout), what).tap()
@@ -153,7 +162,8 @@ final class Compat67AuditUITests: XCTestCase {
 
     /// Settings, then its row `id`.
     private func openSettings(_ id: String) throws {
-        try tap(app.buttons.matching(identifier: "tab.settings"), "no Settings tab", timeout: 40)
+        try XCTUnwrap(app.appTab("settings", title: "Settings", timeout: 40), "no Settings tab").tap()
+        _ = app.goToPage(with: id)
         try XCTUnwrap(scrolledTo(app.buttons.matching(identifier: "settings.row.\(id)")), "no \(id) row in Settings").tap()
         pause(1.5)
     }
@@ -270,14 +280,14 @@ final class Compat67AuditUITests: XCTestCase {
     /// never by the Passwords item, then 2 s to settle. True when that submitted the form: the sheet's Sign in is gone,
     /// or "Signed in" shows. One SIGNINKEY line.
     /// The wizard's own step Back (a 54 pt chevron, label Back): a hittable Back that is neither the top bar's page Back
-    /// (id page.back) nor at that Back's frame (its chevron is listed there too); the largest such, nil when none.
+    /// nor at that Back's frame (its chevron is listed there too); the largest such, nil when none.
     private func stepBack(timeout: TimeInterval = 10) -> XCUIElement? {
         let end = Date().addingTimeInterval(timeout)
         repeat {
-            let page = app.buttons.matching(identifier: "page.back").firstMatch
-            let pageFrame: CGRect? = page.exists ? page.frame : nil
+            let page = app.appBack(ids: ["page.back", "BackButton"], timeout: 0.2)
+            let pageFrame: CGRect? = page.map(\.frame)
             let backs = all(app.buttons.matching(NSPredicate(format: "label == 'Back'"))).filter { b in
-                guard b.isHittable, b.identifier != "page.back" else { return false }
+                guard b.isHittable, b.identifier != "page.back", b.identifier != "BackButton" else { return false }
                 guard let p = pageFrame else { return true }
                 return !(abs(b.frame.minX - p.minX) <= 1 && abs(b.frame.minY - p.minY) <= 1 && abs(b.frame.width - p.width) <= 1 && abs(b.frame.height - p.height) <= 1)
             }
@@ -289,8 +299,7 @@ final class Compat67AuditUITests: XCTestCase {
 
     /// Once, without failing: whether the top bar's page Back stands over the wizard, and where (E2PAGEBACK).
     private func logPageBackOverWizard() {
-        let page = app.buttons.matching(identifier: "page.back").firstMatch
-        if page.exists {
+        if let page = app.appBack(ids: ["page.back", "BackButton"], timeout: 0.2) {
             let f = page.frame
             print("E2PAGEBACK present at \(Int(f.minX)) \(Int(f.minY)) \(Int(f.width)) \(Int(f.height)), hittable \(page.isHittable)")
         } else {
@@ -532,7 +541,7 @@ final class Compat67AuditUITests: XCTestCase {
                     let enabled = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: back)], timeout: 60) == .completed
                     if !enabled {
                         print("E2LOCKED after \(Int(Date().timeIntervalSince(start))) s")
-                        try tap(app.buttons.matching(identifier: "page.back"), "no page Back to leave the locked wizard by")
+                        try XCTUnwrap(app.appBack(ids: ["page.back", "BackButton"], timeout: 10), "no page Back to leave the locked wizard by").tap()
                         leftByPageBack = true
                         break
                     }

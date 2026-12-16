@@ -122,7 +122,7 @@ final class HeaderTextSizeUITests: XCTestCase {
         // read before the gateway answered has no group chats: tap again, pull to refresh.
         var card: XCUIElement?
         for _ in 0..<3 where card == nil {
-            try XCTUnwrap(hittable(app.buttons.matching(identifier: "tab.bots"), timeout: 60), "no Bots tab").tap()
+            try XCTUnwrap(app.appTab("bots", title: "Bots", timeout: 60), "no Bots tab").tap()
             card = scrolledTo(app.staticTexts.matching(label(roomName)))
             if card == nil { for _ in 0..<4 { app.swipeDown(velocity: .fast) } }
         }
@@ -135,19 +135,19 @@ final class HeaderTextSizeUITests: XCTestCase {
         guard let plate = element("group.header", timeout: 20) else { shot("header-ax-0-no-group"); return XCTFail("the group chat did not open") }
         sleep(2)
         shot("header-ax-1-group")
-        let back = try XCTUnwrap(element("group.back"), "the group chat has no Back")
+        let back = try XCTUnwrap(element("group.back") ?? app.appBack(timeout: 5), "the group chat has no Back")
         checkRow(back: back, plate: plate, trailing: nil, "group chat")
         back.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertNotNil(hittable(app.staticTexts.matching(label(roomName)), timeout: 10), "Back did not leave the group chat")
 
         // A single chat with a long title, from Chats: idle, its title is the line under the bot.
-        try XCTUnwrap(hittable(app.buttons.matching(identifier: "tab.chats")), "no Chats tab").tap()
+        try XCTUnwrap(app.appTab("chats", title: "Chats", timeout: 10), "no Chats tab").tap()
         try XCTUnwrap(scrolledTo(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", chatTitle))), "no chat with a long title").tap()
         guard let pill = element("chat.titlePill", timeout: 20) else { shot("header-ax-2-no-chat"); return XCTFail("the chat did not open") }
         // Past "Syncing…", so the title is the line shown.
         sleep(4)
         shot("header-ax-2-chat")
-        let chatBack = try XCTUnwrap(element("chat.back"), "the chat has no Back")
+        let chatBack = try XCTUnwrap(app.appBack(timeout: 5), "the chat has no Back")
         let more = try XCTUnwrap(element("chat.more"), "the chat has no … circle")
         checkRow(back: chatBack, plate: pill, trailing: more, "single chat")
         chatBack.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()

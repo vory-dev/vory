@@ -104,17 +104,17 @@ final class RotationUITests: XCTestCase {
         } else {
             text.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         }
-        let back = app.buttons["chat.back"].firstMatch
-        if !back.waitForExistence(timeout: 15) {
+        var foundBack = app.appBack(timeout: 15)
+        if foundBack == nil {
             shot("rotation-0-after-row-tap")
             let kinds = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup'")).allElementsBoundByIndex
                 .map { "\($0.elementType.rawValue)@\(Int($0.frame.midX)),\(Int($0.frame.midY))" }.joined(separator: " ")
             print("ROW-TYPES \(kinds) text=\(text.frame)")
             // A tap at the row's place on the screen, the way a finger lands.
             app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: text.frame.midX, dy: text.frame.midY)).tap()
-            _ = back.waitForExistence(timeout: 15)
+            foundBack = app.appBack(timeout: 15)
         }
-        XCTAssertTrue(back.exists, "the chat did not open")
+        let back = try XCTUnwrap(foundBack, "the chat did not open")
         // The composer is a UITextView inside a representable; it may surface as any element type.
         let field = app.descendants(matching: .any).matching(identifier: "composer.text").firstMatch
         if !field.waitForExistence(timeout: 20) { shot("rotation-0-no-composer") }

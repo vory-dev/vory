@@ -100,8 +100,7 @@ final class HeaderHittableUITests: XCTestCase {
         } else {
             text.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         }
-        let back = app.buttons["chat.back"].firstMatch
-        XCTAssertTrue(back.waitForExistence(timeout: 15), "the chat did not open")
+        let back = try XCTUnwrap(app.appBack(timeout: 15), "the chat did not open")
         // The thread: the seeded history's last reply, which ends the long chat.
         let lastReply = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] '4.2 GB freed'")).firstMatch
         XCTAssertTrue(lastReply.waitForExistence(timeout: 30), "the thread never showed the chat's history")
@@ -112,7 +111,7 @@ final class HeaderHittableUITests: XCTestCase {
 
         let more = app.buttons["chat.more"].firstMatch
         let pill = app.buttons["chat.titlePill"].firstMatch
-        for (name, e) in [("chat.back", back), ("chat.more", more), ("chat.titlePill", pill)] {
+        for (name, e) in [("back", back), ("chat.more", more), ("chat.titlePill", pill)] {
             XCTAssertTrue(e.exists, "\(name) is not in the header")
             let hit = becomesHittable(e)
             print("HEADER-HITTABLE \(name) \(hit) frame \(e.frame)")

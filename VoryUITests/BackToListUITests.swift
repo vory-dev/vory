@@ -36,8 +36,7 @@ final class BackToListUITests: XCTestCase {
         var row: XCUIElement?
         while row == nil, Date() < deadline { row = rows.allElementsBoundByIndex.first { $0.exists && $0.isHittable }; if row == nil { settle(0.3) } }
         try XCTUnwrap(row, "the seeded chat is not listed").tap()
-        let back = app.buttons["chat.back"].firstMatch
-        XCTAssertTrue(back.waitForExistence(timeout: 15), "the chat did not open")
+        let back = try XCTUnwrap(app.appBack(timeout: 15), "the chat did not open")
         settle(1)
         back.tap()
         settle(1.5)

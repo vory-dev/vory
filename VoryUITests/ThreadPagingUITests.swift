@@ -167,8 +167,6 @@ final class ThreadPagingUITests: XCTestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "thread.row."))
     }
     private var listRow: XCUIElementQuery { app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", chat)) }
-    /// v4: the thread's back button, as testThread729 finds it.
-    private var back: XCUIElementQuery { app.descendants(matching: .any).matching(identifier: "chat.back") }
 
     private func void(_ why: String) {
         say("VOID \(why); window \(f(app.windows.firstMatch.frame))")
@@ -284,7 +282,7 @@ final class ThreadPagingUITests: XCTestCase {
     }
     /// v4: back to the list (reopen mode).
     private func goBack(_ leg: String) -> Bool {
-        guard let b = hittable(back, timeout: 10) else { void("\(leg): no back button"); return false }
+        guard let b = app.appBack(timeout: 10) else { void("\(leg): no back button"); return false }
         b.tap()
         say("MARK P back \(leg)")
         pause(1)

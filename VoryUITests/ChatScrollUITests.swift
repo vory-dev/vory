@@ -261,8 +261,7 @@ final class ChatScrollUITests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(1))
         let place = try XCTUnwrap(mark(), "no row on screen up the thread")
         shot("place-before-leaving")
-        let back = app.descendants(matching: .any).matching(identifier: "chat.back").firstMatch
-        XCTAssertTrue(back.waitForExistence(timeout: 5), "no Back")
+        let back = try XCTUnwrap(app.appBack(timeout: 5), "no Back")
         back.tap()
         RunLoop.current.run(until: Date().addingTimeInterval(1))
 

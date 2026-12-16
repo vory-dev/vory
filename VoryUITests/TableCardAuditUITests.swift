@@ -58,7 +58,8 @@ final class TableCardAuditUITests: XCTestCase {
         // step (none to close at all, against a tap that missed).
         let win = app.windows.firstMatch.frame
         let spot = { at(composer.frame.minX + 10, win.minY + win.height * 0.4) }
-        let backBottom = app.buttons["chat.back"].firstMatch.exists ? "\(app.buttons["chat.back"].firstMatch.frame.maxY)" : "-"
+        let backEl = app.appBack(timeout: 1)
+        let backBottom = backEl.map { "\($0.frame.maxY)" } ?? "-"
         Self.note("TABLES keyboard before: \(app.keyboards.count) keyboard(s); spot \(spot().screenPoint), composer \(composer.frame), Back's bottom \(backBottom), window \(win)")
         if app.keyboards.firstMatch.exists { spot().tap(); pause(1); Self.note("TABLES keyboard after the tap: \(app.keyboards.count)") }
         if app.keyboards.firstMatch.exists {
@@ -73,8 +74,7 @@ final class TableCardAuditUITests: XCTestCase {
         // eight at most; else the run fails before any audit, since an audit with no header in sight passes on nothing.
         let firstTitle = app.staticTexts.matching(NSPredicate(format: "label == 'Table'")).firstMatch
         let window = app.windows.firstMatch.frame
-        let back = app.buttons["chat.back"].firstMatch
-        let barBottom = back.exists ? back.frame.maxY : window.minY + 100
+        let barBottom = app.appBack(timeout: 1)?.frame.maxY ?? window.minY + 100
         // The header stands about 16 pt above its title's top, in a 44 pt row.
         let headerTop = { firstTitle.frame.minY - 16 }, headerBottom = { firstTitle.frame.minY + 28 }
         let onScreen = { firstTitle.exists && headerTop() >= barBottom + 8 && headerBottom() <= composer.frame.minY - 8 }

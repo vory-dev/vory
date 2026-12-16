@@ -94,9 +94,10 @@ final class CompanionUpdateMotionUITests: XCTestCase {
         }
         app.launch()
         if hittable(app.buttons.matching(identifier: "settings.row.companion"), timeout: 5) == nil,
-           let tab = hittable(app.buttons.matching(identifier: "tab.settings"), timeout: 20) {
+           let tab = app.appTab("settings", title: "Settings", timeout: 20) {
             tab.tap()
         }
+        _ = app.goToPage(with: "companion")
         guard let companion = scrolledTo(app.buttons.matching(identifier: "settings.row.companion")) else { return XCTFail("no Companion row in Settings") }
         companion.tap()
         guard let page = scrolledTo(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Software Update'"))) else { return XCTFail("no Software Update row on the Companion page") }

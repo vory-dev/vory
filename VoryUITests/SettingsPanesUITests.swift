@@ -29,9 +29,9 @@ final class SettingsPanesUITests: XCTestCase {
         toTop()
     }
 
-    /// Up Settings' list to its top, by drags only: nothing tapped.
+    /// Up Settings' or More's list to its top, by drags only: nothing tapped.
     private func toTop() {
-        for _ in 0..<12 where !(any("settings.row.gateways").exists && any("settings.row.gateways").isHittable) { drag(up: false); pause(0.3) }
+        for _ in 0..<12 where !((any("settings.row.gateways").exists && any("settings.row.gateways").isHittable) || (any("more.row.gateways").exists && any("more.row.gateways").isHittable)) { drag(up: false); pause(0.3) }
     }
 
     func testEverySettingsPaneOneLevelDown() throws {
@@ -41,7 +41,7 @@ final class SettingsPanesUITests: XCTestCase {
         app.launchArguments = ["-vory-demo", "-companionPromptShown", "YES", "-launchTab", "settings", "-restore.openChat", "none",
                                "-colorSchemePreference", "light"]
         app.launch()
-        XCTAssertTrue(any("settings.row.gateways").waitForExistence(timeout: 30), "no Settings rows")
+        XCTAssertTrue(app.waitForSettingsRoot(timeout: 30), "no Settings rows")
         let limit = app.windows.firstMatch.frame.maxY - 150
         var absent: [String] = []
         for id in rows {

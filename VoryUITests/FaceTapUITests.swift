@@ -47,27 +47,31 @@ final class FaceTapUITests: XCTestCase {
         let f = card.frame
         print("FACE-TAP card \(f)")
         at(f.midX, f.minY + 39).tap(); pause(1.5); shot("card-face-tap")
-        XCTAssertTrue(any("page.back").waitForExistence(timeout: 5), "a tap on the card's face did not open the bot")
+        XCTAssertNotNil(app.appBack(ids: ["page.back", "BackButton"], timeout: 5), "a tap on the card's face did not open the bot")
         // Deeper and back (the bot page lands again with no new tap: nothing replays there).
         let profile = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Profile'")).firstMatch
         if profile.waitForExistence(timeout: 5) {
             print("FACE-TAP-AT profile push"); profile.tap(); pause(1.5)
-            print("FACE-TAP-AT profile pop"); any("page.back").tap(); pause(2)
+            print("FACE-TAP-AT profile pop"); try XCTUnwrap(app.appBack(ids: ["page.back", "BackButton"])).tap(); pause(2)
         }
-        print("FACE-TAP-AT bot page pop"); any("page.back").tap(); pause(1.5)
+        print("FACE-TAP-AT bot page pop"); try XCTUnwrap(app.appBack(ids: ["page.back", "BackButton"])).tap(); pause(1.5)
         // The card's name still opens it too. (Read again: back on Bots the search field may have
         // folded away and the cards moved up.)
         let g = card.frame
         print("FACE-TAP card after Back \(g)")
         at(g.midX, g.minY + 78 + 12).tap(); pause(1.5)
-        XCTAssertTrue(any("page.back").waitForExistence(timeout: 5), "a tap on the card's name did not open the bot")
+        XCTAssertNotNil(app.appBack(ids: ["page.back", "BackButton"], timeout: 5), "a tap on the card's name did not open the bot")
     }
 
-    /// A chat: a tap on the face over the pill, at its top and at its middle, opens Bot info, as
-    /// the pill does.
+    /// A chat: tapping the face and the title opens Bot info. Under stock bars the face sits inline at the
+    /// leading edge of `chat.titlePill`; under custom bars it floats above the pill.
     func testTheChatsFaceOpensBotInfo() throws {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
-        for (name, dy) in [("face-top", -28.0), ("face-middle", -14.0), ("pill", 0.0)] {
+        let customTargets: [(String, CGFloat, CGFloat)] = [("face-top", 0.5, -28.0), ("face-middle", 0.5, -14.0), ("pill", 0.5, 0.0)]
+        let stockTargets: [(String, CGFloat, CGFloat)] = [("face-inline", 0.12, 0.0), ("pill", 0.5, 0.0)]
+        var targets: [(String, CGFloat, CGFloat)] = []
+        var index = 0
+        repeat {
             if app != nil { app.terminate() }
             launch(url: url, token: token, tab: "chats")
             let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup'")).firstMatch
@@ -76,15 +80,19 @@ final class FaceTapUITests: XCTestCase {
             row.tap()
             XCTAssertTrue(any("chat.dock").waitForExistence(timeout: 20), "the chat did not open")
             pause(2)
+            if targets.isEmpty { targets = app.hasStockBars ? stockTargets : customTargets }
+            let (name, fx, dy) = targets[index]
             let pill = any("chat.titlePill")
             XCTAssertTrue(pill.exists, "no pill")
             let p = pill.frame
+            let x = p.minX + p.width * fx
             let y = dy == 0 ? p.midY : p.minY + dy
-            at(p.midX, y).tap(); pause(1.5); shot("tap-\(name)")
-            print("FACE-TAP \(name) at (\(Int(p.midX)), \(Int(y))) pill \(p): Bot info \(app.buttons["Close"].exists)")
+            at(x, y).tap(); pause(1.5); shot("tap-\(name)")
+            print("FACE-TAP \(name) at (\(Int(x)), \(Int(y))) pill \(p): Bot info \(app.buttons["Close"].exists)")
             XCTAssertTrue(app.buttons["Close"].waitForExistence(timeout: 3), "a tap on the chat's \(name) did not open Bot info")
             // Closed again (the chat's face has nothing left to replay).
             print("FACE-TAP-AT close \(name)"); app.buttons["Close"].tap(); pause(1.5)
-        }
+            index += 1
+        } while index < targets.count
     }
 }

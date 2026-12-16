@@ -111,7 +111,7 @@ final class QueueStripUITests: XCTestCase {
         if let size = e["HERMES_E2E_SIZE"], !size.isEmpty { args += ["-UIPreferredContentSizeCategoryName", size] }
         app.launchArguments = args
         app.launch()
-        XCTAssertTrue(element("tab.chats").waitForExistence(timeout: 40), "no tab bar")
+        XCTAssertNotNil(app.appTab("chats", title: "Chats", timeout: 40), "no tab bar")
         pause(2)
         let chat = e["HERMES_E2E_CHAT"].flatMap { $0.isEmpty ? nil : $0 } ?? "Disk cleanup"
         let row = try XCTUnwrap(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND identifier != 'chat.titlePill'", chat))

@@ -82,8 +82,8 @@ final class CronRunNowUITests: XCTestCase {
         continueAfterFailure = false
         launch(url: url, token: token)
 
-        if hittable(app.buttons.matching(identifier: "settings.row.gateways"), timeout: 8) == nil,
-           let tab = hittable(app.buttons.matching(identifier: "tab.settings"), timeout: 20) {
+        if !app.waitForSettingsRoot(timeout: 8),
+           let tab = app.appTab("settings", title: "Settings", timeout: 20) {
             tab.tap()
         }
         guard app.goToPage(with: "cron") else { shot("cron-no-more"); return XCTFail("no More page") }
