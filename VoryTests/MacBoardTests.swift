@@ -59,4 +59,18 @@ import Testing
         guard case .nothing = BoardDrop.decide(nil, to: .todo) else { Issue.record("no card should do nothing"); return }
     }
 }
+
+/// Open Chat on a task: the chat it was made from, which is often another bot's than the assignee's.
+@Suite struct MacBoardChatTests {
+    @Test func openChatDoesntNameTheAssignee() {
+        var task = KanbanTask(id: "k-1", title: "Rewrite the export", status: "ready", assignee: "work")
+        var asked: [(chat: String, bot: String?)] = []
+        BoardChat.open(task) { asked.append((chat: $0, bot: $1)) }
+        #expect(asked.isEmpty)   // made by hand: there's no chat
+        task.sessionId = "chat-1"
+        BoardChat.open(task) { asked.append((chat: $0, bot: $1)) }
+        #expect(asked.map(\.chat) == ["chat-1"])
+        #expect(asked.first?.bot == nil, "the chat is asked for under the assignee")
+    }
+}
 #endif

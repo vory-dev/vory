@@ -470,7 +470,8 @@ private struct MacCardMenu: View {
         }
         if task.column != .done, task.column != .archived { Button { ask = .done(task) } label: { Label("Done…", systemImage: "checkmark") } }
         if task.isWorking { Button { ask = .stop(task) } label: { Label("Stop the Worker…", systemImage: "stop.circle") } }
-        if let sid = task.sessionId, !sid.isEmpty { Button { onOpenChat(sid, task.assignee) } label: { Label("Open Chat", systemImage: "bubble.left.and.bubble.right") } }
+        // The assignee isn't passed on: it does the task, and the chat is often another bot's (see `BoardChat`).
+        if task.sessionId?.isEmpty == false { Button { BoardChat.open(task, with: onOpenChat) } label: { Label("Open Chat", systemImage: "bubble.left.and.bubble.right") } }
         Divider()
         if task.column != .archived { Button { ask = .archive(task) } label: { Label("Archive…", systemImage: "archivebox") } }
         Button(role: .destructive) { ask = .delete(task) } label: { Label("Delete…", systemImage: "trash") }
@@ -487,6 +488,15 @@ private struct MacCardMenu: View {
 
     private func reassign(_ profile: String?) async {
         if !(await store.reassign(task, to: profile)), let e = store.lastError { notice = e }
+    }
+}
+
+/// Open Chat, on a card and in the inspector: the chat the task was made from.
+enum BoardChat {
+    /// It names no bot, so the gateway is asked whose chat it is. The assignee needn't be that bot, and a chat asked for
+    /// under another bot than its own can be moved to that one by the gateway.
+    static func open(_ task: KanbanTask, with onOpenChat: (String, String?) -> Void) {
+        if let chat = task.sessionId, !chat.isEmpty { onOpenChat(chat, nil) }
     }
 }
 
@@ -639,8 +649,9 @@ struct MacTaskInspector: View {
             if t.isWorking || (t.sessionId?.isEmpty == false) {
                 Section {
                     HStack {
-                        if let sid = t.sessionId, !sid.isEmpty {
-                            Button { onOpenChat(sid, t.assignee) } label: { Label("Open Chat", systemImage: "bubble.left.and.bubble.right") }
+                        if t.sessionId?.isEmpty == false {
+                            // Not with the bot picked above, which does the task: the chat is often another bot's (see `BoardChat`).
+                            Button { BoardChat.open(t, with: onOpenChat) } label: { Label("Open Chat", systemImage: "bubble.left.and.bubble.right") }
                         }
                         if t.isWorking {
                             Button(role: .destructive) { ask = .stop(t) } label: { Label("Stop the Worker…", systemImage: "stop.circle") }
