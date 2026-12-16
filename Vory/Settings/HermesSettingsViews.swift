@@ -629,6 +629,7 @@ private extension View {
 
 struct CronView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.barTab) private var barTab
     @State private var jobs: [CronJob] = []
     @State private var raw: [String: JSONValue] = [:]
     @State private var error: String?
@@ -663,9 +664,10 @@ struct CronView: View {
         // can't make a task.
         .pageToolbar { ToolbarItem(placement: .primaryAction) { if !MorphTopBar.active(model), canCreate { Button { showCreate = true } label: { Label("Add scheduled task", systemImage: "plus") }.accessibilityIdentifier("cron.add") } } }
         .morphPageActions([MorphPageAction(id: "cron.add", symbol: "plus", label: "Add scheduled task") { showCreate = true }],
-                          on: MorphTopBar.active(model) && canCreate)
+                          on: MorphTopBar.active(model) && barTab != .cron && canCreate)
+        // Only the tab's own page answers the tab's +: one open under Settings as well would put up its form too.
         .onChange(of: model.pageRequest) { _, r in
-            guard let r, r.kind == .cronNew else { return }
+            guard barTab == .cron, let r, r.kind == .cronNew else { return }
             model.pageRequest = nil
             showCreate = true
         }

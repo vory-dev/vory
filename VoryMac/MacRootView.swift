@@ -557,7 +557,8 @@ private struct GatewayFooter: View {
 struct GatewayFormSheet: View {
     var existing: GatewayConnection?
     var body: some View {
-        NavigationStack { GatewayFormView(existing: existing) }
+        // The fields are read once: another gateway handed in gets a form of its own.
+        NavigationStack { GatewayFormView(existing: existing).id(existing?.id) }
             .frame(minWidth: 520, minHeight: 640)
     }
 }

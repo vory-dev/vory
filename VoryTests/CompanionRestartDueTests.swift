@@ -52,15 +52,16 @@ import Testing
     private let everyFile: Set<String> = ["plugin.yaml", "hermes_push.py", "status.json"]
     private var checks: Int { Files.with { $0.checks } }
 
-    private func runtime() -> GatewayRuntime {
+    private static let home = "/home/hermes/.hermes"
+    private func runtime(home: String? = Self.home, of gateway: GatewayConnection = .demo) -> GatewayRuntime {
         let store = ConnectionStore(defaults: UserDefaults(suiteName: domain)!, connections: [])
-        let rt = GatewayRuntime(connection: .demo, store: store, transport: GatewayTransport(makeHTTPSession: {
+        let rt = GatewayRuntime(connection: gateway, store: store, transport: GatewayTransport(makeHTTPSession: {
             let cfg = URLSessionConfiguration.ephemeral
             cfg.protocolClasses = [Files.self]
             return URLSession(configuration: cfg)
         }, makeFramePipe: { request, session in GatewayTransport.network.makeFramePipe(request, session) }))
         rt.socketEnabled = false
-        rt.profileHome = "/home/hermes/.hermes"
+        rt.profileHome = home
         return rt
     }
     /// A gateway with this build's files on it and `running` in its heartbeat.
@@ -417,5 +418,140 @@ import Testing
         await s.checkCompanion(runtime: rt)
         #expect(s.companionRead)
         #expect(s.reloadingItself)
+    }
+
+    // MARK: A connection that is new (#900)
+
+    private static let address = "http://companion.test:9119"
+    /// The address in the Companion's own settings on the gateway, which isn't the one Vory uses.
+    private func saveTheAddress() { Files.with { $0.text["hermes-push.conf"] = "HERMES_PUSH_GATEWAY_URL=\(Self.address)\n" } }
+
+    /// A connection learns the gateway's folder a moment after the page opens. The page waits for it, and then reads the
+    /// address from there.
+    @Test func aFolderThatComesLateIsWaitedFor() async throws {
+        defer { clear() }
+        try answer(running: PushSetupModel.bundledPluginVersion)
+        saveTheAddress()
+        let s = PushSetupModel(), rt = runtime(home: nil)
+        let first = Task { await s.opened(runtime: rt) }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(s.stillChecking)
+        #expect(s.gatewayURL.isEmpty)
+        // The folder coming ends the page's first run and starts the second.
+        first.cancel()
+        await first.value
+        #expect(s.stillChecking)
+        rt.profileHome = Self.home
+        await s.opened(runtime: rt)
+        #expect(s.companionCheckError == nil, "\(s.companionCheckError ?? "")")
+        #expect(s.companionRead)
+        #expect(s.gatewayURL == Self.address)
+    }
+
+    /// Where the folder doesn't come, the wait ends with the reason, and the address is still read if it comes after all.
+    @Test func aFolderThatNeverComesEndsTheWait() async throws {
+        defer { clear() }
+        try answer(running: PushSetupModel.bundledPluginVersion)
+        saveTheAddress()
+        let s = PushSetupModel(), rt = runtime(home: nil)
+        await s.opened(runtime: rt, patience: .milliseconds(10))
+        #expect(checks == 0)
+        #expect(!s.stillChecking)
+        #expect(!s.companionRead)
+        #expect(s.companionCheckError?.contains("home folder") == true, "\(s.companionCheckError ?? "")")
+        #expect(s.gatewayURL.isEmpty)
+        rt.profileHome = Self.home
+        await s.opened(runtime: rt)
+        #expect(s.companionRead)
+        #expect(s.gatewayURL == Self.address)
+    }
+
+    /// Signing in to the same gateway again makes a new connection, whose folder comes late too. The setup is read again, and
+    /// the address and the Companion's sign-in that were put in by then stay.
+    @Test func signingInAgainKeepsWhatWasTyped() async throws {
+        defer { clear() }
+        try answer(running: PushSetupModel.bundledPluginVersion)
+        saveTheAddress()
+        let s = PushSetupModel()
+        await s.opened(runtime: runtime())
+        #expect(s.gatewayURL == Self.address)
+        // The Companion was turned down, and has been signed in again on this page.
+        let turnedDown: [String: Any] = ["version": PushSetupModel.bundledPluginVersion, "connected": false, "updated_at": Date().timeIntervalSince1970,
+                                         "error": "HTTP 401 (sign-in rejected)", "script_sha256": PushSetupModel.bundledScriptSHA256]
+        let status = String(decoding: try JSONSerialization.data(withJSONObject: turnedDown), as: UTF8.self)
+        Files.with { $0.text["status.json"] = status; $0.checks = 0 }
+        s.gatewayURL = "http://typed.test:9119"
+        s.companionSecrets = GatewaySecrets(accessToken: "made-up")
+        s.freshSignIn = true
+        let again = runtime(home: nil)
+        await s.opened(runtime: again, patience: .milliseconds(10))
+        again.profileHome = Self.home
+        await s.opened(runtime: again)
+        #expect(checks == 1)
+        #expect(s.heartbeat?.connected == false)
+        #expect(s.freshSignIn)
+        #expect(!s.signInRefused)
+        #expect(s.companionSecrets?.accessToken == "made-up")
+        #expect(s.gatewayURL == "http://typed.test:9119")
+    }
+
+    /// Whether a restart was asked for over this connection.
+    private func restarted(_ rt: GatewayRuntime) -> Bool { rt.maintenance.phase != .idle }
+
+    /// Signed in again during the countdown: the old connection is gone by its end, and the restart goes over the new one.
+    @Test func theCountdownRestartsOverTheConnectionInUse() async throws {
+        defer { clear() }
+        try answer(running: "1.0.12")
+        let s = PushSetupModel(), before = runtime(), now = runtime()
+        s.inUse = { now }
+        s.scheduleRestartCountdown(runtime: before, seconds: 0.1)
+        for _ in 0..<100 where !restarted(before) && !restarted(now) { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(restarted(now))
+        #expect(!restarted(before))
+        s.stopWaitingForRestart()
+    }
+
+    /// With no connection at the countdown's end, or another gateway's, nothing is restarted and the restart stays due.
+    @Test func aCountdownWithoutItsGatewayLeavesTheRestartDue() async throws {
+        defer { clear() }
+        try answer(running: "1.0.12")
+        let gateway = runtime(), other = runtime(of: GatewayConnection(name: "Other", gateway: try GatewayURL.normalize("http://other.test"), authMode: .sessionToken))
+        for inUse in [nil, other] {
+            let s = PushSetupModel()
+            s.inUse = { inUse }
+            s.scheduleRestartCountdown(runtime: gateway, seconds: 0.1)
+            for _ in 0..<100 where s.restartCountdownEnd != nil { try await Task.sleep(for: .milliseconds(50)) }
+            #expect(s.restartCountdownEnd == nil)
+            // A tap on "Restart Gateway now" at that moment does nothing either.
+            let tap = Task { await s.restartNow(runtime: gateway) }
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(s.restartPending)
+            #expect(!s.restarting)
+            #expect(!restarted(gateway) && !restarted(other))
+            s.stopWaitingForRestart()
+            await tap.value
+        }
+    }
+
+    /// Two taps at once, or a tap as the countdown ends: the second one ends there. A wait of its own would go on after
+    /// "Finish later", which ends only the last one.
+    @Test func aSecondTapStartsNoWaitOfItsOwn() async throws {
+        defer { clear() }
+        try answer(running: PushSetupModel.bundledPluginVersion)
+        let s = PushSetupModel(), rt = runtime()
+        s.inUse = { rt }
+        s.restartPending = true
+        let first = Task { await s.restartNow(runtime: rt) }
+        // Whether the restart is still waited for as the second tap ends. It is only if that one had no wait.
+        let second = Task { await s.restartNow(runtime: rt); return s.restarting }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(s.restarting)
+        // The Companion reports in after the restart, which ends every wait.
+        let back = String(decoding: try heartbeat(PushSetupModel.bundledPluginVersion, age: -60), as: UTF8.self)
+        Files.with { $0.text["status.json"] = back }
+        #expect(await second.value, "the second tap waited for a restart of its own")
+        await first.value
+        #expect(!s.restarting)
+        #expect(!s.restartPending)
     }
 }

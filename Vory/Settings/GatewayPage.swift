@@ -29,6 +29,43 @@ private struct LeavesWithGateway: ViewModifier {
     @Environment(\.dismiss) private var dismiss
     var gateway: GatewayRuntime?
     func body(content: Content) -> some View {
-        content.onChange(of: model.runtime === gateway) { _, same in if !same { dismiss() } }
+        // From the start too: the gateway can have changed between the tap on the row and the page.
+        content.onChange(of: model.runtime === gateway, initial: true) { _, same in if !same { dismiss() } }
+    }
+}
+
+/// A page that keeps its own work for a gateway, as the Companion's do: made anew when another saved gateway is picked. It goes
+/// by the saved gateway, so that signing in to the same one again, which makes a new runtime, doesn't throw away a setup or a
+/// restart being waited for. The page is told which one it is for, and works on `AppModel.runtime(of:)` that one.
+struct SavedGatewayPage<Page: View>: View {
+    @Environment(AppModel.self) private var model
+    @ViewBuilder var page: (UUID?) -> Page
+
+    var body: some View {
+        let gateway = model.store.activeConnectionID
+        page(gateway).id(gateway)
+    }
+}
+
+extension AppModel {
+    /// The runtime in use while it is this saved gateway's, else none.
+    func runtime(of gateway: UUID?) -> GatewayRuntime? {
+        guard let runtime, runtime.connection.id == gateway else { return nil }
+        return runtime
+    }
+}
+
+extension View {
+    /// For a page pushed from a `SavedGatewayPage` with its work in hand: it goes back when another saved gateway is picked.
+    func leavesWithSavedGateway(_ gateway: UUID?) -> some View { modifier(LeavesWithSavedGateway(gateway: gateway)) }
+}
+
+private struct LeavesWithSavedGateway: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let gateway: UUID?
+    func body(content: Content) -> some View {
+        // From the start too, as above.
+        content.onChange(of: model.store.activeConnectionID == gateway, initial: true) { _, same in if !same { dismiss() } }
     }
 }

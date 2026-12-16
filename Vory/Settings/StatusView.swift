@@ -47,7 +47,7 @@ struct StatusView: View {
                         .accessibilityLabel("Sign-in: \(signInDetail(s, rt))").accessibilityIdentifier("status.signIn")
                         .sheet(isPresented: $signingIn) { GatewayFormSheet(existing: rt.connection).withAppModel() }
                     #else
-                    row("Sign-in", light: signInLight(s), detail: signInDetail(s, rt)) { GatewayFormView(existing: rt.connection).pushedPage(keepsOwnBar: true) }
+                    row("Sign-in", light: signInLight(s), detail: signInDetail(s, rt)) { GatewayFormView(existing: rt.connection).id(rt.connection.id).pushedPage(keepsOwnBar: true) }
                     #endif
                     }
                 } else {

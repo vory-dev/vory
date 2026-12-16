@@ -69,7 +69,7 @@ final class GatewaySwitchUITests: XCTestCase {
     // MARK: The app
 
     /// The app on the first mock, at Settings, with the made-up keys and settings in place on both mocks.
-    private func launch(look: String = "light") throws {
+    private func launch(_ more: [String] = [], look: String = "light") throws {
         let e = ProcessInfo.processInfo.environment
         guard let a = e["HERMES_E2E_URL"], let b = e["HERMES_E2E_URL2"], let token = e["HERMES_E2E_TOKEN"], let bundle = e["HERMES_E2E_BUNDLE"],
               !a.isEmpty, !b.isEmpty, a != b, !token.isEmpty, !bundle.isEmpty else {
@@ -88,7 +88,7 @@ final class GatewaySwitchUITests: XCTestCase {
         app = XCUIApplication(bundleIdentifier: bundle)
         app.launchArguments = ["-vory-demo-gateway", one, token, Self.first, "-vory-demo-bot", "default", "-companionPromptShown", "YES",
                                "-launchTab", "settings", "-tabLayout", "chats,bots,settings", "-tabLayout.homeFirstApplied", "YES",
-                               "-colorSchemePreference", look]
+                               "-colorSchemePreference", look] + more
         app.launch()
         guard any("settings.row.gateways").waitForExistence(timeout: 30) else { throw XCTSkip("NOT TESTED: no Gateways row in Settings") }
     }
@@ -179,19 +179,29 @@ final class GatewaySwitchUITests: XCTestCase {
         guard back.waitForExistence(timeout: 10), back.isHittable else { throw XCTSkip("NOT TESTED: no Back on the page") }
         back.tap(); pause(1.5)
     }
-    /// Opens a page from Settings. A row further down is there only once the list has been scrolled to it.
+    /// Opens a page from Settings. A row further down is there only once the list has been scrolled to it, and the list stands
+    /// where the last page left it, so the row can be further up as well.
     private func open(_ id: String) throws {
         let row = any(id)
         _ = row.waitForExistence(timeout: 5)
-        guard bringClear(row, id) else { throw XCTSkip("NOT TESTED: \(id) can't be tapped") }
+        guard bringClear(row, id, orFurtherUp: true) else { throw XCTSkip("NOT TESTED: \(id) can't be tapped") }
         row.tap(); pause(2)
     }
-    /// Scrolls `row` clear of the tab bar. Never down from a page's top, which would load the page again.
-    private func bringClear(_ row: XCUIElement, _ name: String) -> Bool {
+    /// Scrolls `row` clear of the tab bar: to the page's end, and then back up where `orFurtherUp` says so. That's for Settings
+    /// itself alone. Every other page here is opened anew or stands above the row, and a pull from its top would load it again.
+    /// Back up goes by short drags that come to rest before the finger lifts, so the list never runs on past the row.
+    private func bringClear(_ row: XCUIElement, _ name: String, orFurtherUp: Bool = false) -> Bool {
         let limit = app.windows.firstMatch.frame.maxY - 150
-        for _ in 0..<12 where !(row.exists && row.isHittable && row.frame.maxY < limit) { app.swipeUp(velocity: .slow); pause(0.8) }
-        let clear = row.exists && row.isHittable && row.frame.maxY < limit
-        print("GATEWAY \(name) \(clear ? "is clear" : "ISN'T clear"), ends at \(row.exists ? row.frame.maxY : -1), the limit \(limit)")
+        func isClear() -> Bool { row.exists && row.isHittable && row.frame.maxY < limit }
+        var down = 0, up = 0
+        while !isClear(), down < 12 { app.swipeUp(velocity: .slow); pause(0.8); down += 1 }
+        while orFurtherUp, !isClear(), up < 30 {
+            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+            from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 140)), withVelocity: .slow, thenHoldForDuration: 0.3)
+            pause(0.4); up += 1
+        }
+        let clear = isClear()
+        print("GATEWAY \(name) \(clear ? "is clear" : "ISN'T clear"), ends at \(row.exists ? row.frame.maxY : -1), the limit \(limit), scrolled \(down) down and \(up) up")
         return clear
     }
 
@@ -251,17 +261,22 @@ final class GatewaySwitchUITests: XCTestCase {
     /// its tap has to reach that page.
     func testTheKeysPageKeepsItsAddButton() throws {
         let shown = try keysPageAcrossASwitch {
-            guard self.addKeyIsThere() else { throw XCTSkip("NOT TESTED: API Keys has no + before the switch") }
+            guard self.oneAddKeyInTheBar() else { throw XCTSkip("NOT TESTED: API Keys has \(self.addKeysInTheBar.count) + in the top bar and \(self.addKeys.count) in all before the switch, not one") }
         }
         guard shown == [Self.second] else { throw XCTSkip("NOT TESTED: API Keys shows the keys of \(shown), so it wasn't made anew") }
-        let there = addKeyIsThere()
-        print("GATEWAY API Keys \(there ? "has" : "has no") + in the top bar with \(Self.second) in use")
-        XCTAssertTrue(there, "API Keys has lost its + after a gateway switch")
+        let there = oneAddKeyInTheBar(), count = addKeysInTheBar.count, all = addKeys.count
+        print("GATEWAY API Keys has \(count) + in the top bar and \(all) in all with \(Self.second) in use")
+        XCTAssertTrue(there, "API Keys doesn't have exactly one +, in the top bar, after a gateway switch: \(count) there, \(all) in all")
         guard there else { return }
-        any("env.add").tap()
+        addKeysInTheBar.firstMatch.tap()
         XCTAssertTrue(app.alerts["Add variable"].waitForExistence(timeout: 5), "the + on API Keys doesn't open its form after a gateway switch")
     }
-    private func addKeyIsThere() -> Bool { wait(10) { self.any("env.add").exists && self.any("env.add").isHittable } }
+    private var addKeys: XCUIElementQuery { app.buttons.matching(identifier: "env.add") }
+    private var addKeysInTheBar: XCUIElementQuery { any("morph.bar").buttons.matching(identifier: "env.add") }
+    /// One + for the page in the whole app, and that one in the top bar.
+    private func oneAddKeyInTheBar() -> Bool {
+        wait(10) { self.addKeysInTheBar.count == 1 && self.addKeys.count == 1 && self.addKeysInTheBar.firstMatch.isHittable }
+    }
 
     func testAKeyGoesToTheGatewayOnThePage() throws {
         let shown = try keysPageAcrossASwitch()
@@ -357,6 +372,23 @@ final class GatewaySwitchUITests: XCTestCase {
 
     func testATasksPageLeavesWithItsGateway() throws {
         try launch()
+        let task = try openTheFirstsTask()
+        guard any("tab.chats").isHittable else { throw XCTSkip("NOT TESTED: no tab bar on a task's page, so no switch from it") }
+        try pick(Self.second)
+        any("tab.settings").tap(); pause(4)
+        theTaskLeft(task)
+    }
+
+    /// The same with the second gateway picked from outside, the task's page in front all along.
+    func testATasksPageLeavesOnASwitchFromOutside() throws {
+        try launch(["-vory-demo-switch-on-return", Self.second])
+        let task = try openTheFirstsTask()
+        try switchFromOutside()
+        theTaskLeft(task)
+    }
+
+    /// A task on each mock, and the first gateway's open.
+    private func openTheFirstsTask() throws -> XCUIElement {
         let made = [(one, "Workshop chores"), (two, "Cabin chores")].allSatisfy {
             ask($0.0, "POST", "/api/cron/jobs", ["name": $0.1, "schedule": "0 6 * * *", "prompt": "Sweep the floor."]) != nil
         }
@@ -368,15 +400,28 @@ final class GatewaySwitchUITests: XCTestCase {
         task.tap()
         let name = app.textFields.matching(NSPredicate(format: "value == 'Workshop chores'")).firstMatch
         guard name.waitForExistence(timeout: 10) else { throw XCTSkip("NOT TESTED: the first gateway's task didn't open") }
-        guard any("tab.chats").isHittable else { throw XCTSkip("NOT TESTED: no tab bar on a task's page, so no switch from it") }
-        try pick(Self.second)
-        any("tab.settings").tap(); pause(4)
+        return name
+    }
+    private func theTaskLeft(_ name: XCUIElement) {
         let still = name.exists
         var list = false
         for _ in 0..<4 where !still && !list { list = keyRow("Cabin chores").exists; if !list { app.swipeUp(velocity: .slow); pause(0.8) } }
         print("GATEWAY with \(Self.second) in use the first gateway's task is \(still ? "still open" : "gone"), the second's list \(list ? "shows" : "doesn't show")")
         XCTAssertFalse(still, "the first gateway's task is still open")
         XCTAssertTrue(list, "the second gateway's tasks don't show")
+    }
+
+    /// Picks the second gateway with no tap in the app: it goes to the background, and coming back makes that gateway the one in
+    /// use (`-vory-demo-switch-on-return`). A connection of the app's at the second mock, where there was none, shows it did.
+    private func switchFromOutside() throws {
+        guard wait(20, for: { self.dropSockets(self.two) == 0 }) else { throw XCTSkip("NOT TESTED: the app was still connected to \(Self.second)") }
+        XCUIDevice.shared.press(.home); pause(3)
+        app.activate()
+        guard app.wait(for: .runningForeground, timeout: 15), wait(30, for: { self.dropSockets(self.two) > 0 }) else {
+            throw XCTSkip("NOT TESTED: \(Self.second) didn't become the gateway in use")
+        }
+        print("GATEWAY \(Self.second) is in use, picked from outside")
+        pause(5)
     }
 
     // MARK: The Companion
@@ -446,6 +491,69 @@ final class GatewaySwitchUITests: XCTestCase {
             pause(0.5)
         }
         return asked.sorted()
+    }
+
+    func testTheCompanionsAddressIsTheGatewayInUses() throws {
+        try launch(["-vory-setup-address"])
+        try addTheSecond()
+        try openTheCompanion()
+        try pick(Self.second)
+        any("tab.settings").tap(); pause(4)
+        try companionRead()
+        let configure = keyRow("Configure")
+        guard bringClear(configure, "Configure") else { throw XCTSkip("NOT TESTED: no Configure to tap") }
+        configure.tap()
+        let address = app.textFields.matching(NSPredicate(format: "value BEGINSWITH 'http'")).firstMatch
+        guard address.waitForExistence(timeout: 15) else { throw XCTSkip("NOT TESTED: the setup didn't show an address") }
+        pause(2)
+        let shown = address.value as? String ?? ""
+        let whose = [(one, Self.first), (two, Self.second)].filter { shown.hasPrefix($0.0) }.map(\.1)
+        print("GATEWAY the Companion's setup, opened on \(Self.first), has the address of \(whose) with \(Self.second) in use")
+        XCTAssertEqual(whose, [Self.second], "the Companion's address isn't the one of the gateway in use")
+    }
+
+    // MARK: The restart countdown
+
+    /// The gateways asked to restart from now until 20 seconds past the countdown's end.
+    private func restartedByTheCountdown(from start: Date) throws -> [String] {
+        let left = 110 - Date().timeIntervalSince(start)
+        guard left > 35 else { throw XCTSkip("NOT TESTED: the countdown was nearly over before the watch began") }
+        let asked = restarted(over: left)
+        print("GATEWAY asked to restart by the countdown: \(asked), both mocks watched for \(Int(left)) s")
+        return asked
+    }
+
+    /// The restart that the countdown left behind is still due on the first gateway, and goes to it alone.
+    func testACountdownStopsWithItsGateway() throws {
+        try launch()
+        try addTheSecond()
+        let start = try startTheCountdown()
+        try pick(Self.second)
+        any("tab.settings").tap()
+        let asked = try restartedByTheCountdown(from: start)
+        XCTAssertEqual(asked, [], "a gateway was restarted by the countdown of the one left behind")
+        guard asked.isEmpty else { return }
+        try pick(Self.first)
+        any("tab.settings").tap(); pause(2)
+        // Settings stands wherever the switches left it.
+        for _ in 0..<4 where !any("settings.row.companion").exists { try back() }
+        try openTheCompanion()
+        XCTAssertTrue(companionWords.exists, "back on the first gateway, the Companion's page doesn't say that a restart is due")
+        try openSoftwareUpdate()
+        guard wait(45, for: { self.upToDate.exists || self.restartNow.exists }) else { throw XCTSkip("NOT TESTED: Software Update said nothing about the gateway") }
+        guard restartNow.exists, !app.buttons["Later"].firstMatch.exists else { return XCTFail("back on the first gateway, the restart that's due isn't offered") }
+        guard bringClear(restartNow, "Restart now") else { throw XCTSkip("NOT TESTED: Restart now can't be tapped") }
+        restartNow.tap()
+        let after = restarted(over: 8)
+        print("GATEWAY asked to restart by the button, back on \(Self.first): \(after)")
+        XCTAssertEqual(after, [Self.first], "the restart didn't go to the gateway on the page, and to it alone")
+    }
+
+    func testACountdownRestartsItsOwnGateway() throws {
+        try launch()
+        let start = try startTheCountdown()
+        let asked = try restartedByTheCountdown(from: start)
+        XCTAssertEqual(asked, [Self.first], "the countdown didn't restart its own gateway, and it alone")
     }
 
     // MARK: An update that still needs its restart (#901)
@@ -560,5 +668,37 @@ final class GatewaySwitchUITests: XCTestCase {
         }
         print("GATEWAY AUDIT \(page) done: \(flagged.count) on what is added, \(others) elsewhere")
         XCTAssertEqual(flagged, [], "\(page): the audit flags what is added")
+    }
+
+    // MARK: The sign-in form
+
+    func testTheSignInFormKeepsToItsGateway() throws {
+        try launch(["-vory-demo-switch-on-return", Self.second])
+        try addTheSecond()
+        try open("settings.row.status")
+        let signIn = keyRow("Sign-in")
+        guard bringClear(signIn, "Sign-in") else { throw XCTSkip("NOT TESTED: no Sign-in to tap") }
+        signIn.tap()
+        let address = app.textFields["gateway.url"].firstMatch
+        guard address.waitForExistence(timeout: 10), (address.value as? String)?.hasPrefix(one) == true else { throw XCTSkip("NOT TESTED: the form didn't open with the first gateway's address") }
+        try switchFromOutside()
+        guard address.exists else { throw XCTSkip("NOT TESTED: the form is gone after the switch") }
+        let shown = address.value as? String ?? ""
+        let test = app.buttons["gateway.test"].firstMatch
+        guard uncovered(test) else { throw XCTSkip("NOT TESTED: the form's Test Connection can't be reached") }
+        test.tap()
+        let save = app.buttons["gateway.save"].firstMatch
+        guard wait(40, for: { save.exists && save.isEnabled }) else { throw XCTSkip("NOT TESTED: the form's test didn't pass") }
+        save.tap()
+        guard wait(20, for: { !address.exists }) else { throw XCTSkip("NOT TESTED: the form didn't close") }
+        pause(4)
+        try back()
+        try open("settings.row.gateways")
+        let saved = [(one, Self.first), (two, Self.second)].filter { gateway in
+            app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", gateway.0)).firstMatch.waitForExistence(timeout: 5)
+        }.map(\.1)
+        print("GATEWAY the form showed \(shown == one ? "the first" : shown == two ? "the second" : "another") address; the addresses saved now are those of \(saved)")
+        XCTAssertEqual(saved, [Self.first, Self.second], "one gateway's address was saved over the other's")
+        XCTAssertTrue(shown.hasPrefix(two), "the form doesn't show the address of the gateway in use")
     }
 }

@@ -285,7 +285,7 @@ struct GatewaysView: View {
                     if case .authRejected(let why) = rt.socketState {
                         Text(ConnectProblem.refusedWords(why: why, authMode: rt.connection.authMode, refreshRefused: rt.refreshRefused))
                             .font(.footnote).foregroundStyle(.red)
-                        NavigationLink("Sign in again") { GatewayFormView(existing: rt.connection).pushedPage(keepsOwnBar: true) }
+                        NavigationLink("Sign in again") { GatewayFormView(existing: rt.connection).id(rt.connection.id).pushedPage(keepsOwnBar: true) }
                     }
                 }
             }
@@ -1187,13 +1187,20 @@ struct RainOverlay: View {
 
 /// Settings › Software Update: the companion plugin on the gateway, updated in place like an iOS update.
 struct SoftwareUpdateView: View {
+    var body: some View { SavedGatewayPage { SoftwareUpdatePage(gateway: $0) } }
+}
+
+private struct SoftwareUpdatePage: View {
     @Environment(AppModel.self) private var model
+    let gateway: UUID?
     @State private var setup = PushSetupModel()
+
+    private var rt: GatewayRuntime? { model.runtime(of: gateway) }
 
     var body: some View {
         SettingsList {
             SettingsHeaderSection(title: "Software Update", symbol: "arrow.down.circle", color: .gray, description: "The Companion version on the gateway, updated in place.")
-            if let rt = model.runtime {
+            if let rt {
                 Section {
                     if setup.stillChecking {
                         Label { Text("Checking for updates…") } icon: { ProgressView() }.foregroundStyle(.secondary)
@@ -1251,10 +1258,10 @@ struct SoftwareUpdateView: View {
         #if DEBUG && os(iOS)
         .overlay(alignment: .topLeading) { if UpdateMotionProbe.isOn { UpdateMotionProbe.Readout().frame(width: 1, height: 1) } }
         #endif
-        .task { if let rt = model.runtime { await setup.prepare(runtime: rt) } }
+        .reads(setup, from: rt)
         // As on the Companion's page: one loop while a companion is loading its new files by itself.
-        .task(id: setup.reloadingItself) { if let rt = model.runtime { await setup.letItReload(runtime: rt) } }
-        .reloadable { if let rt = model.runtime { await setup.checkCompanion(runtime: rt) } }
+        .task(id: setup.reloadingItself) { if let rt { await setup.letItReload(runtime: rt) } }
+        .reloadable { if let rt { await setup.checkCompanion(runtime: rt) } }
         // The cloud squints while it checks and turns once the answer is in.
         .onChange(of: setup.checkingCompanion) { was, now in if was, !now { BotAmbient.shared.turnFinished(profile: "vory-update") } }
         .onChange(of: setup.companionCheckedAt) { _, _ in
@@ -1267,12 +1274,13 @@ struct SoftwareUpdateView: View {
 
 /// The notifications wizard, opened straight from the first-run card in Settings.
 struct SetupWizardHost: View {
-    @Environment(AppModel.self) private var model
+    var body: some View { SavedGatewayPage { SetupWizardPage(gateway: $0) } }
+}
+
+private struct SetupWizardPage: View {
+    let gateway: UUID?
     @State private var setup = PushSetupModel()
-    var body: some View {
-        PushSetupView(setup: setup)
-            .task { if let rt = model.runtime { await setup.prepare(runtime: rt) } }
-    }
+    var body: some View { PushSetupView(setup: setup, gateway: gateway) }
 }
 
 struct BotColorRow: View {

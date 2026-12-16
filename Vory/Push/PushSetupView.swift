@@ -11,6 +11,8 @@ struct PushSetupView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @Bindable var setup: PushSetupModel
+    /// The saved gateway this setup is for.
+    let gateway: UUID?
     @State private var step: SetupStep = .apple
     @State private var showKeyPicker = false
     @State private var showCompanionSignIn = false
@@ -22,7 +24,7 @@ struct PushSetupView: View {
     @State private var openedOnStep = false
     #endif
 
-    private var rt: GatewayRuntime? { model.runtime }
+    private var rt: GatewayRuntime? { model.runtime(of: gateway) }
 
     enum SetupStep: Int, CaseIterable, Identifiable {
         case apple, address, signIn, install, start, overview
@@ -151,27 +153,21 @@ struct PushSetupView: View {
             if !openedOnStep, ProcessInfo.processInfo.arguments.contains("-vory-setup-address") { openedOnStep = true; step = .address }
             #endif
             if setup.teamID.isEmpty { setup.teamID = ProvisioningProfile.teamID ?? "" }
-            guard let rt else { return }
-            await setup.prepare(runtime: rt)
-            // The check needs the profile's folder, known once the socket is up: a second
-            // phone opening the wizard right after connecting would otherwise see nothing installed.
-            if rt.profileHome == nil {
-                for _ in 0..<6 where rt.profileHome == nil { try? await Task.sleep(for: .seconds(1)) }
-                if rt.profileHome != nil { await setup.checkCompanion(runtime: rt) }
-            }
             // Always from the first step: done steps show their green state and Continue moves on.
         }
+        .reads(setup, from: rt)
         .onChange(of: isDone(.overview)) { _, now in
             doneSettled = false
             if now { Task { try? await Task.sleep(for: .milliseconds(900)); doneSettled = true } }
         }
         .task(id: step) {
             // The companion's heartbeat is the proof for these two steps: keep it fresh while they are on screen.
-            guard step == .start || step == .overview, let rt else { return }
+            guard step == .start || step == .overview else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(5))
                 guard !Task.isCancelled else { return }
-                await setup.checkCompanion(runtime: rt)
+                // Looked up each time: signing in to the gateway again makes a new connection.
+                if let rt { await setup.checkCompanion(runtime: rt) }
             }
         }
     }
@@ -916,7 +912,7 @@ struct RestartCountdownRows: View {
                     // not run backwards (it trapped: "Range requires lowerBound <= upperBound").
                     TimelineView(.periodic(from: .now, by: 1)) { ctx in
                         Text(timerInterval: min(ctx.date, end)...end, countsDown: true).font(.title3.monospacedDigit().weight(.semibold))
-                            .onChange(of: ctx.date >= end) { _, due in if due { Task { await setup.restartNow(runtime: runtime) } } }
+                            .onChange(of: ctx.date >= end) { _, due in if due { Task { await setup.countdownEnded() } } }
                     }
                 }
                 ProgressView(timerInterval: min(Date(), end)...end, countsDown: true) { EmptyView() } currentValueLabel: { EmptyView() }
@@ -942,7 +938,7 @@ struct RestartCountdownRows: View {
                 Button { signingIn = true } label: { Label("Sign in again", systemImage: "person.badge.key") }
                     .sheet(isPresented: $signingIn) { GatewayFormSheet(existing: runtime.connection).withAppModel() }
                 #else
-                NavigationLink { GatewayFormView(existing: runtime.connection).pushedPage(keepsOwnBar: true) } label: { Label("Sign in again", systemImage: "person.badge.key") }
+                NavigationLink { GatewayFormView(existing: runtime.connection).id(runtime.connection.id).pushedPage(keepsOwnBar: true) } label: { Label("Sign in again", systemImage: "person.badge.key") }
                 #endif
                 Text("If the gateway already came back, Settings › Companion will show it running; sign in again and the restart is not needed.")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -1069,12 +1065,25 @@ struct InstalledFilesWindow: View {
 /// Settings › Companion: everything about the plugin on the gateway in one place — whether it is
 /// installed and running, Configure (the guided setup), Software Update, and Uninstall.
 struct CompanionView: View {
+    var body: some View { SavedGatewayPage { CompanionPage(gateway: $0) } }
+}
+
+extension View {
+    /// For the Companion's pages: they read the gateway when they open, and again when a new connection to it knows its folder.
+    func reads(_ setup: PushSetupModel, from runtime: GatewayRuntime?) -> some View {
+        // Whether the folder is known, and not which one it is: picking another bot changes that, and isn't a reason to read again.
+        task(id: runtime.map { $0.profileHome != nil }) { if let runtime { await setup.opened(runtime: runtime) } }
+    }
+}
+
+private struct CompanionPage: View {
     @Environment(AppModel.self) private var model
+    let gateway: UUID?
     @State private var setup = PushSetupModel()
     @State private var confirmReset = false
     @State private var resetting = false
 
-    private var rt: GatewayRuntime? { model.runtime }
+    private var rt: GatewayRuntime? { model.runtime(of: gateway) }
 
     var body: some View {
         // The demo (#392) has no Companion or push: they live on a gateway of one's own.
@@ -1087,7 +1096,7 @@ struct CompanionView: View {
             if let rt {
                 let push = model.push
                 Section {
-                    NavigationLink { PushSetupView(setup: setup).pushedPage() } label: {
+                    NavigationLink { PushSetupView(setup: setup, gateway: gateway).leavesWithSavedGateway(gateway).pushedPage() } label: {
                         Label(setup.isCompleted(for: rt) ? "Configure" : "Configure the Companion", systemImage: "wand.and.stars")
                     }
                     NavigationLink { SoftwareUpdateView().pushedPage() } label: {
@@ -1131,7 +1140,7 @@ struct CompanionView: View {
                     }
                 }
                 Section {
-                    NavigationLink { CompanionDiagnosticsView(setup: setup, push: push).pushedPage() } label: { Label("Diagnostics", systemImage: "stethoscope") }
+                    NavigationLink { CompanionDiagnosticsView(setup: setup, push: push).leavesWithSavedGateway(gateway).pushedPage() } label: { Label("Diagnostics", systemImage: "stethoscope") }
                 } footer: {
                     Text(DeviceWords.isMac ? "The last notification and the last push the Companion sent." : "The last notification, the Live Activity's tokens and log, and the last push the Companion sent.")
                 }
@@ -1148,10 +1157,7 @@ struct CompanionView: View {
         } message: {
             Text("The plugin is disabled, its service is stopped and its files are deleted from the gateway (a bot runs the removal — allow it in the chat that opens). \(DeviceWords.CompanionBrings) stop until it is installed again.")
         }
-        .task {
-            guard let rt else { return }
-            await setup.prepare(runtime: rt)
-        }
+        .reads(setup, from: rt)
         // One loop while a companion is loading its new files by itself, whatever else checks meanwhile. It ends with the page.
         .task(id: setup.reloadingItself) { if let rt { await setup.letItReload(runtime: rt) } }
         .reloadable { if let rt { await setup.checkCompanion(runtime: rt) } }
@@ -1491,6 +1497,7 @@ final class PushSetupModel {
         signOutCompanion(runtime: rt)
         uploaded = []; uploadedAt = nil; installedAt = nil; pluginInstalledAt = nil; pluginResult = nil; error = nil
         testPhase = .idle; registerOutcome = nil
+        prepared = false   // the next visit fills in the address again
         UserDefaults.standard.removeObject(forKey: Self.completedKey(rt))
     }
 
@@ -1510,16 +1517,36 @@ final class PushSetupModel {
     /// Stop waiting and leave the page usable; the restart may still land, and Check now says so.
     func stopWaitingForRestart() { restartWait?.cancel(); restartWait = nil }
     private var restartTask: Task<Void, Never>?
+    /// The gateway the files went to: the only one a restart from here is for.
+    private var restartGateway: UUID?
+    /// The runtime in use right now. Tests put one of their own here.
+    @ObservationIgnored var inUse: @MainActor () -> GatewayRuntime? = { AppModel.shared.runtime }
 
+    /// Restarts `rt`'s gateway when the time is up. It stops with its gateway: once another one is picked nothing is restarted,
+    /// not even if this one is picked again before the end.
     func scheduleRestartCountdown(runtime rt: GatewayRuntime, seconds: TimeInterval = 90) {
+        let end = Date().addingTimeInterval(seconds)
         restartPending = true
-        restartCountdownEnd = Date().addingTimeInterval(seconds)
+        restartGateway = rt.connection.id
+        restartCountdownEnd = end
         restartTask?.cancel()
         restartTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(seconds))
-            guard !Task.isCancelled, let self, self.restartCountdownEnd != nil else { return }
-            await self.restartNow(runtime: rt)
+            while Date() < end {
+                try? await Task.sleep(for: .seconds(min(1, max(0, end.timeIntervalSinceNow))))
+                guard !Task.isCancelled, let self, self.restartCountdownEnd != nil else { return }
+                // None in use isn't another one: signing in again leaves a moment without.
+                if let now = self.inUse(), now.connection.id != rt.connection.id { self.restartLater(); return }
+            }
+            await self?.countdownEnded()
         }
+    }
+
+    /// The time is up. The restart goes over the runtime in use now: signing in to the gateway again during the countdown has made
+    /// a new one. With none in use the restart stays due, and the cards say so.
+    func countdownEnded() async {
+        guard restartCountdownEnd != nil else { return }
+        guard let rt = inUse(), rt.connection.id == restartGateway else { restartLater(); return }
+        await restartNow(runtime: rt)
     }
 
     func restartLater() {
@@ -1531,7 +1558,10 @@ final class PushSetupModel {
     func restartNow(runtime rt: GatewayRuntime) async {
         restartTask?.cancel(); restartTask = nil
         restartCountdownEnd = nil
-        guard !restarting else { return }
+        let id = rt.connection.id
+        guard !restarting, restartGateway == nil || restartGateway == id, inUse()?.connection.id == id else { return }
+        // From here on, and not from the wait's first turn: a second tap in between would start a wait of its own.
+        restarting = true
         // The wait runs as its own task so the page can abandon it (Finish later) without the
         // button's task being torn down under it.
         let wait = Task { await self.waitForRestart(runtime: rt) }
@@ -2019,14 +2049,38 @@ final class PushSetupModel {
         }
     }
 
-    /// Everything a screen needs before it shows: remembered sign-in, the address in use, the heartbeat.
+    /// The address and the saved sign-in have been read for this setup.
+    private(set) var prepared = false
+
+    /// What a page of the Companion's does when it opens, and each time a connection to its gateway learns the gateway's folder,
+    /// where everything it reads is. All of it is read once. After that only the check runs: signing in to the gateway again makes
+    /// a new connection, and what was typed in the setup by then has to stay.
+    func opened(runtime rt: GatewayRuntime, patience: Duration = .seconds(6)) async {
+        guard rt.profileHome != nil else {
+            // It comes a moment after the connection, and brings the page back here. Where it doesn't, the check says why.
+            try? await Task.sleep(for: patience)
+            if !Task.isCancelled { await checkCompanion(runtime: rt) }
+            return
+        }
+        guard prepared else { await prepare(runtime: rt); return }
+        // "Checking…" until this visit's read-back lands, but never in place of a restart that's still to come.
+        if !restartPending { companionCheckedAt = nil }
+        await checkCompanion(runtime: rt)
+    }
+
+    /// Everything a screen needs before it shows: remembered sign-in, the address in use, the heartbeat. Only with the gateway's
+    /// folder known: without it the address isn't found, and the phone's own would stand in for it for good.
     func prepare(runtime rt: GatewayRuntime) async {
         companionCheckedAt = nil   // "Checking…" until this visit's read-back lands
-        freshSignIn = false
         restore(for: rt)
         // Prefilled with the address the companion uses right now; the phone's own URL before the first install.
-        if gatewayURL.isEmpty, let inUse = await gatewayURLFromConfig(runtime: rt) { gatewayURL = inUse }
-        if gatewayURL.isEmpty { gatewayURL = rt.connection.gateway.description }
+        if gatewayURL.isEmpty {
+            let found = await gatewayURLFromConfig(runtime: rt)
+            // Broken off, by a page that closed or a new connection: the next visit reads it.
+            guard !Task.isCancelled else { return }
+            if gatewayURL.isEmpty { gatewayURL = found ?? rt.connection.gateway.description }
+        }
+        prepared = true
         await checkCompanion(runtime: rt)
     }
 
