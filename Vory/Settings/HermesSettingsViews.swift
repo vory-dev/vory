@@ -44,7 +44,7 @@ struct ModelSettingsView: View {
     @State private var confirm: (message: String, provider: String, modelName: String, scope: String, task: String?)?
     @State private var refreshing = false
 
-    let rt: GatewayRuntime?
+    let bot: PageBot?
 
     var body: some View {
         SettingsList {
@@ -83,7 +83,7 @@ struct ModelSettingsView: View {
             } else { ProgressView() }
         }
         .reloadable { await load(refresh: true) }
-        .task(id: rt?.selectedProfile) { await load() }
+        .task { await load() }
         .alert("Confirm model", isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } })) {
             Button("Use it anyway") { if let c = confirm { Task { await set(scope: c.scope, task: c.task, provider: c.provider, model: c.modelName, confirmed: true) } } }
             Button("Cancel", role: .cancel) {}
@@ -104,23 +104,23 @@ struct ModelSettingsView: View {
     }
 
     private func load(refresh: Bool = false) async {
-        guard let rt else { return }
+        guard let bot else { return }
         if refresh { refreshing = true }
         defer { refreshing = false }
         do {
-            options = try await rt.api.get("/api/model/options", query: refresh ? [URLQueryItem(name: "refresh", value: "true")] : [], profile: rt.selectedProfile)
-            auxiliary = try? await rt.api.get("/api/model/auxiliary", profile: rt.selectedProfile)
+            options = try await bot.runtime.api.get("/api/model/options", query: refresh ? [URLQueryItem(name: "refresh", value: "true")] : [], profile: bot.name)
+            auxiliary = try? await bot.runtime.api.get("/api/model/auxiliary", profile: bot.name)
             error = nil
         } catch { self.error = error.localizedDescription }
     }
 
     private func set(scope: String, task: String?, provider: String, model: String, confirmed: Bool) async {
-        guard let rt else { return }
+        guard let bot else { return }
         var body: [String: JSONValue] = ["scope": .string(scope), "provider": .string(provider), "model": .string(model)]
         if let task { body["task"] = .string(task) }
         if confirmed { body["confirm_expensive_model"] = true }
         do {
-            let r: JSONValue = try await rt.api.send("POST", "/api/model/set", profile: rt.selectedProfile, json: .object(body))
+            let r: JSONValue = try await bot.runtime.api.send("POST", "/api/model/set", profile: bot.name, json: .object(body))
             if r["confirm_required"]?.boolValue == true { confirm = (r["confirm_message"]?.stringValue ?? "This model may be expensive.", provider, model, scope, task); return }
             await load()
         } catch { self.error = error.localizedDescription }
@@ -139,7 +139,7 @@ struct ConfigFormView: View {
     /// What the gateway has taken since the config was last read, by key.
     @State private var saved: [String: JSONValue] = [:]
 
-    let rt: GatewayRuntime?
+    let bot: PageBot?
 
     private var categories: [(String, [(String, ConfigSchemaField)])] {
         guard let s = schema else { return [] }
@@ -170,7 +170,7 @@ struct ConfigFormView: View {
         .pageSearchable(text: $search, prompt: "Search config keys", always: true)
         .overlay { if schema == nil && error == nil { ProgressView() } }
         .reloadable { await load() }
-        .task(id: rt?.selectedProfile) { await load() }
+        .task { await load() }
     }
 
     @ViewBuilder private func row(key: String, field: ConfigSchemaField) -> some View {
@@ -199,8 +199,6 @@ struct ConfigFormView: View {
                             await write(key, .number(v))
                             return value(at: key)?.doubleValue ?? 0
                         }
-                        // A new field when the bot changes: a number typed for one doesn't stay on the next one's page.
-                        .id(rt?.selectedProfile)
                     }
                 }
             case .text:
@@ -224,30 +222,29 @@ struct ConfigFormView: View {
     private func value(at dotted: String) -> JSONValue? { saved[dotted] ?? ConfigSetting.value(at: dotted, in: config["config"] ?? config) }
 
     private func load() async {
-        guard let rt else { return }
+        guard let bot else { return }
         do {
-            config = try await rt.api.get("/api/config", profile: rt.selectedProfile)
+            config = try await bot.runtime.api.get("/api/config", profile: bot.name)
             saved = [:]
-            schema = try await rt.api.get("/api/config/schema", profile: rt.selectedProfile)
+            schema = try await bot.runtime.api.get("/api/config/schema", profile: bot.name)
             error = nil
         } catch { self.error = error.localizedDescription }
     }
 
     private func write(_ dotted: String, _ v: JSONValue) async {
-        guard let rt else { return }
+        guard let bot else { return }
         // Whatever asked for it: a list or a group saved as one value is lost, and its rules with it.
         guard !ConfigSetting.refuses(v, over: value(at: dotted)) else {
             error = "\(dotted) holds a list or a group, so it wasn't changed. \(ConfigSetting.whereToChange(dotted))"
             return
         }
         saving.insert(dotted); defer { saving.remove(dotted) }
-        let bot = rt.selectedProfile
         var nested: JSONValue = v
         for part in dotted.split(separator: ".").reversed() { nested = .object([String(part): nested]) }
         do {
-            let _: JSONValue = try await rt.api.send("PUT", "/api/config", profile: bot, json: .object(["config": nested]))
+            let _: JSONValue = try await bot.runtime.api.send("PUT", "/api/config", profile: bot.name, json: .object(["config": nested]))
             // The page shows what was saved even if reading it back fails.
-            if rt.selectedProfile == bot { saved[dotted] = v }
+            saved[dotted] = v
             await load()
         } catch { self.error = "\(dotted): \(error.localizedDescription)" }
     }
@@ -341,7 +338,7 @@ struct EnvView: View {
     @State private var showAdd = false
     @State private var newKey = ""
 
-    let rt: GatewayRuntime?
+    let bot: PageBot?
     private var grouped: [(String, [String])] {
         let keys = vars.keys.filter { search.isEmpty || $0.localizedCaseInsensitiveContains(search) }
         let g = Dictionary(grouping: keys) { vars[$0]?.category ?? "Other" }
@@ -354,7 +351,7 @@ struct EnvView: View {
             DemoReadOnlyNote()
             if let error { Text(error).foregroundStyle(.red).font(.footnote) }
             Section {
-                Text("These are the keys in the .env file of the bot \((rt?.selectedProfile).map { "\"\($0)\"" } ?? "selected"). Each bot has its own file. A key the gateway gets from its environment or from a login is used but not listed here.")
+                Text("These are the keys in the .env file of the bot \((bot?.name).map { "\"\($0)\"" } ?? "selected"). Each bot has its own file. A key the gateway gets from its environment or from a login is used but not listed here.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             ForEach(grouped, id: \.0) { cat, keys in
@@ -387,7 +384,7 @@ struct EnvView: View {
         // No Add in the demo (#392): nothing it is given is kept.
         .morphPageActions(model.isInDemo ? [] : [MorphPageAction(id: "env.add", symbol: "plus", label: "Add variable") { showAdd = true }], on: MorphTopBar.active(model))
         .reloadable { await load() }
-        .task(id: rt?.selectedProfile) { await load() }
+        .task { await load() }
         .alert(editing ?? "", isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
             SecureField("Value", text: $newValue)
             Button("Save") { if let k = editing { Task { await save(k, newValue) } } }
@@ -403,24 +400,24 @@ struct EnvView: View {
     }
 
     private func load() async {
-        guard let rt else { return }
-        do { vars = try await rt.api.get("/api/env", profile: rt.selectedProfile); error = nil }
+        guard let bot else { return }
+        do { vars = try await bot.runtime.api.get("/api/env", profile: bot.name); error = nil }
         catch { self.error = error.localizedDescription }
     }
 
     private func save(_ key: String, _ value: String) async {
-        guard let rt, !key.isEmpty else { return }
+        guard let bot, !key.isEmpty else { return }
         do {
-            let _: JSONValue = try await rt.api.send("PUT", "/api/env", profile: rt.selectedProfile, json: ["key": .string(key), "value": .string(value)])
+            let _: JSONValue = try await bot.runtime.api.send("PUT", "/api/env", profile: bot.name, json: ["key": .string(key), "value": .string(value)])
             newValue = ""; newKey = ""
             await load()
         } catch { self.error = error.localizedDescription }
     }
 
     private func clear(_ key: String) async {
-        guard let rt else { return }
+        guard let bot else { return }
         do {
-            let _: JSONValue = try await rt.api.send("DELETE", "/api/env", profile: rt.selectedProfile, json: ["key": .string(key)])
+            let _: JSONValue = try await bot.runtime.api.send("DELETE", "/api/env", profile: bot.name, json: ["key": .string(key)])
             await load()
         } catch HermesAPIError.http(let status, _) where status == 404 {
             await load()   // not in the file any more: already cleared
@@ -434,7 +431,7 @@ struct ToolsView: View {
     @Environment(AppModel.self) private var model
     @State private var toolsets: [ToolsetInfo] = []
     @State private var error: String?
-    let rt: GatewayRuntime?
+    let bot: PageBot?
 
     var body: some View {
         SettingsList {
@@ -455,19 +452,19 @@ struct ToolsView: View {
         }
         .accessibilityIdentifier("settings.tools.page")
         .reloadable { await load() }
-        .task(id: rt?.selectedProfile) { await load() }
+        .task { await load() }
     }
 
     private func load() async {
-        guard let rt else { return }
-        do { toolsets = try await rt.api.get("/api/tools/toolsets", profile: rt.selectedProfile); error = nil }
+        guard let bot else { return }
+        do { toolsets = try await bot.runtime.api.get("/api/tools/toolsets", profile: bot.name); error = nil }
         catch { self.error = error.localizedDescription }
     }
 
     private func toggle(_ t: ToolsetInfo, _ enabled: Bool) async {
-        guard let rt else { return }
+        guard let bot else { return }
         do {
-            let _: JSONValue = try await rt.api.send("PUT", "/api/tools/toolsets/\(t.name)", profile: rt.selectedProfile, json: ["enabled": .bool(enabled)])
+            let _: JSONValue = try await bot.runtime.api.send("PUT", "/api/tools/toolsets/\(t.name)", profile: bot.name, json: ["enabled": .bool(enabled)])
             await load()
         } catch { self.error = error.localizedDescription }
     }
@@ -478,7 +475,7 @@ struct SkillsView: View {
     @State private var skills: [SkillInfo] = []
     @State private var error: String?
     @State private var search = ""
-    let rt: GatewayRuntime?
+    let bot: PageBot?
 
     var body: some View {
         SettingsList {
@@ -497,19 +494,19 @@ struct SkillsView: View {
         }
         .pageSearchable(text: $search, always: true)
         .reloadable { await load() }
-        .task(id: rt?.selectedProfile) { await load() }
+        .task { await load() }
     }
 
     private func load() async {
-        guard let rt else { return }
-        do { skills = try await rt.api.get("/api/skills", profile: rt.selectedProfile); error = nil }
+        guard let bot else { return }
+        do { skills = try await bot.runtime.api.get("/api/skills", profile: bot.name); error = nil }
         catch { self.error = error.localizedDescription }
     }
 
     private func toggle(_ s: SkillInfo, _ enabled: Bool) async {
-        guard let rt else { return }
+        guard let bot else { return }
         do {
-            let _: JSONValue = try await rt.api.send("PUT", "/api/skills/toggle", profile: rt.selectedProfile, json: ["name": .string(s.name), "enabled": .bool(enabled)])
+            let _: JSONValue = try await bot.runtime.api.send("PUT", "/api/skills/toggle", profile: bot.name, json: ["name": .string(s.name), "enabled": .bool(enabled)])
             await load()
         } catch { self.error = error.localizedDescription }
     }
@@ -521,7 +518,7 @@ struct MCPView: View {
     @State private var error: String?
     @State private var testResult: String?
     @State private var pendingDelete: MCPServerInfo?
-    let rt: GatewayRuntime?
+    let bot: PageBot?
 
     var body: some View {
         SettingsList {
@@ -546,7 +543,7 @@ struct MCPView: View {
             }
         }
         .reloadable { await load() }
-        .task(id: rt?.selectedProfile) { await load() }
+        .task { await load() }
         .alert("Remove MCP server?", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } })) {
             Button("Remove", role: .destructive) { if let s = pendingDelete { Task { await remove(s) } } }
             Button("Cancel", role: .cancel) {}
@@ -554,9 +551,9 @@ struct MCPView: View {
     }
 
     private func load() async {
-        guard let rt else { return }
+        guard let bot else { return }
         do {
-            let raw: JSONValue = try await rt.api.get("/api/mcp/servers", profile: rt.selectedProfile)
+            let raw: JSONValue = try await bot.runtime.api.get("/api/mcp/servers", profile: bot.name)
             servers = Self.parse(raw)
             error = nil
         } catch { self.error = error.localizedDescription }
@@ -576,25 +573,25 @@ struct MCPView: View {
     }
 
     private func setEnabled(_ s: MCPServerInfo, _ enabled: Bool) async {
-        guard let rt else { return }
+        guard let bot else { return }
         do {
-            let _: JSONValue = try await rt.api.send("PUT", "/api/mcp/servers/\(s.name)/enabled", profile: rt.selectedProfile, json: ["enabled": .bool(enabled)])
+            let _: JSONValue = try await bot.runtime.api.send("PUT", "/api/mcp/servers/\(s.name)/enabled", profile: bot.name, json: ["enabled": .bool(enabled)])
             await load()
         } catch { self.error = error.localizedDescription }
     }
 
     private func test(_ s: MCPServerInfo) async {
-        guard let rt else { return }
+        guard let bot else { return }
         do {
-            let r: JSONValue = try await rt.api.send("POST", "/api/mcp/servers/\(s.name)/test", profile: rt.selectedProfile, body: EmptyBody())
+            let r: JSONValue = try await bot.runtime.api.send("POST", "/api/mcp/servers/\(s.name)/test", profile: bot.name, body: EmptyBody())
             testResult = "\(s.name): \(r["status"]?.stringValue ?? (r["ok"]?.boolValue == true ? "ok" : r.displayText)) — \(r["tool_count"]?.intValue.map { "\($0) tools" } ?? "")"
         } catch { testResult = "\(s.name): \(error.localizedDescription)" }
     }
 
     private func remove(_ s: MCPServerInfo) async {
-        guard let rt else { return }
+        guard let bot else { return }
         do {
-            let _: JSONValue = try await rt.api.send("DELETE", "/api/mcp/servers/\(s.name)", profile: rt.selectedProfile, body: EmptyBody())
+            let _: JSONValue = try await bot.runtime.api.send("DELETE", "/api/mcp/servers/\(s.name)", profile: bot.name, body: EmptyBody())
             await load()
         } catch { self.error = error.localizedDescription }
     }
@@ -1063,7 +1060,7 @@ struct SessionsView: View {
     @State private var error: String?
     @State private var stats: JSONValue?
     @State private var showAdvanced = false
-    let rt: GatewayRuntime?
+    let bot: PageBot?
     /// The Sessions tab's root under the phone's morph bar, which draws Options.
     private var barDrawsOptions: Bool { MorphTopBar.active(model) && barTab == .sessions }
     /// Pushed (Settings › Sessions) under the morph bar: the bar draws Options beside its Back (#435).
@@ -1075,7 +1072,7 @@ struct SessionsView: View {
             if let error { Text(error).foregroundStyle(.red).font(.footnote) }
             Section {
                 ForEach(sessions) { s in
-                    Button { model.pendingRoute = PendingRoute(connectionID: rt?.connection.id, storedSessionID: s.id, profile: rt?.selectedProfile); model.selectedTab = .chats } label: {
+                    Button { model.pendingRoute = PendingRoute(connectionID: bot?.runtime.connection.id, storedSessionID: s.id, profile: bot?.name); model.selectedTab = .chats } label: {
                         VStack(alignment: .leading) { Text(s.displayTitle).lineLimit(1); Text("\(s.messageCount ?? 0) messages · \(s.model ?? "")").font(.caption).foregroundStyle(.secondary) }
                     }
                     .tint(.primary)
@@ -1086,7 +1083,7 @@ struct SessionsView: View {
         .pageSearchable(text: $search, always: true)
         .onChange(of: search) { _, _ in Task { await load() } }
         .reloadable { await load() }
-        .task(id: rt?.selectedProfile) { await load() }
+        .task { await load() }
         .onChange(of: model.pageRequest) { _, r in
             guard barDrawsOptions, let r, r.kind == .sessionsAdvanced else { return }
             model.pageRequest = nil; showAdvanced = true
@@ -1109,26 +1106,26 @@ struct SessionsView: View {
     }
 
     private func load() async {
-        guard let rt else { return }
+        guard let bot else { return }
         do {
             if search.isEmpty {
-                let r: SessionListResponse = try await rt.api.get("/api/sessions", query: [URLQueryItem(name: "archived", value: "include"), URLQueryItem(name: "limit", value: "100")], profile: rt.selectedProfile)
+                let r: SessionListResponse = try await bot.runtime.api.get("/api/sessions", query: [URLQueryItem(name: "archived", value: "include"), URLQueryItem(name: "limit", value: "100")], profile: bot.name)
                 sessions = r.sessions
             } else {
-                let r: JSONValue = try await rt.api.get("/api/sessions/search", query: [URLQueryItem(name: "q", value: search)], profile: rt.selectedProfile)
+                let r: JSONValue = try await bot.runtime.api.get("/api/sessions/search", query: [URLQueryItem(name: "q", value: search)], profile: bot.name)
                 sessions = (r["sessions"]?.arrayValue ?? r["results"]?.arrayValue ?? []).compactMap { try? $0.decode(StoredSession.self) }
             }
-            stats = try? await rt.api.get("/api/sessions/stats", profile: rt.selectedProfile)
+            stats = try? await bot.runtime.api.get("/api/sessions/stats", profile: bot.name)
             error = nil
         } catch { self.error = error.localizedDescription }
     }
 
     private func delete(_ s: StoredSession) async {
-        guard let rt else { return }
+        guard let bot else { return }
         // A refusal is said; swallowed, the chat came back with the list as if never deleted (#467).
         var failure: String?
-        if let chat = rt.chatForStored(s.id) { rt.closeChat(chat) }
-        do { try await SessionMutation.deleteAndForget(rt.api, id: s.id, profile: rt.selectedProfile, connection: rt.connection.id) }
+        if let chat = bot.runtime.chatForStored(s.id) { bot.runtime.closeChat(chat) }
+        do { try await SessionMutation.deleteAndForget(bot.runtime.api, id: s.id, profile: bot.name, connection: bot.runtime.connection.id) }
         catch { failure = SessionMutation.message(for: error) ?? error.localizedDescription }
         await load()
         if let failure { error = "Could not delete \u{201C}\(s.displayTitle)\u{201D}: \(failure)" }
@@ -1138,7 +1135,7 @@ struct SessionsView: View {
 // MARK: Channels (read-only)
 
 struct ChannelsView: View {
-    let rt: GatewayRuntime?
+    let bot: PageBot?
     @State private var platforms: [JSONValue] = []
     @State private var error: String?
 
@@ -1159,9 +1156,9 @@ struct ChannelsView: View {
             Section { Text("Channel setup (bot tokens, allowlists) happens on the gateway machine or its web dashboard.").font(.footnote).foregroundStyle(.secondary) }
         }
         .task {
-            guard let rt else { return }
+            guard let bot else { return }
             do {
-                let raw: JSONValue = try await rt.api.get("/api/messaging/platforms", profile: rt.selectedProfile)
+                let raw: JSONValue = try await bot.runtime.api.get("/api/messaging/platforms", profile: bot.name)
                 let container = raw["platforms"] ?? raw
                 if let arr = container.arrayValue { platforms = arr }
                 else if let obj = container.objectValue { platforms = obj.keys.sorted().map { k in var o = obj[k]?.objectValue ?? [:]; o["id"] = .string(k); return .object(o) } }

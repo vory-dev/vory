@@ -4,11 +4,15 @@ import VoryCore
 
 /// One bot on one gateway: whose values a page shows, and who its saves are for. The gateway counts as well as the name,
 /// since two gateways can each have a "default".
-struct PageBot: Equatable {
+struct PageBot: Hashable {
     let runtime: GatewayRuntime
     let name: String?
 
     static func == (a: PageBot, b: PageBot) -> Bool { a.runtime === b.runtime && a.name == b.name }
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(ObjectIdentifier(runtime))
+        hasher.combine(name)
+    }
 
     /// The app's current bot, where there is a gateway.
     @MainActor init?(current runtime: GatewayRuntime?) {

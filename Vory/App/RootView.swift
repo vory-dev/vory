@@ -491,7 +491,7 @@ struct MainTabView: View {
         case .bots: BotsView()
         case .files: GatewayPage { FilesView(rt: $0) }
         case .settings: SettingsView()
-        case .sessions: DuoTabNavigationStack(tab: .sessions) { GatewayPage { SessionsView(rt: $0) }.navigationTitle("Sessions").tabRoot(.sessions) }
+        case .sessions: DuoTabNavigationStack(tab: .sessions) { BotPage { SessionsView(bot: $0) }.navigationTitle("Sessions").tabRoot(.sessions) }
         case .cron: DuoTabNavigationStack(tab: .cron) { GatewayPage { CronView(rt: $0) }.navigationTitle("Scheduled Tasks").tabRoot(.cron) }
         case .kanban: DuoTabNavigationStack(tab: .kanban) { GatewayPage { KanbanView(rt: $0) }.tabRoot(.kanban) }
         case .approvals: DuoTabNavigationStack(tab: .approvals) { ApprovalsView().navigationTitle("Approvals").tabRoot(.approvals) }

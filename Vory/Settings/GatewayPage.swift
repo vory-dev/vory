@@ -19,6 +19,19 @@ struct InUse: Hashable {
     func hash(into hasher: inout Hasher) { hasher.combine(runtime.map(ObjectIdentifier.init)) }
 }
 
+/// A settings page for the bot in use, as `GatewayPage` is for the gateway. It is given that bot to read from and save to, and it
+/// is made anew when the bot or the gateway changes: nothing of the last bot's is shown, kept in a field or sent to the next
+/// one, and a late answer reaches only the page that asked for it. A page in it goes by its bot and never by the one in use.
+struct BotPage<Page: View>: View {
+    @Environment(AppModel.self) private var model
+    @ViewBuilder var page: (PageBot?) -> Page
+
+    var body: some View {
+        let bot = PageBot(current: model.runtime)
+        page(bot).id(bot)
+    }
+}
+
 extension View {
     /// For a page pushed from a `GatewayPage`, which shows something of `gateway`: it goes back when another one comes.
     func leaves(with gateway: GatewayRuntime?) -> some View { modifier(LeavesWithGateway(gateway: gateway)) }
