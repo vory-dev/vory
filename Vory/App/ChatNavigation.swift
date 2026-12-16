@@ -83,6 +83,13 @@ enum ChatNavigation {
     /// The highlight id of a row, to compare with `selectionID(of:)`.
     static func selectionID(ofRoom roomId: String) -> String { "room:" + roomId }
 
+    /// The row to highlight as the chat in the detail column says its stored id: none for a new chat, which gets its id with
+    /// the first message, and the row as it was while no chat is there yet.
+    static func selection(shown storedID: String?, was: String?) -> String? {
+        guard let storedID else { return was }
+        return storedID.isEmpty ? nil : storedID
+    }
+
     /// Whether the detail column's stack takes a write of its path (#831). While it settles (made with a chat open,
     /// and nothing shown yet), a write that empties a path holding a chat is let go; every other write is taken.
     static func takesDetailWrite(from old: Int, to new: Int, settling: Bool) -> Bool {

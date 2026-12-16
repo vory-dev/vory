@@ -90,6 +90,15 @@ import Testing
         #expect(back.columns == .doubleColumn); #expect(back.held == nil)
     }
 
+    /// The highlighted row goes by the chat in the detail column, whatever opened it.
+    @Test func theRowFollowsTheChatsID() {
+        #expect(ChatNavigation.selection(shown: "a", was: nil) == "a")     // opened while the Duo was closed
+        #expect(ChatNavigation.selection(shown: "new", was: nil) == "new") // a new chat's first message gave it an id
+        #expect(ChatNavigation.selection(shown: "b", was: "a") == "b")     // the chat goes on under another id
+        #expect(ChatNavigation.selection(shown: "", was: "a") == nil)      // a new chat, nothing sent yet
+        #expect(ChatNavigation.selection(shown: nil, was: "a") == "a")     // still opening: the row tapped stays
+    }
+
     /// The New Message sheet on the Chats page upright: the chat takes the open one's place, and the list is told.
     @MainActor @Test func aChatFromTheSheetReplacesTheOpenOneUpright() {
         let before = DuoState.shared.pendingComposePush

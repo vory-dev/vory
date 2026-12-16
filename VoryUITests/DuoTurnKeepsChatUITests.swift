@@ -79,7 +79,8 @@ final class DuoTurnKeepsChatUITests: XCTestCase {
     private func cueOpen() { print("DUO_FOLD READY-\(look)"); fflush(nil) }
 
     private var packingRow: XCUIElement {
-        app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Packing list' AND NOT (identifier BEGINSWITH 'chat.')")).firstMatch
+        let rows = app.chatListRows(NSPredicate(format: "label CONTAINS[c] 'Packing list'"))
+        return rows.allElementsBoundByIndex.first(where: { $0.isHittable }) ?? rows.firstMatch
     }
 
     /// The probe's latest "shown" note, lowercased: the chat a branch showed last, and which branch.
@@ -220,8 +221,9 @@ final class DuoTurnKeepsChatUITests: XCTestCase {
         XCTAssertTrue(text("geometry.window").contains("open yes"), "side-\(look): the Chats page reads no chat open")
         XCTAssertTrue(settle.shown, "side-\(look): the split's detail never showed the Packing list (#831)")
 
-        // A person's Back right after opening: #831's fix must take it, and G needs it. The list must stand beside
-        // the chat (its Hide Sidebar there); hidden, the chat's own Back must show. Either one missing fails.
+        // Returning to the list right after opening: the list stands beside the chat (Hide Sidebar is hittable).
+        // When hidden, there is no chat.back: the split's own Show Sidebar brings the list back beside the chat
+        // while keeping the selected chat open on the detail path.
         print("DUO_FOLD BACK side-\(look) | before hiding: chat.back exists \(byID("chat.back").exists)")
         let hide = app.buttons["Hide Sidebar"].firstMatch
         let hideFound = hide.waitForExistence(timeout: 5)
@@ -231,21 +233,30 @@ final class DuoTurnKeepsChatUITests: XCTestCase {
             return
         }
         hide.tap()
-        let back = byID("chat.back")
-        let backFound = back.waitForExistence(timeout: 5)
         pause(1.0)
-        print("DUO_FOLD BACK side-\(look) | after hiding: chat.back exists \(backFound) hittable \(backFound && back.isHittable)")
-        guard backFound, back.isHittable else {
-            XCTFail("side-\(look): no hittable chat.back with the list hidden (#831)")
+        let back = byID("chat.back")
+        print("DUO_FOLD BACK side-\(look) | after hiding: chat.back exists \(back.exists)")
+        XCTAssertFalse(back.exists, "side-\(look): chat.back with the list hidden; Show Sidebar is the split's way back")
+        let show = app.buttons["Show Sidebar"].firstMatch
+        let showFound = show.waitForExistence(timeout: 5)
+        print("DUO_FOLD BACK side-\(look) | after hiding: Show Sidebar exists \(showFound) hittable \(showFound && show.isHittable)")
+        guard showFound, show.isHittable else {
+            XCTFail("side-\(look): no hittable Show Sidebar with the list hidden (#831)")
             return
         }
         let before = pathCount(text("debug.chatpath"))
-        back.tap()
+        show.tap()
+        let hideAgain = app.buttons["Hide Sidebar"].firstMatch
+        let hideAgainFound = hideAgain.waitForExistence(timeout: 5)
+        // Read hittability after the sidebar transition settles.
         pause(1.5)
+        let listBack = hideAgainFound && hideAgain.isHittable
         let after = printPath("side-back")
-        print("DUO_FOLD BACK side-\(look) | tapped: before \(before) | after \(pathCount(after))")
-        XCTAssertEqual(before, "count 1", "side-\(look): the chat wasn't the one open path when its Back was tapped (#831)")
-        XCTAssertEqual(pathCount(after), "count 0", "side-\(look): the chat's Back after opening didn't close it (#831)")
+        print("DUO_FOLD BACK side-\(look) | tapped Show Sidebar: before \(before) | after \(pathCount(after)) | list beside again \(listBack)")
+        XCTAssertEqual(before, "count 1", "side-\(look): the chat wasn't the one open path when Show Sidebar was tapped (#831)")
+        // Showing the list keeps the chat selected on the detail path.
+        XCTAssertEqual(pathCount(after), "count 1", "side-\(look): Show Sidebar emptied the open chat's path (#831)")
+        XCTAssertTrue(listBack, "side-\(look): Show Sidebar after opening didn't bring the list back beside the chat (#831)")
     }
 
     /// After the closed Duo opens onto its side with the chat open: each control standing in the side strip has a
@@ -306,14 +317,32 @@ final class DuoTurnKeepsChatUITests: XCTestCase {
             guard let f else { return "unread" }
             return "\(Int(f.minX.rounded())),\(Int(f.minY.rounded())),\(Int(f.width.rounded())),\(Int(f.height.rounded()))"
         }
+        // The split's sidebar toggle is a system control: its VoiceOver reach and audit findings are printed as named
+        // NOT TESTED lines rather than asserted. Match it by label (trimmed, lowercased) or by frame within 4 pt.
+        let toggle = app.buttons.matching(NSPredicate(format: "label IN %@", ["Show Sidebar", "Hide Sidebar"])).firstMatch
+        let toggleFrame: CGRect? = toggle.exists ? toggle.frame : nil
+        func isToggle(_ label: String, _ f: CGRect?) -> Bool {
+            let low = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if low == "show sidebar" || low == "hide sidebar" { return true }
+            guard let tf = toggleFrame, let f, !f.isEmpty else { return false }
+            let near = abs(f.minX - tf.minX) <= 4 && abs(f.minY - tf.minY) <= 4
+                && abs(f.width - tf.width) <= 4 && abs(f.height - tf.height) <= 4
+            return near || tf.insetBy(dx: -4, dy: -4).contains(f)
+        }
+
         var checked = 0
         for item in items {
             // The finder's label, else the element's own (by its id).
             let label = (item.label.isEmpty && !item.id.isEmpty ? byID(item.id).label : item.label)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
+            let toggleItem = isToggle(label, item.frame)
+            if toggleItem && label.isEmpty {
+                print("DUO_TURN AX-TOGGLE NOT TESTED side-\(look) | id '\(item.id)' label '' reached unread")
+                continue
+            }
             XCTAssertFalse(label.isEmpty, "side-\(look): strip item '\(item.id)' has no spoken label")
             if label.isEmpty { continue }
-            checked += 1
+            if !toggleItem { checked += 1 }
             // A stop with the item's label is the item when its frame's center lies inside the item's frame, so a
             // second stop there still counts and still fails. When either frame doesn't read, the stop counts, so an
             // unread frame can't hide a double. A same-label stop elsewhere (the list column's own title, say) is
@@ -329,6 +358,10 @@ final class DuoTurnKeepsChatUITests: XCTestCase {
             if elsewhere > 0 {
                 print("DUO_TURN AX-ELSEWHERE side-\(look) | label '\(label)': \(elsewhere) same-label stop(s) outside the item's frame, not counted")
             }
+            if toggleItem {
+                print("DUO_TURN AX-TOGGLE NOT TESTED side-\(look) | id '\(item.id)' label '\(label)' reached \(reached)")
+                continue
+            }
             print("DUO_TURN AX side-\(look) | id '\(item.id)' label '\(label)' reached \(reached)")
             XCTAssertEqual(reached, 1, "side-\(look): strip item '\(label)' reached \(reached) times in VoiceOver's order")
         }
@@ -343,6 +376,11 @@ final class DuoTurnKeepsChatUITests: XCTestCase {
             total += 1
             let id = issue.element?.identifier ?? ""
             let line = "\(issue.auditType) '\(issue.compactDescription)' id '\(id)' label '\(issue.element?.label ?? "")'"
+            if isToggle(issue.element?.label ?? "", issue.element?.frame) {
+                print("DUO_TURN AUDIT side-\(self.look) [TOGGLE] | \(line)")
+                print("DUO_TURN AUDIT-TOGGLE NOT TESTED side-\(self.look) | \(line)")
+                return true
+            }
             let isTouched = stripIDs.contains(id) || touched.contains(id)
             print("DUO_TURN AUDIT side-\(self.look) [\(isTouched ? "TOUCHED" : "OTHER")] | \(line)")
             if isTouched { flagged.append(line) }

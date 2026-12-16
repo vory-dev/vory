@@ -74,6 +74,9 @@ struct ConversationView: View {
     /// Open Duo held upright (`669×951`): Apple's stock horizontal navigation bar carries Back, compact bot identity,
     /// and More, and hides the stock bottom tab bar.
     private var duoUpright: Bool { model.isDuo && !model.tabBarVertical }
+    /// Open Duo on its side or as a book: the chat's name stands in a glass pill, centered over the thread in a bar of its
+    /// own (`DuoOpenPillTopBar`). The closed Duo keeps its header.
+    private var duoOpenPillBar: Bool { model.isDuo && model.tabBarVertical && wide }
     /// The fold of a partly open Duo across the window (a laptop pose): the dock moves up above
     /// it, with Apple's margin, when the keyboard has pushed it onto the fold, and while an open
     /// list (+, "/", "@") would reach across it from under the fold (Duo stage 2;
@@ -363,24 +366,25 @@ struct ConversationView: View {
         }
         #if os(iOS)
         // Applied on the outer destination container so safe-area edges never flip mid-push while `open()` resolves.
-        .ignoresSafeArea(.container, edges: model.tabBarVertical ? .top : [])
+        // Under the pill's bar the window's own top inset is kept; with none, what a hidden bar would add is ignored too.
+        .ignoresSafeArea(.container, edges: model.tabBarVertical && !(duoOpenPillBar && windowGeometry.safeArea.top > 0) ? .top : [])
         // On the iPhone Duo in every pose (`model.isDuo`), declare the navigation bar and stock toolbar items
         // on the outer destination view (outside `if let chat`) with matching `DuoStripItemID` identifiers and
         // `.duoAxisVerticalPreferred(model.tabBarVertical)`.
         // Tab bar visibility on single-column Duo poses (`!wide`) is driven by UIKit's stock `hidesBottomBarWhenPushed`
         // (`DuoTabBarHider`) instead of SwiftUI's `.toolbar(.hidden, for: .tabBar)` so the tab bar hides with the push
         // and returns interactively alongside the pop (including swipe back) with no post-pop delay or strip re-layout.
-        // On single-column Duo poses (`!wide`: closed Duo and open Duo upright), keep UIKit's own system
-        // back button (`BackButton`) rather than hiding it with a custom `.topBarLeading` item, so UIKit
+        // Where a chat is pushed (the closed Duo, and the open Duo upright outside the Chats page), keep UIKit's own
+        // system back button (`BackButton`) rather than hiding it with a custom `.topBarLeading` item, so UIKit
         // owns the edge swipe, content swipe (iOS 26+), and Back/More morph both ways natively.
-        // On wide Duo (`wide`, inside `ChatDetailStack` which hides the system back button beside the list),
-        // only provide a `.topBarLeading` Back item when the sidebar is hidden (`VerticalChatBar.showsBack`).
+        // In the Chats page's detail column there is no Back: the split view's own Show Sidebar brings the list. On a wide
+        // Duo elsewhere a `.topBarLeading` Back item comes by the pane's place (`VerticalChatBar.showsBack`).
         // Everywhere else (standard iPhones, iPad) the navigation bar stays hidden as before.
         .navigationTitle(model.isDuo ? "" : (pageShown ? (resolvedChat?.title ?? route.title ?? "") : model.selectedTab.title))
         .toolbar(model.isDuo ? .visible : .hidden, for: .navigationBar)
         .toolbar {
             if model.isDuo {
-                if wide, VerticalChatBar.showsBack(barsVertical: model.tabBarVertical, wide: wide, paneMeasured: paneMeasured, paneMinX: paneMinX, safeLeading: windowGeometry.safeArea.leading) {
+                if wide, VerticalChatBar.showsBack(barsVertical: model.tabBarVertical, wide: wide, paneMeasured: paneMeasured, paneMinX: paneMinX, safeLeading: windowGeometry.safeArea.leading, sidebarButton: inChatsDetailColumn) {
                     ToolbarItem(id: DuoStripItemID.leading, placement: .topBarLeading) {
                         Button { dismiss() } label: { Label("Back", systemImage: "chevron.left") }
                             .accessibilityLabel("Back")
@@ -427,6 +431,12 @@ struct ConversationView: View {
             }
         }
         .background(duoTabBarHider)
+        // The open chat's row: a new chat's once it has an id, and the one opened while the Duo was closed.
+        .onChange(of: resolvedChat?.storedID, initial: true) { _, id in
+            guard inChatsDetailColumn, model.isDuo else { return }
+            let row = ChatNavigation.selection(shown: id, was: model.chatSelectionID)
+            if model.chatSelectionID != row { model.chatSelectionID = row }
+        }
         #if DEBUG
         .background {
             if DuoMotionProbe.isOn {
@@ -530,10 +540,11 @@ struct ConversationView: View {
             // bar's inset on this iOS (see MainTabView), and the dock sat under the bar.
             dockPlace(chat)
         }
+            .modifier(DuoOpenPillTopBar(active: duoOpenPillBar) { duoStripTitleBar(chat) })
             // On a non-Duo one-column layout MorphTopBar draws the chat's controls; on open Duo upright
-            // the stock horizontal navigation bar carries them; elsewhere (iPad, closed Duo, Duo side/book)
-            // this header draws over the thread.
-            .overlay(alignment: .top) { if !MorphTopBar.active(model) && !duoUpright { header(chat) } }
+            // the stock horizontal navigation bar carries them, on its side or as a book the pill's bar above;
+            // elsewhere (iPad, closed Duo) this header draws over the thread.
+            .overlay(alignment: .top) { if !MorphTopBar.active(model) && !duoUpright && !duoOpenPillBar { header(chat) } }
             // Voice mode runs out of sight under its pill, and in front on its own screen.
             .overlay(alignment: .top) {
                 if HandsFreeSession.shared.isActive(for: chat), HandsFreeSession.shared.minimized {
@@ -546,6 +557,18 @@ struct ConversationView: View {
             }
         #endif
     }
+
+    #if os(iOS)
+    /// The pill's bar on the open Duo's side: its height and bottom edge are the header's here (the attach panel's cap, the
+    /// Voice Mode pill).
+    private func duoStripTitleBar(_ chat: ChatSession) -> some View {
+        DuoStripTitlePill(chat: chat, onProfile: { showProfile = true }, onRename: { renaming = true })
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if $0 < 200 { headerHeight = $0 } }
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { headerBottom = $0 }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("chat.header")
+    }
+    #endif
 
     /// The header's Back: leaves the chat page.
     private func backFromHeader(_ chat: ChatSession) {
@@ -671,19 +694,21 @@ struct ConversationView: View {
         #if os(macOS)
         // The dock is a bottom inset on the Mac: the thread needs no margins of its own.
         let (dockTopArg, fallback, top, fade, hdrBottom): (CGFloat, CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0, 0)
+        let stockTopBar = false
         #else
-        // On open Duo upright the stock horizontal navigation bar insets the thread natively.
-        // Everywhere else, reserve space for the floating header until measured.
+        // On the open Duo a bar insets the thread natively: upright the stock horizontal navigation bar, on its side or as
+        // a book the pill's. Everywhere else, reserve space for the floating header until measured.
+        let stockTopBar = duoUpright || duoOpenPillBar
         let (dockTopArg, fallback, top, fade, hdrBottom) = (
             dockTop,
             dockHeight + windowGeometry.keyboardOverlap,
-            duoUpright ? 0 : headerHeight + windowGeometry.safeArea.top,
-            duoUpright ? 0 : ChatStyle.bandFade,
-            duoUpright ? 0 : headerBottom
+            stockTopBar ? 0 : headerHeight + windowGeometry.safeArea.top,
+            stockTopBar ? 0 : ChatStyle.bandFade,
+            stockTopBar ? 0 : headerBottom
         )
         #endif
         return TranscriptView(chat: chat, onEditMessage: editMessage, onOpenBot: { openBot($0, from: chat) }, onReply: reply,
-                       dockTop: dockTopArg, fallbackInset: fallback, topInset: top, headerBottom: hdrBottom, bandFade: fade)
+                       dockTop: dockTopArg, fallbackInset: fallback, topInset: top, keepsTopSafeArea: stockTopBar, headerBottom: hdrBottom, bandFade: fade)
             #if os(iOS)
             // The thread's margins (header above, dock and keyboard below) add up to a minimum
             // height. On a small phone with the keyboard up, or any phone with a tall card in
@@ -1624,6 +1649,126 @@ struct ChatBand: View {
         let h = bottom + foot
         return LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: max(0, bottom / max(1, h))),
                                       .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom)
+    }
+}
+
+/// The bar the pill stands in, on the open Duo on its side or as a book only: elsewhere the page stays as it is.
+private struct DuoOpenPillTopBar<Bar: View>: ViewModifier {
+    var active: Bool
+    @ViewBuilder var bar: () -> Bar
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if active {
+            content.safeAreaBar(edge: .top, spacing: 0) { bar() }
+        } else {
+            content
+        }
+    }
+}
+
+/// The chat's name on the open Duo's side or as a book: a glass pill centered over the thread, one Chat info button like
+/// the other headers' names. A tap opens Bot info and the face reacts; a long press offers Rename chat and Bot info (the
+/// Large Content Viewer at the accessibility sizes), and VoiceOver has both as actions. As tall as its text.
+private struct DuoStripTitlePill: View {
+    @Bindable var chat: ChatSession
+    var onProfile: () -> Void
+    var onRename: () -> Void
+
+    nonisolated private static let space = "duoStripHeader"
+    @Environment(\.windowGeometry) private var windowGeometry
+    @Environment(\.reservedRegions) private var regions
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @AppStorage(ChatStyle.headerShowsTitle) private var headerShowsTitle = false
+    /// Read here so a bot's new name shows at once.
+    @AppStorage(BotNames.storageKey) private var namesRaw = ""
+    /// The bar in the window, and the pill in the bar.
+    @State private var barFrame: CGRect = .zero
+    @State private var pillFrame: CGRect = .zero
+    @AccessibilityFocusState private var infoFocused: Bool
+
+    /// The list stands beside the chat: the pane starts past the window's leading safe edge.
+    private var listBeside: Bool { barFrame.minX > windowGeometry.safeArea.leading + 1 }
+
+    private var botLabel: String {
+        _ = namesRaw
+        return chat.runtime.profiles.first { $0.name == chat.profileName }?.label ?? chat.profileName
+    }
+    private var headline: String { headerShowsTitle ? chat.title : botLabel }
+    /// While it works, the goal the on-device model wrote, else the step it is on.
+    private var statusLine: String {
+        if chat.isRunning { return ChatGoals.shared.goal(for: chat.storedID) ?? chat.statusLine ?? "Thinking…" }
+        if chat.showsSyncing { return "Syncing…" }
+        return headerShowsTitle ? chat.subtitle : chat.title
+    }
+    /// The fold of a Duo held as a book, where it crosses this bar: the pill keeps off it.
+    private var fold: CGRect? {
+        guard barFrame.width > 0, let fold = regions.verticalFold else { return nil }
+        let here = fold.offsetBy(dx: -barFrame.minX, dy: -barFrame.minY)
+        return here.intersects(CGRect(origin: .zero, size: barFrame.size)) ? here : nil
+    }
+
+    private func open() {
+        BotAmbient.shared.tap(profile: chat.profileName, session: chat.storedID)
+        BotAmbient.shared.markArrival(profile: chat.profileName)
+        onProfile()
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Spacer(minLength: 0)
+            Button(action: open) { label }
+                .buttonStyle(.plain)
+                .offset(x: FoldAvoidance.offset(for: pillFrame, fold: fold, in: barFrame.width))
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { pillFrame = $0 }
+                // Offered the room before the spacers beside it.
+                .layoutPriority(1)
+                .modifier(PillMenu(on: !typeSize.isAccessibilitySize, onRename: onRename, onProfile: onProfile))
+                .accessibilityShowsLargeContentViewer { Label(chat.title, systemImage: "person.text.rectangle") }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Chat info: \(chat.title), \(chat.subtitle)")
+                .accessibilityAddTraits([.isButton, .isHeader])
+                .accessibilityAction { open() }
+                .modifier(ChatInfoActions(on: true, onRename: onRename, onProfile: onProfile))
+                .accessibilitySortPriority(2)
+                .accessibilityIdentifier("chat.titlePill")
+                .accessibilityFocused($infoFocused)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .coordinateSpace(.named(Self.space))
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { barFrame = $0 }
+        // Beside the list VoiceOver starts on Chat info.
+        .task(id: barFrame.width > 0) {
+            guard barFrame.width > 0 else { return }
+            try? await Task.sleep(for: .milliseconds(600))
+            if !Task.isCancelled, listBeside { infoFocused = true }
+        }
+    }
+
+    private var label: some View {
+        HStack(spacing: 8) {
+            if !typeSize.isAccessibilitySize {
+                BotAvatar(profile: chat.profileName, size: 28, active: chat.isRunning,
+                          mood: BotFaceView.Mood(session: chat.storedID, state: chat.botState))
+                    .allowsHitTesting(false)
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 3) {
+                    Text(headline).font(.subheadline.weight(.semibold)).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                    Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+                }
+                if typeSize < .xxxLarge, !statusLine.isEmpty {
+                    Text(statusLine).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .frame(minHeight: 44)
+        .fixedSize(horizontal: false, vertical: true)
+        .contentShape(.capsule)
+        .glassEffect(.regular.interactive(), in: .capsule)
     }
 }
 

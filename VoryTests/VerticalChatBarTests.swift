@@ -21,6 +21,15 @@ import Testing
         #expect(!VerticalChatBar.showsBack(barsVertical: true, wide: true, paneMeasured: true, paneMinX: 364, safeLeading: 84))
     }
 
+    /// In the Chats page's detail column the split view's Show Sidebar is the one way to the list.
+    @Test func noBackWhereShowSidebarIs() {
+        for x in [CGFloat(0), 84, 380] {
+            #expect(!VerticalChatBar.showsBack(barsVertical: true, wide: true, paneMeasured: true, paneMinX: x, safeLeading: min(x, 84), sidebarButton: true))
+        }
+        // The closed Duo keeps its Back.
+        #expect(VerticalChatBar.showsBack(barsVertical: true, wide: false, paneMeasured: true, paneMinX: 0, safeLeading: 0, sidebarButton: true))
+    }
+
     @Test func absentWhenBarsAreHorizontal() {
         #expect(!VerticalChatBar.showsBack(barsVertical: false, wide: false, paneMeasured: true, paneMinX: 0, safeLeading: 0))
         #expect(!VerticalChatBar.showsBack(barsVertical: false, wide: true, paneMeasured: true, paneMinX: 0, safeLeading: 0))

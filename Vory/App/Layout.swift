@@ -21,7 +21,7 @@ extension EnvironmentValues {
         false
         #endif
     }()
-    /// Inside the Chats split view's detail column (iOS).
+    /// Inside the Chats split view's detail column (`ChatDetailStack`).
     @Entry var inChatsDetailColumn = false
 }
 

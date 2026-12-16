@@ -112,17 +112,10 @@ struct ChatsSplitPage: View {
                     .onChange(of: model.chatPath.isEmpty, initial: true) { _, empty in
                         model.chatsPathOpen = !empty; model.tabAtRoot[.chats] = empty
                     }
-                    #if os(iOS)
-                    // On the Duo's side (or as a book) with a chat open and the list hidden, the split's sidebar toggle
-                    // stood in the chat page's bar over its face (Back, or the split's edge swipe, brings the list back,
-                    // as before). It's this column's own item, shown in the chat's bar while the list is hidden: taken
-                    // off the chat's page or the detail column it stayed (2026-10-31), so it comes off here, and only
-                    // then. Beside the chat the list keeps its "Hide Sidebar", after Back the empty detail keeps "Show
-                    // Sidebar", and the iPad keeps both (#555).
-                    .toolbar(removing: model.tabBarVertical && !model.chatPath.isEmpty && columns == .detailOnly ? .sidebarToggle : nil)
-                    #endif
-                    // The column's width last, outside everything else on the column: put inside the toolbar's
-                    // removal, the split no longer read it and gave the list its own 320 pt (2026-11-01).
+                    // The split's own sidebar button stays everywhere: with the list hidden, its Show Sidebar stands in the
+                    // chat's bar and is the way back to the list (no Back there, `VerticalChatBar.showsBack`).
+                    // The column's width last, outside everything else on the column: put inside a toolbar
+                    // modifier, the split no longer read it and gave the list its own 320 pt.
                     .navigationSplitViewColumnWidth(min: listWidth.min, ideal: listWidth.ideal, max: 480)
             } detail: {
                 ChatDetailStack(path: chatPath("split-detail")) { NoChatPlaceholder() }
