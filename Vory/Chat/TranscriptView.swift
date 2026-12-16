@@ -2872,7 +2872,7 @@ struct StartFailureCard: View {
             } else {
                 Text(failure.reason).font(.footnote).foregroundStyle(.secondary)
             }
-            Text("Pick another model for this chat, or set the provider up on the gateway with hermes setup, or in Settings › Model.")
+            Text("Pick another model for this chat, or set the provider up on the gateway with hermes setup, or in \(SettingsPage.model.path).")
                 .font(.footnote).foregroundStyle(.secondary)
             HStack(spacing: 10) {
                 Button(action: onChooseModel) { Label("Choose another model", systemImage: "cpu") }

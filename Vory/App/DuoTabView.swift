@@ -649,7 +649,7 @@ struct DuoTabLabel: View {
     let tab: AppModel.AppTab
 
     nonisolated static func iconSource(for tab: AppModel.AppTab) -> IconSource {
-        tab == .bots ? .customSymbol(botsSymbolName) : .systemSymbol(tab.symbol)
+        tab == .bots ? .customSymbol(botsSymbolName) : .systemSymbol(tab.symbol(isDuo: true))
     }
 
     /// Stock tab bar symbol name, applying `.fill` where SF Symbols defines a `.fill` variant
@@ -667,7 +667,7 @@ struct DuoTabLabel: View {
         case .system: return "server.rack"
         case .projects: return "folder.fill"
         case .status: return "waveform.path.ecg"
-        case .settings: return "gear"
+        case .settings: return "ellipsis.circle.fill"
         }
     }
 
@@ -686,7 +686,7 @@ struct DuoTabLabel: View {
         case .system: return 24.0
         case .projects: return 24.6
         case .status: return 24.7
-        case .settings: return 22.1
+        case .settings: return 24.8
         }
     }
 
@@ -726,7 +726,7 @@ struct DuoTabLabel: View {
 
     var body: some View {
         Label {
-            Text(tab.title)
+            Text(tab.title(isDuo: true))
         } icon: {
             Self.tabSwiftUIImage(for: tab)
         }
@@ -3630,7 +3630,7 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
     ) -> Bool {
         guard let tbc = tbc ?? findTabBarController(in: window) else { return false }
         guard DuoTabBarHider.tabBarVisiblyOnScreen(tbc) else { return false }
-        let titles: Set<String> = ["Home", "Chats", "Bots", "Settings", "Files", "Sessions", "Tasks", "Board", "Approvals", "System", "Projects", "Status"]
+        let titles: Set<String> = ["Home", "Chats", "Bots", "Settings", "More", "Files", "Sessions", "Tasks", "Board", "Approvals", "System", "Projects", "Status"]
         let tabHits = controls.filter { titles.contains($0.item.label) }
         return tabHits.count >= 2
     }

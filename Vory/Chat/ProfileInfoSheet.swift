@@ -277,7 +277,7 @@ struct ProfileCardView: View {
             Toggle("Show tokens per second", isOn: $showTurnStats)
             Toggle("Show system notes", isOn: $showSystemNotes)
             Toggle("Bot beside replies", isOn: $showBots)
-        } header: { Text("Show in chats") } footer: { Text("Also under Settings › Appearance.") }
+        } header: { Text("Show in chats") } footer: { Text("Also under \(SettingsPage.appearance.path).") }
     }
 
     /// The face, large and centred, then one card with the name and the description under a

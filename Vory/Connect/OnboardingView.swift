@@ -640,7 +640,7 @@ private struct SummariesDemo: View {
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
             .glassEffect(.regular, in: .rect(cornerRadius: 18))
-            Text("You can change this later in Settings › Vory Summaries.").font(.caption).foregroundStyle(.tertiary)
+            Text("You can change this later in \(SettingsPage.summaries.path).").font(.caption).foregroundStyle(.tertiary)
         }
         .padding(.horizontal, 4)
         .task(id: live) {

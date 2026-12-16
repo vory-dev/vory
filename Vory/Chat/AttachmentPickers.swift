@@ -234,13 +234,13 @@ struct TalkButton: View {
                 .accessibilityAction { tapped() }
                 .accessibilityAction(named: "Start voice mode") { onHold() }
                 .accessibilityLabel(dictation.isListening ? "Stop dictating" : "Dictate")
-                .accessibilityHint(dictation.isListening ? "Stops listening and puts the words in the field" : "Records, then turns it into words as Settings › Voice says. Hold to start voice mode")
+                .accessibilityHint(dictation.isListening ? "Stops listening and puts the words in the field" : "Records, then turns it into words as \(SettingsPage.voice.path) says. Hold to start voice mode")
         } else {
             Button { tapped() } label: { face }
                 .buttonStyle(.plain)
                 .contentShape(.circle)
                 .accessibilityLabel(dictation.isListening ? "Stop dictating" : "Dictate")
-                .accessibilityHint(dictation.isListening ? "Stops listening and puts the words in the field" : "Records, then turns it into words as Settings › Voice says")
+                .accessibilityHint(dictation.isListening ? "Stops listening and puts the words in the field" : "Records, then turns it into words as \(SettingsPage.voice.path) says")
         }
     }
 

@@ -23,11 +23,11 @@ struct PluginsView: View {
                     PluginRow(plugin: c, highlight: true, bot: bot)
                     let bundled = PushSetupModel.bundledPluginVersion
                     if let v = c.version, v != bundled {
-                        Label("This build carries companion \(bundled); Settings › Companion updates it.", systemImage: "arrow.down.circle")
+                        Label("This build carries companion \(bundled); \(SettingsPage.companion.path) updates it.", systemImage: "arrow.down.circle")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 } else if hub != nil {
-                    Label("Vory's companion is not in this gateway's plugin list. Settings › Companion installs it, or shows it running if the gateway loads it another way.", systemImage: "bell.slash")
+                    Label("Vory's companion is not in this gateway's plugin list. \(SettingsPage.companion.path) installs it, or shows it running if the gateway loads it another way.", systemImage: "bell.slash")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             } header: { Text("Vory") }

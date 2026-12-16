@@ -4,61 +4,90 @@ import VoryCore
 
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
-    /// The first-run "set up notifications" card: shown once, until it is tapped or dismissed.
-    @AppStorage("notificationsSetupCardDone") private var setupCardDone = false
+    var asRoot = true
     @State private var search = ""
     @State private var searchPresented = false
+    /// No page is open over this one.
+    @State private var inFront = false
 
     var body: some View {
-        DuoTabNavigationStack(tab: .settings) {
-            SettingsList {
-                // Why the tab's badge is lit, with what to do (#824): first, so the page says what the badge does.
-                if search.isEmpty { SettingsAttentionSection() }
-                // A gateway of the person's own only (#494): dismissed in the demo, it never showed for theirs.
-                if search.isEmpty, !setupCardDone, model.runtime.map({ !$0.isEphemeral }) == true, model.push.registeredAt == nil {
-                    Section {
-                        NavigationLink { CompanionView().pushedPage() } label: {
-                            HStack(spacing: 12) {
-                                // A picture that blinks: the live face kept the page redrawing at rest (#248).
-                                BotStill(spec: AboutView.voryBot, size: 46)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Unlock Vory's full potential").font(.headline)
-                                    Text("Install the Companion for \(DeviceWords.companionBrings).").font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Button { withAnimation(.snappy) { setupCardDone = true } } label: {
-                                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Dismiss")
-                            }
-                            .padding(.vertical, 4)
-                        }
-                        .simultaneousGesture(TapGesture().onEnded { setupCardDone = true })
-                    }
+        if asRoot {
+            DuoTabNavigationStack(tab: .settings) {
+                if model.isDuo {
+                    MoreView(asRoot: true)
+                } else {
+                    settingsList
+                        .navigationTitle("Settings")
+                        .tabRoot(.settings)
+                        .background(InteractivePopEnabler())
+                        .pageSearchable(text: $search, isPresented: $searchPresented, prompt: "Search settings")
                 }
-                if search.isEmpty {
-                    SettingsGatewaySection(on: .settings)
+            }
+        } else {
+            settingsList
+                .navigationTitle("Settings")
+                .pageSearchable(text: $search, isPresented: $searchPresented, prompt: "Search More and Settings", always: true)
+        }
+    }
+
+    private var settingsList: some View {
+        SettingsList {
+            // Why the tab's badge is lit, with what to do (#824): first, so the page says what the badge does.
+            if search.isEmpty { SettingsAttentionSection() }
+            if search.isEmpty, asRoot { SettingsCompanionCard() }
+            if search.isEmpty {
+                SettingsGatewaySection(on: .settings)
+                if asRoot {
                     Section {
                         NavigationLink { MoreView().untitledPage() } label: { SettingsLabel("More", "ellipsis", .gray) }
                             .accessibilityIdentifier("settings.row.more")
                     } footer: {
                         Text("What your bots work on, what they can do, and System.")
                     }
-                    SettingsPageGroups(place: .settings)
-                } else {
-                    SettingsSearchResults(text: search)
                 }
+                SettingsPageGroups(place: .settings)
+            } else {
+                SettingsSearchResults(text: search)
             }
-            .navigationTitle("Settings")
-            .tabRoot(.settings)
-            .background(InteractivePopEnabler())
-            .pageSearchable(text: $search, isPresented: $searchPresented, prompt: "Search settings")
-            .onChange(of: DuoState.shared.tabSearchRequest?.id) { _, _ in
-                // Not from behind a page: More has a search of its own and takes the request there.
-                guard DuoState.shared.tabSearchRequest?.tab == .settings, model.tabAtRoot[.settings] != false else { return }
-                DuoState.shared.tabSearchRequest = nil
-                searchPresented = true
+        }
+        .onAppear { inFront = true }
+        .onDisappear { inFront = false }
+        .onChange(of: DuoState.shared.tabSearchRequest?.id) { _, _ in
+            // Only when in front: More has a search of its own and takes the request there.
+            guard inFront, DuoState.shared.tabSearchRequest?.tab == .settings else { return }
+            DuoState.shared.tabSearchRequest = nil
+            searchPresented = true
+        }
+    }
+}
+
+/// The first-run "set up notifications" card: shown once, until it is tapped or dismissed.
+struct SettingsCompanionCard: View {
+    @Environment(AppModel.self) private var model
+    @AppStorage("notificationsSetupCardDone") private var setupCardDone = false
+
+    var body: some View {
+        // A gateway of the person's own only (#494): dismissed in the demo, it never showed for theirs.
+        if !setupCardDone, model.runtime.map({ !$0.isEphemeral }) == true, model.push.registeredAt == nil {
+            Section {
+                NavigationLink { CompanionView().pushedPage() } label: {
+                    HStack(spacing: 12) {
+                        // A picture that blinks: the live face kept the page redrawing at rest (#248).
+                        BotStill(spec: AboutView.voryBot, size: 46)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Unlock Vory's full potential").font(.headline)
+                            Text("Install the Companion for \(DeviceWords.companionBrings).").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button { withAnimation(.snappy) { setupCardDone = true } } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Dismiss")
+                    }
+                    .padding(.vertical, 4)
+                }
+                .simultaneousGesture(TapGesture().onEnded { setupCardDone = true })
             }
         }
     }
@@ -235,7 +264,7 @@ struct GatewaysView: View {
                 // The way into the demo with a gateway saved (#392): Leave demo switches back.
                 if !model.isInDemo, !model.store.connections.isEmpty {
                     Button { Task { await model.startDemo() } } label: { Label("Try the demo", systemImage: "sparkles") }
-                        .accessibilityHint("Opens Vory with demo bots. Leave demo in Settings brings your gateway back.")
+                        .accessibilityHint("Opens Vory with demo bots. Leave demo in \(model.isDuo ? "More" : "Settings") brings your gateway back.")
                         .accessibilityIdentifier("settings.tryDemo")
                 }
             }
@@ -661,7 +690,7 @@ struct AppearanceView: View {
                     // the gateway cannot show right now (the Board without its plugin) says so.
                     let unavailable = model.hiddenTabs.contains(tab)
                     VStack(alignment: .leading, spacing: 2) {
-                        Label(tab.title, systemImage: tab.symbol).foregroundStyle(unavailable ? .secondary : .primary)
+                        Label(tab.title(isDuo: model.isDuo), systemImage: tab.symbol(isDuo: model.isDuo)).foregroundStyle(unavailable ? .secondary : .primary)
                         if unavailable, let plugin = tab.needsPlugin {
                             Text("Off the bar until the \(plugin) plugin is turned on on the gateway.").font(.caption).foregroundStyle(.secondary)
                         }
@@ -690,7 +719,7 @@ struct AppearanceView: View {
                 }
             } footer: {
                 Text(editMode?.wrappedValue.isEditing == true
-                     ? "Drag to reorder, swipe or − to remove. Chats and Settings can move but not go."
+                     ? "Drag to reorder, swipe or − to remove. Chats and \(model.isDuo ? "More" : "Settings") can move but not go."
                      : model.isDuo
                      ? "\(DeviceWords.Tap) Edit to reorder or add tabs. Five fit on the bar."
                      : "\(DeviceWords.Tap) Edit to reorder or add tabs. Four fit on the bar; New Chat floats beside it.")
@@ -708,7 +737,7 @@ struct AppearanceView: View {
                             HStack {
                                 Image(systemName: "plus.circle.fill").foregroundStyle(layout.isFull || unavailable ? .gray : .green)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Label(tab.title, systemImage: tab.symbol)
+                                    Label(tab.title(isDuo: model.isDuo), systemImage: tab.symbol(isDuo: model.isDuo))
                                     if unavailable, let plugin = tab.needsPlugin {
                                         Text("Needs the \(plugin) plugin turned on on the gateway.").font(.caption).foregroundStyle(.secondary)
                                     }

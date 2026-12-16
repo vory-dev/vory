@@ -73,7 +73,7 @@ enum ConfigSetting {
     }
 
     /// Where a read-only setting can be changed.
-    static func whereToChange(_ key: String) -> String {
-        key == "command_allowlist" ? "Change this in \(SettingsPage.approvals.path)." : "Change this in the bot's config file on the gateway."
+    static func whereToChange(_ key: String, isDuo: Bool = DuoState.isDuoCurrent) -> String {
+        key == "command_allowlist" ? "Change this in \(SettingsPage.approvals.path(isDuo: isDuo))." : "Change this in the bot's config file on the gateway."
     }
 }

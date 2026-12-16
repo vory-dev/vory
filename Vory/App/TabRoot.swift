@@ -21,7 +21,7 @@ struct TabRoot: ViewModifier {
             .environment(\.barTab, tab)
             // Every root page shares the Chats page's heading (2026-10-12); the pull-to-
             // refresh wheel sits beside it on the pages that can refresh.
-            .pageHeading(tab.title, on: !model.wideLayout && !MorphTopBar.active(model))
+            .pageHeading(tab.title(isDuo: model.isDuo), on: !model.wideLayout && !MorphTopBar.active(model))
             // On the Duo, every root tab carries the shared vertical strip items (Search, Bot, Compose) or upright Compose.
             .duoRootToolbar(tab: tab)
             // Out of the accessibility tree while another tab is up. RootView hides the whole

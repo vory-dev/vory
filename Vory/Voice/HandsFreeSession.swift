@@ -167,7 +167,7 @@ final class HandsFreeSession {
             switch VoiceSettings.liveProvider {
             case .gemini:
                 guard let key = GeminiLive.Key.value ?? (GeminiLive.overrideURL != nil ? "stand-in" : nil) else {
-                    return (nil, forced ? "Live needs your Gemini key in Settings › Voice." : nil)
+                    return (nil, forced ? "Live needs your Gemini key in \(SettingsPage.voice.path)." : nil)
                 }
                 // The Barge-in and Pause settings reach the live model too (#234).
                 return (GeminiLive.Session.Config(voice: VoiceSettings.geminiVoice, systemInstruction: LivePersona.instruction(botName: botName), key: key,

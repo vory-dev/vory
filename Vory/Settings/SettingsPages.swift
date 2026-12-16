@@ -44,7 +44,11 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case settings, more
         var title: String { self == .more ? "More" : "Settings" }
         /// The way there.
-        var path: String { self == .more ? "Settings › More" : "Settings" }
+        var path: String { path(isDuo: false) }
+        func path(isDuo: Bool) -> String {
+            if isDuo { return self == .more ? "More" : "More › Settings" }
+            return self == .more ? "Settings › More" : "Settings"
+        }
     }
 
     var id: String { rawValue }
@@ -63,8 +67,13 @@ enum SettingsPage: String, CaseIterable, Identifiable {
 
     var place: Place { group.place }
 
-    /// The way to the page, as a sentence says it: "Settings › More › System".
-    var path: String { "\(place.path) › \(title)" }
+    /// The way to the page on this device, as a sentence says it: "Settings › More › System", or "More › System" on a Duo.
+    var path: String { path(isDuo: DuoState.isDuoCurrent) }
+
+    func path(isDuo: Bool) -> String {
+        if isDuo, self == .gateways { return "More › \(title)" }
+        return "\(place.path(isDuo: isDuo)) › \(title)"
+    }
 
     var title: String {
         switch self {
@@ -236,7 +245,7 @@ struct SettingsPageRow: View {
     var body: some View {
         NavigationLink { page.destination.untitledPage() } label: {
             if saysPlace {
-                LabeledContent { Text(page.place.title) } label: { label }
+                LabeledContent { Text(page == .gateways && model.isDuo ? "More" : page.place.title) } label: { label }
             } else {
                 label
             }
@@ -287,26 +296,36 @@ struct SettingsSearchResults: View {
     }
 }
 
-/// Settings › More: the gateway's own pages, what the bots work on and what they can do. Settings keeps how Hermes and the app
-/// are set up.
+/// Settings › More (or the More tab's first page on the iPhone Duo): the gateway's own pages, what the bots work on
+/// and what they can do. Settings keeps how Hermes and the app are set up.
 struct MoreView: View {
+    var asRoot = false
     @State private var search = ""
     @State private var searchPresented = false
     /// No page is open over this one.
     @State private var inFront = false
 
     var body: some View {
-        SettingsList {
+        let list = SettingsList {
             if search.isEmpty {
-                SettingsHeaderSection(title: "More", symbol: "ellipsis", color: .gray, description: "What your bots work on, what they can do, and the machine they run on.")
+                if !asRoot {
+                    SettingsHeaderSection(title: "More", symbol: "ellipsis", color: .gray, description: "What your bots work on, what they can do, and the machine they run on.")
+                }
                 SettingsAttentionSection()
+                if asRoot { SettingsCompanionCard() }
                 SettingsGatewaySection(on: .more)
+                if asRoot {
+                    Section {
+                        NavigationLink { SettingsView(asRoot: false).pushedPage() } label: { SettingsLabel("Settings", "gear", .gray) }
+                            .accessibilityIdentifier("more.row.settings")
+                    }
+                }
                 SettingsPageGroups(place: .more)
             } else {
                 SettingsSearchResults(text: search)
             }
         }
-        .pageSearchable(text: $search, isPresented: $searchPresented, prompt: "Search More and Settings", always: true)
+        .pageSearchable(text: $search, isPresented: $searchPresented, prompt: "Search More and Settings", always: !asRoot)
         .onAppear { inFront = true }
         .onDisappear { inFront = false }
         // The Duo's Search, for the Settings tab.
@@ -314,6 +333,14 @@ struct MoreView: View {
             guard inFront, DuoState.shared.tabSearchRequest?.tab == .settings else { return }
             DuoState.shared.tabSearchRequest = nil
             searchPresented = true
+        }
+        if asRoot {
+            list
+                .navigationTitle("More")
+                .tabRoot(.settings)
+                .background(InteractivePopEnabler())
+        } else {
+            list
         }
     }
 }

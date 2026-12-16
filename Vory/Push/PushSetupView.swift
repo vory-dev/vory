@@ -941,7 +941,7 @@ struct RestartCountdownRows: View {
                 #else
                 NavigationLink { GatewayFormView(existing: runtime.connection).id(runtime.connection.id).pushedPage(keepsOwnBar: true) } label: { Label("Sign in again", systemImage: "person.badge.key") }
                 #endif
-                Text("If the gateway already came back, Settings › Companion will show it running; sign in again and the restart is not needed.")
+                Text("If the gateway already came back, \(SettingsPage.companion.path) will show it running; sign in again and the restart is not needed.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }

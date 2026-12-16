@@ -38,7 +38,7 @@ struct CompanionPromptSheet: View {
                         .foregroundStyle(.secondary)
                 }
                 .padding(.top, 6)
-                Text("Settings › Notifications can turn it on later.").font(.caption).foregroundStyle(.tertiary)
+                Text("\(SettingsPage.notifications.path) can turn it on later.").font(.caption).foregroundStyle(.tertiary)
             } else {
                 Text("Unlock Vory's full potential").font(.title2.weight(.bold)).multilineTextAlignment(.center)
                 Text(Self.pitch)
@@ -51,7 +51,7 @@ struct CompanionPromptSheet: View {
                         .foregroundStyle(.secondary)
                 }
                 .padding(.top, 6)
-                Text("Later is fine. Settings will remind you.").font(.caption).foregroundStyle(.tertiary)
+                Text("Later is fine. \(DuoState.shared.isDuo ? "More" : "Settings") will remind you.").font(.caption).foregroundStyle(.tertiary)
             }
         }
         .padding(.horizontal, 28).padding(.bottom, 24)

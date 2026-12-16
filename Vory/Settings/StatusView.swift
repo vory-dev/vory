@@ -222,7 +222,7 @@ struct StatusSections: View {
         return .good
     }
     private func notificationsDetail(_ push: PushRegistrar) -> String {
-        if !push.notificationsEnabled { return "Turned off in Settings › Notifications" }
+        if !push.notificationsEnabled { return "Turned off in \(SettingsPage.notifications.path)" }
         switch push.authorization {
         case .denied: return "Not allowed in \(DeviceWords.settings)"
         case .notDetermined: return "Not asked yet"
@@ -238,7 +238,7 @@ struct StatusSections: View {
         return push.pushToStartToken == nil ? .warn : .good
     }
     private func liveActivityDetail(_ push: PushRegistrar) -> String {
-        if !LiveActivityController.isEnabled { return "Turned off in Settings › Notifications" }
+        if !LiveActivityController.isEnabled { return "Turned off in \(SettingsPage.notifications.path)" }
         if !activitiesAllowed { return "Not allowed for Vory in Settings" }
         return push.pushToStartToken == nil ? "On. The gateway can update a running one; starting one while Vory is closed is not set up yet on \(DeviceWords.this)" : "On, and the gateway can start one while Vory is closed"
     }
@@ -246,12 +246,12 @@ struct StatusSections: View {
 
 /// The Companion row's detail on Status: the first line that holds, read from the setup model.
 @MainActor enum CompanionStatusLine {
-    static func of(_ setup: PushSetupModel) -> String {
+    static func of(_ setup: PushSetupModel, isDuo: Bool = DuoState.isDuoCurrent) -> String {
         if let e = setup.companionCheckError { return "Could not check: \(e)" }
-        guard let v = setup.installedVersion else { return "Not installed. Settings › Companion installs it in one \(DeviceWords.tap)." }
+        guard let v = setup.installedVersion else { return "Not installed. \(SettingsPage.companion.path(isDuo: isDuo)) installs it in one \(DeviceWords.tap)." }
         if setup.companionHealthy { return "Running, version \(v)" }
         // An older script on the gateway's disk is updated first: a restart would only start the old code again.
-        if !setup.installedScriptMatches { return "Running an older version than this build ships. Update it from Settings › Companion." }
+        if !setup.installedScriptMatches { return "Running an older version than this build ships. Update it from \(SettingsPage.companion.path(isDuo: isDuo))." }
         if setup.needsRestart { return "Installed (\(v)) but the gateway has not restarted with it yet. If this stays, restart the gateway." }
         if setup.heartbeat == nil { return "Installed (\(v)) but it has not reported in. Restart the gateway." }
         return "Installed (\(v)) but its last report is old. Is the gateway running?"

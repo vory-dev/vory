@@ -458,6 +458,16 @@ final class AppModel {
             }
         }
 
+        /// The tab's name on this device: the Settings tab is More on the iPhone Duo.
+        func title(isDuo: Bool) -> String {
+            isDuo && self == .settings ? "More" : title
+        }
+
+        /// The tab's icon on this device: the Settings tab uses ellipsis.circle on the iPhone Duo.
+        func symbol(isDuo: Bool) -> String {
+            isDuo && self == .settings ? "ellipsis.circle" : symbol
+        }
+
         /// Pages that exist only when the gateway has the plugin behind them.
         var needsPlugin: String? { self == .kanban ? "Kanban" : nil }
     }

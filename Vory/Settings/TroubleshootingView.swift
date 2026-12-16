@@ -17,7 +17,7 @@ struct TroubleshootingView: View {
         let checks: [String]
     }
 
-    private let topics: [Topic] = [
+    private var topics: [Topic] { [
         Topic(id: "connect", title: "The connection test stops", symbol: "wifi.exclamationmark", checks: [
             "Open the same URL in Safari on \(DeviceWords.this). If the Hermes dashboard does not load there, the \(DeviceWords.kind) cannot reach the gateway and the app cannot either.",
             "Use the dashboard's address (hermes serve, port 9119 unless you changed it), not a chat web UI or an SSH app.",
@@ -36,13 +36,13 @@ struct TroubleshootingView: View {
         Topic(id: "companion", title: "The Companion will not install or restart", symbol: "puzzlepiece.extension", checks: [
             "Install writes files through the dashboard's file API. If it fails, the signed-in account needs permission to write under the profile's home.",
             "Restart reports through the dashboard that is restarting, so its status often never comes back. The app watches for the Companion's first heartbeat instead; give it two minutes.",
-            "If the restart says the session expired, the app renews it once and tries again. If it still fails, sign in again from the card; if Settings › Companion already shows it running, the restart happened.",
+            "If the restart says the session expired, the app renews it once and tries again. If it still fails, sign in again from the card; if \(SettingsPage.companion.path) already shows it running, the restart happened.",
             "After a restart, the gateway must be able to start the plugin: run hermes serve by hand once and read its output if the Companion never reports in.",
-            "Update the Companion from Settings › Companion › Software Update whenever a build asks for it; old versions miss newer features.",
-            "After a Hermes update, sign in again here first. Then, in Settings › Companion, sign the companion in again if it has its own sign-in, and install it again.",
+            "Update the Companion from \(SettingsPage.companion.path) › Software Update whenever a build asks for it; old versions miss newer features.",
+            "After a Hermes update, sign in again here first. Then, in \(SettingsPage.companion.path), sign the companion in again if it has its own sign-in, and install it again.",
         ]),
         Topic(id: "push", title: DeviceWords.isMac ? "No notifications" : "No notifications or Live Activity", symbol: "bell.slash", checks: [
-            "Settings › Companion › This device must show the relay registered and the device file published. Register again if either is missing.",
+            "\(SettingsPage.companion.path) › This device must show the relay registered and the device file published. Register again if either is missing.",
             "\(DeviceWords.settings) › Notifications › Vory must allow alerts\(!DeviceWords.isMac ? ", and Live Activities must be on" : "").",
             "The Companion sends only for chats it mirrors: it attaches to running sessions when they start, so a turn already running when it was installed will not report.",
             "Focus modes and Notification Summary hold alerts back; check the Focus that is on.",
@@ -60,9 +60,9 @@ struct TroubleshootingView: View {
             "\(SettingsPage.gateways.path) › Approval requests says whether the gateway agreed to send them and how many arrived. If it has not agreed, reconnect, or update Hermes on the gateway.",
             "Only actions the gateway's approval mode holds for a person reach \(DeviceWords.this). In a mode that approves low-risk commands on its own, most turns never ask.",
             "A card answered on another client (the dashboard, a terminal) disappears here too; the first answer wins.",
-            DeviceWords.isMac ? "With Confirm from notifications on, an Allow once from a notification opens the chat and asks once more for risky actions. Settings › Security changes that." : "With Confirm from the Lock Screen on, an Allow once from the Live Activity opens the chat and asks once more for risky actions. Settings › Security changes that.",
+            DeviceWords.isMac ? "With Confirm from notifications on, an Allow once from a notification opens the chat and asks once more for risky actions. \(SettingsPage.security.path) changes that." : "With Confirm from the Lock Screen on, an Allow once from the Live Activity opens the chat and asks once more for risky actions. \(SettingsPage.security.path) changes that.",
         ]),
-    ]
+    ] }
 
     var body: some View {
         SettingsList {

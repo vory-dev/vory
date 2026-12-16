@@ -352,7 +352,7 @@ struct CreatorStudio: View {
                         Text("BETA").font(.caption2.weight(.bold)).padding(.horizontal, 5).padding(.vertical, 1)
                             .background(Capsule().fill(Color.vory.opacity(0.15))).foregroundStyle(Color.vory)
                     }
-                    Text(glassAll ? "On for every bot in Settings › Bots." : "The bot as a piece of glass, like the app icon.").font(.caption).foregroundStyle(.secondary)
+                    Text(glassAll ? "On for every bot in \(SettingsPage.bots.path)." : "The bot as a piece of glass, like the app icon.").font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
