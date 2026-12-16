@@ -120,9 +120,18 @@ final class DuoPageButtonsUITests: XCTestCase {
         return found
     }
 
+    /// Reports whether a button's frame lies in the closed Duo's vertical side strip or in the horizontal top bar.
+    private func buttonPlace(_ frame: CGRect, strip: SideStrip) -> String {
+        if strip.edge == "trailing" {
+            return frame.midX >= strip.frame.minX - 6 ? "strip" : "topBar"
+        }
+        return frame.midX <= strip.frame.maxX + 6 ? "strip" : "topBar"
+    }
+
     private func inspectPage(
         name: String,
         buttonIDs: [String],
+        strip: SideStrip,
         failures: inout [String],
         failOnMissingGlyph: Bool
     ) {
@@ -135,11 +144,11 @@ final class DuoPageButtonsUITests: XCTestCase {
             let btn = byID(id)
             let exists = btn.waitForExistence(timeout: 6)
             if !exists, let name2 = Self.names[id], inOverflow(name2) {
-                print("PAGEBTN \(name) id=\(id) overflow=yes label='\(name2)'")
+                print("PAGEBTN \(name) id=\(id) place=overflow overflow=yes label='\(name2)'")
                 continue
             }
             guard exists else {
-                print("PAGEBTN \(name) id=\(id) exists=no label='' frame=(0,0,0,0) hittable=no glyph=no spread=0")
+                print("PAGEBTN \(name) id=\(id) place=missing exists=no label='' frame=(0,0,0,0) hittable=no glyph=no spread=0")
                 if failOnMissingGlyph {
                     failures.append("\(name): button '\(id)' missing")
                 }
@@ -147,11 +156,15 @@ final class DuoPageButtonsUITests: XCTestCase {
             }
             let f = btn.frame
             let hit = btn.isHittable
+            let place = buttonPlace(f, strip: strip)
             let glyph = DuoTestHelpers.checkButtonGlyph(btn, test: self, name: "pagebtn-\(name)-\(id)")
             let frameStr = String(format: "(%.0f,%.0f,%.0f,%.0f)", Double(f.minX), Double(f.minY), Double(f.width), Double(f.height))
-            print("PAGEBTN \(name) id=\(id) exists=yes label='\(btn.label)' frame=\(frameStr) hittable=\(hit ? "yes" : "no") glyph=\(glyph.hasGlyph ? "yes" : "no") spread=\(glyph.spread)")
+            print("PAGEBTN \(name) id=\(id) place=\(place) exists=yes label='\(btn.label)' frame=\(frameStr) hittable=\(hit ? "yes" : "no") glyph=\(glyph.hasGlyph ? "yes" : "no") spread=\(glyph.spread)")
             if failOnMissingGlyph && !glyph.hasGlyph {
                 failures.append("\(name): button '\(id)' drew empty (glyph=no, spread=\(glyph.spread))")
+            }
+            if failOnMissingGlyph && place != "strip" {
+                failures.append("\(name): button '\(id)' stood in \(place) instead of strip (frame=\(frameStr))")
             }
         }
     }
@@ -197,8 +210,12 @@ final class DuoPageButtonsUITests: XCTestCase {
             DuoTestHelpers.captureFailureDiagnostics(self, tag: "pagebtn-wrong-pose", app: app)
             throw XCTSkip("NOT TESTED: requires closed iPhone Duo pose (got \(Int(win.width))x\(Int(win.height)))")
         }
+        guard let strip = app.sideStrip() else {
+            DuoTestHelpers.captureFailureDiagnostics(self, tag: "pagebtn-no-strip", app: app)
+            throw XCTSkip("NOT TESTED: closed Duo side strip could not be read")
+        }
         let isMoreRoot = byID("more.row.gateways").exists
-        print("PAGEBTN POSE closed window \(Int(win.width))x\(Int(win.height)) mode=\(hasMock ? "mock" : "demo") root=\(isMoreRoot ? "more" : "settings")")
+        print("PAGEBTN POSE closed window \(Int(win.width))x\(Int(win.height)) strip=\(strip.readout) mode=\(hasMock ? "mock" : "demo") root=\(isMoreRoot ? "more" : "settings")")
 
         var failures: [String] = []
         var checked: [String] = []
@@ -212,7 +229,7 @@ final class DuoPageButtonsUITests: XCTestCase {
             DuoTestHelpers.captureFailureDiagnostics(self, tag: "pagebtn-no-gateways", app: app)
             throw XCTSkip("NOT TESTED: Gateways row could not be opened")
         }
-        inspectPage(name: "gateways", buttonIDs: ["gateways.add"], failures: &failures, failOnMissingGlyph: true)
+        inspectPage(name: "gateways", buttonIDs: ["gateways.add"], strip: strip, failures: &failures, failOnMissingGlyph: true)
         checked.append("gateways")
 
         let addGatewayBtn = byID("gateways.add")
@@ -266,7 +283,7 @@ final class DuoPageButtonsUITests: XCTestCase {
 
         for spec in workPages {
             if findAndTapRow(ids: spec.rowIDs, topAnchors: workAnchors, pageName: spec.name) {
-                inspectPage(name: spec.name, buttonIDs: spec.buttonIDs, failures: &failures, failOnMissingGlyph: spec.required)
+                inspectPage(name: spec.name, buttonIDs: spec.buttonIDs, strip: strip, failures: &failures, failOnMissingGlyph: spec.required)
                 checked.append(spec.name)
                 if !tapBack(waitFor: spec.rowIDs + workAnchors, stage: spec.name) {
                     DuoTestHelpers.captureFailureDiagnostics(self, tag: "pagebtn-back-\(spec.name)", app: app)
@@ -291,7 +308,7 @@ final class DuoPageButtonsUITests: XCTestCase {
         let settingsAnchors = ["settings.row.gateways", "settings.row.model", "settings.row.env"]
         if !isMoreRoot || enteredSettings {
             if findAndTapRow(ids: ["settings.row.env"], topAnchors: settingsAnchors, pageName: "env") {
-                inspectPage(name: "env", buttonIDs: ["env.add"], failures: &failures, failOnMissingGlyph: hasMock)
+                inspectPage(name: "env", buttonIDs: ["env.add"], strip: strip, failures: &failures, failOnMissingGlyph: hasMock)
                 checked.append("env")
                 _ = tapBack(waitFor: ["settings.row.env"] + settingsAnchors, stage: "env")
             } else {
