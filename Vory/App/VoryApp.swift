@@ -71,6 +71,9 @@ struct VoryApp: App {
                         LocalNotifier.isForeground = true
                         AppRestore.reopenIfDue(model)
                         AppRestore.cameToFront()
+                        #if DEBUG
+                        DemoMode.cameToFront(model)
+                        #endif
                         // A reply that streamed while the app was away is drawn now, once.
                         model.runtime?.isAway = false
                         BotAmbient.shared.displayAsleep = false
@@ -110,6 +113,9 @@ struct VoryApp: App {
                         // Out of sight: streaming replies stop redrawing (see GatewayRuntime.isAway).
                         model.runtime?.isAway = true
                         AppRestore.leftFront(model)
+                        #if DEBUG
+                        DemoMode.leftFront()
+                        #endif
                         CloudBackupTask.schedule()
                         AwayWatch.shared.left(runtime: model.runtime)
                         // Every face holds still out of sight, as on a sleeping Mac: a working bot's

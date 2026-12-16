@@ -17,8 +17,9 @@ struct PushSetupView: View {
     @State private var confirmStartOver = false
     @State private var confirmQuit = false
     #if DEBUG
-    /// `-vory-setup-signin` was read: the wizard opened on the sign-in step once, and a later appearance leaves it be.
-    @State private var openedOnSignIn = false
+    /// `-vory-setup-signin` or `-vory-setup-address` was read: the wizard opened on that step once, and a later appearance leaves
+    /// it be.
+    @State private var openedOnStep = false
     #endif
 
     private var rt: GatewayRuntime? { model.runtime }
@@ -145,8 +146,9 @@ struct PushSetupView: View {
         }
         .task {
             #if DEBUG
-            // `-vory-setup-signin`: open on the sign-in step, so its row can be looked at without the first step's push setup.
-            if !openedOnSignIn, ProcessInfo.processInfo.arguments.contains("-vory-setup-signin") { openedOnSignIn = true; step = .signIn }
+            // `-vory-setup-signin`, `-vory-setup-address`: open on that step, so it can be looked at without the first step's push setup.
+            if !openedOnStep, ProcessInfo.processInfo.arguments.contains("-vory-setup-signin") { openedOnStep = true; step = .signIn }
+            if !openedOnStep, ProcessInfo.processInfo.arguments.contains("-vory-setup-address") { openedOnStep = true; step = .address }
             #endif
             if setup.teamID.isEmpty { setup.teamID = ProvisioningProfile.teamID ?? "" }
             guard let rt else { return }

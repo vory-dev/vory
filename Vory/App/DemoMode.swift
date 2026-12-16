@@ -69,6 +69,20 @@ enum DemoMode {
         store.activeConnectionID = conn.id
     }
 
+    private static var wasAway = false
+    static func leftFront() { wasAway = true }
+    /// `-vory-demo-switch-on-return <name>`: back from the background, the saved gateway of this name becomes the one in use,
+    /// as one does for a chat handed over from it: another gateway picked while a page without a tab bar, a form or an
+    /// alert is still open.
+    static func cameToFront(_ model: AppModel) {
+        guard isOn, wasAway else { return }
+        wasAway = false
+        let args = arguments
+        guard let i = args.firstIndex(of: "-vory-demo-switch-on-return"), args.indices.contains(i + 1),
+              let other = model.store.connections.first(where: { $0.name == args[i + 1] }), other.id != model.store.activeConnectionID else { return }
+        Task { await model.activate(other) }
+    }
+
     /// The stand-in for iCloud: empty, or holding a backup made "on another device".
     static let cloud: MemoryCloudStore? = {
         guard isOn else { return nil }
