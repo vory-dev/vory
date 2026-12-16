@@ -733,7 +733,9 @@ struct CronView: View {
                     Button { showCreate = true } label: { Label("Add scheduled task", systemImage: "plus") }
                         .accessibilityIdentifier("cron.add")
                 }
-                .duoAxisHorizontalOnly(model.isDuo)
+                // Keep the Tasks tab root's + in the horizontal bar so the side strip stays at three buttons;
+                // pushed from More, Scheduled Tasks places its + in the side strip like Gateways and API Keys.
+                .duoAxisHorizontalOnly(model.isDuo && barTab == .cron)
             }
         }
         .morphPageActions([MorphPageAction(id: "cron.add", symbol: "plus", label: "Add scheduled task") { showCreate = true }],
