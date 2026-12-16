@@ -570,6 +570,9 @@ struct MacTaskInspector: View {
     var onOpenChat: (String, String?) -> Void
 
     @Environment(AppModel.self) private var model
+    @Environment(\.macPageShown) private var shown
+    /// Return saves the description only while the Board shows: the page stays mounted behind the others, and Return is theirs.
+    static func saveKey(shown: Bool) -> KeyboardShortcut? { shown ? .defaultAction : nil }
     @State private var detail: KanbanTaskDetail?
     @State private var error: String?
     @State private var comment = ""
@@ -675,7 +678,7 @@ struct MacTaskInspector: View {
                     HStack {
                         Spacer()
                         Button("Cancel") { editingBody = false }
-                        Button("Save") { Task { await saveBody() } }.keyboardShortcut(.defaultAction)
+                        Button("Save") { Task { await saveBody() } }.keyboardShortcut(Self.saveKey(shown: shown))
                     }
                 } else if let b = t.body, !b.isEmpty {
                     MarkdownView(text: b)

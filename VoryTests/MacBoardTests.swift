@@ -1,5 +1,6 @@
 #if os(macOS)
 import Foundation
+import SwiftUI
 import Testing
 @testable import Vory
 @testable import VoryCore
@@ -57,6 +58,14 @@ import Testing
     @Test func theSameColumnOrNoCardIsNothing() {
         guard case .nothing = BoardDrop.decide(ready, to: .ready) else { Issue.record("same column should do nothing"); return }
         guard case .nothing = BoardDrop.decide(nil, to: .todo) else { Issue.record("no card should do nothing"); return }
+    }
+}
+
+/// Return in a task's description: Save has it only while the Board shows.
+@MainActor @Suite struct MacBoardSaveKeyTests {
+    @Test func returnSavesOnlyWhileTheBoardShows() {
+        #expect(MacTaskInspector.saveKey(shown: true) == .defaultAction)
+        #expect(MacTaskInspector.saveKey(shown: false) == nil, "Save takes Return behind another page")
     }
 }
 
