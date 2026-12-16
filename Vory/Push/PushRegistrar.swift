@@ -271,8 +271,8 @@ final class PushRegistrar: PushRegistrationSyncing {
         }
     }
 
-    /// `<profile home>/push/answers/<request id>.json`: this device answered that approval. The
-    /// Companion takes the request's banner down on the other devices and leaves this one be.
+    /// `<profile home>/push/answers/<request id>.json`: this device answered that approval. It takes no banner down: the
+    /// Companion does, once the gateway has settled the approval, and reads here which device to leave be.
     func noteAnswer(requestID: String, session: String, runtime: GatewayRuntime) {
         reloadInstallIDIfUnreadable()
         guard hasSettledInstallID, notificationsEnabled, !requestID.isEmpty, let home = runtime.profileHome else { return }

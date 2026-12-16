@@ -598,6 +598,8 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// Answers this chat's calls in place of the gateway; nil in the app. A test says what each
     /// call gets back, and when.
     var gatewayStandIn: (@MainActor (String, [String: JSONValue]) async throws -> JSONValue)?
+    /// The wait for the socket before an answer goes, in a test; nil in the app. Nil beside `gatewayStandIn`, it's open.
+    var readyStandIn: (@MainActor () async throws -> Void)?
 
     /// The model the chat last ran with (this device's cache), or its bot's default, until the
     /// attach brings `info`: the chip said "Model" for the first frames of every reopened chat
@@ -2639,6 +2641,9 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// the pending approvals) may still have it: put back, an answered card asked for attention
     /// again and a second tap answered a request already closed.
     private var removedHereAt: [String: Date] = [:]
+    /// The names (`names(of:)`) of each card whose answer is on its way to a gateway that replies to it. Until then the
+    /// gateway may go on listing the card, however late the list was asked for (`removedHere`).
+    private var answersOut: [UUID: [String]] = [:]
     /// When each list of open questions still to come was asked for (a snapshot, a look at the
     /// pending approvals). Looks overlap: kept only past the newest one, a card taken down
     /// between an older look and the newest was forgotten, and the older look, coming back
@@ -2744,7 +2749,12 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
 
     private func noteRemovedHere(_ card: PendingCard) {
         let now = Date()
-        for key in [card.id, card.params["request_id"]?.stringValue].compactMap({ $0 }) { removedHereAt[key] = now }
+        for key in Self.names(of: card) { removedHereAt[key] = now }
+    }
+
+    /// What a list of open questions may have a card under: its own id, and its request's.
+    private static func names(of card: PendingCard) -> [String] {
+        [card.id, card.params["request_id"]?.stringValue].compactMap { $0 }
     }
 
     /// A list of open questions asked for at `at`; `listCame` once it has been applied or failed.
@@ -2763,9 +2773,11 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     }
 
     /// Whether the card or request `key` was taken down here at or after `asOf`, when a list
-    /// that still has it was asked for.
+    /// that still has it was asked for, or its answer is still on its way (`answersOut`).
     private func removedHere(_ key: String?, since asOf: Date) -> Bool {
-        guard let key, let at = removedHereAt[key] else { return false }
+        guard let key else { return false }
+        if answersOut.values.contains(where: { $0.contains(key) }) { return true }
+        guard let at = removedHereAt[key] else { return false }
         return at >= asOf
     }
 
@@ -2846,12 +2858,28 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         }
     }
 
-    public func respond(card: PendingCard, result: JSONValue) async {
+    /// What came of an answer to a card, as far as this device can tell.
+    public enum AnswerOutcome: Sendable {
+        /// The gateway took it. The answer to a request of the bot's own gets no reply: handed to the socket, it counts as
+        /// taken.
+        case taken
+        /// Nothing waited for it any more: answered elsewhere, or over.
+        case over
+        /// The gateway refused it, or it never left for want of a connection. The card is back.
+        case notTaken
+        /// It went out and no reply came (a timeout, a connection lost), so it may have been taken. The card is back.
+        case unknown
+    }
+
+    /// Answers a card, and gives back what came of it.
+    @discardableResult public func respond(card: PendingCard, result: JSONValue) async -> AnswerOutcome {
         // The card up now for its question. An approval's queue card gives way to the request's
         // own when that comes (`addCard`), and whoever took it before (the watch, a confirmation)
         // still holds the queue's: answered as that, nothing was taken down and the answer went
-        // through the approval queue while the bot's request waited.
-        let card = approvalCard(named: [card.id]) ?? card
+        // through the approval queue while the bot's request waited. After a reconnect it can be
+        // the other way round, and the two share only the request's id.
+        let card = approvalCard(named: [card.id]) ?? (card.approval?.requestId).flatMap { approvalCard(named: [$0]) } ?? card
+        let asOf = cardAsOf[card.id]
         noteRemovedHere(card)
         cards.removeAll { $0.id == card.id }
         cardShownAt[card.id] = nil
@@ -2859,62 +2887,120 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         if card.method == "approval" {
             runtime.pushRegistrar?.noteAnswer(requestID: card.approval?.requestId ?? card.id, session: storedID, runtime: runtime)
         }
+        // The next two ways get a reply.
+        let answer = UUID()
+        if card.viaPrompt || card.viaApprovalRPC { answersOut[answer] = Self.names(of: card) }
+        defer { answersOut[answer] = nil }
         if card.viaPrompt, let promptID = card.promptID, let generation = card.generation {
-            await respondToPrompt(card, promptID: promptID, generation: generation, result: result)
-            return
+            let outcome = await respondToPrompt(card, promptID: promptID, generation: generation, result: result, asOf: asOf)
+            if outcome == .taken || outcome == .over { answerSettled(card) }
+            return outcome
         }
         if card.viaApprovalRPC, let rid = card.approval?.requestId {
             var params: [String: JSONValue] = ["session_id": .string(runtimeID), "request_id": .string(rid)]
             params["choice"] = result["choice"] ?? "deny"
-            _ = try? await rpc("approval.respond", params)
-            return
+            var sent = false
+            do {
+                try await answerReady()
+                sent = true
+                let r = try await rpc("approval.respond", params)
+                // How many waiting approvals the answer settled: none when this one was answered elsewhere, or is over.
+                // An older gateway doesn't say.
+                let taken = r["resolved"]?.intValue != 0
+                let line = taken ? "Approval: \(result["choice"]?.stringValue ?? "?")" : "Answered on another device"
+                items.append(TranscriptItem(id: UUID().uuidString, kind: .system(text: line, symbol: "checkmark.shield")))
+                answerSettled(card)
+                return taken ? .taken : .over
+            } catch {
+                restoreCard(card, asOf: asOf)
+                items.append(TranscriptItem(id: UUID().uuidString, kind: .error(text: error.localizedDescription)))
+                return Self.outcome(of: error, sent: sent)
+            }
         }
         if let c = inlineAnswers.removeValue(forKey: card.id) { c.resume(returning: result) }
         else { await runtime.socket.respond(to: card.id, result: result) }
         if card.method == "approval" {
             items.append(TranscriptItem(id: UUID().uuidString, kind: .system(text: "Approval: \(result["choice"]?.stringValue ?? "?")", symbol: "checkmark.shield")))
         }
+        return .taken
+    }
+
+    /// The gateway took a card's answer, or nothing waited for it any more. It counts as answered here from now on, so that
+    /// a list asked for while the answer was on its way doesn't bring it back. The card, or the other one of its approval
+    /// (`areTwins`), can have come up meanwhile all the same, as the bot's own request does. It goes, and whoever waits on
+    /// it here is let go with nothing sent.
+    private func answerSettled(_ card: PendingCard) {
+        noteRemovedHere(card)
+        for up in cards where up.id == card.id || Self.areTwins(up, card) {
+            noteRemovedHere(up)
+            cards.removeAll { $0.id == up.id }
+            cardShownAt[up.id] = nil
+            cardWent()
+            runtime.cardNotifier?.cardSettled(up, chat: self)
+            inlineAnswers.removeValue(forKey: up.id)?.resume(returning: nil)
+        }
+    }
+
+    /// The socket open for an answer, as `rpc` waits for it. Waited for apart from the call, so that an answer that never
+    /// left can be told from one that got no reply.
+    private func answerReady() async throws {
+        if let readyStandIn { return try await readyStandIn() }
+        if gatewayStandIn == nil { try await runtime.socket.waitUntilReady() }
+    }
+
+    /// What came of an answer that failed. The error alone doesn't say: the socket fails a call it loses with the same
+    /// `SocketError.notConnected` as one it never took, and both waits end in a timeout. `sent`: the socket was open for it.
+    private static func outcome(of error: Error, sent: Bool) -> AnswerOutcome {
+        (!sent || error is RPCError) ? .notTaken : .unknown
     }
 
     /// An answer to one of the session authority's prompts: the four keys it takes and no other (#665). A turn already
     /// over leaves the card down with a line; one answered elsewhere says so; a socket not attached again yet (an
     /// answer from a notification right after a reconnect) waits once for the chat's re-attach. Anything else puts the
     /// card back, with why.
-    private func respondToPrompt(_ card: PendingCard, promptID: String, generation: Int, result: JSONValue) async {
+    private func respondToPrompt(_ card: PendingCard, promptID: String, generation: Int, result: JSONValue, asOf: Date?) async -> AnswerOutcome {
         let isApproval = card.method == "approval"
         var params: [String: JSONValue] = ["session_id": .string(runtimeID), "execution_generation": .number(Double(generation)),
                                            "prompt_id": .string(promptID)]
         if isApproval { params["choice"] = result["choice"] ?? "deny" } else { params["answer"] = result["answer"] ?? "" }
         for attempt in 0..<2 {
+            var sent = false
             do {
+                try await answerReady()
+                sent = true
                 let r = try await rpc(isApproval ? "approval.respond" : "clarify.respond", params)
                 if r["status"]?.stringValue == "already_resolved" {
                     items.append(TranscriptItem(id: UUID().uuidString, kind: .system(text: "Answered on another device", symbol: "checkmark.shield")))
+                    return .over
                 } else if isApproval {
                     items.append(TranscriptItem(id: UUID().uuidString, kind: .system(text: "Approval: \(result["choice"]?.stringValue ?? "?")", symbol: "checkmark.shield")))
                 }
-                return
+                return .taken
             } catch let e as RPCError where e.message == "stale_generation" {
                 items.append(TranscriptItem(id: UUID().uuidString, kind: .system(text: Self.noLongerWaitingLine(card), symbol: "clock")))
-                return
+                return .over
             } catch let e as RPCError where e.message == "permission_denied" && attempt == 0 {
                 let deadline = Date().addingTimeInterval(10)
                 while isResuming, Date() < deadline { try? await Task.sleep(for: .milliseconds(250)) }
             } catch {
-                restoreCard(card)
+                restoreCard(card, asOf: asOf)
                 items.append(TranscriptItem(id: UUID().uuidString, kind: .error(text: error.localizedDescription)))
-                return
+                return Self.outcome(of: error, sent: sent)
             }
         }
-        restoreCard(card)
+        restoreCard(card, asOf: asOf)
+        return .notTaken
     }
 
-    /// A prompt card whose answer didn't go: up again, asking for attention, with no second notification.
-    private func restoreCard(_ card: PendingCard) {
-        guard !cards.contains(where: { $0.id == card.id }) else { return }
-        removedHereAt[card.id] = nil
+    /// A card whose answer didn't go: up again, asking for attention, with no second notification. Not beside the other
+    /// card of its approval (`areTwins`), which may have come meanwhile; and an older list still on its way doesn't take
+    /// it for one answered here. `asOf`: its `cardAsOf` from before the answer, since the gateway hasn't listed it anew.
+    private func restoreCard(_ card: PendingCard, asOf: Date?) {
+        guard !cards.contains(where: { $0.id == card.id || Self.areTwins($0, card) }) else { return }
+        for key in Self.names(of: card) { removedHereAt[key] = nil }
         cards.append(card)
         cardShownAt[card.id] = Date()
+        cardAsOf[card.id] = asOf
         runtime.setAttention(storedID: storedID, needed: true)
         activity.update(for: self, attention: true)
     }
@@ -3141,7 +3227,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             // Hermes's session authority asks by event, not by request (#665).
             guard runtime.sessionAuthority, var card = Self.promptCard(p, sessionID: runtimeID) else { break }
             noteGeneration(card.generation)
-            guard removedHereAt[card.id] == nil, (card.generation ?? 0) >= (executionGeneration ?? 0) else { break }
+            guard !removedHere(card.id, since: .distantPast), (card.generation ?? 0) >= (executionGeneration ?? 0) else { break }
             // The authority's approval names no tool. It's asked from inside a tool call whose start this chat has,
             // so the one tool still running is the one asking; with none or several, the card has no tool line (#666).
             if card.method == "approval", let tool = soleRunningTool(), case .object(var params) = card.params, params["tool_name"] == nil {

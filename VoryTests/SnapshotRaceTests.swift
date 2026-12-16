@@ -616,7 +616,11 @@ actor SnapshotBuildGate {
         rt.cardNotifier = notes
         let c = openChat(rt)
         let calls = Calls(holding: ["approval.pending"])
-        c.gatewayStandIn = { name, _ in try await calls.call(name) }
+        // The gateway takes the answer: one that fails puts its card back (#916).
+        c.gatewayStandIn = { name, _ in
+            if name == "approval.respond" { return ["resolved": 1] }
+            return try await calls.call(name)
+        }
         let pending = try #require(question("approval").queued)
         await c.apply(snapshot: snapshot(running: true, prompt: "Free up space", pending: pending))
         #expect(c.cards.map(\.id) == ["queue-ap-1"])
