@@ -51,9 +51,26 @@ struct NewChatSheet: View {
     /// close takes them away.
     @State private var started = false
     @Namespace private var composerSpace
-    /// The project the chat starts in ("" for none): the Chats filter's project, else the
-    /// gateway's active one. Only shown when the gateway has projects.
-    @State private var projectID = ""
+    /// The project picked for the chat, with its bot: at first the Chats filter's project, else the
+    /// gateway's active one, both the selected bot's. Another bot in To: clears it (#887).
+    @State private var picked: NewChatProject?
+    /// The projects of the bots asked by name from here, for one the chat list hasn't read.
+    @State private var asked: [String: [Project]] = [:]
+
+    /// The bot "In:" lists the projects of: the one in To:, else the selected one.
+    private var projectBot: String { chosen.first?.name ?? runtime.selectedProfile ?? "" }
+    /// That bot's projects; nil while they aren't known.
+    private var projects: [Project]? { runtime.projects.open(for: projectBot) ?? asked[projectBot] }
+    /// The project the chat starts in.
+    private var project: Project? { NewChatProject.start(picked, for: projectBot, in: projects) }
+    private var projectID: Binding<String> {
+        Binding { project?.id ?? "" } set: { picked = $0.isEmpty ? nil : NewChatProject(bot: projectBot, id: $0) }
+    }
+    /// The bot in To: when nobody has read its projects.
+    private var unreadBot: String? {
+        guard runtime.projects.available == true, !projectBot.isEmpty, runtime.projects.open(for: projectBot) == nil else { return nil }
+        return projectBot
+    }
 
     private var candidates: [ProfileInfo] {
         let q = typed.trimmingCharacters(in: .whitespaces).lowercased()
@@ -164,28 +181,45 @@ struct NewChatSheet: View {
             .allowsHitTesting(!listSqueezed)
             .accessibilityHidden(listSqueezed)
             #endif
-            .onAppear { if let initialProjectID, projectID.isEmpty { projectID = initialProjectID } }
+            .onAppear { if let initialProjectID, picked == nil { picked = NewChatProject(bot: runtime.selectedProfile ?? "", id: initialProjectID) } }
 
-            if chosen.count <= 1, runtime.projects.available == true, !runtime.projects.open.isEmpty {
+            // Not for a bot known to have no projects.
+            if chosen.count <= 1, runtime.projects.available == true, projects?.isEmpty != true {
                 HStack(spacing: 8) {
                     Text("In:").foregroundStyle(.secondary)
                     Menu {
-                        Picker("Project", selection: $projectID) {
-                            Label("No project", systemImage: "folder.badge.questionmark").tag("")
-                            ForEach(runtime.projects.open) { p in Label(p.name, systemImage: "folder.fill").tag(p.id) }
+                        if let projects {
+                            Picker("Project", selection: projectID) {
+                                Label("No project", systemImage: "folder.badge.questionmark").tag("")
+                                ForEach(projects) { p in Label(p.name, systemImage: "folder.fill").tag(p.id) }
+                            }
+                        } else {
+                            Text(ProjectMover.notLoaded)
                         }
                     } label: {
                         HStack(spacing: 5) {
-                            Image(systemName: projectID.isEmpty ? "folder" : "folder.fill")
-                            Text(runtime.projects.project(id: projectID)?.name ?? "No project")
+                            Image(systemName: project == nil ? "folder" : "folder.fill")
+                            Text(project?.name ?? "No project")
                             Image(systemName: "chevron.up.chevron.down").font(.caption2)
                         }
                         .font(.subheadline)
+                        #if os(iOS)
+                        // 44 points to a touch, wide and high: through the empty space around the row, up to the bots' list and down
+                        // to the message's card, over neither. The padding outside takes it back, so the row stays as high
+                        // as its words.
+                        .frame(minWidth: 44, minHeight: 20, alignment: .leading).padding(.top, 8).padding(.bottom, 16).contentShape(.rect)
+                        #endif
                     }
-                    .accessibilityLabel("Project: \(runtime.projects.project(id: projectID)?.name ?? "none")")
+                    .accessibilityLabel("Project: \(project?.name ?? "none")")
+                    #if os(iOS)
+                    .padding(.top, -8).padding(.bottom, -16)
+                    #endif
                     Spacer()
                 }
                 .padding(.horizontal, 16).padding(.bottom, 8)
+                #if os(iOS)
+                .padding(.top, 8)
+                #endif
             }
             // The first message, in the chat's own composer.
             if let draft {
@@ -224,6 +258,11 @@ struct NewChatSheet: View {
             }
         }
         .onChange(of: chosen.first?.name) { _, name in retarget(to: name) }
+        .onChange(of: projectBot) { _, bot in picked = NewChatProject.kept(picked, for: bot) }
+        .task(id: unreadBot) {
+            guard let bot = unreadBot, let open = await runtime.projects.askOpen(for: bot) else { return }
+            asked[bot] = open
+        }
         // Closed without starting: the files picked for it go.
         .onDisappear { if !started, let draft { for a in draft.staged { draft.removeStaged(a.id) } } }
     }
@@ -253,7 +292,7 @@ struct NewChatSheet: View {
         guard chosen.count == 1, let draft else { error = chosen.isEmpty ? "Choose a bot first." : "Voice mode is a conversation with one bot."; return }
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         started = true
-        onStart(.chat(profile: chosen[0].name, text: t, attachments: draft.staged, cwd: runtime.projects.project(id: projectID)?.startPath, voice: true,
+        onStart(.chat(profile: chosen[0].name, text: t, attachments: draft.staged, cwd: project?.startPath, voice: true,
                       model: draft.pendingModel, reasoning: draft.pendingReasoning))
         dismiss()
     }
@@ -291,7 +330,7 @@ struct NewChatSheet: View {
         if chosen.count == 1 {
             guard !t.isEmpty || !draft.staged.isEmpty else { return }
             started = true
-            onStart(.chat(profile: chosen[0].name, text: t, attachments: draft.staged, cwd: runtime.projects.project(id: projectID)?.startPath, voice: initialVoice,
+            onStart(.chat(profile: chosen[0].name, text: t, attachments: draft.staged, cwd: project?.startPath, voice: initialVoice,
                           model: draft.pendingModel, reasoning: draft.pendingReasoning))
             dismiss()
             return
@@ -306,5 +345,21 @@ struct NewChatSheet: View {
             onStart(.group(room: room, text: t))
             dismiss()
         } catch { self.error = error.localizedDescription }
+    }
+}
+
+/// The project picked for a new chat, and the bot it belongs to. Projects are kept per bot, so one picked for a bot
+/// counts for that bot alone, and it is gone once another is in To: (#887).
+struct NewChatProject: Equatable {
+    var bot: String
+    var id: String
+
+    /// What stays picked with `bot` in To:.
+    static func kept(_ picked: Self?, for bot: String) -> Self? { picked?.bot == bot ? picked : nil }
+
+    /// The project a chat with `bot` starts in, among that bot's `open` ones: nil for none, and while they aren't known.
+    static func start(_ picked: Self?, for bot: String, in open: [Project]?) -> Project? {
+        guard let id = kept(picked, for: bot)?.id else { return nil }
+        return open?.first { $0.id == id }
     }
 }

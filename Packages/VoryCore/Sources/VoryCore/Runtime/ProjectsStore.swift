@@ -84,6 +84,16 @@ public final class ProjectsStore {
         if bot == projectsBot { return open }
         return others[bot]?.projects.filter { !$0.isArchived }
     }
+
+    /// `profile`'s open projects, asked for by name, for a new chat with a bot nobody has read: the other bots are read
+    /// only while the chat list shows every bot. Only the list is asked for, as the grouping is the gateway's heavy call
+    /// and a new chat sits in no project yet. The answer is the caller's and isn't kept in `others`, where a bot without
+    /// its grouping would show its chats as being in no project. Nil when the gateway gave no answer (#887).
+    public func askOpen(for profile: String) async -> [Project]? {
+        guard available == true, let gateway,
+              let r: ProjectsListResponse = try? await gateway.call("projects.list", [:], profile).decode() else { return nil }
+        return r.projects.filter { !$0.isArchived }
+    }
     /// The project id a chat sits in, whichever bot it belongs to.
     public func projectID(forSession id: String) -> String? {
         if let pid = membership[id] { return pid }

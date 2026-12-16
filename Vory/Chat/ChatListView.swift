@@ -567,25 +567,35 @@ struct ChatListView: View {
     /// narrowed to, with nothing to fill in first.
     private func openFreshChat() {
         guard model.selectedTab == .chats, let runtime else { returnFromCompose(); return }
-        let profile = model.composeProfile ?? runtime.selectedProfile
-        var cwd: String? = nil
-        if !prefs.projectFilter.isEmpty, prefs.projectFilter != "__none__" { cwd = runtime.projects.project(id: prefs.projectFilter)?.startPath }
-        open(ChatRoute(storedID: nil, title: nil, profile: profile, cwd: cwd), returningTo: model.composeReturnTab)
+        open(Self.composeRoute(model.composeProfile, selectedProfile: runtime.selectedProfile, filter: prefs.projectFilter, projects: runtime.projects),
+             returningTo: model.composeReturnTab)
+    }
+
+    /// The chat the compose circle opens: a fresh one with the bot whose page is open, else the bot the list shows.
+    static func composeRoute(_ composeProfile: String?, selectedProfile: String?, filter: String, projects: ProjectsStore) -> ChatRoute {
+        let profile = composeProfile ?? selectedProfile
+        return ChatRoute(storedID: nil, title: nil, profile: profile, cwd: filterFolder(for: profile, filter: filter, projects: projects))
+    }
+
+    /// Where a fresh chat with `profile` starts: in the project the list is narrowed to, when that's one of the bot's own
+    /// open projects. Nil for another bot's, and while the bot's projects aren't known (#887).
+    static func filterFolder(for profile: String?, filter: String, projects: ProjectsStore) -> String? {
+        projects.open(for: profile)?.first { $0.id == filter }?.startPath
     }
 
     /// A fresh chat with the bot asked for (else the selected one), in the filter's project,
     /// and voice mode as soon as it exists; ending voice mode leaves the person in the chat.
     private func openVoiceChat(_ request: AppModel.VoiceChatRequest) {
         guard model.selectedTab == .chats, let runtime else { returnFromCompose(); return }
-        var cwd: String? = nil
-        if !prefs.projectFilter.isEmpty, prefs.projectFilter != "__none__" { cwd = runtime.projects.project(id: prefs.projectFilter)?.startPath }
-        open(Self.voiceRoute(request, selectedProfile: runtime.selectedProfile, cwd: cwd), returningTo: model.composeReturnTab)
+        open(Self.voiceRoute(request, selectedProfile: runtime.selectedProfile, filter: prefs.projectFilter, projects: runtime.projects),
+             returningTo: model.composeReturnTab)
     }
 
     /// The chat a Voice Chat request opens: a fresh one with the bot asked for, else the bot
     /// the list shows, in the project filtered to, straight into voice mode.
-    static func voiceRoute(_ request: AppModel.VoiceChatRequest, selectedProfile: String?, cwd: String?) -> ChatRoute {
-        ChatRoute(storedID: nil, title: nil, profile: request.profile ?? selectedProfile, cwd: cwd, startVoice: true)
+    static func voiceRoute(_ request: AppModel.VoiceChatRequest, selectedProfile: String?, filter: String, projects: ProjectsStore) -> ChatRoute {
+        let profile = request.profile ?? selectedProfile
+        return ChatRoute(storedID: nil, title: nil, profile: profile, cwd: filterFolder(for: profile, filter: filter, projects: projects), startVoice: true)
     }
 
     /// Back to the tab the compose circle was tapped on, if it was not this one.

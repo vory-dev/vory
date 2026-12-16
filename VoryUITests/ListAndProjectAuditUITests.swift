@@ -8,11 +8,13 @@ private final class Answer: @unchecked Sendable {
     func get() -> Data? { lock.lock(); defer { lock.unlock() }; return data }
 }
 
-/// The accessibility audits for what the chat list and Move to Project say when a bot's answer is missing: each screen in
-/// the state that shows it, for the gate's three types.
+/// The accessibility audits for what the chat list, Move to Project and New Message say when a bot's answer is missing:
+/// each screen in the state that shows it, for the gate's three types.
 /// - #871: the list's red line over the other bots' chats, and alone on a page with no chat to show.
 /// - #874: the spinner while a search waits for its first answer, and a search's red line over its results.
 /// - #872: Move to Project for a bot whose projects aren't known, in a chat's menu and as the sheet.
+/// - #887: "In:" for another bot's projects, read and not; and the room it has for a touch, at the normal text size, with a
+///   project of one letter, and at the largest text size, with the list over it and the message under it.
 ///
 /// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN point at the mock gateway, started with `--extra-bots 1` (three bots:
 /// default, work, ops). HERMES_E2E_BUNDLE picks the app (the demo copy by default).
@@ -80,9 +82,11 @@ final class ListAndProjectAuditUITests: XCTestCase {
         _ = try? ask("/api/_mock/bot-faults", [:])
     }
 
-    /// A fault for each bot, every bot listing its own chats and projects only.
-    private func faults(each bots: [String: [String: Any]]) throws {
-        let set = try ask("/api/_mock/bot-faults", ["bots": bots, "own": true])
+    /// A fault for each bot, every bot listing its own chats and projects only. `projects` names a bot's own project.
+    private func faults(each bots: [String: [String: Any]], projects: [String: String] = [:]) throws {
+        var body: [String: Any] = ["bots": bots, "own": true]
+        if !projects.isEmpty { body["projects"] = projects }
+        let set = try ask("/api/_mock/bot-faults", body)
         XCTAssertEqual(set["on"] as? Bool, true)
     }
     /// The same fault for each of `bots`.
@@ -93,7 +97,7 @@ final class ListAndProjectAuditUITests: XCTestCase {
 
     // MARK: The screen
 
-    private func launch(allBots: Bool, _ before: () throws -> Void = {}) throws {
+    private func launch(allBots: Bool, largestText: Bool = false, _ before: () throws -> Void = {}) throws {
         let e = ProcessInfo.processInfo.environment
         guard let url = e["HERMES_E2E_URL"], let t = e["HERMES_E2E_TOKEN"], !url.isEmpty, !t.isEmpty else {
             throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
@@ -107,6 +111,8 @@ final class ListAndProjectAuditUITests: XCTestCase {
         app.launchArguments = ["-vory-demo-gateway", url, t, "Workshop", "-companionPromptShown", "YES", "-launchTab", "chats",
                                "-colorSchemePreference", "light", "-chats.allBots", allBots ? "<true/>" : "<false/>",
                                "-chats.byProject", "<false/>", "-chats.sort", "recent"]
+        // For this launch of the app only: the simulator keeps its own text size.
+        if largestText { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
         app.launch()
     }
 
@@ -377,6 +383,260 @@ final class ListAndProjectAuditUITests: XCTestCase {
         guard let line = text(Self.notLoaded) else { throw nothing("move-sheet", "the sheet doesn't say the projects haven't loaded") }
         guard !any("identifier BEGINSWITH 'move.project.'").firstMatch.exists else { throw nothing("move-sheet", "the sheet offers a project or \"No project\" too") }
         try audit("move-sheet", changed: withItsRow(line)) { self.text(Self.notLoaded, within: 2) != nil }
+        judge()
+    }
+
+    // MARK: New Message, another bot's projects
+
+    private func inMenu(within seconds: Double = 10) -> XCUIElement? {
+        onScreen(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Project: '")), within: seconds)
+    }
+
+    /// New Message, open, with no bot picked.
+    private func compose(_ step: String, largestText: Bool = false) throws {
+        // At the largest text size that chat can be below the screen: any row will do, and In: and the bots say the rest.
+        let list = largestText ? app.cells.firstMatch.waitForExistence(timeout: 40) : chat(Self.defaultsChat) != nil
+        guard list, let new = onScreen(app.buttons.matching(identifier: "chats.new")) else { throw nothing(step, "no list, or no compose circle") }
+        pause(2)
+        new.press(forDuration: 1.0)
+        guard app.textFields["Bot name"].firstMatch.waitForExistence(timeout: 15) else { throw nothing(step, "New Message didn't open") }
+        // In: is there before a bot is picked, so the gateway is known to have projects.
+        guard inMenu() != nil else { throw nothing(step, "no In: for the selected bot") }
+    }
+
+    private func addWork(_ step: String) throws {
+        guard let card = onScreen(app.staticTexts.matching(NSPredicate(format: "label ==[c] 'work'"))) else { throw nothing(step, "no work to add") }
+        card.tap()
+        pause(2)
+        guard onScreen(any("label BEGINSWITH[c] 'work,'"), within: 5) != nil else { throw nothing(step, "work isn't in To:") }
+    }
+
+    /// "In:" itself, with work in To:. Nothing here needs the change, so the same test reads an older build.
+    func testInForAnotherBotPassesTheAudit() throws {
+        let step = "in-closed"
+        try launch(allBots: false) { try self.faults([], [:]) }
+        defer { calm() }
+        try compose(step)
+        try addWork(step)
+        guard let menu = inMenu() else { throw nothing(step, "no In: with work in To:") }
+        try audit(step, changed: keys(menu)) { self.inMenu(within: 2) != nil }
+        judge()
+    }
+
+    /// Its menu, open: on work's own projects once they're read, and on a line that says they haven't loaded.
+    func testInsMenuForAnotherBotPassesTheAudit() throws {
+        try launch(allBots: false) { try self.faults([], [:]) }
+        defer { calm() }
+        try compose("in-open")
+        try addWork("in-open")
+        guard let read = inMenu() else { throw nothing("in-open", "no In: with work in To:") }
+        read.tap()
+        guard let own = button("Work project"), let none = button("No project") else { throw nothing("in-open", "the menu doesn't offer work's own project and \"No project\"") }
+        try audit("in-open", changed: keys(own, none)) { self.button("Work project", within: 2) != nil }
+
+        app.terminate()
+        app.launch()
+        try compose("in-unread")
+        // The app's socket is dropped and a new one gets no answer for 2 minutes, so work's projects stay unread.
+        try ask("/mock/fault?mode=ready-held&count=120")
+        try addWork("in-unread")
+        guard let unread = inMenu() else { throw nothing("in-unread", "no In: for a bot whose projects aren't known") }
+        unread.tap()
+        guard let words = onScreen(any("label CONTAINS %@", Self.notLoaded)) else { throw nothing("in-unread", "the menu doesn't say the projects haven't loaded") }
+        guard button("No project", within: 1) == nil else { throw nothing("in-unread", "the menu offers \"No project\" too") }
+        try audit("in-unread", changed: keys(words)) { self.onScreen(self.any("label CONTAINS %@", Self.notLoaded), within: 2) != nil }
+        judge()
+    }
+
+    // MARK: New Message, the room "In:" has
+
+    /// Where everything around "In:" is, in one reading of the screen.
+    private struct Room {
+        let window: CGRect, sheetTop: CGFloat, list: CGRect, menu: CGRect, words: CGRect, field: CGRect
+        /// The keyboard's top, or nil with none on the screen.
+        let keyboard: CGFloat?
+        /// What can be tapped in the bots' list: its rows, top to bottom.
+        let bots: [Key]
+
+        @MainActor init?(_ all: [any XCUIElementSnapshot], window w: CGRect) {
+            guard let close = all.first(where: { $0.identifier == "newchat.close" }),
+                  let menu = all.first(where: { $0.elementType == .button && $0.label.hasPrefix("Project: ") }),
+                  let words = all.first(where: { $0.elementType == .staticText && $0.label == "In:" }),
+                  let field = all.first(where: { $0.identifier == "newchat.text" }),
+                  let list = all.first(where: {
+                      $0.elementType == .scrollView && $0.frame.minY >= close.frame.maxY && $0.frame.minY < words.frame.minY && $0.frame.width > w.width / 2
+                  }) else { return nil }
+            window = w
+            // The close button sits 14 points under the sheet's top edge.
+            sheetTop = close.frame.minY - 14
+            self.list = list.frame; self.menu = menu.frame; self.words = words.frame; self.field = field.frame
+            keyboard = all.first { $0.elementType == .keyboard && $0.frame.height > 100 && $0.frame.minY < w.maxY - 100 }?.frame.minY
+            bots = ListAndProjectAuditUITests.tree(list).filter { $0.elementType == .button && !$0.label.isEmpty }.map { Key($0) }
+                .sorted { $0.frame.minY < $1.frame.minY }
+        }
+
+        /// The top of the message's card, by the field in it: 12 points over the field, and at the normal text size half of what
+        /// the field's line is short of its row as well (28 points without the 2 over it).
+        var card: CGFloat { field.minY - 12 - max(0, (28 - field.height) / 2) }
+        /// The same edge by "In:", where the text is at its normal size: the row of In: ends 8 points over the message, and the
+        /// card starts 8 under that.
+        var cardByIn: CGFloat { words.maxY + 16 }
+        var line: String {
+            "window \(Int(window.width)) by \(Int(window.height)), sheet from \(sheetTop), bots' list \(list.minY) to \(list.maxY) (\(list.height) high), "
+                + "In: \(words.minY) to \(words.maxY), its button \(menu.minY) to \(menu.maxY) (\(menu.height) high, \(menu.width) wide), "
+                + "card from \(card) by its field and \(cardByIn) by In:, the message's field from \(field.minY) (\(field.height) high), "
+                + "keyboard \(keyboard.map { "from \($0)" } ?? "away")"
+        }
+        /// What's wrong with the room "In:" has: nothing on the list's side, nothing on the message's. Half a point is rounding.
+        var faults: [String] {
+            var all: [String] = []
+            if menu.height < 43.5 { all.append("the button is \(menu.height) high to a touch, under 44") }
+            // Told by a project of one letter alone: a longer name is wider than that with its folder and arrows.
+            if menu.width < 43.5 { all.append("the button is \(menu.width) wide to a touch, under 44") }
+            if menu.minY < list.maxY - 0.5 { all.append("the button covers \(list.maxY - menu.minY) of the bots' list") }
+            if menu.maxY > card + 0.5 { all.append("the button covers \(menu.maxY - card) of the message's card") }
+            if words.maxY > card + 0.5 { all.append("In: covers \(words.maxY - card) of the message's card") }
+            return all
+        }
+    }
+
+    private func room() -> Room? { Room(everything(in: app), window: app.windows.firstMatch.frame) }
+    private func room(_ step: String) throws -> Room {
+        pause(1)
+        guard let r = room() else { throw nothing(step, "the close button, the bots' list, In: and the message aren't all on the screen") }
+        say(step, "ROOM", r.line)
+        // Two ways to the card's edge with nothing in common but the layout: apart, one of them doesn't fit it any more, and what
+        // the button covers can't be told.
+        guard r.words.height >= 30 || abs(r.card - r.cardByIn) < 1 else {
+            throw nothing(step, "the message's card starts at \(r.card) by its field and at \(r.cardByIn) by In:, so its edge isn't known")
+        }
+        return r
+    }
+    private func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+        app.windows.firstMatch.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+    }
+
+    /// Whether a tap at a place on the button, or beside it, opens its menu. An open one is closed by picking `choice`, which is
+    /// only in it. The button is looked up before each tap: a menu that closes can move what's around it. With no button to aim
+    /// at, nothing is tapped, and that's no answer.
+    private func opens(_ step: String, _ place: String, _ choice: String, _ at: (CGRect) -> CGPoint) throws -> Bool {
+        guard let now = room()?.menu else { throw nothing(step, "\(place): In: and what's around it can't be read, so there was no tap") }
+        let to = at(now)
+        point(to.x, to.y).tap()
+        let open = button(choice, within: 3)
+        print("LISTAUDIT \(step) TAP \(place), at \(to.x), \(to.y), the button \(now): \(open == nil ? "no menu" : "the menu")")
+        guard let picked = open else { return false }
+        picked.tap()
+        pause(1.5)
+        return true
+    }
+
+    /// A tap on the button's middle, then one at each place, wanted to open the menu or not.
+    private func taps(_ step: String, _ choice: String, _ places: [(String, (CGRect) -> CGPoint, Bool)]) throws {
+        guard try opens(step, "its middle", choice, { CGPoint(x: $0.midX, y: $0.midY) }) else { throw nothing(step, "a tap on its middle opens no menu") }
+        for (place, at, wanted) in places {
+            let did = try opens(step, place, choice, at)
+            if did != wanted { flagged.append("\(step): a tap \(place) opens \(did ? "the menu" : "no menu")") }
+        }
+        guard button(choice, within: 1) == nil, inMenu(within: 2) != nil else { throw nothing(step, "a menu is still open, or In: has gone") }
+    }
+
+    /// The button at the normal text size, with no bot picked and the keyboard up: its height, what's next to it, and a tap
+    /// just inside and just outside its top and bottom. An older build fails on the height, and prints the same numbers.
+    func testInTakesATouchOver44Points() throws {
+        let step = "in-room"
+        try launch(allBots: false) { try self.faults([], [:]) }
+        defer { calm() }
+        try compose(step)
+        let r = try room(step)
+        guard r.keyboard != nil else { throw nothing(step, "the keyboard isn't up") }
+        guard r.words.height < 30 else { throw nothing(step, "the text isn't at its normal size: In: is \(r.words.height) high") }
+        flagged += r.faults.map { "\(step): \($0)" }
+
+        try taps(step, "No project", [
+            ("3 under its top", { CGPoint(x: $0.midX, y: $0.minY + 3) }, true), ("3 over its bottom", { CGPoint(x: $0.midX, y: $0.maxY - 3) }, true),
+            ("3 over its top", { CGPoint(x: $0.midX, y: $0.minY - 3) }, false), ("3 under its bottom", { CGPoint(x: $0.midX, y: $0.maxY + 3) }, false),
+        ])
+        say(step, flagged.isEmpty ? "PASS" : "FAIL", flagged.isEmpty ? "\(r.menu.height) points high and \(r.menu.width) wide, nothing covered, 5 taps as wanted" : "\(flagged)")
+        judge()
+    }
+
+    /// The same room with a project of one letter, the narrowest the button gets: without a least width its folder, the letter
+    /// and the arrows make fewer than 44 points. It's work's own project here, picked from the menu first, and the taps are just
+    /// inside and just outside its left and right.
+    func testInForAProjectOfOneLetterTakesATouch44PointsWide() throws {
+        let step = "in-short", name = "i"
+        try launch(allBots: false) { try self.faults(each: [:], projects: ["work": name]) }
+        defer { calm() }
+        try compose(step)
+        try addWork(step)
+        guard let menu = inMenu() else { throw nothing(step, "no In: with work in To:") }
+        menu.tap()
+        guard let own = button(name) else { throw nothing(step, "the menu doesn't offer work's project \"\(name)\"") }
+        own.tap()
+        pause(1.5)
+        guard button("Project: \(name)", within: 5) != nil else { throw nothing(step, "In: doesn't show \"\(name)\"") }
+        let r = try room(step)
+        guard r.words.height < 30 else { throw nothing(step, "the text isn't at its normal size: In: is \(r.words.height) high") }
+        flagged += r.faults.map { "\(step): \($0)" }
+
+        try taps(step, name, [
+            ("1 inside its left", { CGPoint(x: $0.minX + 1, y: $0.midY) }, true), ("1 inside its right", { CGPoint(x: $0.maxX - 1, y: $0.midY) }, true),
+            ("3 left of it", { CGPoint(x: $0.minX - 3, y: $0.midY) }, false), ("3 right of it", { CGPoint(x: $0.maxX + 3, y: $0.midY) }, false),
+        ])
+        say(step, flagged.isEmpty ? "PASS" : "FAIL", flagged.isEmpty ? "\(r.menu.width) points wide and \(r.menu.height) high, nothing covered, 5 taps as wanted" : "\(flagged)")
+        judge()
+    }
+
+    /// The same room at the largest text size, and the last bot in the list: it can be scrolled fully into view. With the
+    /// keyboard up a row can be higher than the list is; then it's put away first, with a drag down from the list.
+    func testInAtTheLargestTextSize() throws {
+        let step = "in-largest"
+        try launch(allBots: false, largestText: true) { try self.faults([], [:]) }
+        defer { calm() }
+        try compose(step, largestText: true)
+        let up = try room(step)
+        guard up.words.height > 45 else { throw nothing(step, "the text isn't at its largest: In: is \(up.words.height) high") }
+        guard up.keyboard != nil else { throw nothing(step, "the keyboard isn't up") }
+        flagged += up.faults.map { "\(step), keyboard up: \($0)" }
+
+        var seen = Set<String>()
+        /// The last bot's row and the list it's in, scrolled to the end: the end is where a drag moves nothing more.
+        func end() throws -> (row: Key, room: Room) {
+            var before: Key?
+            for _ in 0..<12 {
+                guard let now = room(), let last = now.bots.last else { throw nothing(step, "no bot in the list") }
+                seen.formUnion(now.bots.map(\.words))
+                if let before, before.words == last.words, abs(before.frame.minY - last.frame.minY) < 1 { return (last, now) }
+                before = last
+                let x = now.list.midX
+                point(x, now.list.maxY - 8).press(forDuration: 0.05, thenDragTo: point(x, now.list.minY + 8), withVelocity: .slow, thenHoldForDuration: 0.3)
+                pause(0.8)
+            }
+            throw nothing(step, "the list still moves after 12 drags")
+        }
+        func inView(_ row: Key, _ r: Room) -> Bool { row.frame.minY >= r.list.minY - 0.5 && row.frame.maxY <= r.list.maxY + 0.5 }
+
+        let first = try end()
+        let high = first.row.frame.height
+        print("LISTAUDIT \(step) LAST keyboard up: \(first.row.line), the list \(first.room.list.height) high, \(inView(first.row, first.room) ? "fully in view" : "not fully in view")")
+        if !inView(first.row, first.room) {
+            if high <= first.room.list.height { flagged.append("\(step): the last bot's row would fit over the keyboard and doesn't scroll into view") }
+            // The 8 points In: takes from the list mustn't be what keeps it out.
+            if high > first.room.list.height, high <= first.room.list.height + 8 { flagged.append("\(step): the last bot's row is \(high) high and misses the list by less than 8") }
+        }
+
+        let x = first.room.list.midX
+        point(x, first.room.list.minY + 8).press(forDuration: 0.05, thenDragTo: point(x, first.room.window.maxY - 10), withVelocity: .slow, thenHoldForDuration: 0.1)
+        pause(1.5)
+        let down = try room(step)
+        guard down.keyboard == nil else { throw nothing(step, "a drag down from the list doesn't put the keyboard away") }
+        flagged += down.faults.map { "\(step), keyboard away: \($0)" }
+        let last = try end()
+        print("LISTAUDIT \(step) LAST keyboard away: \(last.row.line), the list \(last.room.list.height) high, \(inView(last.row, last.room) ? "fully in view" : "not fully in view")")
+        if !inView(last.row, last.room) { flagged.append("\(step): the last bot can't be scrolled fully into view: row \(last.row.frame), list \(last.room.list)") }
+        guard seen.count == 3 else { throw nothing(step, "\(seen.count) bots seen in the list, not 3: \(seen.sorted())") }
+        say(step, flagged.isEmpty ? "PASS" : "FAIL", flagged.isEmpty ? "nothing covered, and the last of 3 bots fully in view" : "\(flagged)")
         judge()
     }
 }
