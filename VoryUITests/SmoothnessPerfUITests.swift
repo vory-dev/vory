@@ -1149,7 +1149,7 @@ final class SmoothnessPerfUITests: XCTestCase {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "settings")
         // The row is further down the Settings root; rows off screen are not in the tree yet.
-        XCTAssertTrue(any("settings.row.gateways").waitForExistence(timeout: 40), "no settings")
+        XCTAssertTrue(app.waitForSettingsRoot(timeout: 40) && app.goToPage(with: "appearance"), "no settings")
         var row = any("settings.row.appearance")
         for _ in 0..<5 where !row.exists { app.swipeUp(velocity: .slow); pause(0.6); row = any("settings.row.appearance") }
         XCTAssertTrue(row.waitForExistence(timeout: 5), "no Appearance row")
@@ -1278,8 +1278,7 @@ final class SmoothnessPerfUITests: XCTestCase {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "settings")
         // Add Gateway lives on the Gateways page, behind the gateway's row on the Settings root.
-        let gateway = any("settings.row.gateways")
-        XCTAssertTrue(gateway.waitForExistence(timeout: 40), "no gateway row")
+        let gateway = try XCTUnwrap(app.gatewaysRow(timeout: 40), "no gateway row")
         gateway.tap()
         let add = app.buttons["settings.addGateway"].firstMatch
         XCTAssertTrue(add.waitForExistence(timeout: 20), "no Add Gateway")

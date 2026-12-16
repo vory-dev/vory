@@ -90,7 +90,11 @@ final class GatewaySwitchUITests: XCTestCase {
                                "-launchTab", "settings", "-tabLayout", tabs, "-tabLayout.homeFirstApplied", "YES",
                                "-colorSchemePreference", look] + more
         app.launch()
-        guard any("settings.row.gateways").waitForExistence(timeout: 30) else { throw XCTSkip("NOT TESTED: no Gateways row in Settings") }
+        guard app.waitForSettingsRoot(timeout: 30) else { throw XCTSkip("NOT TESTED: no Gateways row in Settings") }
+    }
+
+    private func tapTab(_ id: String, title: String) throws {
+        try XCTUnwrap(app.appTab(id, title: title, timeout: 10), "no \(title) tab").tap()
     }
 
     /// Adds the second gateway through the form, which makes it the one in use, then picks the first again: both have been
@@ -120,7 +124,7 @@ final class GatewaySwitchUITests: XCTestCase {
         pause(3)
         XCTAssertTrue(any("settings.addGateway").exists, "the Gateways page went away while its gateway changed")
         try pick(Self.first)
-        any("tab.settings").tap(); pause(1)
+        try tapTab("settings", title: "Settings"); pause(1)
         try back()
     }
 
@@ -152,7 +156,7 @@ final class GatewaySwitchUITests: XCTestCase {
     /// opened anew when it isn't "Connected": an open one may keep the word it opened with.
     private func pick(_ name: String) throws {
         let other = name == Self.first ? Self.second : Self.first, base = name == Self.first ? one : two
-        any("tab.chats").tap(); pause(1)
+        try tapTab("chats", title: "Chats"); pause(1)
         try openTheMenu()
         let choice = app.buttons[name].firstMatch
         guard choice.waitForExistence(timeout: 5), choice.isHittable else { throw XCTSkip("NOT TESTED: \(name) isn't in the Chats menu") }
@@ -175,13 +179,17 @@ final class GatewaySwitchUITests: XCTestCase {
     }
 
     private func back() throws {
-        let back = any("page.back")
-        guard back.waitForExistence(timeout: 10), back.isHittable else { throw XCTSkip("NOT TESTED: no Back on the page") }
+        guard let back = app.appBack(ids: ["page.back", "BackButton"], timeout: 10) else { throw XCTSkip("NOT TESTED: no Back on the page") }
         back.tap(); pause(1.5)
     }
     /// Opens a page from Settings, by way of More where its row is there. A row further down is there only once the list has been
     /// scrolled to it, and the list stands where the last page left it, so the row can be further up as well.
     private func open(_ id: String) throws {
+        if id == "settings.row.gateways" {
+            guard let gw = app.gatewaysRow(timeout: 10), bringClear(gw, id, orFurtherUp: true) else { throw XCTSkip("NOT TESTED: \(id) can't be tapped") }
+            gw.tap(); pause(2)
+            return
+        }
         guard app.goToPage(with: id) else { throw XCTSkip("NOT TESTED: no More page with \(id)") }
         let row = any(id)
         _ = row.waitForExistence(timeout: 5)
@@ -230,7 +238,7 @@ final class GatewaySwitchUITests: XCTestCase {
         guard before == [Self.first] else { throw XCTSkip("NOT TESTED: API Keys started with the keys of \(before)") }
         try look()
         try pick(Self.second)
-        any("tab.settings").tap(); pause(4)
+        try tapTab("settings", title: "Settings"); pause(4)
         let after = gatewaysOnTheKeysPage()
         print("GATEWAY API Keys, opened on \(Self.first), shows the keys of \(after) with \(Self.second) in use")
         return after
@@ -273,7 +281,9 @@ final class GatewaySwitchUITests: XCTestCase {
         XCTAssertTrue(app.alerts["Add variable"].waitForExistence(timeout: 5), "the + on API Keys doesn't open its form after a gateway switch")
     }
     private var addKeys: XCUIElementQuery { app.buttons.matching(identifier: "env.add") }
-    private var addKeysInTheBar: XCUIElementQuery { any("morph.bar").buttons.matching(identifier: "env.add") }
+    private var addKeysInTheBar: XCUIElementQuery {
+        any("morph.bar").exists ? any("morph.bar").buttons.matching(identifier: "env.add") : app.navigationBars.buttons.matching(identifier: "env.add")
+    }
     /// One + for the page in the whole app, and that one in the top bar.
     private func oneAddKeyInTheBar() -> Bool {
         wait(10) { self.addKeysInTheBar.count == 1 && self.addKeys.count == 1 && self.addKeysInTheBar.firstMatch.isHittable }
@@ -344,7 +354,7 @@ final class GatewaySwitchUITests: XCTestCase {
         let before = shownModel()
         guard before == "workshop-model" else { throw XCTSkip("NOT TESTED: Config started with '\(before)', not the first gateway's model") }
         try pick(Self.second)
-        any("tab.settings").tap(); pause(4)
+        try tapTab("settings", title: "Settings"); pause(4)
         let after = shownModel()
         print("GATEWAY Config, opened on \(Self.first) with \(before), shows \(after) with \(Self.second) in use")
         XCTAssertEqual(after, "cabin-model", "Config doesn't show the model of the gateway in use")
@@ -357,7 +367,7 @@ final class GatewaySwitchUITests: XCTestCase {
         guard before == "workshop-model" else { throw XCTSkip("NOT TESTED: Config started with '\(before)', not the first bot's model") }
         let number = configField(Self.number)
         guard number.exists, number.value as? String == "4242" else { throw XCTSkip("NOT TESTED: Config didn't start with the first bot's number") }
-        any("tab.bots").tap()
+        try tapTab("bots", title: "Bots")
         let work = any("bots.card.work")
         guard work.waitForExistence(timeout: 20) else { throw XCTSkip("NOT TESTED: no work card on the Bots page") }
         pause(1.5)
@@ -365,7 +375,7 @@ final class GatewaySwitchUITests: XCTestCase {
         let makeActive = app.buttons["Make active"].firstMatch
         guard makeActive.exists else { throw XCTSkip("NOT TESTED: no Make active in the work bot's menu") }
         makeActive.tap(); pause(1.5)
-        any("tab.settings").tap(); pause(4)
+        try tapTab("settings", title: "Settings"); pause(4)
         let after = shownModel()
         print("GATEWAY Config shows \(after) with the work bot in use on the same gateway")
         XCTAssertEqual(after, "workshop-work-model", "Config doesn't show the model of the bot in use")
@@ -378,9 +388,9 @@ final class GatewaySwitchUITests: XCTestCase {
     func testATasksPageLeavesWithItsGateway() throws {
         try launch()
         let task = try openTheFirstsTask()
-        guard any("tab.chats").isHittable else { throw XCTSkip("NOT TESTED: no tab bar on a task's page, so no switch from it") }
+        guard app.appTab("chats", title: "Chats", timeout: 2)?.isHittable == true else { throw XCTSkip("NOT TESTED: no tab bar on a task's page, so no switch from it") }
         try pick(Self.second)
-        any("tab.settings").tap(); pause(4)
+        try tapTab("settings", title: "Settings"); pause(4)
         theTaskLeft(task)
     }
 
@@ -436,10 +446,10 @@ final class GatewaySwitchUITests: XCTestCase {
         try launch(tabs: "chats,cron,settings")
         try open("settings.row.cron")
         let add = any("cron.add"), form = app.navigationBars["New Task"].firstMatch, name = app.textFields["cron.new.name"].firstMatch
-        guard any("page.back").exists, wait(15, for: { add.exists && add.isHittable }) else { throw XCTSkip("NOT TESTED: Scheduled Tasks isn't open under Settings with its +") }
-        guard any("tab.cron").exists else { throw XCTSkip("NOT TESTED: no Scheduled Tasks tab") }
-        any("tab.cron").tap(); pause(2)
-        guard !any("page.back").exists, wait(15, for: { add.exists && add.isHittable }) else { throw XCTSkip("NOT TESTED: the Scheduled Tasks tab has no + to tap") }
+        guard app.appBack(ids: ["page.back", "BackButton"], timeout: 2) != nil, wait(15, for: { add.exists && add.isHittable }) else { throw XCTSkip("NOT TESTED: Scheduled Tasks isn't open under Settings with its +") }
+        guard let cronTab = app.appTab("cron", title: "Tasks", timeout: 5) else { throw XCTSkip("NOT TESTED: no Scheduled Tasks tab") }
+        cronTab.tap(); pause(2)
+        guard app.appBack(ids: ["page.back", "BackButton"], timeout: 0.5) == nil, wait(15, for: { add.exists && add.isHittable }) else { throw XCTSkip("NOT TESTED: the Scheduled Tasks tab has no + to tap") }
         add.tap()
         guard form.waitForExistence(timeout: 5) else { return XCTFail("the tab's + doesn't open the form for a new task") }
         pause(1)
@@ -454,9 +464,9 @@ final class GatewaySwitchUITests: XCTestCase {
         if onTheTab, (name.value as? String) == "made up" { throw XCTSkip("NOT TESTED: the tap on Cancel didn't close the form") }
         var underSettings = false
         if !onTheTab {
-            any("tab.settings").tap(); pause(4)
+            try tapTab("settings", title: "Settings"); pause(4)
             underSettings = form.exists
-            guard underSettings || any("page.back").exists else { throw XCTSkip("NOT TESTED: Scheduled Tasks isn't open under Settings any more") }
+            guard underSettings || app.appBack(ids: ["page.back", "BackButton"], timeout: 1) != nil else { throw XCTSkip("NOT TESTED: Scheduled Tasks isn't open under Settings any more") }
         }
         print("GATEWAY with the tab's form closed, another is up on the tab \(onTheTab), under Settings \(underSettings)")
         XCTAssertFalse(onTheTab || underSettings, "the tab's + put up a second form for a new task")
@@ -481,14 +491,14 @@ final class GatewaySwitchUITests: XCTestCase {
             && ask(two, "POST", "/api/_mock/files", ["files": [file: "the second one's", "/home/hermes/cabin-only.md": "made up"], "unlistable": [Self.folder]]) != nil
         guard ready, held(one, file) == "the first one's", held(two, file) == "the second one's" else { throw XCTSkip("NOT TESTED: a mock didn't take its files") }
         try addTheSecond()
-        any("tab.files").tap()
+        try tapTab("files", title: "Files")
         let shared = app.buttons["shared"].firstMatch
         guard shared.waitForExistence(timeout: 15), bringClear(shared, "shared") else { throw XCTSkip("NOT TESTED: Files doesn't list the shared folder") }
         shared.tap()
         let firsts = keyRow("workshop-only.md"), seconds = keyRow("cabin-only.md")
         guard firsts.waitForExistence(timeout: 10) else { throw XCTSkip("NOT TESTED: the first gateway's folder didn't open") }
         try pick(Self.second)
-        any("tab.files").tap(); pause(4)
+        try tapTab("files", title: "Files"); pause(4)
         let shows = (first: firsts.exists, second: seconds.exists)
         let button = any("files.upload")
         guard button.waitForExistence(timeout: 5), button.isHittable else { throw XCTSkip("NOT TESTED: no Upload to tap") }
@@ -516,7 +526,7 @@ final class GatewaySwitchUITests: XCTestCase {
         try launch(["-vory-demo-switch-on-return", Self.second])
         guard bots(one).contains("work"), bots(two).contains("work") else { throw XCTSkip("NOT TESTED: the mocks don't both have the work bot") }
         try addTheSecond()
-        any("tab.bots").tap(); pause(2)
+        try tapTab("bots", title: "Bots"); pause(2)
         let card = any("bots.card.work")
         guard card.waitForExistence(timeout: 15), bringClear(card, "the work bot") else { throw XCTSkip("NOT TESTED: the work bot can't be reached") }
         // Its menu, whose Delete bot… asks first.
@@ -611,7 +621,7 @@ final class GatewaySwitchUITests: XCTestCase {
         try addTheSecond()
         try openTheCompanion()
         try pick(Self.second)
-        any("tab.settings").tap(); pause(4)
+        try tapTab("settings", title: "Settings"); pause(4)
         try companionRead()
         let configure = keyRow("Configure")
         guard bringClear(configure, "Configure") else { throw XCTSkip("NOT TESTED: no Configure to tap") }
@@ -642,12 +652,12 @@ final class GatewaySwitchUITests: XCTestCase {
         try addTheSecond()
         let start = try startTheCountdown()
         try pick(Self.second)
-        any("tab.settings").tap()
+        try tapTab("settings", title: "Settings")
         let asked = try restartedByTheCountdown(from: start)
         XCTAssertEqual(asked, [], "a gateway was restarted by the countdown of the one left behind")
         guard asked.isEmpty else { return }
         try pick(Self.first)
-        any("tab.settings").tap(); pause(2)
+        try tapTab("settings", title: "Settings"); pause(2)
         // Settings stands wherever the switches left it.
         for _ in 0..<4 where !any("settings.row.companion").exists { try back() }
         try openTheCompanion()

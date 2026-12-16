@@ -47,8 +47,7 @@ final class LiveVoiceUITests: XCTestCase {
         app.launchArguments = ["-launchTab", "chats", "-vory-voice-fake-input", "-vory-gemini-live-url", Self.fakeGemini, "-voice.conversation", "live", "-voice.liveProvider", "gemini", "-tabBar.showVoice", "YES"]
         app.launch()
 
-        guard let mic = hittable(app.buttons.matching(identifier: "chats.voice"), timeout: 30) else { return XCTFail("no mic circle on the bar") }
-        mic.tap()
+        guard app.openVoiceFromComposeMenu(timeout: 30) else { return XCTFail("could not start Voice mode from Chats bar") }
         let end = app.buttons["End voice mode"].firstMatch
         XCTAssertTrue(end.waitForExistence(timeout: 20), "the voice screen did not open")
 
@@ -61,7 +60,9 @@ final class LiveVoiceUITests: XCTestCase {
         }
         let said = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Bot said:'")).firstMatch
         XCTAssertTrue(said.waitForExistence(timeout: 90), "the bot's words are not in the transcript")
-        XCTAssertFalse(app.staticTexts["Live needs your Gemini key in Settings › Voice."].exists, "Live ran without a key: the stand-in was used")
+        XCTAssertFalse(app.staticTexts["Live needs your Gemini key in Settings › Voice."].exists
+            || app.staticTexts["Live needs your Gemini key in More › Settings › Voice."].exists,
+            "Live ran without a key: the stand-in was used")
         end.tap()
 
         // Ending leaves the person in the chat, not on the list: its header, and at the bottom its
@@ -74,7 +75,7 @@ final class LiveVoiceUITests: XCTestCase {
     private func leftInTheChat(timeout: TimeInterval = 15) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            let back = app.buttons["chat.back"].firstMatch.exists
+            let back = app.appBack(timeout: 0) != nil
             let composer = app.descendants(matching: .any).matching(identifier: "composer.text").firstMatch.exists
             let card = app.staticTexts["Approval needed"].exists || app.buttons["Deny"].exists
             if back && (composer || card) { return true }

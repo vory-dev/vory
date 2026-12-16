@@ -88,30 +88,25 @@ final class VoiceHalfOpenUITests: XCTestCase {
          app.buttons.matching(NSPredicate(format: "label == 'Pause' OR label == 'Resume'")).firstMatch]
     }
 
-    /// The Chats list in front, where the mic is. A relaunch can restore a chat left open (the voice session's), so Back
-    /// is tapped until the list shows, 4 times at most. Prints the screen the launch started on.
-    private func toChatsList() -> XCUIElement? {
-        let mic = app.buttons.matching(identifier: "chats.voice"), back = app.buttons["chat.back"].firstMatch
+    /// Navigates to the Chats list (popping any restored chat via Back up to 4 times) and starts Voice mode.
+    private func toChatsListAndStartVoice() -> Bool {
+        let readyQuery = app.buttons.matching(NSPredicate(format: "identifier IN {'chats.voice', 'chats.new'}"))
         var started = "unknown"
         let end = Date().addingTimeInterval(30)
         repeat {
-            if hittable(mic, timeout: 0.5) != nil { started = "chats"; break }
-            if back.exists { started = "chat"; break }
+            if hittable(readyQuery, timeout: 0.5) != nil { started = "chats"; break }
+            if app.appBack(timeout: 0) != nil { started = "chat"; break }
         } while Date() < end
         print("VOICE-HALF launch screen \(started)")
-        for _ in 0..<4 where hittable(mic, timeout: 2) == nil {
-            // Back can take a moment to become hittable after a relaunch (5 s at most, the wait printed); never is a
-            // setup failure, with no tap at its coordinate in its place.
+        for _ in 0..<4 where hittable(readyQuery, timeout: 2) == nil {
             let start = Date()
-            let ok = back.exists && hittable(app.buttons.matching(identifier: "chat.back"), timeout: 5) != nil
-            print(String(format: "VOICE-HALF setup: Back %@ after %.1f s", ok ? "hittable" : "not hittable", Date().timeIntervalSince(start)))
-            printWhatStands(at: back)
-            guard ok else { break }
-            back.tap(); pause(1.5)
+            let back = app.appBack(timeout: 5)
+            print(String(format: "VOICE-HALF setup: Back %@ after %.1f s", back != nil ? "hittable" : "not hittable", Date().timeIntervalSince(start)))
+            if let back { printWhatStands(at: back); back.tap(); pause(1.5) } else { break }
         }
-        if let m = hittable(mic, timeout: 15) { return m }
-        XCTFail("setup: no Chats list (the launch started on \(started))")
-        return nil
+        if app.openVoiceFromComposeMenu(timeout: 15) { return true }
+        XCTFail("setup: no Chats list or Voice menu (the launch started on \(started))")
+        return false
     }
 
     /// For the record at Back's check: every element whose frame holds Back's middle, from one snapshot of the tree,
@@ -275,8 +270,7 @@ final class VoiceHalfOpenUITests: XCTestCase {
             app = XCUIApplication(); app.launchArguments = args
         }
         app.launch()
-        guard let mic = toChatsList() else { return }
-        mic.tap()
+        guard toChatsListAndStartVoice() else { return }
         XCTAssertTrue(app.buttons["End voice mode"].firstMatch.waitForExistence(timeout: 30), "the voice screen did not open")
         pause(3)
         // The demo's card comes after its scripted line: a case that pauses waits for it, as the mock's comes by then.

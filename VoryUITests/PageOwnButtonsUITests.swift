@@ -61,22 +61,23 @@ final class PageOwnButtonsUITests: XCTestCase {
         return inBar.waitForExistence(timeout: 5) ? inBar : barButton(label)
     }
 
-    /// Under the morph bar: the control is in the bar's band, after the Back (VoiceOver reads Back first),
-    /// once (the page's own bar item is not there too), and the audit finds nothing in the band.
+    /// Under the morph bar or stock nav bar: the control is in the bar's band, after Back, and passes the audit.
     private func checkBar(_ id: String, _ label: String, page: String) throws {
-        guard any("page.back").exists else {
-            // No morph bar over the page: by name where the system draws the bars (a wide window, a system tab bar, the
-            // Duo's side strip); on a phone window the bar should be there, so its absence fails.
-            print("NOT TESTED \(page): no morph bar")
+        guard let back = app.appBack(ids: ["page.back", "BackButton"], timeout: 2) else {
+            print("NOT TESTED \(page): no Back button in bar")
             if !wide && !app.tabBars.firstMatch.exists && app.sideStrip() == nil {
-                XCTFail("\(page): no morph bar on a phone window")
+                XCTFail("\(page): no top bar Back on a phone window")
             }
             return
         }
-        let c = any(id), back = any("page.back")
-        XCTAssertTrue(c.exists && c.frame.minY < 120, "\(page): \(label) is not in the bar: \(c.frame)")
-        XCTAssertLessThan(back.frame.midX, c.frame.midX, "\(page): \(label) comes before Back")
-        XCTAssertFalse(barButton(label).exists && barButton(label).isHittable, "\(page): \(label) is in the page's own bar as well")
+        let isMorph = back.identifier == "page.back"
+        let c = any(id)
+        let target = c.exists ? c : barButton(label)
+        XCTAssertTrue(target.exists && target.frame.minY < 120, "\(page): \(label) is not in the bar: \(target.frame)")
+        XCTAssertLessThan(back.frame.midX, target.frame.midX, "\(page): \(label) comes before Back")
+        if isMorph {
+            XCTAssertFalse(barButton(label).exists && barButton(label).isHittable, "\(page): \(label) is in the page's own bar as well")
+        }
         try app.performAccessibilityAudit(for: [.sufficientElementDescription, .hitRegion, .elementDetection]) { issue in
             print("PAGE-AUDIT \(page) '\(issue.compactDescription)' label '\(issue.element?.label ?? "")' id '\(issue.element?.identifier ?? "")'")
             return (issue.element?.frame.minY ?? 1000) > 120
@@ -95,8 +96,13 @@ final class PageOwnButtonsUITests: XCTestCase {
 
     /// Settings' or More's row `id`, scrolled to and opened.
     private func openSettingsRow(_ id: String) {
+        XCTAssertTrue(app.waitForSettingsRoot(timeout: 20), "no Settings rows")
+        if id == "gateways" {
+            guard let gw = app.gatewaysRow(timeout: 10) else { XCTFail("no Gateways row"); return }
+            gw.tap(); pause(1.5)
+            return
+        }
         let row = any("settings.row.\(id)")
-        XCTAssertTrue(any("settings.row.gateways").waitForExistence(timeout: 20), "no Settings rows")
         XCTAssertTrue(app.goToPage(with: id), "no More page for \(id)")
         // Clear of the tab bar: a row behind it reads as hittable, and the tap goes to the bar.
         let limit = app.windows.firstMatch.frame.maxY - 150
@@ -105,10 +111,10 @@ final class PageOwnButtonsUITests: XCTestCase {
         row.tap(); pause(1.5)
     }
 
-    /// Back to Settings' root, by way of More from its pages: the bar's Back on the phone, the system's elsewhere.
+    /// Back to Settings' or More's root.
     private func back() {
         app.backToSettings()
-        for _ in 0..<10 where !(any("settings.row.gateways").exists && any("settings.row.gateways").isHittable) { drag(up: false); pause(0.3) }
+        for _ in 0..<10 where !((any("settings.row.gateways").exists && any("settings.row.gateways").isHittable) || (any("more.row.gateways").exists && any("more.row.gateways").isHittable)) { drag(up: false); pause(0.3) }
     }
 
     /// The four pages opened from Settings and from More each have their own control, and it does what it says.
@@ -177,12 +183,12 @@ final class PageOwnButtonsUITests: XCTestCase {
     func testTheProjectsTabsPlusOpensOneSheetAndScheduledTasksHasItsOwn() throws {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "settings")
-        try app.requireMorphBar()
+        try app.requireMorphBar(allowStock: true)
         openSettingsRow("projects")
         XCTAssertTrue(control("projects.new", "Add project").waitForExistence(timeout: 10), "More › Projects has no +")
 
         // The Projects tab: the bar's +, one sheet.
-        any("tab.projects").tap(); pause(1.5)
+        try XCTUnwrap(app.appTab("projects", title: "Projects", timeout: 10), "no Projects tab").tap(); pause(1.5)
         let barPlus = any("projects.new")
         XCTAssertTrue(barPlus.waitForExistence(timeout: 10) && barPlus.isHittable, "the Projects tab has no + in the bar")
         barPlus.tap()
@@ -192,12 +198,12 @@ final class PageOwnButtonsUITests: XCTestCase {
         shot("426-projects-tab-sheet")
         app.buttons["Cancel"].firstMatch.tap(); pause(1.5)
         // Settings' copy of the page did not answer the bar too: no New Project waiting there.
-        any("tab.settings").tap(); pause(2)
+        try XCTUnwrap(app.appTab("settings", title: "Settings", timeout: 10), "no Settings tab").tap(); pause(2)
         XCTAssertFalse(app.navigationBars["New Project"].exists, "More › Projects opened a New Project for the Projects tab's +")
         shot("426-settings-after-projects-tab-plus")
 
         // Scheduled Tasks: the bar's + opens the new-task form, once (#428).
-        any("tab.cron").tap(); pause(2)
+        try XCTUnwrap(app.appTab("cron", title: "Tasks", timeout: 10), "no Tasks tab").tap(); pause(2)
         shot("428-scheduled-tasks-tab")
         let cronPlus = any("cron.add")
         XCTAssertTrue(cronPlus.waitForExistence(timeout: 10) && cronPlus.isHittable, "the Scheduled Tasks tab has no +")
@@ -295,7 +301,7 @@ final class PageOwnButtonsUITests: XCTestCase {
         print("BARFRAME PageOwnButtons manage-projects \(bar.readout)")
         var isStrip = false
         if case .strip = bar { isStrip = true }
-        if wide || isStrip || app.tabBars.firstMatch.exists {
+        if wide || isStrip || app.tabBars.firstMatch.exists || app.hasStockBars {
             // Sort and filters stand in one View menu (chats.view) at the page's top right: on a wide window, under the
             // system's tab bar, and on the closed Duo, whose side strip carries no Filters of its own.
             let view = any("chats.view")
@@ -327,7 +333,7 @@ final class PageOwnButtonsUITests: XCTestCase {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         guard (ProcessInfo.processInfo.environment["HERMES_E2E_ARGS"] ?? "").contains("one-board") else { throw XCTSkip("the mock is not in its one-board mode") }
         launch(url: url, token: token, tab: "settings")
-        try app.requireMorphBar()
+        try app.requireMorphBar(allowStock: true)
         openSettingsRow("kanban")
         let newTask = any("board.new"), options = any("board.options")
         XCTAssertTrue(newTask.waitForExistence(timeout: 10) && newTask.isHittable, "no New Task in the bar")

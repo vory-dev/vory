@@ -19,7 +19,7 @@ final class MorePageUITests: XCTestCase {
         app.launchArguments = ["-vory-demo-gateway", url, token, "Workshop", "-companionPromptShown", "YES", "-launchTab", "settings",
                                "-tabLayout", tabs, "-tabLayout.homeFirstApplied", "YES", "-colorSchemePreference", look] + more
         app.launch()
-        guard any("settings.row.gateways").waitForExistence(timeout: 30) else { throw XCTSkip("NOT TESTED: no Settings rows") }
+        guard app.waitForSettingsRoot(timeout: 30) else { throw XCTSkip("NOT TESTED: no Settings rows") }
         pause(1.5)
     }
     /// Scrolls down until `element` is clear of the tab bar. Accepts a last-row element that is
@@ -59,8 +59,13 @@ final class MorePageUITests: XCTestCase {
         }
         return isClear()
     }
-    /// Opens a row of Settings or of More, from Settings.
+    /// Opens a row of Settings or of More, from Settings or More.
     private func open(_ id: String) throws {
+        if id == "gateways" {
+            guard let row = app.gatewaysRow(timeout: 10), bringClear(row) else { throw XCTSkip("NOT TESTED: the gateways row can't be tapped") }
+            row.tap(); pause(2)
+            return
+        }
         let row = any("settings.row.\(id)")
         guard app.goToPage(with: id), bringClear(row) else { throw XCTSkip("NOT TESTED: the \(id) row can't be tapped") }
         row.tap(); pause(2)
@@ -118,16 +123,26 @@ final class MorePageUITests: XCTestCase {
     func testTheDemoIsEnteredOnTheGatewaysPageAndLeftFromMore() throws {
         continueAfterFailure = true
         try launch()
-        XCTAssertFalse(any("settings.leaveDemo").exists, "Leave demo is there with no demo")
+        let moreIsRoot = any("more.row.settings").exists || (any("more.row.gateways").exists && !any("settings.row.gateways").exists)
+        let rootLeave = any(moreIsRoot ? "more.leaveDemo" : "settings.leaveDemo")
+        let rootConnect = any(moreIsRoot ? "more.connectGateway" : "settings.connectGateway")
+        XCTAssertFalse(rootLeave.exists, "Leave demo is there with no demo")
         try open("gateways")
         let into = any("settings.tryDemo")
         guard bringClear(into) else { return XCTFail("no Try the demo on the gateway's page") }
         into.tap(); pause(4)
         app.backToSettings()
-        guard any("settings.leaveDemo").waitForExistence(timeout: 20) else { return XCTFail("Try the demo didn't open the demo, or Settings has no Leave demo") }
-        XCTAssertTrue(any("settings.connectGateway").exists, "Settings has no Connect your gateway in the demo")
+        guard rootLeave.waitForExistence(timeout: 20) else { return XCTFail("Try the demo didn't open the demo, or root has no Leave demo") }
+        XCTAssertTrue(rootConnect.exists, "root has no Connect your gateway in the demo")
 
-        guard app.goToPage(with: "cron") else { throw XCTSkip("NOT TESTED: no More page") }
+        if moreIsRoot {
+            guard app.goToPage(with: "appearance") else { throw XCTSkip("NOT TESTED: no Settings page") }
+            XCTAssertTrue(any("settings.connectGateway").exists, "Settings has no Connect your gateway in the demo")
+            XCTAssertTrue(any("settings.leaveDemo").exists, "Settings has no Leave demo in the demo")
+            app.backToSettings()
+        } else {
+            guard app.goToPage(with: "cron") else { throw XCTSkip("NOT TESTED: no More page") }
+        }
         XCTAssertTrue(any("more.connectGateway").exists, "More has no Connect your gateway in the demo")
         let out = any("more.leaveDemo")
         guard out.exists, out.isHittable else { return XCTFail("More has no Leave demo to tap") }
@@ -135,9 +150,9 @@ final class MorePageUITests: XCTestCase {
         XCTAssertTrue(out.waitForNonExistence(timeout: 20), "More still has Leave demo")
         pause(2)
         app.backToSettings()
-        let card = any("settings.row.gateways")
-        XCTAssertTrue(card.waitForExistence(timeout: 20) && card.label.contains("Workshop"), "the gateway from before the demo isn't in use: \(card.exists ? card.label : "no card")")
-        XCTAssertFalse(any("settings.leaveDemo").exists, "Settings still has Leave demo")
+        let card = try XCTUnwrap(app.gatewaysRow(timeout: 20), "no gateway card after Leave demo")
+        XCTAssertTrue(card.label.contains("Workshop"), "the gateway from before the demo isn't in use: \(card.label)")
+        XCTAssertFalse(rootLeave.exists, "root still has Leave demo")
     }
 
     // MARK: The pages that moved
@@ -197,8 +212,8 @@ final class MorePageUITests: XCTestCase {
         continueAfterFailure = true
         try launch()
         try open("files")
-        let options = any("files.options"), upload = any("files.upload"), back = any("page.back")
-        guard back.waitForExistence(timeout: 10) else { throw XCTSkip("NOT TESTED: no morph bar over the page") }
+        let options = any("files.options"), upload = any("files.upload")
+        guard let back = app.appBack(ids: ["page.back", "BackButton"], timeout: 10) else { throw XCTSkip("NOT TESTED: no Back button over the page") }
         guard options.waitForExistence(timeout: 10), options.isHittable, upload.exists, upload.isHittable else { return XCTFail("Files from More has no Options or no Upload in the bar") }
         XCTAssertLessThan(back.frame.midX, options.frame.midX, "Options comes before Back")
         let words = ["Show hidden files", "Hide hidden files"]
@@ -235,16 +250,28 @@ final class MorePageUITests: XCTestCase {
         func notTested(_ why: String) -> XCTSkip { XCTSkip("NOT TESTED: \(why)") }
         for look in ["light", "dark"] {
             try launch(look: look)
-            guard any("settings.row.more").isHittable else { throw notTested("the way to More isn't on Settings' first screen") }
-            flagged += try audit("settings", look)
-            guard bringClear(any("settings.row.about")) else { throw notTested("Settings' last row can't be reached") }
-            flagged += try audit("settings-end", look)
+            let moreIsRoot = any("more.row.settings").isHittable
+            guard moreIsRoot || any("settings.row.more").isHittable else { throw notTested("the way between More and Settings isn't on the first screen") }
+            if moreIsRoot {
+                flagged += try audit("more", look)
+                guard bringClear(any("settings.row.system")) else { throw notTested("More's last row can't be reached") }
+                flagged += try audit("more-end", look)
+                guard app.goToPage(with: "about") else { throw notTested("no Settings page") }
+                flagged += try audit("settings", look)
+                guard bringClear(any("settings.row.about")) else { throw notTested("Settings' last row can't be reached") }
+                flagged += try audit("settings-end", look)
+                app.backToSettings()
+            } else {
+                flagged += try audit("settings", look)
+                guard bringClear(any("settings.row.about")) else { throw notTested("Settings' last row can't be reached") }
+                flagged += try audit("settings-end", look)
 
-            guard app.goToPage(with: "cron") else { throw notTested("no More page") }
-            flagged += try audit("more", look)
-            guard bringClear(any("settings.row.system")) else { throw notTested("More's last row can't be reached") }
-            flagged += try audit("more-end", look)
-            app.backToSettings()
+                guard app.goToPage(with: "cron") else { throw notTested("no More page") }
+                flagged += try audit("more", look)
+                guard bringClear(any("settings.row.system")) else { throw notTested("More's last row can't be reached") }
+                flagged += try audit("more-end", look)
+                app.backToSettings()
+            }
 
             try open("files")
             guard any("files.upload").waitForExistence(timeout: 10) else { throw notTested("Files didn't open from More") }

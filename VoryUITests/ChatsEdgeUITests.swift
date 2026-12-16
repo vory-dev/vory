@@ -138,10 +138,16 @@ final class ChatsEdgeUITests: XCTestCase {
         let own = byID("tab.\(raw)")
         if own.exists { return (own, "id") }
         guard let title = Self.tabTitles[raw] else { return nil }
-        let inBar = app.tabBars.buttons[title].firstMatch
-        if inBar.exists { return (inBar, "tabBar") }
+        let titles = raw == "settings" ? ["More", "Settings"] : [title]
+        for t in titles {
+            let inBar = app.tabBars.buttons.matching(XCUIApplication.stockTab(t)).firstMatch
+            if inBar.exists { return (inBar, "tabBar") }
+        }
+        if let found = app.appTab(raw, title: title, timeout: 0) {
+            return (found, "appTab")
+        }
         guard let s = strip() else { return nil }
-        let named = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != 'BackButton'", title))
+        let named = app.buttons.matching(NSPredicate(format: "label IN %@ AND identifier != 'BackButton'", titles))
             .allElementsBoundByIndex.first(where: {
                 $0.exists && !$0.frame.isEmpty && $0.frame.midX >= s.minX - 2 && $0.frame.midX <= s.maxX + 2
             })
@@ -295,11 +301,10 @@ final class ChatsEdgeUITests: XCTestCase {
         }
     }
 
-    private func chatOpen() -> Bool { byID("chat.header").exists || byID("chat.back").exists }
-    /// The open chat's Back: Vory's own (`chat.back`) where it stands, else UIKit's stock BackButton (the closed Duo).
+    private func chatOpen() -> Bool { byID("chat.header").exists || byID("chat.back").exists || byID("chat.titlePill").exists }
+    /// The open chat's Back: Vory's own (`chat.back`) where it stands, else UIKit's stock BackButton.
     private func chatBack() -> XCUIElement {
-        let own = byID("chat.back")
-        return own.exists ? own : app.buttons.matching(identifier: "BackButton").firstMatch
+        app.appBack(timeout: 0) ?? app.buttons.matching(identifier: "BackButton").firstMatch
     }
     /// The page's title and where it was read: the floating top bar's `morph.title` where it stands (the 17 Pro), else
     /// the page heading in the stock navigation bar while selecting (the Duo, the iPad), else "none".
@@ -609,7 +614,9 @@ final class ChatsEdgeUITests: XCTestCase {
 
     private func titleFrame() -> CGRect? {
         let t = app.staticTexts["morph.title"].firstMatch
-        return t.exists ? t.frame : nil
+        if t.exists { return t.frame }
+        let h = app.navigationBars.staticTexts.firstMatch
+        return h.exists ? h.frame : nil
     }
 
     /// The projects' headers on the page ("chats.project.<id>"), from the top down.

@@ -59,9 +59,7 @@ final class DemoLeftoversUITests: XCTestCase {
     /// From the Chats list: the mic, the voice screen, and the scripted line to its approval card. The system's
     /// notification question, if it comes on the demo's first message, is allowed (the demo's own, #501).
     private func voiceToTheCard() {
-        let mic = app.buttons.matching(identifier: "chats.voice").firstMatch
-        XCTAssertTrue(mic.waitForExistence(timeout: 30), "no mic on the Chats list")
-        mic.tap()
+        XCTAssertTrue(app.openVoiceFromComposeMenu(timeout: 30), "could not start Voice mode from Chats bar")
         XCTAssertTrue(app.buttons["End voice mode"].firstMatch.waitForExistence(timeout: 30), "the voice screen did not open")
         mark("voice on")
         let allowCard = app.buttons["Allow once"].firstMatch

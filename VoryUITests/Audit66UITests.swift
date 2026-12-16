@@ -81,7 +81,7 @@ final class Audit66UITests: XCTestCase {
         for look in ["light", "dark"] {
             try launch(["-companionPromptShown", "YES", "-launchTab", "kanban", "-colorSchemePreference", look,
                         "-tabLayout", "chats,kanban,settings", "-tabLayout.homeFirstApplied", "YES"], mock: true)
-            try app.requireMorphBar()
+            try app.requireMorphBar(allowStock: true)
             if wide { throw XCTSkip("NOT TESTED: the morph bar is the phone's (a wide window)") }
             let options = any("board.options"), add = any("board.new")
             XCTAssertTrue(options.waitForExistence(timeout: 15), "no Board options")
@@ -102,7 +102,7 @@ final class Audit66UITests: XCTestCase {
         for look in ["light", "dark"] {
             try launch(["-companionPromptShown", "YES", "-launchTab", "settings", "-colorSchemePreference", look,
                         "-tabLayout", "chats,projects,cron,settings", "-tabLayout.homeFirstApplied", "YES"], mock: true)
-            try app.requireMorphBar()
+            try app.requireMorphBar(allowStock: true)
             if wide { throw XCTSkip("NOT TESTED: the morph bar is the phone's (a wide window)") }
             // As PageOwnButtonsUITests' openSettingsRow: the row clear of the tab bar, the list moved up until it is.
             let row = any("settings.row.kanban")
@@ -111,7 +111,7 @@ final class Audit66UITests: XCTestCase {
             for _ in 0..<12 where !(row.exists && row.isHittable && row.frame.maxY < limit) { app.swipeUp(velocity: .slow); pause(0.5) }
             XCTAssertTrue(row.exists && row.isHittable, "no Board row on More")
             row.tap(); pause(1.5)
-            let options = any("board.options"), add = any("board.new"), back = any("chat.back").exists ? any("chat.back") : app.buttons["Back"].firstMatch
+            let options = any("board.options"), add = any("board.new"), back = app.appBack(timeout: 2) ?? app.buttons["Back"].firstMatch
             XCTAssertTrue(add.waitForExistence(timeout: 10), "no Add task in the bar")
             let flagged = try audit("board-pushed-\(look)", touched: [options.frame, add.frame, back.frame].filter { $0.width > 0 })
             XCTAssertTrue(flagged.isEmpty, "\(look): the audit flags the pushed Board's bar: \(flagged)")

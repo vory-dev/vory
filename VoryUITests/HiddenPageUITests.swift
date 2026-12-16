@@ -26,18 +26,9 @@ final class HiddenPageUITests: XCTestCase {
 
     /// Resolves either VoryTabBar's `tab.<id>` (standard iPhones / iPad) or Apple's stock `TabView` tab button (Duo).
     private func tabButton(_ id: String) -> XCUIElement {
-        let custom = app.buttons.matching(identifier: "tab.\(id)").firstMatch
-        if custom.exists { return custom }
-        let titles = id == "settings" ? ["More", "Settings"] : [tabTitleByID[id] ?? id]
-        for title in titles {
-            let stock = app.tabBars.buttons[title].firstMatch
-            if stock.exists { return stock }
-        }
-        for title in titles {
-            let button = app.buttons.matching(NSPredicate(format: "label == %@", title)).firstMatch
-            if button.exists { return button }
-        }
-        return app.tabBars.buttons[titles[0]].firstMatch
+        let title = tabTitleByID[id] ?? id
+        if let found = app.appTab(id, title: title, timeout: 0.5) { return found }
+        return app.tabBars.buttons[title].firstMatch
     }
 
     private var usesStockDuoStrip: Bool {

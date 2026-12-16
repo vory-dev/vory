@@ -22,11 +22,9 @@ final class StripCrawlUITests: XCTestCase {
     private func pause(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
     private func any(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
     private func tabControl(_ id: String) -> XCUIElement {
-        let custom = any("tab.\(id)")
-        if custom.exists { return custom }
         let title = tabTitleByID[id] ?? id
-        let inBar = app.tabBars.buttons[title].firstMatch
-        return inBar.exists ? inBar : app.buttons.matching(NSPredicate(format: "label == %@", title)).firstMatch
+        if let found = app.appTab(id, title: title, timeout: 0.5) { return found }
+        return app.tabBars.buttons[title].firstMatch
     }
 
     private func launch(tabs: [String]) throws {

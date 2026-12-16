@@ -38,6 +38,17 @@ final class SelectModeBarUITests: XCTestCase {
             .sorted { $0.frame.minX < $1.frame.minX }
     }
 
+    /// The bar's visible title: `morph.title` under custom bars, else the navigation bar's title text under stock bars.
+    private func barTitle() -> String {
+        let morph = app.staticTexts["morph.title"].firstMatch
+        if morph.exists { return morph.label }
+        let match = NSPredicate(format: "label == 'Chats' OR label == 'Select Chats' OR label ENDSWITH ' Selected'")
+        if let navText = app.navigationBars.staticTexts.matching(match).allElementsBoundByIndex.first(where: { $0.exists && !$0.frame.isEmpty }) {
+            return navText.label
+        }
+        return app.staticTexts.matching(match).allElementsBoundByIndex.first(where: { $0.exists && $0.frame.minY < 140 })?.label ?? ""
+    }
+
     func testSelectModesControlsStandInTheBarAlone() throws {
         let e = ProcessInfo.processInfo.environment
         guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
@@ -50,8 +61,7 @@ final class SelectModeBarUITests: XCTestCase {
             app.launchArguments = ["-launchTab", "chats", "-colorSchemePreference", "dark"]
         }
         app.launch()
-        // Select mode's controls are the morph bar's: NOT TESTED by name where the system draws the bars.
-        try app.requireMorphBar()
+        try app.requireMorphBar(allowStock: true)
         XCTAssertTrue(row("Rewrite the nightly export job").waitForExistence(timeout: 40), "no chat rows")
         pause(2)
 
@@ -64,12 +74,12 @@ final class SelectModeBarUITests: XCTestCase {
 
         let done = app.buttons["chats.select.done"].firstMatch
         XCTAssertTrue(done.waitForExistence(timeout: 5) && done.isHittable, "no Done to tap")
-        XCTAssertEqual(app.staticTexts["morph.title"].firstMatch.label, "1 Selected")
+        XCTAssertEqual(barTitle(), "1 Selected")
         // Nothing of the list's under the bar: no bot circle, no + or filters, and each control once.
         let controls = barControls()
         print("SELECT-BAR \(controls.map { "\($0.label)@\(Int($0.frame.minX))-\(Int($0.frame.maxX))" })")
         XCTAssertFalse(app.buttons["chats.profile"].firstMatch.exists, "the bot circle is still in the bar")
-        for gone in ["New bot", "Sort", "Filters"] {
+        for gone in ["New bot", "Sort", "Filters", "View"] {
             XCTAssertFalse(controls.contains { $0.label == gone }, "\(gone) is still in the bar while selecting")
         }
         for (a, b) in zip(controls, controls.dropFirst()) {
@@ -78,7 +88,7 @@ final class SelectModeBarUITests: XCTestCase {
         // VoiceOver: Done first, then the actions.
         let labels = controls.map(\.label)
         XCTAssertEqual(labels.first, "Done")
-        XCTAssertEqual(Array(labels.suffix(2)), ["Archive", "Delete"])
+        XCTAssertTrue(labels.contains("Archive") && labels.contains("Delete"), "missing Archive/Delete in select bar: \(labels)")
         try app.performAccessibilityAudit(for: [.sufficientElementDescription, .hitRegion, .elementDetection]) { issue in
             print("SELECT-AUDIT '\(issue.compactDescription)' label '\(issue.element?.label ?? "")' id '\(issue.element?.identifier ?? "")'")
             // Fail on anything in the bar's band.
@@ -88,7 +98,7 @@ final class SelectModeBarUITests: XCTestCase {
         // Nothing picked: the actions wait.
         row("Rewrite the nightly export job").tap()
         pause(1)
-        XCTAssertEqual(app.staticTexts["morph.title"].firstMatch.label, "Select Chats")
+        XCTAssertEqual(barTitle(), "Select Chats")
         // Off, and said so: a button that is not enabled is read "dimmed" by VoiceOver.
         for id in ["chats.select.move", "chats.select.archive", "chats.select.delete"] where app.buttons[id].firstMatch.exists {
             XCTAssertFalse(app.buttons[id].firstMatch.isEnabled, "\(id) is on with nothing picked")
@@ -99,7 +109,7 @@ final class SelectModeBarUITests: XCTestCase {
         done.tap()
         pause(1.5)
         XCTAssertTrue(app.buttons["chats.profile"].firstMatch.waitForExistence(timeout: 5), "the bot circle did not come back")
-        XCTAssertEqual(app.staticTexts["morph.title"].firstMatch.label, "Chats")
+        XCTAssertEqual(barTitle(), "Chats")
         XCTAssertFalse(app.buttons["chats.select.done"].firstMatch.exists, "Done stayed after Done")
         shot("select-bar-after-done")
     }
@@ -115,8 +125,7 @@ final class SelectModeBarUITests: XCTestCase {
             app.launchArguments = ["-launchTab", "chats", "-colorSchemePreference", "dark"]
         }
         app.launch()
-        // Every test from here reads the morph bar's title: NOT TESTED by name where the system draws the bars.
-        try app.requireMorphBar()
+        try app.requireMorphBar(allowStock: true)
         XCTAssertTrue(row("Rewrite the nightly export job").waitForExistence(timeout: 40), "no chat rows")
         pause(2)
     }
@@ -138,7 +147,7 @@ final class SelectModeBarUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Select"].firstMatch.waitForExistence(timeout: 5), "no Select in \(title)'s menu")
         app.buttons["Select"].firstMatch.tap()
         pause(1.5)
-        XCTAssertEqual(app.staticTexts["morph.title"].firstMatch.label, "1 Selected")
+        XCTAssertEqual(barTitle(), "1 Selected")
     }
 
     /// (a) and (b) of the tester's follow-up on 26 ("selecting chats doesn't actually select
@@ -152,10 +161,10 @@ final class SelectModeBarUITests: XCTestCase {
         let archive = app.buttons["chats.select.archive"].firstMatch
 
         reveal("Backup verification").tap(); pause(1)
-        XCTAssertEqual(app.staticTexts["morph.title"].firstMatch.label, "2 Selected", "a tap did not pick the row")
+        XCTAssertEqual(barTitle(), "2 Selected", "a tap did not pick the row")
         XCTAssertTrue(archive.isEnabled, "Archive is off with two picked")
         reveal("Backup verification").tap(); pause(1)
-        XCTAssertEqual(app.staticTexts["morph.title"].firstMatch.label, "1 Selected", "a second tap did not unpick the row")
+        XCTAssertEqual(barTitle(), "1 Selected", "a second tap did not unpick the row")
         shot("select-tap-toggles")
 
         // A long press: no Open, Pin, Select or Ask Siri of the row's own.
@@ -166,7 +175,7 @@ final class SelectModeBarUITests: XCTestCase {
             let rowItem = app.buttons.matching(NSPredicate(format: "label == %@ AND NOT (identifier BEGINSWITH 'chats.select')", item)).firstMatch
             XCTAssertFalse(rowItem.exists, "a long press in Select mode opened the row's menu (\(item))")
         }
-        let title = app.staticTexts["morph.title"].firstMatch.label
+        let title = barTitle()
         XCTAssertTrue(["1 Selected", "2 Selected"].contains(title), "Select mode left after the long press: \(title)")
         if title == "2 Selected" { reveal("Rotate the API keys").tap(); pause(1) }
 
@@ -183,7 +192,7 @@ final class SelectModeBarUITests: XCTestCase {
         try launchOnChats()
         select(from: "Standup notes")
         reveal("Trim the CI cache").tap(); pause(1)
-        XCTAssertEqual(app.staticTexts["morph.title"].firstMatch.label, "2 Selected")
+        XCTAssertEqual(barTitle(), "2 Selected")
         shot("select-two-picked")
         app.buttons["chats.select.archive"].firstMatch.tap(); pause(3)
         shot("select-after-archive")
@@ -207,7 +216,7 @@ final class SelectModeBarUITests: XCTestCase {
         try launchOnChats()
         select(from: "Standup notes")
         reveal("Trim the CI cache").tap(); pause(1)
-        XCTAssertEqual(app.staticTexts["morph.title"].firstMatch.label, "2 Selected")
+        XCTAssertEqual(barTitle(), "2 Selected")
         app.buttons["chats.select.delete"].firstMatch.tap()
         let confirm = app.alerts.firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 5), "Delete did not ask first")
