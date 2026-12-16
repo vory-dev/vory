@@ -161,14 +161,17 @@ public actor HermesAPI {
         var request = URLRequest(url: gateway.api(path, query: query))
         signer.apply(to: &request)
         request.setValue("*/*", forHTTPHeaderField: "Accept")
-        let (tmp, response) = try await urlSession.download(for: request)
+        let folder = downloadDirectory ?? FileManager.default.temporaryDirectory
+        let (tmp, response) = try await SessionCall.download(request, on: urlSession, into: folder).answer()
+        // Gone already once it has its own place below.
+        defer { try? FileManager.default.removeItem(at: tmp) }
         guard let http = response as? HTTPURLResponse else { throw HermesAPIError.transport("No HTTP response") }
         if Self.isRedirect(http) { throw Self.redirectError(http) }
         if http.statusCode >= 400 {
             let data = (try? Data(contentsOf: tmp)) ?? Data()
             throw Self.error(for: http, data: data)
         }
-        let dest = (downloadDirectory ?? FileManager.default.temporaryDirectory).appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let dest = folder.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
         let name = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "path" })?.value.map { ($0 as NSString).lastPathComponent } ?? "download"
         let final = dest.appendingPathComponent(name.isEmpty ? "download" : name)
@@ -359,12 +362,13 @@ public actor HermesAPI {
         let result: (Data, URLResponse)
         let session = urlSession
         do {
-            do { result = try await session.data(for: request) }
+            // Its task is made here, with the session just taken (`SessionCall`): no reset comes in between.
+            do { result = try await SessionCall.data(request, on: session).answer() }
             catch let e as URLError where e.code == .cancelled && session !== urlSession && !Task.isCancelled && Self.isRead(method) {
                 // Cut off because its session was replaced (`resetSession`, #423): a read goes again, once, on the
                 // new one, so a load made just before a reset is not lost. A write is not sent twice: it fails into its
                 // caller's usual handling.
-                result = try await urlSession.data(for: request)
+                result = try await SessionCall.data(request, on: urlSession).answer()
             }
         } catch {
             let code = (error as? URLError)?.code
