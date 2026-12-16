@@ -79,4 +79,23 @@ import Testing
         #expect(voice.liveMicIsMuted, "the microphone sends while it says Muted")
         #expect(voice.state.phase == .listening)
     }
+
+    // MARK: Where it may not go on
+
+    @Test func notAllowedWithTheQuestionUpItDoesNotBegin() async throws {
+        let voice = HandsFreeSession()
+        defer { voice.end() }
+        let seen = try await start(voice) { voice.mayGoOn = { false } }
+        #expect(seen.opened == 0 && !voice.isActive)
+    }
+
+    /// Live ended and Standard takes over. Muted before it starts, it opens no microphone, here as in the app.
+    @Test(arguments: [true, false]) func standardTakesOverOnlyWhereItMayGoOn(allowed: Bool) {
+        let voice = HandsFreeSession()
+        voice.mute()
+        voice.mayGoOn = { allowed }
+        voice.goOnInStandard()
+        #expect(voice.state.phase == (allowed ? .listening : .paused), "it goes on where it may not")
+        #expect(voice.state.isMuted && !voice.listener.isOpen, "the microphone opens while it says Muted")
+    }
 }

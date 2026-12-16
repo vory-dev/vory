@@ -489,7 +489,12 @@ final class HandsFreeSession {
         listener.onSpeechStarted = { [weak self] in self?.heardStart() }
         listener.onSpeechEnded = { [weak self] url in self?.heardEnd(url) }
         Task { await engine?.lease(true) }
-        // A paused session stays paused; Resume opens the Standard mic.
+        goOnInStandard()
+    }
+
+    /// A paused session stays paused, and one that may not go on is paused; Resume opens the Standard mic.
+    func goOnInStandard() {
+        if !mayGoOn() { run(state.handle(.pause)) }
         if state.phase == .paused { syncSurface(); return }
         run(state.handle(.start))
     }
