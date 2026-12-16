@@ -79,8 +79,42 @@ extension XCUIApplication {
         return b
     }
 
-    /// A root tab: the app's own `tab.<id>`, else the system tab bar's button for `title`, else the confirmed
-    /// side strip's button labeled `title`. Never a single button found by its title alone.
+    /// Floating top tab pill on an iPad (regular width, no own tabs, no non-empty bottom tab bar).
+    private func topTabPillRead() -> [(id: String, button: XCUIElement)]? {
+        let w = windows.firstMatch.frame
+        guard min(w.width, w.height) >= 600, !ownTabs.firstMatch.exists else { return nil }
+        let candidates = buttons.matching(
+            NSPredicate(format: "NOT (identifier BEGINSWITH 'keys.') AND NOT (identifier BEGINSWITH 'tab.') AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'chats.') AND NOT (identifier BEGINSWITH 'settings.') AND NOT (identifier BEGINSWITH 'more.')")
+        ).allElementsBoundByIndex.filter { e in
+            guard e.exists, e.isHittable else { return false }
+            let f = e.frame
+            guard !f.isEmpty, f.minY >= w.minY, f.maxY <= w.minY + 120 else { return false }
+            return TabTitles.id(forLabel: e.label) != nil
+        }
+        guard candidates.count >= 2 else { return nil }
+        var best: [(id: String, button: XCUIElement)] = []
+        for anchor in candidates {
+            let y = anchor.frame.midY
+            let row = candidates.filter { abs($0.frame.midY - y) <= 10 }
+                .sorted { $0.frame.minX < $1.frame.minX }
+            var seen: Set<String> = []
+            var mapped: [(id: String, button: XCUIElement)] = []
+            for e in row {
+                if let id = TabTitles.id(forLabel: e.label), seen.insert(id).inserted {
+                    mapped.append((id: id, button: e))
+                }
+            }
+            if (2...5).contains(mapped.count),
+               seen.contains("chats"), seen.contains("settings"),
+               mapped.count > best.count {
+                best = mapped
+            }
+        }
+        return best.isEmpty ? nil : best
+    }
+
+    /// A root tab: the app's own `tab.<id>`, else the system tab bar's button for `title`, else the iPad's top
+    /// floating tab pill, else the confirmed side strip's button labeled `title`.
     func appTab(_ id: String, title: String, timeout: TimeInterval = 10) -> XCUIElement? {
         let own = buttons.matching(identifier: "tab.\(id)").firstMatch
         let titles = id == "settings" ? Array(Set([title, "More", "Settings"])) : [title]
@@ -88,21 +122,34 @@ extension XCUIApplication {
         let end = Date().addingTimeInterval(timeout)
         repeat {
             if own.exists { return own }
-            if let stock = stocks.first(where: \.exists) { return stock }
+            if let stock = stocks.first(where: { $0.exists && !$0.frame.isEmpty }) { return stock }
+            if let top = topTabPillRead(), let found = top.first(where: { $0.id == id }) { return found.button }
             if let s = sideStrip(), let i = s.labels.firstIndex(where: { titles.contains($0) }) { return s.buttons[i] }
+            if let stock = stocks.first(where: \.exists) { return stock }
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         } while Date() < end
         return nil
     }
 
     /// The root tabs in the bar's order, by id: the app's own, else the system tab bar's (by title prefix, the
-    /// `keys.` buttons left out), else the side strip's. `source` names which; "none" with no tabs.
+    /// `keys.` buttons left out), else the iPad top tab pill's, else the side strip's. `source` names which.
     func tabList() -> (source: String, tabs: [(id: String, button: XCUIElement)]) {
         let own = ownTabs.allElementsBoundByIndex.filter(\.exists)
         if !own.isEmpty { return ("own", own.map { (id: String($0.identifier.dropFirst(4)), button: $0) }) }
         if tabBars.count > 0 {
             let b = tabBars.buttons.matching(NSPredicate(format: "NOT (identifier BEGINSWITH 'keys.')")).allElementsBoundByIndex
-            return ("system", b.filter(\.exists).compactMap { e in TabTitles.id(forLabel: e.label).map { (id: $0, button: e) } })
+            let visible = b.filter { $0.exists && !$0.frame.isEmpty }.compactMap { e in
+                TabTitles.id(forLabel: e.label).map { (id: $0, button: e) }
+            }
+            if !visible.isEmpty { return ("system", visible) }
+        }
+        if let top = topTabPillRead() {
+            return ("system top", top)
+        }
+        if tabBars.count > 0 {
+            let b = tabBars.buttons.matching(NSPredicate(format: "NOT (identifier BEGINSWITH 'keys.')")).allElementsBoundByIndex
+            let any = b.filter(\.exists).compactMap { e in TabTitles.id(forLabel: e.label).map { (id: $0, button: e) } }
+            if !any.isEmpty { return ("system", any) }
         }
         if let s = sideStrip() {
             return ("strip " + s.edge, zip(s.labels, s.buttons).compactMap { l, e in
@@ -112,57 +159,160 @@ extension XCUIApplication {
         return ("none", [])
     }
 
-    /// What stands for the tab bar, polled up to `timeout` until one of the three reads.
+    /// What stands for the tab bar, polled up to `timeout` until one of the forms reads.
     func barRead(timeout: TimeInterval = 10) -> BarRead {
         let end = Date().addingTimeInterval(timeout)
         repeat {
             let own = ownTabs.allElementsBoundByIndex.filter(\.exists)
             if !own.isEmpty { return .own(own.map(\.frame).reduce(CGRect.null) { $0.union($1) }) }
-            if tabBars.firstMatch.exists { return .system(tabBars.firstMatch.frame) }
+            if tabBars.firstMatch.exists, !tabBars.firstMatch.frame.isEmpty { return .system(tabBars.firstMatch.frame) }
+            if let top = topTabPillRead() {
+                return .system(top.map(\.button.frame).reduce(CGRect.null) { $0.union($1) })
+            }
             if let s = sideStrip() { return .strip(s) }
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         } while Date() < end
         return .none
     }
 
-    /// The front Back: the app's own (`chat.back`, then `page.back`) first, else the system's (`BackButton`),
-    /// which stands only where the app's own is not drawn. `ids` narrows the forms a caller accepts.
-    func appBack(ids: [String] = ["chat.back", "page.back", "BackButton"], timeout: TimeInterval = 5) -> XCUIElement? {
-        let forms = ids.map { buttons.matching(identifier: $0).firstMatch }
+    /// The front Back button: prefers a hittable match across `ids` (stock `BackButton`, `chat.back`, `page.back`)
+    /// so another tab's hidden Back in the hierarchy is not mistaken for the front page's Back.
+    func appBack(ids: [String] = ["BackButton", "chat.back", "page.back"], timeout: TimeInterval = 5) -> XCUIElement? {
         let end = Date().addingTimeInterval(timeout)
         repeat {
-            if let b = forms.first(where: \.exists) { return b }
+            for id in ids {
+                if let b = buttons.matching(identifier: id).allElementsBoundByIndex.first(where: { $0.exists && $0.isHittable }) {
+                    return b
+                }
+            }
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         } while Date() < end
+        for id in ids {
+            let b = buttons.matching(identifier: id).firstMatch
+            if b.exists, !b.frame.isEmpty { return b }
+        }
         return nil
     }
 
-    /// True once none of `ids` stands, polled every 0.25 s up to `timeout`.
-    func waitForAppBackGone(ids: [String] = ["chat.back", "page.back", "BackButton"], timeout: TimeInterval = 5) -> Bool {
-        let forms = ids.map { buttons.matching(identifier: $0).firstMatch }
+    /// True once none of `ids` stands hittable in the front hierarchy, polled every 0.25 s up to `timeout`.
+    func waitForAppBackGone(ids: [String] = ["BackButton", "chat.back", "page.back"], timeout: TimeInterval = 5) -> Bool {
         let end = Date().addingTimeInterval(timeout)
         while true {
-            if !forms.contains(where: \.exists) { return true }
+            let visible = ids.contains { id in
+                buttons.matching(identifier: id).allElementsBoundByIndex.contains { $0.exists && $0.isHittable }
+            }
+            if !visible { return true }
             if Date() >= end { return false }
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         }
     }
 
-    /// The phone's floating top bar, read with no chat shown. Skips, by name, only where the system draws the
-    /// bars: the iPad, a system tab bar on a window 600 pt or more across its short side (the open Duo upright),
-    /// or the side strip. Anywhere else, no morph bar is a failure.
-    func requireMorphBar(timeout: TimeInterval = 5) throws {
+    /// The open chat's header frame: custom or wide `chat.header`, else the visible stock navigation bar, else
+    /// `chat.titlePill`. Nil if none appears within `timeout`.
+    func chatHeaderFrame(timeout: TimeInterval = 5) -> CGRect? {
+        let custom = descendants(matching: .any).matching(identifier: "chat.header").firstMatch
+        let pill = descendants(matching: .any).matching(identifier: "chat.titlePill").firstMatch
+        let end = Date().addingTimeInterval(timeout)
+        repeat {
+            if custom.exists, !custom.frame.isEmpty { return custom.frame }
+            if let nav = navigationBars.allElementsBoundByIndex.first(where: { $0.exists && !$0.frame.isEmpty && $0.frame.maxY > 0 }) {
+                return nav.frame
+            }
+            if pill.exists, !pill.frame.isEmpty { return pill.frame }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        } while Date() < end
+        return nil
+    }
+
+    /// The Chats bar's filter/sort control: combined `chats.view` under stock bars, else `chats.filters` or
+    /// `chats.sort` under custom bars.
+    func chatsFilterButton(timeout: TimeInterval = 5) -> XCUIElement? {
+        let ids = ["chats.view", "chats.filters", "chats.sort"]
+        let end = Date().addingTimeInterval(timeout)
+        repeat {
+            for id in ids {
+                if let b = buttons.matching(identifier: id).allElementsBoundByIndex.first(where: { $0.exists && $0.isHittable }) {
+                    return b
+                }
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        } while Date() < end
+        for id in ids {
+            let b = buttons.matching(identifier: id).firstMatch
+            if b.exists { return b }
+        }
+        return nil
+    }
+
+    /// Starts Voice mode: taps `chats.voice` when custom bars show it, else holds `chats.new` and taps Voice mode
+    /// in the compose menu (or the first bot under "Voice mode with…").
+    @discardableResult
+    func openVoiceFromComposeMenu(timeout: TimeInterval = 10) -> Bool {
+        let voice = buttons.matching(identifier: "chats.voice").firstMatch
+        let compose = buttons.matching(identifier: "chats.new").firstMatch
+        let end = Date().addingTimeInterval(timeout)
+        repeat {
+            if voice.exists, voice.isHittable {
+                voice.tap()
+                return true
+            }
+            if compose.exists, compose.isHittable {
+                compose.press(forDuration: 0.7)
+                let direct = buttons.matching(NSPredicate(format: "label == 'Voice mode'")).firstMatch
+                let pick = buttons.matching(NSPredicate(format: "label BEGINSWITH 'Voice mode with'")).firstMatch
+                let menuEnd = Date().addingTimeInterval(4)
+                repeat {
+                    if direct.exists, direct.isHittable {
+                        direct.tap()
+                        return true
+                    }
+                    if pick.exists, pick.isHittable {
+                        pick.tap()
+                        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+                        if let bot = buttons.allElementsBoundByIndex.first(where: {
+                            $0.exists && $0.isHittable && !$0.label.isEmpty && !$0.label.hasPrefix("Voice mode") && $0.identifier.isEmpty
+                        }) {
+                            bot.tap()
+                            return true
+                        }
+                        return false
+                    }
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+                } while Date() < menuEnd
+                return false
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        } while Date() < end
+        return false
+    }
+
+    /// True when the window is running Apple's stock bars (no custom `tab.*` or `morph.bar`).
+    var hasStockBars: Bool {
+        guard !ownTabs.firstMatch.exists,
+              !descendants(matching: .any).matching(identifier: "morph.bar").firstMatch.exists else { return false }
+        return tabBars.firstMatch.exists
+            || topTabPillRead() != nil
+            || sideStrip() != nil
+            || navigationBars.allElementsBoundByIndex.contains { $0.exists && !$0.frame.isEmpty }
+    }
+
+    /// The phone's floating top bar, read with no chat shown. When `allowStock` is true, returns on Apple's stock
+    /// bars as well. Otherwise skips with `NOT TESTED` where the system draws the bars, and fails if no bar exists.
+    func requireMorphBar(timeout: TimeInterval = 5, allowStock: Bool = false) throws {
         if descendants(matching: .any).matching(identifier: "morph.bar").firstMatch.waitForExistence(timeout: timeout) { return }
         if descendants(matching: .any).matching(identifier: "chat.header").firstMatch.exists {
             throw MorphBarMissing(why: "a chat is open at launch (chat.header)")
         }
         let w = windows.firstMatch.frame, short = Int(min(w.width, w.height))
-        print("BARFRAME requireMorphBar window \(Int(w.width))x\(Int(w.height)) tab bars \(tabBars.count)")
+        let stock = hasStockBars
+        if allowStock, stock { return }
+        print("BARFRAME requireMorphBar window \(Int(w.width))x\(Int(w.height)) tab bars \(tabBars.count) stock \(stock)")
         if short >= 700 { throw XCTSkip("NOT TESTED: no morph bar here (the iPad, short side \(short))") }
         if tabBars.firstMatch.exists, short >= 600 {
             throw XCTSkip("NOT TESTED: no morph bar here (a system tab bar, short side \(short))")
         }
         if let s = sideStrip() { throw XCTSkip("NOT TESTED: no morph bar here (the side strip, \(s.readout))") }
+        if stock { throw XCTSkip("NOT TESTED: no morph bar here (stock bars active, window \(Int(w.width))x\(Int(w.height)))") }
         throw MorphBarMissing(why: "no morph bar on a phone window \(Int(w.width))x\(Int(w.height)), tab bars \(tabBars.count)")
     }
 
@@ -182,11 +332,37 @@ extension XCUIApplication {
 
     private func element(_ id: String) -> XCUIElement { descendants(matching: .any).matching(identifier: id).firstMatch }
 
-    /// With Settings in front: opens More where `row` (a page, or its row's identifier) is on it, and stays for any other. True
-    /// when the page with the row is in front. The way to More is near Settings' top: the list is first brought back there, and
-    /// then down to the row where the text is so large that it starts below the first screen. Short drags that rest before the
-    /// finger lifts.
+    /// Waits for either the Settings root (`settings.row.gateways`) or the More root (`more.row.gateways` /
+    /// `more.row.settings`) to appear.
+    @discardableResult
+    func waitForSettingsRoot(timeout: TimeInterval = 30) -> Bool {
+        let ids = ["settings.row.gateways", "more.row.gateways", "more.row.settings"]
+        let end = Date().addingTimeInterval(timeout)
+        repeat {
+            if ids.contains(where: { element($0).exists }) { return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        } while Date() < end
+        return false
+    }
+
+    /// Returns the Gateways row on whichever root (`settings.row.gateways` or `more.row.gateways`) is shown.
+    func gatewaysRow(timeout: TimeInterval = 10) -> XCUIElement? {
+        let ids = ["settings.row.gateways", "more.row.gateways"]
+        let end = Date().addingTimeInterval(timeout)
+        repeat {
+            for id in ids {
+                let row = element(id)
+                if row.exists { return row }
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        } while Date() < end
+        return nil
+    }
+
+    /// With Settings or More in front: opens the partner page when `row` (a page, or its row's identifier) lives
+    /// there, and stays otherwise. True when the page holding the row is in front.
     @discardableResult func goToPage(with row: String, timeout: TimeInterval = 20) -> Bool {
+        _ = waitForSettingsRoot(timeout: min(timeout, 10))
         let page = row.hasPrefix("settings.row.") ? String(row.dropFirst("settings.row.".count)) : row
         let onMoreRoot = element("more.row.settings").exists || (element("more.row.gateways").exists && !element("settings.row.gateways").exists)
         let needPush: Bool
