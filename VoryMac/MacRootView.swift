@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import VoryCore
 
 /// The Mac window's root: the first-run tour until a gateway is saved, then the app. The lock
@@ -159,7 +160,9 @@ private struct MainSplitView: View {
     @Environment(\.botsLive) private var windowLive
 
     var body: some View {
-        let chats = model.selectedTab == .chats
+        // Behind the app's lock every page rests, as behind another page (`MacPage`).
+        let locked = model.lock.isLocked
+        let chats = model.selectedTab == .chats && !locked
         ZStack {
             // The Chats page (rail, list, chat) stays mounted while another page shows, as the
             // iPhone keeps every tab page alive (RootView): tearing it down cost ~250 ms of the
@@ -196,16 +199,18 @@ private struct MainSplitView: View {
             // built afresh (69 % of the 300 ms leaving Chats). One split per page, keyed by its
             // tab; a page whose tab leaves the rail is dropped.
             ForEach(keptPages, id: \.self) { tab in
+                let shown = model.selectedTab == tab && !locked
                 NavigationSplitView(columnVisibility: $columns) {
-                    Sidebar(tabs: tabs, shortcuts: model.selectedTab == tab)
+                    Sidebar(tabs: tabs, shortcuts: shown)
                 } detail: {
                     page(tab)
                 }
                 // The whole split: what is pushed lives in the split's detail column, not in the page.
                 .id(resets[tab, default: 0])
-                .modifier(MacPage(tab: tab, shown: model.selectedTab == tab, windowLive: windowLive))
+                .modifier(MacPage(tab: tab, shown: shown, windowLive: windowLive))
             }
         }
+        .modifier(FocusRestsWhileLocked(lock: model.lock, focus: pageFocus, page: { model.selectedTab }))
         // Room for the rail, the list and a reading column with a table in it: narrower than this
         // the bubbles squeezed to a few words a line.
         .frame(minWidth: 860, minHeight: 520)
@@ -600,6 +605,8 @@ private struct MacLockView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.regularMaterial)
+        // A file dropped here isn't for the page behind.
+        .onDrop(of: [.item], isTargeted: nil) { _ in false }
         .task { await model.lock.unlock() }
     }
 }
