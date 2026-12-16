@@ -1304,6 +1304,9 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
     final class Controller: UIViewController {
         private var active: Bool
         private var didCoordinateHide = false
+        /// Between `viewDidAppear` and `viewWillDisappear`.
+        private var stands = false
+        private var hideIsOnItsWay = false
         private var restoreScheduledForCoordinatorID: ObjectIdentifier?
         private weak var coordinatedTBC: UITabBarController?
         private weak var coordinatedNav: UINavigationController?
@@ -1414,7 +1417,7 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
             restoreScheduledForCoordinatorID = nil
             if #available(iOS 18.0, *) {
                 let tc = pair.stackVC.transitionCoordinator ?? pair.nav.transitionCoordinator
-                let scheduled = tc?.animate(alongsideTransition: { [weak self, weak tbc] _ in
+                _ = tc?.animate(alongsideTransition: { [weak self, weak tbc] _ in
                     guard let self, self.active, let tbc else { return }
                     if DuoTabBarHider.tabBarVisiblyOnScreen(tbc),
                        (tbc.tabBar.layer.animationKeys()?.isEmpty ?? true) {
@@ -1429,10 +1432,11 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
                         self.didCoordinateHide = false
                     }
                 }) ?? false
-                if !scheduled, DuoTabBarHider.tabBarVisiblyOnScreen(tbc) {
-                    tbc.setTabBarHidden(true, animated: false)
-                    didCoordinateHide = true
-                }
+                // A bar not hidden along with a transition goes a turn after `viewDidAppear` (`hideATurnLater`): hiding it lays out
+                // all the tabs hold at once, and this here can run in the very layout that puts the page in. With no transition at
+                // all, a bar in sight now was brought back by another tab while this chat stayed open, so it isn't hidden any more.
+                // With one, it can be a swipe back being let go, whose own end hides the bar again.
+                if tc == nil, DuoTabBarHider.tabBarVisiblyOnScreen(tbc) { didCoordinateHide = false }
             }
         }
 
@@ -1440,6 +1444,7 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
             super.viewDidAppear(animated)
             applyHidesBottomBar()
             noteDidAppearForSettlement()
+            stands = true
             guard active, !didCoordinateHide,
                   let pair = DuoTabBarHider.nearestNavStackChild(from: self),
                   pair.stackVC !== pair.nav.viewControllers.first,
@@ -1447,13 +1452,32 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
             coordinatedTBC = tbc
             coordinatedNav = pair.nav
             if #available(iOS 18.0, *), DuoTabBarHider.tabBarVisiblyOnScreen(tbc) {
-                tbc.setTabBarHidden(true, animated: false)
-                didCoordinateHide = true
+                hideATurnLater()
+            }
+        }
+
+        /// Hides the bar in a turn of its own, when no layout runs: `viewDidAppear` can come inside a layout, for a page without a
+        /// transition the same one as `viewWillAppear`. If the chat has been left, covered or made wide by then, the bar stays.
+        private func hideATurnLater() {
+            guard !hideIsOnItsWay else { return }
+            hideIsOnItsWay = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.hideIsOnItsWay = false
+                guard self.active, self.stands, !self.didCoordinateHide,
+                      let pair = DuoTabBarHider.nearestNavStackChild(from: self),
+                      pair.stackVC !== pair.nav.viewControllers.first, pair.stackVC === pair.nav.topViewController,
+                      let tbc = pair.nav.tabBarController else { return }
+                if #available(iOS 18.0, *), DuoTabBarHider.tabBarVisiblyOnScreen(tbc) {
+                    tbc.setTabBarHidden(true, animated: false)
+                    self.didCoordinateHide = true
+                }
             }
         }
 
         override func viewWillDisappear(_ animated: Bool) {
             super.viewWillDisappear(animated)
+            stands = false
             #if DEBUG
             cancelDebugUsageHook()
             #endif
