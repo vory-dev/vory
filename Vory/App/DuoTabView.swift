@@ -194,7 +194,9 @@ struct DuoComposeSheetRequest: Identifiable, Equatable, Sendable {
     var composedPushByTab: [AppModel.AppTab: ComposedDestination] = [:]
     /// Per-tab `NavigationPath` container so mutating one tab's path never invalidates other tabs.
     @MainActor @Observable final class TabPathBox {
-        var path = NavigationPath()
+        var path = NavigationPath() {
+            didSet { ChatStarts.shared.path(of: self, is: path) }
+        }
     }
     @ObservationIgnored private var tabPathBoxes: [AppModel.AppTab: TabPathBox] = [:]
     @ObservationIgnored private var tabComposedDepth: [AppModel.AppTab: Int] = [:]

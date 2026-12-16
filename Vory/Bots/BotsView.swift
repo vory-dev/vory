@@ -170,7 +170,7 @@ struct BotsView: View {
     /// changing it, then deleting it, last and in red. The default bot's folder is fixed, so it
     /// has neither Rename nor Delete (Edit Bot says why).
     @ViewBuilder private func botActions(_ p: ProfileInfo, _ rt: GatewayRuntime) -> some View {
-        Button { pushToStack(ChatRoute(storedID: nil, title: nil, profile: p.name)) } label: { Label("New chat", systemImage: "square.and.pencil") }
+        Button { pushToStack(ChatNavigation.tokened(ChatRoute(storedID: nil, title: nil, profile: p.name))) } label: { Label("New chat", systemImage: "square.and.pencil") }
         Button { pushToStack(p) } label: { Label("Chats", systemImage: "bubble.left.and.bubble.right") }
         if rt.selectedProfile != p.name {
             Button { rt.selectedProfile = p.name } label: { Label("Make active", systemImage: "checkmark.circle") }
@@ -632,10 +632,11 @@ struct RoomView: View {
     @State private var cursor = 0
     @State private var loaded = false
     @State private var lastSendAt: Date = .distantPast
+    @State private var first: Task<Void, Never>?
     @State private var showMembers = false
     @Environment(\.dismiss) private var dismiss
     /// One thread per room composer; the gateway wants the same id on every message.
-    private let threadID = "main"
+    private static let threadID = "main"
 
     /// Which rows draw: the human's messages as blue bubbles, the bots' as grey ones with the
     /// bot in front, room activity as a quiet line (typing becomes the bubble below instead, and
@@ -772,10 +773,35 @@ struct RoomView: View {
         }
         .navigationTitle(room.name)
         .navigationBarTitleDisplayMode(.inline)
+        // For a page made anew: a group has no draft of its own.
+        .onChange(of: text) { _, t in ChatViewMemory.setWords(t, for: room, on: model.runtime) }
         .task {
-            if let t = initialText, !t.isEmpty, events.isEmpty { text = t; await send() }
+            if text.isEmpty { text = ChatViewMemory.words(for: room, on: model.runtime) }
+            await sendFirst()
+            takeCameBack()
             await load(); await poll()
         }
+    }
+
+    /// The first message, once for all the pages its route gets (#936).
+    private func sendFirst() async {
+        guard let t = initialText, !t.isEmpty, let rt = model.runtime else { return }
+        let room = self.room
+        if events.isEmpty { lastSendAt = Date() }
+        let sending = first ?? ChatStarts.shared.first(of: RoomRoute(room: room, initialText: t)) {
+            guard let why = await Self.post(t, to: room, on: rt) else { return }
+            ChatViewMemory.setCameBack(.init(words: t, why: why), for: room, on: rt)
+        }
+        first = sending
+        await sending.value
+    }
+
+    /// A first message that didn't go: the group's page that's there takes it once, in front of what's typed by now, and says
+    /// why. With none there, the next one does.
+    private func takeCameBack() {
+        guard !Task.isCancelled, let back = ChatViewMemory.takeCameBack(for: room, on: model.runtime, typed: text) else { return }
+        text = back.words
+        error = back.why
     }
 
     private func load() async {
@@ -796,6 +822,8 @@ struct RoomView: View {
         while !Task.isCancelled {
             let busy = !typing.isEmpty || Date().timeIntervalSince(lastSendAt) < 30
             try? await Task.sleep(for: .seconds(busy ? 1.2 : 4))
+            // Opened from the list while another page's first message was still on its way.
+            takeCameBack()
             await load()
         }
     }
@@ -803,14 +831,22 @@ struct RoomView: View {
     private func send() async {
         guard let rt = model.runtime else { return }
         let t = text; text = ""; lastSendAt = Date()
+        if let why = await Self.post(t, to: room, on: rt) { error = why; return }
+        // Why the one before didn't go is settled once one has.
+        error = nil
+        await load()
+    }
+
+    /// Why it didn't go, or nil.
+    private static func post(_ t: String, to room: Room, on rt: GatewayRuntime) async -> String? {
         // The gateway wants exactly {text, thread_id} in the payload and an identifier-shaped
         // event_id per send (letters, digits, - . _ :); it hashes the id itself.
         let eventID = "evt-" + String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12)).lowercased()
         do {
             _ = try await rt.rpc("groups.send", ["room_id": .string(room.roomId), "event_id": .string(eventID),
                                                  "payload": .object(["text": .string(t), "thread_id": .string(threadID)])])
-            await load()
-        } catch { self.error = error.localizedDescription }
+            return nil
+        } catch { return error.localizedDescription }
     }
 }
 

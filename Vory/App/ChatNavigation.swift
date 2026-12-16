@@ -19,17 +19,46 @@ enum ChatNavigation {
     }
 
     /// A fresh chat (no stored id) with a token of its own, so it differs from the last fresh
-    /// one; a stored chat is itself.
+    /// one; a stored chat is itself. One that has its token keeps it: the chat made for it is found by it (`ChatStarts`).
     static func tokened(_ chat: ChatRoute) -> ChatRoute {
-        guard chat.storedID == nil else { return chat }
+        guard chat.storedID == nil, chat.token == nil else { return chat }
         var fresh = chat
         fresh.token = UUID()
         return fresh
     }
 
-    /// Pushes `route` onto the list's own stack (the phone).
+    /// Pushes `route` onto the list's own stack (the phone), a fresh chat with its token here too.
     static func push(_ route: some Hashable, onto path: inout NavigationPath) {
+        func named<R: Hashable>(_ route: R) -> R { (route as? ChatRoute).flatMap { tokened($0) as? R } ?? route }
+        path.append(named(route))
+    }
+
+    /// How often `route` is on `path`, at its end or under what was opened over it. A row's link and `push` may put it there in
+    /// two forms, and a Duo tab's own stack has it wrapped, so it's compared in all three.
+    static func count(of route: ChatRoute, on path: NavigationPath) -> Int {
+        count(on: path) { [linked($0, route), pushed($0, route), pushed($0, DuoState.ComposedChatRoute(route: route))] }
+    }
+    static func count(of route: RoomRoute, on path: NavigationPath) -> Int {
+        count(on: path) { [linked($0, route), pushed($0, route), pushed($0, DuoState.ComposedRoomRoute(route: route))] }
+    }
+    private static func count(on path: NavigationPath, _ ends: (NavigationPath) -> [NavigationPath]) -> Int {
+        var rest = path, found = 0
+        while !rest.isEmpty {
+            let whole = rest
+            rest.removeLast()
+            if ends(rest).contains(whole) { found += 1 }
+        }
+        return found
+    }
+    private static func pushed(_ path: NavigationPath, _ route: some Hashable) -> NavigationPath {
+        var path = path
+        push(route, onto: &path)
+        return path
+    }
+    private static func linked(_ path: NavigationPath, _ route: some Hashable & Codable) -> NavigationPath {
+        var path = path
         path.append(route)
+        return path
     }
 
     /// Whether `path` ends with `route`. A row's link and the list's own push may put a route on a path in two forms, so it's

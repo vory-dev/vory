@@ -320,6 +320,7 @@ final class AppModel {
         // screen. Here, not in a view: a page made anew as the path changes would miss it.
         didSet {
             guard chatPath != oldValue else { return }
+            ChatStarts.shared.path(of: self, is: chatPath)
             comingChat = nil
             // A row's link and the compose sheet put their chat here themselves. Shorter is Back, to a page that is still there.
             if chatPath.count >= oldValue.count { openedOnChats(chatPath) }
@@ -411,6 +412,12 @@ final class AppModel {
     /// The request stands for a moment only: asked with no chat list to answer it (the Mac's
     /// window closed), it must not start voice mode on whatever chat opens an hour later.
     var voiceModeWanted: Bool { voiceModeRequested && Date().timeIntervalSince(voiceModeRequestedAt ?? .distantPast) < 20 }
+    /// The request goes to the new chat whose page opens, and no other chat gets it: until when it counts, or nil for none.
+    func takeVoiceMode() -> Date? {
+        guard voiceModeRequested else { return nil }
+        defer { voiceModeRequested = false }
+        return voiceModeWanted ? voiceModeRequestedAt?.addingTimeInterval(20) : nil
+    }
     func requestVoiceMode(profile: String? = nil) {
         voiceModeRequested = true
         voiceModeRequestedAt = Date()
@@ -691,6 +698,7 @@ final class AppModel {
         // What it showed outside the app goes too: its turns' Live Activities and its notifications; and its drafts.
         DemoLeftovers.takeAway()
         ComposerDrafts.forgetDemo(runtime)
+        ChatViewMemory.forgetWords()
         await deactivate()
         DemoTraces.sweep()
         DemoTraces.sweepKeychain(store: store)
@@ -753,6 +761,8 @@ final class AppModel {
     }
     @ObservationIgnored private var askingDemoNotifications = false
     #if DEBUG
+    /// The units' gateway in use, on a wire of their own (#936). DEBUG only, checked absent from Release at each cut.
+    func takeForTests(_ rt: GatewayRuntime?) { runtime = rt }
     /// The tests' stand-in for the system's question (#501), which in the unit-test host would put an alert up that
     /// nothing answers; it can take its time, as the system's can. DEBUG only, checked absent from Release at each cut.
     nonisolated(unsafe) static var demoNotificationsAskForTests: (() async -> Void)?
@@ -1000,6 +1010,7 @@ final class AppModel {
         Keychain.delete(account: "push.nse.last")
         BotAvatarStore.removeAllPhotos()
         TranscriptCache.clearAll()
+        ChatViewMemory.forgetWords()
         if let domain = Bundle.main.bundleIdentifier { UserDefaults.standard.removePersistentDomain(forName: domain) }
         lock.isEnabled = false
         selectedTab = .chats

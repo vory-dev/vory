@@ -190,9 +190,9 @@ struct ConversationView: View {
     /// transcript does for itself: SwiftUI's own avoidance hands the inset to any scroll view in
     /// the dock (the command list) instead of lifting the dock, which left the composer under
     /// the keyboard.
-    @State private var sentInitial = false
-    @State private var voiceStarted = false
     @State private var confirming: ApprovalConfirm?
+    /// This route's chat, and what it begins with: a new one's, made once for all its pages, or the one New Chat put in here.
+    @State private var start: ChatStart?
     private var confirmTitle: String { confirming?.choice == "deny" ? "Deny this action?" : "Allow this action?" }
     /// Read where the bot's name shows, so a name saved on its card (#315) redraws the pill.
     @AppStorage(BotNames.storageKey) private var namesRaw = ""
@@ -203,7 +203,9 @@ struct ConversationView: View {
     /// Resolves an already-open chat synchronously on frame 0 so returning to or opening a warm chat
     /// never flashes a loading state or mutates toolbar items mid-push.
     private var resolvedChat: ChatSession? {
-        chat ?? route.storedID.flatMap { model.runtime?.chatForStored($0) }
+        if let chat { return chat }
+        if let kept = start ?? ChatStarts.shared.kept(for: route) { return kept.chat(on: model.runtime) }
+        return route.storedID.flatMap { model.runtime?.chatForStored($0) }
     }
 
     #if os(iOS)
@@ -559,27 +561,33 @@ struct ConversationView: View {
             // A read-only look at another bot's chat carries its bot on its own calls and leaves
             // the selected bot alone; a chat of ours selects its bot first.
             if !route.readOnly, let p = route.profile, !p.isEmpty, runtime.selectedProfile != p { runtime.selectedProfile = p }
+            // Both by a name of their own here: the page may be gone before this is through, and what it began still goes on.
+            let kept = self.start ?? ChatStarts.shared.kept(for: route)
+            let start = kept ?? (route.storedID == nil ? ChatStarts.shared.start(for: route, on: runtime) : nil)
+            if self.start == nil { self.start = start }
+            // "Start voice mode" (the intent, or the Mac's ⇧⌘V with no chat open) belongs to the new chat from its first page
+            // on: a page made anew has it too, Back ends it with the route, and no other chat finds it waiting (#936).
+            if kept == nil, let start { start.voiceAskedUntil = model.takeVoiceMode() }
+            var chat = self.chat
             // Stored chats return at once with the cached transcript and sync behind the header.
             // The chat keeps the bot it belongs to for as long as it is open, whatever is selected later.
-            if let sid = route.storedID {
-                let opened = try await runtime.openChat(storedID: sid, title: route.title, profile: route.profile)
-                chat = opened
+            if let sid = route.storedID, start == nil {
+                chat = try await runtime.openChat(storedID: sid, title: route.title, profile: route.profile)
             }
             // A new chat once, when its page first opens. This runs again each time the page comes back into view (Back
             // or a swipe from a Bot Chat opened over it): another new chat then took the place of the one written in,
-            // blank, which stayed only in the list (#450).
-            else if chat == nil {
-                let fresh = try await runtime.newChat(cwd: route.cwd)
-                // The compose sheet's model and reasoning level (#27), set before the chat shows
-                // and before its first message goes, so that message runs on them.
-                if let m = route.initialModel {
-                    do { try await fresh.setModel(provider: m.provider, model: m.model) } catch { fresh.banner = error.localizedDescription }
+            // blank, which stayed only in the list (#450). It runs on a page made anew too, which takes the same chat (#936).
+            else if chat == nil, let start {
+                let made = try await start.chat(for: route, on: runtime)
+                // Signed in again while it was being made, or another gateway in use by now: a page that's still there asks
+                // again on the connection in use, and one that's gone leaves the chat to the next (#936).
+                guard made.runtime === model.runtime else {
+                    if !Task.isCancelled { await open() }
+                    return
                 }
-                if let r = route.initialReasoning {
-                    do { try await fresh.setReasoning(r) } catch { fresh.banner = error.localizedDescription }
-                }
-                chat = fresh
+                chat = made
             }
+            if self.chat !== chat { self.chat = chat }
             // The draft is what this page last had, or that with words in front that came back while it was out of view (#924).
             // One that doesn't end in this bar's words is another window's.
             let mine = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -589,14 +597,21 @@ struct ConversationView: View {
                 // Words that still wait for the bar are in the draft too.
                 if !route.readOnly { chat.unsent = [] }
             }
+            if let chat, composerQuote.isEmpty { composerQuote = ChatViewMemory.quote(for: chat) }
             if !Task.isCancelled { pageLifecycle.barIsCurrent = true }
             // The compose sheet's model, when the gateway asks before it applies: the chat shows with the question, and
             // its voice mode and first message wait for the answer, so they run on the model the person chose (#27).
             // After Cancel, or a question dropped, they go on the chat's model, and the thread says so. Left before an
             // answer (this task is cancelled), nothing goes, and the next open asks again.
-            if let chat, route.initialModel != nil, !sentInitial, let asked = chat.pendingModelConfirmation {
+            if let chat, route.initialModel != nil, start?.hasBegun == false, let asked = chat.pendingModelConfirmation {
                 let used = await chat.modelConfirmationAnswer(asked)
                 if Task.isCancelled { return }
+                // Here too: signed in again before the answer, the page goes on with the chat as it's opened there.
+                guard chat.runtime === model.runtime else {
+                    self.chat = nil
+                    await open()
+                    return
+                }
                 if !used { chat.noteModelKept() }
             }
             #if DEBUG
@@ -607,34 +622,17 @@ struct ConversationView: View {
                 chat.stageAttachment(data: Data(pdf.utf8), name: name, kind: .pdf)
             }
             #endif
-            // Opened for "Start voice mode" (the intent, or the Mac's ⇧⌘V with no chat open):
-            // hands-free begins as soon as the chat exists. Only in the new chat it was asked for, never in a stored one
-            // that finishes opening first.
-            if let chat, route.storedID == nil, model.voiceModeRequested {
-                let wanted = model.voiceModeWanted
-                model.voiceModeRequested = false
-                if wanted { HandsFreeSession.shared.start(chat: chat) }
-            }
-            // The first message from the compose sheet goes out as soon as the chat exists.
-            if let chat, !sentInitial, let t = route.initialText, !t.isEmpty || !route.initialAttachments.isEmpty {
-                sentInitial = true
-                for a in route.initialAttachments {
-                    guard let u = a.localURL else { continue }
-                    if let data = await Task.detached(priority: .userInitiated, operation: { try? Data(contentsOf: u) }).value {
-                        await chat.stageAttachmentAsync(data: data, name: a.name, kind: a.kind)
-                        try? FileManager.default.removeItem(at: u)
-                    }
-                }
-                // What comes back may be here before the page counts as on screen, and then nothing tells the page (#924).
-                if await !chat.sendFromBar(UnsentWords(t)), composerText.isEmpty, !Task.isCancelled {
-                    composerText = chat.takeUnsent(into: "", quote: "", comingUp: true).words
-                }
-                NotificationCenter.default.post(name: .hermesSessionsChanged, object: nil)
+            // Opened for "Start voice mode": hands-free begins as soon as the chat exists, and only while its page is there.
+            if let chat, !Task.isCancelled, start?.takeVoiceAsked() == true { HandsFreeSession.shared.start(chat: chat) }
+            // The first message from the compose sheet goes out as soon as the chat exists, whatever becomes of this page. Only
+            // over the connection in use: on another one it would be lost, so it stays for the page that opens the chat here.
+            // What comes back may be here before the page counts as on screen, and then nothing tells the page (#924).
+            if let chat, let start, chat.runtime === model.runtime, await !start.begin(route, in: chat), composerText.isEmpty, !Task.isCancelled {
+                composerText = chat.takeUnsent(into: "", quote: "", comingUp: true).words
             }
             // Opened for voice mode (the Chats page's mic, the sheet's Voice mode): hands-free
-            // begins once the first message, if any, is on its way, so the reply is spoken.
-            if let chat, route.startVoice, !voiceStarted {
-                voiceStarted = true
+            // begins once the first message, if any, is on its way, so the reply is spoken. Left meanwhile, it doesn't.
+            if let chat, route.startVoice, !Task.isCancelled, start?.takeVoice() == true {
                 // Not twice: a "Start voice mode" request may have started it a moment ago.
                 if !HandsFreeSession.shared.isActive(for: chat) { HandsFreeSession.shared.start(chat: chat) }
             }
@@ -757,6 +755,8 @@ struct ConversationView: View {
             // chats keep it up for the next message.
             .environment(\.composerFocusesAfterSend, !chat.runtime.connection.isDemo)
             .disabled(chat.resumeError != nil && chat.items.isEmpty)
+            // The message picked to answer, for a page made anew: the words are in `ComposerDrafts`.
+            .onChange(of: composerQuote) { _, q in ChatViewMemory.setQuote(q, for: chat) }
             // Words that didn't go, from here or from a notification, and what a command gave back (#924). An edit in the bar
             // ends first.
             .onChange(of: chat.unsent, initial: true) { takeUnsent(chat) }
@@ -876,6 +876,10 @@ struct ConversationView: View {
                 _ = model.chatGone(previous, page: pageID)
             }
             chat = fresh
+            // The route's chat from here on: a page made anew brought the one before back (#936).
+            let kept = start ?? ChatStarts.shared.start(for: route, on: runtime)
+            kept.put(fresh)
+            start = kept
             fresh.cameOnScreen()
             model.chatAppeared(fresh, page: pageID, tab: ownTab, chatsRoute: inChats ? route : nil)
         } catch { loadError = error.localizedDescription }
@@ -1915,14 +1919,44 @@ final class FullScreenPop: NSObject, UIGestureRecognizerDelegate {
 /// What a chat's views had when they went away and get back when they return: the composer's
 /// keyboard focus and the thread's distance from its end. A layout switch (the open Duo turned
 /// upright or back: one column to two) rebuilds the chat's views; the open chat is in
-/// `AppModel.chatPath`, the draft in `ComposerDrafts`, and these two are the rest of what the
-/// person had under their hands. In memory only, for the app's run.
+/// `AppModel.chatPath`, the draft in `ComposerDrafts`, and these are the rest of what the
+/// person had under their hands, with the message picked to answer and the words typed to a group, which has no draft of
+/// its own. In memory only, for the app's run.
 @MainActor enum ChatViewMemory {
     static func key(for chat: ChatSession) -> String { chat.storedID ?? chat.runtimeID }
     private(set) static var focused: Set<String> = []
     private(set) static var distanceFromEnd: [String: CGFloat] = [:]
     static func setFocused(_ on: Bool, for chat: ChatSession) { if on { focused.insert(key(for: chat)) } else { focused.remove(key(for: chat)) } }
     static func setDistanceFromEnd(_ d: CGFloat?, for chat: ChatSession) { distanceFromEnd[key(for: chat)] = d }
+
+    private static var quotes: [String: String] = [:]
+    static func quote(for chat: ChatSession) -> String { quotes[key(for: chat)] ?? "" }
+    static func setQuote(_ q: String, for chat: ChatSession) { quotes[key(for: chat)] = q.isEmpty ? nil : q }
+
+    private static var groupWords: [String: String] = [:]
+    /// A group's id is its gateway's own.
+    private static func key(for room: Room, on runtime: GatewayRuntime?) -> String { "\(runtime?.connection.id.uuidString ?? "")/\(room.roomId)" }
+    static func words(for room: Room, on runtime: GatewayRuntime?) -> String { groupWords[key(for: room, on: runtime)] ?? "" }
+    static func setWords(_ t: String, for room: Room, on runtime: GatewayRuntime?) { groupWords[key(for: room, on: runtime)] = t.isEmpty ? nil : t }
+
+    /// A group's first message that didn't go, and why, until a page of the group takes it.
+    struct CameBack { let words: String, why: String }
+    private static var groupsCameBack: [String: CameBack] = [:]
+    static func setCameBack(_ b: CameBack, for room: Room, on runtime: GatewayRuntime?) {
+        let k = key(for: room, on: runtime)
+        groupsCameBack[k] = groupsCameBack[k].map { CameBack(words: $0.words + "\n" + b.words, why: b.why) } ?? b
+    }
+    /// Once, with its words in front of what's `typed` by now, and kept as the group's words at once: a page that goes right
+    /// after it says nothing of its field any more.
+    static func takeCameBack(for room: Room, on runtime: GatewayRuntime?, typed: String) -> CameBack? {
+        guard let back = groupsCameBack.removeValue(forKey: key(for: room, on: runtime)) else { return nil }
+        let words = typed.isEmpty ? back.words : back.words + "\n" + typed
+        setWords(words, for: room, on: runtime)
+        return CameBack(words: words, why: back.why)
+    }
+
+    /// What was written goes with the demo, and with a reset.
+    static func forgetWords() { quotes = [:]; groupWords = [:]; groupsCameBack = [:] }
 }
 
 @MainActor
