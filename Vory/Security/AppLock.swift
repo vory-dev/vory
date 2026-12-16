@@ -28,7 +28,7 @@ final class AppLock {
     }
     private(set) var isLocked = false
     private(set) var lastError: String?
-    /// On the device's own clock, which goes on in sleep.
+    /// When this trip began, on the device's own clock, which goes on in sleep. Nil while the app is here.
     private var backgroundedAt: ContinuousClock.Instant?
 
     /// Whether the pages are out of sight behind the lock's cover: while it's locked, and with the lock on from the moment
@@ -54,11 +54,12 @@ final class AppLock {
         }
     }
 
-    func didEnterBackground(at now: ContinuousClock.Instant = .now) { backgroundedAt = now }
+    /// The first notice of a trip counts: a Mac's screen goes dark, and later the Mac sleeps.
+    func didEnterBackground(at now: ContinuousClock.Instant = .now) { if backgroundedAt == nil { backgroundedAt = now } }
 
+    /// Every return ends the trip, with the lock off too.
     func willEnterForeground(at now: ContinuousClock.Instant = .now) {
-        if isEnabled, let t = backgroundedAt, now - t > Self.grace { isLocked = true }
-        // With the lock off too: turned on later, it starts with the next trip.
+        if isEnabled, let left = backgroundedAt, now - left > Self.grace { isLocked = true }
         backgroundedAt = nil
     }
 

@@ -122,6 +122,44 @@ import Testing
         #expect(lock.isLocked)
     }
 
+    /// A Mac's screen goes dark, and the Mac sleeps later: the trip began with the first of the two.
+    @Test(arguments: zip([600.0, 2], [true, false])) func twoNoticesOfLeavingCountFromTheFirst(between: Double, locks: Bool) async throws {
+        let (lock, person) = try await LocksPerson.openLock()
+        lock.didEnterBackground(at: left)
+        lock.didEnterBackground(at: left + .seconds(between))
+        lock.willEnterForeground(at: left + .seconds(between + 2))
+        #expect(lock.isLocked == locks, "away for \(between + 2) seconds")
+        #expect(person.asked == 1)
+    }
+
+    /// A trip made with the lock off is over once the app is back, and doesn't count for one made after it's turned on.
+    @Test func aTripWithTheLockOffIsOverOnReturn() throws {
+        let (lock, _) = try LocksPerson.lock(on: false)
+        lock.didEnterBackground(at: left)
+        lock.willEnterForeground(at: left + .seconds(60))
+        lock.isEnabled = true
+        lock.didEnterBackground(at: left + .seconds(100))
+        lock.willEnterForeground(at: left + .seconds(102))
+        #expect(!lock.isLocked, "locked for the trip before")
+    }
+
+    /// The Mac wakes, and its screen a while after: nothing more to count from.
+    @Test func aSecondNoticeOfReturningChangesNothing() async throws {
+        let (lock, _) = try await LocksPerson.openLock([.yes])
+        lock.didEnterBackground(at: left)
+        lock.willEnterForeground(at: left + .seconds(2))
+        lock.willEnterForeground(at: left + .seconds(60))
+        #expect(!lock.isLocked, "locked by the second")
+        lock.didEnterBackground(at: left + .seconds(100))
+        lock.willEnterForeground(at: left + .seconds(160))
+        try #require(lock.isLocked)
+        lock.willEnterForeground(at: left + .seconds(220))
+        #expect(lock.isLocked, "opened by the second")
+        await lock.unlock()
+        lock.willEnterForeground(at: left + .seconds(280))
+        #expect(!lock.isLocked, "locked again after its person opened it")
+    }
+
     @Test func turnedOffItOpens() throws {
         let (lock, _) = try LocksPerson.lock()
         lock.isEnabled = false
