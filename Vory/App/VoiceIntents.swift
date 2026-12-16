@@ -119,8 +119,9 @@ struct AnswerApprovalIntent: AppIntent {
         }
         let question = SiriWords.approvalQuestion(bot: found.bot, request: found.request, answer: answer)
         try await requestConfirmation(result: .result(dialog: IntentDialog(stringLiteral: question)))
-        await found.chat.respond(card: found.card, result: ["choice": .string(answer == .approve ? "once" : "deny")])
-        return .result(dialog: answer == .approve ? "Allowed." : "Denied.")
+        let choice: JSONValue = .string(answer == .approve ? "once" : "deny")
+        let outcome = await SiriAsk.outcome { await found.chat.respond(card: found.card, result: ["choice": choice]) }
+        return .result(dialog: IntentDialog(stringLiteral: SiriWords.answered(answer, outcome)))
     }
 }
 
@@ -185,6 +186,9 @@ enum SiriAsk {
     /// Siri gives an intent about half a minute; the bot gets most of it.
     static let waitLimit: TimeInterval = 22
     static let answerLimit = 700
+    /// How long an approval's answer is waited for: with the 10 s the connection may have taken before it, as long as
+    /// `waitLimit`.
+    static let approvalLimit: Duration = .seconds(12)
 
     /// The gateway brought up and its socket open, or the line Siri says instead.
     enum Connected { case ready(GatewayRuntime), failed(String) }
@@ -227,6 +231,28 @@ enum SiriAsk {
         guard case .ready(let rt) = await connectedRuntime() else { return "Vory could not reach your gateway." }
         let n = rt.chats.flatMap { $0.cards.filter { $0.approval != nil } }.count
         return n > 1 ? "\(n) approvals are waiting; open Vory to pick one." : "No approval is waiting."
+    }
+
+    /// What came of an approval's answer, or `unknown` once it has taken longer than `limit`. The answer goes on by itself
+    /// then, and the chat shows what came of it.
+    static func outcome(within limit: Duration = SiriAsk.approvalLimit,
+                        of answer: @escaping @MainActor () async -> ChatSession.AnswerOutcome) async -> ChatSession.AnswerOutcome {
+        let (ends, end) = AsyncStream.makeStream(of: ChatSession.AnswerOutcome.self)
+        Task {
+            #if os(iOS)
+            let time = BackgroundTime("vory.siri.approval")
+            defer { time.end() }
+            #endif
+            end.yield(await answer())
+        }
+        let timer = Task {
+            try? await Task.sleep(for: limit)
+            end.yield(.unknown)
+        }
+        defer { timer.cancel() }
+        // The first of the two.
+        for await outcome in ends { return outcome }
+        return .unknown
     }
 
     static func ask(_ question: String, bot: BotEntity? = nil) async -> String {
