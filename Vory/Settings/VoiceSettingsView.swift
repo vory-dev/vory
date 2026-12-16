@@ -42,7 +42,7 @@ struct VoiceSettingsView: View {
         #if os(macOS)
         "Voice mode is in the Chat menu (⇧⌘V), the Voice Chat button over the chat list, or a chat's + panel."
         #else
-        if !isDuo && stockBars {
+        if StockBars.usesMore(isDuo: isDuo, enabled: stockBars) {
             return "Voice mode is in New Chat's press-and-hold menu, in a chat's + panel, or by holding a chat's mic when Hold the mic to is set to Start voice mode."
         }
         return UserDefaults.standard.object(forKey: VoryTabBar.showVoiceKey) as? Bool ?? true

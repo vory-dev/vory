@@ -41,7 +41,7 @@ struct KanbanView: View {
     var body: some View {
         Group {
             if let store { content(store) } else {
-                ContentUnavailableView("No gateway", systemImage: "antenna.radiowaves.left.and.right.slash", description: Text("Connect a gateway in \(model.isDuo ? "More" : "Settings") to see its board."))
+                ContentUnavailableView("No gateway", systemImage: "antenna.radiowaves.left.and.right.slash", description: Text("Connect a gateway in \(StockBars.usesMore(isDuo: model.isDuo) ? "More" : "Settings") to see its board."))
             }
         }
         .navigationTitle(store?.selectedBoardMeta?.displayName ?? "Board")

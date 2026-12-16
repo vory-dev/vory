@@ -112,7 +112,10 @@ struct AnswerApprovalIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
         guard SiriCatalog.answersApprovals else {
-            return .result(dialog: "Siri does not answer approvals. Turn on Let Siri answer approvals in Settings, under Siri, if you want that.")
+            let whereText = StockBars.usesMore(isDuo: DuoState.isDuoCurrent)
+                ? "in More, under Settings and Siri"
+                : "in Settings, under Siri"
+            return .result(dialog: IntentDialog(stringLiteral: "Siri does not answer approvals. Turn on Let Siri answer approvals \(whereText), if you want that."))
         }
         guard let found = await SiriAsk.waitingApproval() else {
             return .result(dialog: IntentDialog(stringLiteral: await SiriAsk.noApprovalLine()))

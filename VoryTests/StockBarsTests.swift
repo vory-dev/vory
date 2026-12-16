@@ -307,6 +307,9 @@ import UIKit
         let onText = VoiceSettingsView.voiceModeWhere(isDuo: false, stockBars: true)
         #expect(onText.contains("New Chat's press-and-hold menu"))
         #expect(!onText.contains("mic beside the compose button"))
+        let duoText = VoiceSettingsView.voiceModeWhere(isDuo: true, stockBars: false)
+        #expect(duoText.contains("New Chat's press-and-hold menu"))
+        #expect(!duoText.contains("mic beside the compose button"))
         let offText = VoiceSettingsView.voiceModeWhere(isDuo: false, stockBars: false)
         #expect(!offText.contains("New Chat's press-and-hold menu"))
     }

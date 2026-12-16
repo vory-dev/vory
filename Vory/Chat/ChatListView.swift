@@ -234,7 +234,7 @@ struct ChatListView: View {
                 if let runtime {
                     list(runtime)
                 } else {
-                    ContentUnavailableView("No gateway selected", systemImage: "antenna.radiowaves.left.and.right.slash", description: Text(model.activationError ?? "Choose a gateway in Settings."))
+                    ContentUnavailableView("No gateway selected", systemImage: "antenna.radiowaves.left.and.right.slash", description: Text(model.activationError ?? "Choose a gateway in \(StockBars.usesMore(isDuo: model.isDuo) ? "More" : "Settings")."))
                 }
             }
             .navigationTitle(windowTitle)

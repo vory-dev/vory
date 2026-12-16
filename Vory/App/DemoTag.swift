@@ -24,5 +24,8 @@ struct DemoNeedsGateway: View {
 
     /// Notifications in the demo (#501): its replies and approvals are notifications while the app is open or just put
     /// away; with the app closed they need the Companion on a gateway of one's own.
-    static let notifications = "In the demo, Vory shows its replies and approvals as notifications while it's open or just put away. To get them with Vory closed, connect your own gateway with the Vory Companion in Settings."
+    static var notifications: String {
+        let place = StockBars.usesMore(isDuo: DuoState.isDuoCurrent) ? "More" : "Settings"
+        return "In the demo, Vory shows its replies and approvals as notifications while it's open or just put away. To get them with Vory closed, connect your own gateway with the Vory Companion in \(place)."
+    }
 }
