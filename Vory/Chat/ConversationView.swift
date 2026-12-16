@@ -186,6 +186,7 @@ struct ConversationView: View {
     /// The Mac keeps the Chats page mounted behind the others (`macPageShown`, MainSplitView).
     @Environment(\.macPageShown) private var pageShown
     @Environment(\.wideLayout) private var wide
+    @Environment(\.inChatsDetailColumn) private var inChatsDetailColumn
     /// The keyboard's height above the home-indicator area. Tracked by hand for the dock as the
     /// transcript does for itself: SwiftUI's own avoidance hands the inset to any scroll view in
     /// the dock (the command list) instead of lifting the dock, which left the composer under
@@ -223,7 +224,7 @@ struct ConversationView: View {
 
     private var duoTabBarHider: DuoTabBarHider {
         let base = DuoTabBarHider(
-            active: model.isDuo && !wide,
+            active: model.isDuo && !wide && !inChatsDetailColumn,
             trackSettlement: model.isDuo && model.tabBarVertical,
             onStripSettledChanged: { settled in
                 if duoStripSettled != settled {

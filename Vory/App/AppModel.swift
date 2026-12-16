@@ -344,6 +344,16 @@ final class AppModel {
     /// The window is regular width (iPad, the open Duo): the chat list stands beside the open
     /// chat, and the tab bar stays while a chat is open. Set by the root from the size class.
     var wideLayout = false
+    /// The Chats page is a split view: a wide window, or the open Duo upright. Set by the root.
+    var chatsSplit = false
+    /// The split view's list stands over the chat, not beside it: the open Duo upright.
+    var chatsListOverlays: Bool { chatsSplit && !wideLayout }
+    /// That list is there now, over the chat or over the empty page. Set by the Chats page as it comes and goes.
+    var chatsListShows = false
+    /// An open chat with that list away has the window to itself: the Chats page takes the tab bar away then (`ChatsSplitPage`).
+    var chatHasChatsAlone: Bool { chatsListOverlays && !chatsListShows && !chatPath.isEmpty }
+    /// Counts the chats opened in the split view: a list that stands over the chat closes at each.
+    var chatsRowChosen = 0
     /// The tab bar stands as a vertical strip on a side edge (the closed iPhone Duo, the open
     /// Duo in landscape): nothing is reserved along the bottom then. Set by the root.
     var tabBarVertical = false
@@ -531,12 +541,12 @@ final class AppModel {
         return rt.selectedProfile
     }
     /// A chat stands over the list (one column: the phone, the closed Duo, a narrow window)
-    /// rather than beside it.
+    /// rather than in a column of its own.
     private var chatCoversList: Bool {
         #if os(macOS)
         false
         #else
-        !wideLayout
+        !wideLayout && !chatsSplit
         #endif
     }
     /// …and while any view marked `hidesTabBar()` is on screen on that tab. Counted per tab: a

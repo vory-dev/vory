@@ -12,6 +12,17 @@ extension EnvironmentValues {
         false
         #endif
     }()
+    /// Whether the Chats page is a split view: a wide window, or the open Duo upright, where its list stands over the
+    /// chat. Set by `RootView`; always true on the Mac.
+    @Entry var chatsSplit: Bool = {
+        #if os(macOS)
+        true
+        #else
+        false
+        #endif
+    }()
+    /// Inside the Chats split view's detail column (iOS).
+    @Entry var inChatsDetailColumn = false
 }
 
 extension View {

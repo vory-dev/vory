@@ -211,6 +211,8 @@ struct ChatListView: View {
         model.composeReturnTab = back
         if detailPath != nil { selectedID = ChatNavigation.selectionID(of: route) }
         model.openInChats(route, path: path, beside: detailPath != nil, coming: coming)
+        // Also for the chat that's open already: its row puts a list that stands over it away.
+        if detailPath != nil { model.chatsRowChosen &+= 1 }
     }
 
     var body: some View {
@@ -261,7 +263,7 @@ struct ChatListView: View {
                                                             size: windowGeometry.bounds.size)) ? .avoidHidingContent : .automatic)
             .textInputAutocapitalization(.never).autocorrectionDisabled()
             #endif
-            // One column on a window wider than a phone (the open Duo upright, 669 pt): the
+            // One column on a window wider than a phone (a narrow iPad window): the
             // bar centred its title, which landed beside the trailing buttons; the title goes
             // into the leading group after the bot circle, as on a phone.
             #if os(iOS)

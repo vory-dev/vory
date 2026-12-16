@@ -316,7 +316,7 @@ extension AppModel {
 
     /// Runs after the New Message sheet finishes dismissing: pushes the staged chat or group onto
     /// the originating tab's own navigation stack without changing `selectedTab`. On Chats, pushes
-    /// onto `chatPath` (or selects into the detail column in wide layout); on every other tab, pushes
+    /// onto `chatPath` (or selects into the detail column of the split view); on every other tab, pushes
     /// onto that tab's stack via `DuoState.shared.composedPushByTab`.
     func consumePendingComposePush() {
         guard let pending = DuoState.shared.pendingComposePush else { return }
@@ -324,16 +324,18 @@ extension AppModel {
         if pending.tab == .chats {
             switch pending.destination {
             case .chat(let route):
-                if wideLayout {
+                if chatsSplit {
                     ChatNavigation.select(route, in: &chatPath)
                     chatSelectionID = ChatNavigation.selectionID(of: route)
+                    chatsRowChosen &+= 1
                 } else {
                     ChatNavigation.push(route, onto: &chatPath)
                 }
             case .group(let route):
-                if wideLayout {
+                if chatsSplit {
                     ChatNavigation.select(route, in: &chatPath)
                     chatSelectionID = ChatNavigation.selectionID(of: route)
+                    chatsRowChosen &+= 1
                 } else {
                     ChatNavigation.push(route, onto: &chatPath)
                 }
@@ -2372,6 +2374,13 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
             view = v
         }
 
+        /// While a chat has the Chats page to itself (the open Duo upright) the page keeps the tab bar away (`ChatsSplitPage`),
+        /// and its list must not bring it back. With the list there the bar belongs back, also where a chat on another tab
+        /// took it away.
+        private var chatsPageHasTheBar: Bool {
+            (appTab == nil || appTab == .chats) && AppModel.shared.chatHasChatsAlone
+        }
+
         private func handlesCurrentPush() -> Bool {
             guard active else { return false }
             if let appTab {
@@ -2548,7 +2557,7 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
             }
 
             let tc = pair.stackVC.transitionCoordinator ?? nav.transitionCoordinator
-            if #available(iOS 18.0, *), let tbc = nav.tabBarController, tbc.isTabBarHidden {
+            if #available(iOS 18.0, *), !chatsPageHasTheBar, let tbc = nav.tabBarController, tbc.isTabBarHidden {
                 let scheduled = tc?.animate(alongsideTransition: { [weak tbc] _ in
                     if let tbc, tbc.isTabBarHidden {
                         tbc.setTabBarHidden(false, animated: false)
@@ -2595,7 +2604,7 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
             if pair.stackVC.hidesBottomBarWhenPushed {
                 pair.stackVC.hidesBottomBarWhenPushed = false
             }
-            if #available(iOS 18.0, *), let tbc = nav.tabBarController, tbc.isTabBarHidden {
+            if #available(iOS 18.0, *), !chatsPageHasTheBar, let tbc = nav.tabBarController, tbc.isTabBarHidden {
                 tbc.setTabBarHidden(false, animated: false)
             }
             if let appTab, AppModel.shared.tabAtRoot[appTab] != true {

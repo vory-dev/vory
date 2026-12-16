@@ -161,6 +161,14 @@ extension XCUIApplication {
         if let s = sideStrip() { throw XCTSkip("NOT TESTED: no morph bar here (the side strip, \(s.readout))") }
         throw MorphBarMissing(why: "no morph bar on a phone window \(Int(w.width))x\(Int(w.height)), tab bars \(tabBars.count)")
     }
+
+    /// The Chats list's own row cells matching `label`, excluding `chat.*` and `chats.*` elements:
+    /// `collectionViews.cells.containing(...)`, never `descendants(matching: .any)`, giving one element per row with
+    /// the cell's frame (whether the row holds a button or a combined element) and never elements outside the list.
+    func chatListRows(_ label: NSPredicate) -> XCUIElementQuery {
+        let notBars = NSPredicate(format: "NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'chats.')")
+        return collectionViews.cells.containing(NSCompoundPredicate(andPredicateWithSubpredicates: [label, notBars]))
+    }
 }
 
 /// A phone window with no morph bar, where one belongs.

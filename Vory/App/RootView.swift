@@ -5,6 +5,27 @@ import UIKit
 #endif
 import VoryCore
 
+#if os(iOS)
+/// Hands the Chats page's shape to the pages and the model, and keeps the last one read outside the background.
+private struct ChatsSplitShape: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
+    let split: Bool
+    let live: Bool
+    @Binding var shown: Bool?
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.chatsSplit, split)
+            .onChange(of: live, initial: true) { _, s in if scenePhase != .background { shown = s } }
+            .onChange(of: scenePhase) { _, phase in if phase != .background { shown = live } }
+            .onChange(of: split, initial: true) { _, s in model.chatsSplit = s }
+            // The same value again once the layout has settled, as for `wideLayout`.
+            .task(id: split) { model.chatsSplit = split }
+    }
+}
+#endif
+
 struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -16,6 +37,19 @@ struct RootView: View {
         guard size.width > 0, size.height > 0 else { return regular }   // not measured yet
         return regular && (size.width > size.height || size.width >= 700)
     }
+    #if os(iOS)
+    /// The Chats page as a split view: a wide window, or the open Duo upright. Held in the background as `wide` is.
+    private var chatsSplit: Bool { WindowGeometry.held(live: liveChatsSplit, holding: scenePhase == .background, last: shownChatsSplit) }
+    private var liveChatsSplit: Bool {
+        liveWide || Self.isDuoOpenUpright(isDuo: DuoState.shared.isDuo, regular: sizeClass == .regular, size: windowGeometry.bounds.size)
+    }
+    /// The open Duo held upright (669 x 951). By the size class too, as `isWide` goes: a launch starts from the window the
+    /// Duo had last, and a Duo folded closed since then is compact, so it starts in one column.
+    nonisolated static func isDuoOpenUpright(isDuo: Bool, regular: Bool, size: CGSize) -> Bool {
+        isDuo && regular && size.width >= 600 && size.height > size.width
+    }
+    @State private var shownChatsSplit: Bool?
+    #endif
     /// `wide` as last read outside the background. There the system lays the scene out again for its snapshot, at
     /// another size class and shape (on the open Duo on its side: compact, then 466 × 678); read live, that took the
     /// Chats page to one column and back on every trip and left its header shifted (#537). The window's geometry and
@@ -135,7 +169,7 @@ struct RootView: View {
             if ProcessInfo.processInfo.arguments.contains("-vory-geometry-probe") {
                 VerticalBarEdge { edge in
                     let g = windowGeometry
-                    Text(String(format: "%.0fx%.0f  safe t%.0f l%.0f b%.0f r%.0f  bar %@  wide %@  hidden %@ kb %@ open %@ hiders %d mw %@ v %@ row %.0f room %.0f", g.bounds.width, g.bounds.height, g.safeArea.top, g.safeArea.leading, g.safeArea.bottom, g.safeArea.trailing, edge.map { $0 == .leading ? "leading" : "trailing" } ?? "bottom", wide ? "yes" : "no", model.tabBarHidden ? "yes" : "no", model.keyboardUp ? "yes" : "no", model.chatsPathOpen ? "yes" : "no", model.tabBarHiders[model.selectedTab] ?? 0, model.wideLayout ? "yes" : "no", model.tabBarVertical ? "yes" : "no", MorphState.shared.rootRowBottom, TopBarRoom.lastRoom))
+                    Text(String(format: "%.0fx%.0f  safe t%.0f l%.0f b%.0f r%.0f  bar %@  wide %@  hidden %@ kb %@ open %@ hiders %d mw %@ v %@ row %.0f room %.0f  split %@ overlay %@ columns %@", g.bounds.width, g.bounds.height, g.safeArea.top, g.safeArea.leading, g.safeArea.bottom, g.safeArea.trailing, edge.map { $0 == .leading ? "leading" : "trailing" } ?? "bottom", wide ? "yes" : "no", model.tabBarHidden ? "yes" : "no", model.keyboardUp ? "yes" : "no", model.chatsPathOpen ? "yes" : "no", model.tabBarHiders[model.selectedTab] ?? 0, model.wideLayout ? "yes" : "no", model.tabBarVertical ? "yes" : "no", MorphState.shared.rootRowBottom, TopBarRoom.lastRoom, model.chatsSplit ? "yes" : "no", model.chatsListOverlays ? "yes" : "no", ChatPathProbe.shared.columns))
                         .font(.caption2.monospaced()).padding(4).background(.yellow.opacity(0.9)).foregroundStyle(.black)
                         .accessibilityIdentifier("geometry.window")
                         // Below the morph bar's chat row (its capsules sit 30 pt lower since
@@ -170,9 +204,13 @@ struct RootView: View {
         .environment(\.windowGeometry, windowGeometry)
         // Wide on a regular-width window that is wider than tall or at least 700 pt wide (any
         // iPad, the open Duo in landscape); the phone layout otherwise, which includes the open
-        // Duo upright (669 pt: one column was chosen there, 2026-10-10) and a narrow Stage
-        // Manager or Split View window. The window's shape decides, never the device or a pose.
+        // Duo upright (669 pt) and a narrow Stage Manager or Split View window. The window's shape
+        // decides, never the device or a pose. The Chats page alone has two columns on the open Duo
+        // upright too, its list over the chat (`chatsSplit`).
         .environment(\.wideLayout, wide)
+        #if os(iOS)
+        .modifier(ChatsSplitShape(split: chatsSplit, live: liveChatsSplit, shown: $shownChatsSplit))
+        #endif
         .onChange(of: liveWide, initial: true) { _, w in if scenePhase != .background { shownWide = w } }
         .onChange(of: scenePhase) { _, phase in
             if phase != .background { shownWide = liveWide }

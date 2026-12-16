@@ -4,6 +4,7 @@ import XCTest
 /// open chat and the tab bar stays; the same view collapses to the pushed chat on a phone.
 /// Run on an iPad simulator (regular width). Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN
 /// are set (the mock gateway).
+@MainActor
 final class SplitLayoutUITests: XCTestCase {
     private var app: XCUIApplication!
     private lazy var shotDir: URL = {
@@ -12,11 +13,20 @@ final class SplitLayoutUITests: XCTestCase {
         return d
     }()
 
-    override func setUpWithError() throws {
+    override func setUp() async throws {
         continueAfterFailure = true
         app = XCUIApplication()
-        app.launchArguments = ["-launchTab", "chats"]
+        // The finder's readout says whether the device is a Duo (`onADuo`).
+        app.launchArguments = ["-launchTab", "chats", "-vory-strip-finder"]
         app.launch()
+    }
+
+    /// The app's own word for the device, or nil without the readout. A window's size can't say it: a narrow one on the
+    /// iPad is as wide as the open Duo upright.
+    private var onADuo: Bool? {
+        let e = app.descendants(matching: .any).matching(identifier: "debug.striplayout").firstMatch
+        guard e.waitForExistence(timeout: 5), let value = e.value as? String else { return nil }
+        return value.split(separator: "\n").contains("device|duo")
     }
 
     private func shot(_ name: String) {
@@ -91,42 +101,122 @@ final class SplitLayoutUITests: XCTestCase {
 
     /// The hittable list row for a chat title (Home carries the same title out of sight).
     private func row(_ title: String) -> XCUIElement? {
-        let candidates = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", title)).allElementsBoundByIndex
+        // The list's own row cell, whether it holds a button or a combined element.
+        let candidates = app.chatListRows(NSPredicate(format: "label CONTAINS[c] %@", title)).allElementsBoundByIndex
         return candidates.first(where: { $0.isHittable }) ?? candidates.min(by: { $0.frame.midY < $1.frame.midY })
     }
 
-    /// A regular-width window that is upright and under 700 pt wide (the open Duo in portrait,
-    /// 669 pt): one column, the chat pushed over the list, as on a phone (2026-10-10),
-    /// never the system's dimmed list overlay. Runs where the window is that shape; skipped
-    /// elsewhere.
-    func testOneColumnOnANarrowUprightWindow() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+    /// Restores the device orientation found at the start of a test when it was one of the four interface orientations
+    /// and the test left it turned, then logs the start, requested, and final orientations.
+    private func putBack(_ before: UIDeviceOrientation, set: UIDeviceOrientation, test: String) {
+        let four: [UIDeviceOrientation] = [.portrait, .portraitUpsideDown, .landscapeLeft, .landscapeRight]
+        if four.contains(before), XCUIDevice.shared.orientation != before {
+            XCUIDevice.shared.orientation = before
+            sleep(2)
+        }
+        let after = XCUIDevice.shared.orientation
+        print("SPLITLAYOUT ORIENT \(test) before \(orientName(before)) set \(orientName(set)) after \(orientName(after))")
+    }
+
+    private func orientName(_ o: UIDeviceOrientation) -> String {
+        switch o {
+        case .portrait: return "portrait"
+        case .portraitUpsideDown: return "portraitUpsideDown"
+        case .landscapeLeft: return "landscapeLeft"
+        case .landscapeRight: return "landscapeRight"
+        case .faceUp: return "faceUp"
+        case .faceDown: return "faceDown"
+        case .unknown: return "unknown"
+        @unknown default: return "raw\(o.rawValue)"
+        }
+    }
+
+    /// The open Duo upright (669 pt; an iPad window as narrow has one column): a split view where
+    /// the list stands over the chat as an overlay, goes away when a chat is chosen so the chat
+    /// spans the window, comes back from Show Sidebar, and closes again on re-tapping the open
+    /// chat's row or choosing another row. Skipped elsewhere.
+    func testTheListStandsOverTheChatOnANarrowUprightWindow() throws {
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        let before = XCUIDevice.shared.orientation
+        defer { putBack(before, set: .portrait, test: "testTheListStandsOverTheChatOnANarrowUprightWindow") }
         XCUIDevice.shared.orientation = .portrait
         connectIfNeeded(url: url, token: token)
         let frame = app.windows.firstMatch.frame
-        guard frame.width < 700, frame.height > frame.width, frame.width > 500 else { throw XCTSkip("not a narrow upright window (\(Int(frame.width))x\(Int(frame.height)))") }
-        XCTAssertFalse(app.staticTexts["No chat selected"].firstMatch.exists, "a placeholder column on a narrow upright window")
+        guard frame.width < 700, frame.height > frame.width, frame.width >= 600 else {
+            throw XCTSkip("NOT TESTED: not a narrow upright window (\(Int(frame.width))x\(Int(frame.height)))")
+        }
+        let duo = onADuo
+        guard duo == true else {
+            throw XCTSkip("NOT TESTED: \(duo == nil ? "no device readout" : "not a Duo: one column in this window")")
+        }
         let text = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup'")).firstMatch
         XCTAssertTrue(text.waitForExistence(timeout: 40), "the chat list never showed the mock's chats")
         shot("narrow-upright-1-list")
         let other = "Rewrite the nightly export job"
         XCTAssertTrue(row(other)?.isHittable == true, "\(other) is not on screen in the list: the check after the chat opens would prove nothing")
+        // The reply bar at rest is the pill: the field has its id only while it's being typed in.
+        let composer = app.descendants(matching: .any).matching(identifier: "composer.pill").firstMatch
+        XCTAssertFalse(composer.exists || app.textViews["composer.text"].firstMatch.exists, "the composer exists before a chat is chosen")
+
         if let r = row("Disk cleanup") { r.tap() } else { text.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
-        let stockBack = app.buttons.matching(identifier: "BackButton").firstMatch
-        let customBack = app.buttons["chat.back"].firstMatch
-        let back = stockBack.waitForExistence(timeout: 15) ? stockBack : customBack
-        XCTAssertTrue(back.exists || back.waitForExistence(timeout: 5), "the chat did not open")
-        sleep(2)
+        XCTAssertTrue(composer.waitForExistence(timeout: 15), "the chat did not open")
+        XCTAssertTrue(becomesHittable(composer, timeout: 10), "the composer is not hittable after selecting a chat")
+        sleep(1)
         shot("narrow-upright-2-chat")
-        XCTAssertLessThan(back.frame.minX, 80, "the chat does not cover the window: Back sits at \(Int(back.frame.minX))")
-        XCTAssertFalse(row(other)?.isHittable == true, "the list is still beside (or over) the chat")
-        let composer = app.textViews["composer.text"].firstMatch
-        XCTAssertTrue(composer.waitForExistence(timeout: 10))
-        XCTAssertTrue(composer.isHittable, "the composer is hidden (under the bar?)")
+        XCTAssertFalse(row(other)?.isHittable == true, "the list is still over (or beside) the chat")
+        XCTAssertTrue(composer.isHittable, "the composer is not hittable after the list went away")
+        // The dock is the chat's width less 12 pt on each side (645 of 669); the pill is only a part of it.
+        let windowWidth = app.windows.firstMatch.frame.width
+        let dock = app.descendants(matching: .any).matching(identifier: "chat.dock").firstMatch
+        XCTAssertTrue(dock.exists, "no chat.dock: the chat's width can't be read")
+        XCTAssertGreaterThanOrEqual(dock.frame.width, windowWidth * 0.8, "the chat does not span the window: dock width \(Int(dock.frame.width)) of \(Int(windowWidth))")
+        XCTAssertFalse(app.buttons.matching(identifier: "BackButton").firstMatch.exists, "stock BackButton exists: the chat was pushed instead of selected")
+        XCTAssertFalse(app.buttons["chat.back"].firstMatch.exists, "chat.back exists: the chat was pushed instead of selected")
+
+        let showSidebar = app.buttons["Show Sidebar"].firstMatch
+        XCTAssertTrue(showSidebar.waitForExistence(timeout: 10), "Show Sidebar toggle is missing")
+        XCTAssertTrue(becomesHittable(showSidebar, timeout: 5), "Show Sidebar toggle is not hittable")
+        showSidebar.tap()
+        sleep(1)
+        let sidebarDeadline = Date().addingTimeInterval(6)
+        while Date() < sidebarDeadline, row(other)?.isHittable != true {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        }
+        shot("narrow-upright-3-sidebar")
+        XCTAssertTrue(row(other)?.isHittable == true, "\(other) is not hittable after tapping Show Sidebar")
+        XCTAssertFalse(composer.isHittable, "the composer is still hittable under the dimmed list overlay")
+
+        // Re-tapping the already-open chat's row closes the list overlay and keeps the same chat open.
+        if let same = row("Disk cleanup") {
+            same.tap()
+        } else {
+            XCTFail("Disk cleanup disappeared before re-tap")
+        }
+        XCTAssertTrue(becomesHittable(composer, timeout: 10), "the composer is not hittable after re-tapping Disk cleanup")
+        sleep(1)
+        XCTAssertFalse(row(other)?.isHittable == true, "the list overlay did not close on re-tapping Disk cleanup")
+
+        // Open the sidebar again and select a different chat: replaces the detail chat and closes the overlay.
+        XCTAssertTrue(becomesHittable(showSidebar, timeout: 5), "Show Sidebar toggle is not hittable after re-tap dismiss")
+        showSidebar.tap()
+        let secondSidebarDeadline = Date().addingTimeInterval(6)
+        while Date() < secondSidebarDeadline, row(other)?.isHittable != true {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        }
+        if let r = row(other) { r.tap() } else { XCTFail("\(other) disappeared before it could be tapped") }
+        let titlePill = app.descendants(matching: .any).matching(identifier: "chat.titlePill").firstMatch
+        let probePill = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'chat.titlePill' AND label CONTAINS[c] %@", other)).firstMatch
+        XCTAssertTrue(probePill.waitForExistence(timeout: 15), "the chat page is not \(other) (title pill: '\(titlePill.exists ? titlePill.label : "missing")')")
+        XCTAssertTrue(becomesHittable(composer, timeout: 10), "the composer is not hittable after selecting \(other)")
+        sleep(1)
+        shot("narrow-upright-4-probe-chat")
+        XCTAssertFalse(row(other)?.isHittable == true, "the list did not go away after tapping \(other)")
     }
 
     func testTheListStaysBesideTheOpenChatOnAWideWindow() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        let before = XCUIDevice.shared.orientation
+        defer { putBack(before, set: .landscapeLeft, test: "testTheListStaysBesideTheOpenChatOnAWideWindow") }
         XCUIDevice.shared.orientation = .landscapeLeft
         connectIfNeeded(url: url, token: token)
         let wide = app.windows.firstMatch.frame.width >= 700
@@ -162,7 +252,8 @@ final class SplitLayoutUITests: XCTestCase {
         sleep(1)
         shot("split-3-another-chat")
         // Rotated to portrait an iPad's window is still at least 700 pt wide: both columns stay
-        // (the open Duo upright, at 669 pt, gets one column: `testOneColumnOnANarrowUprightWindow`).
+        // (on the open Duo upright, at 669 pt, the list stands over the chat:
+        // `testTheListStandsOverTheChatOnANarrowUprightWindow`).
         XCUIDevice.shared.orientation = .portrait
         sleep(2)
         XCTAssertTrue(back.exists, "the open chat was lost on rotation")

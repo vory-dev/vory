@@ -2,10 +2,10 @@ import SwiftUI
 import VoryCore
 
 /// The Chats tab on iOS: the chat list and the open chat as the two columns of a split view.
-/// On a wide window (iPad, the open iPhone Duo) they stand side by side, like Mail; on a
-/// narrow one (any phone, the closed Duo, a narrow iPad window) the split view collapses to
-/// one column and the chat is pushed over the list, as it always was. One view serves both,
-/// never two roots switched by size class: that would throw the open chat away on every fold.
+/// On a wide window (iPad, the open iPhone Duo on its side) they stand side by side, like Mail;
+/// on the open Duo upright the list stands over the chat and goes away as one is chosen; on a
+/// narrow window (any phone, the closed Duo, a narrow iPad window) there is one column and the
+/// chat is pushed over the list, as it always was.
 ///
 /// The detail path lives in `AppModel.chatPath`, so collapsing and expanding keep the open
 /// chat, and `ChatNavigation` (shared with the Mac) decides what selecting a row does to it.
@@ -13,6 +13,9 @@ struct ChatsSplitPage: View {
     @Environment(AppModel.self) private var model
     @Environment(\.windowGeometry) private var windowGeometry
     @Environment(\.wideLayout) private var wide
+    @Environment(\.chatsSplit) private var chatsSplit
+    /// The list stands over the chat: the open Duo upright.
+    private var listOverlays: Bool { chatsSplit && !wide }
     @Environment(\.reservedRegions) private var regions
     @State private var columns = NavigationSplitViewVisibility.doubleColumn
     @Environment(\.scenePhase) private var scenePhase
@@ -22,14 +25,15 @@ struct ChatsSplitPage: View {
     /// only appeared again.
     @State private var probeName = String(UUID().uuidString.prefix(6))
     #endif
-    /// The columns as they stood when the scene went into the background wide, kept until it is active again. In the
+    /// The columns as they stood when the scene went into the background in a split, kept until it is active again. In the
     /// background the system lays the scene out for its snapshot at its own compact size class (the open Duo on its
     /// side), the split view collapses there, and it came back showing the chat alone, the list column gone (#537). For
     /// that trip the split view's writes are let go. The hold goes once the scene is active, whichever branch is on
-    /// screen then, and the page's own columns are put back only on a wide return. Folded closed while away, the return
-    /// is narrow: the hold outlived the split branch and dropped the next wide window's sidebar button (58). While
-    /// nothing is held (a narrowed iPad window, a turn, the sidebar button) every write is taken.
-    @State private var columnsBeforeBackground: NavigationSplitViewVisibility?
+    /// screen then, and the page's own columns are put back only on a return to a split of the same kind, the list beside
+    /// the chat or over it. Folded closed while away, the return is narrow: the hold outlived the split branch and dropped
+    /// the next wide window's sidebar button (58). While nothing is held (a narrowed iPad window, a turn, the sidebar
+    /// button) every write is taken.
+    @State private var columnsBeforeBackground: HeldColumns?
     private var columnsBinding: Binding<NavigationSplitViewVisibility> {
         Binding(get: { columns }, set: { if Self.takesSplitWrite(held: columnsBeforeBackground) { columns = $0 } })
     }
@@ -37,13 +41,13 @@ struct ChatsSplitPage: View {
     @State private var leading: CGFloat = 0
 
     /// The list's column: 380 pt where the window is wide enough for both columns at that (the
-    /// iPad, the open Duo in landscape), narrower on a window like the open Duo in portrait
-    /// (669 pt), where a 380 pt list left the split view no room for the chat and it put the
-    /// list over the chat as a dimmed overlay instead of beside it.
+    /// iPad, the open Duo in landscape), narrower where it isn't. Over the chat (the open Duo
+    /// upright, 669 pt) 340 pt, which leaves room beside it to tap the list away.
     /// With a fold up the window (the open Duo half open like a book) the list ends at the
     /// fold instead, so the fold is the line between the list and the chat rather than running
     /// through the chat (Duo stage 2, `ReservedRegions.listWidth`).
     private var listWidth: (min: CGFloat, ideal: CGFloat) {
+        if listOverlays { return (320, 340) }
         let w = windowGeometry.bounds.width
         let atFold = regions.listWidth(leading: leading, range: 280...480)
         return (280, atFold ?? min(380, max(280, (w * 0.42).rounded(.down))))
@@ -69,17 +73,40 @@ struct ChatsSplitPage: View {
             #endif
             // On the page, not the split branch: the hold goes on the return whichever branch is on screen (58).
             .onChange(of: scenePhase) { _, phase in
-                let next = Self.columnsOnPhase(phase, wide: wide, columns: columns, held: columnsBeforeBackground)
-                if next.held != columnsBeforeBackground { columnsBeforeBackground = next.held }
-                if next.columns != columns { columns = next.columns }
+                take(Self.columnsOnPhase(phase, split: chatsSplit, overlays: listOverlays, pathEmpty: model.chatPath.isEmpty,
+                                         columns: columns, held: columnsBeforeBackground))
             }
+            // The list starts or stops standing over the chat (a turn, or the page coming up upright). Not as the page comes
+            // up with the list beside the chat: one the person hid stays hidden.
+            .onChange(of: listOverlays, initial: true) { was, overlays in
+                let want = Self.columnsFor(overlays: overlays, pathEmpty: model.chatPath.isEmpty)
+                model.chatsListShows = overlays && want != .detailOnly
+                guard was || overlays else { return }
+                if columns != want { columns = want }
+            }
+            .onChange(of: columns) { _, c in model.chatsListShows = listOverlays && c != .detailOnly }
+            // A chat chosen, or the open one closed, while the list stands over it.
+            .onChange(of: model.chatsRowChosen) { _, _ in overlayFollowsPath() }
+            .onChange(of: model.chatPath.isEmpty) { _, _ in overlayFollowsPath() }
+            #if DEBUG
+            .onChange(of: columns, initial: true) { _, c in ChatPathProbe.shared.columns = Self.columnsName(c) }
+            #endif
+    }
+
+    private func take(_ next: (columns: NavigationSplitViewVisibility, held: HeldColumns?)) {
+        if next.held != columnsBeforeBackground { columnsBeforeBackground = next.held }
+        if next.columns != columns { columns = next.columns }
+    }
+
+    private func overlayFollowsPath() {
+        take(Self.columnsOnOpen(overlays: listOverlays, pathEmpty: model.chatPath.isEmpty, columns: columns, held: columnsBeforeBackground))
     }
 
     @ViewBuilder private var page: some View {
         #if DEBUG
-        let _ = ChatPathProbe.shared.body(split: wide)
+        let _ = ChatPathProbe.shared.body(split: chatsSplit)
         #endif
-        if wide {
+        if chatsSplit {
             NavigationSplitView(columnVisibility: columnsBinding) {
                 ChatListView(detailPath: chatPath("split-list"))
                     .onChange(of: model.chatPath.isEmpty, initial: true) { _, empty in
@@ -100,13 +127,18 @@ struct ChatsSplitPage: View {
             } detail: {
                 ChatDetailStack(path: chatPath("split-detail")) { NoChatPlaceholder() }
             }
-            .navigationSplitViewStyle(.balanced)
+            .modifier(ChatsSplitStyle(overlays: listOverlays))
+            #if os(iOS)
+            // Upright on the open Duo a chat with the list away has the window to itself; with the list there, or no chat
+            // open, the tab bar shows.
+            .toolbarVisibility(model.isDuo && listOverlays && columns == .detailOnly && !model.chatPath.isEmpty ? .hidden : .automatic, for: .tabBar)
+            #endif
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: { leading = $0 }
             #if DEBUG
             .onAppear { ChatPathProbe.shared.note("split appear") }
             #endif
         } else {
-            // One column (a phone, the closed Duo, the open Duo upright, a narrow window): the
+            // One column (a phone, the closed Duo, a narrow window): the
             // list's own stack on the same path. The split view collapsed to one column left
             // its empty detail column (the placeholder, with a back button) in front after a
             // chat's Back, instead of the list. The open chat is `AppModel.chatPath`, the draft
@@ -139,26 +171,71 @@ struct ChatsSplitPage: View {
 }
 
 extension ChatsSplitPage {
+    /// What is held while the scene is in the background: the columns, and whether the list stood over the chat.
+    struct HeldColumns: Equatable {
+        var columns: NavigationSplitViewVisibility
+        var overlays = false
+    }
+
+    /// The columns a split starts with: a list that stands over the chat stays away from an open one until it's asked
+    /// for; beside the chat, or with no chat open, it shows.
+    nonisolated static func columnsFor(overlays: Bool, pathEmpty: Bool) -> NavigationSplitViewVisibility {
+        overlays && !pathEmpty ? .detailOnly : .doubleColumn
+    }
+
     /// The columns' hold across a trip to the background (#537, 58). Inputs: the scene's new phase; whether the page is
-    /// wide then (`wideLayout`, held while the scene is in the background, so the window as it stood when the scene left,
-    /// and the live one once the scene is back); the columns; and what is held. Held as the scene goes into the
-    /// background wide. Let go once the scene is active, wide or not. Put back only if the page is wide then: a narrow
+    /// a split then and its list stands over the chat (both held while the scene is in the background, so the window as it
+    /// stood when the scene left, and the live one once the scene is back); whether no chat is open; the columns; and what
+    /// is held. Held as the scene goes into the background in a split. Let go once the scene is active, split or not. Put
+    /// back only on the same kind of split; another kind starts anew (`columnsFor`), as a list over nothing does. A narrow
     /// return has set two columns for the next wide window already (#547), which a held "detail only" would undo.
-    nonisolated static func columnsOnPhase(_ phase: ScenePhase, wide: Bool, columns: NavigationSplitViewVisibility,
-                                           held: NavigationSplitViewVisibility?)
-        -> (columns: NavigationSplitViewVisibility, held: NavigationSplitViewVisibility?) {
+    nonisolated static func columnsOnPhase(_ phase: ScenePhase, split: Bool, overlays: Bool, pathEmpty: Bool,
+                                           columns: NavigationSplitViewVisibility, held: HeldColumns?)
+        -> (columns: NavigationSplitViewVisibility, held: HeldColumns?) {
         switch phase {
-        case .background where wide && held == nil: return (columns, columns)
-        case .active: return (wide ? (held ?? columns) : columns, nil)
+        case .background where split && held == nil: return (columns, HeldColumns(columns: columns, overlays: overlays))
+        case .active:
+            guard split, let held else { return (columns, nil) }
+            let same = held.overlays == overlays && !(overlays && pathEmpty)
+            return (same ? held.columns : columnsFor(overlays: overlays, pathEmpty: pathEmpty), nil)
         default: return (columns, held)
         }
     }
 
+    /// A chat was opened, or the open one closed. Only a list that stands over the chat moves: away from a chat, back with
+    /// none. While the scene is away (a notification's chat) the hold is changed with it, not let go: without it the
+    /// background's collapse of the split view would be taken (#537).
+    nonisolated static func columnsOnOpen(overlays: Bool, pathEmpty: Bool, columns: NavigationSplitViewVisibility, held: HeldColumns?)
+        -> (columns: NavigationSplitViewVisibility, held: HeldColumns?) {
+        guard overlays else { return (columns, held) }
+        let want = columnsFor(overlays: true, pathEmpty: pathEmpty)
+        return (want, held == nil ? nil : HeldColumns(columns: want, overlays: true))
+    }
+
     /// The split view's own writes are taken only while nothing is held.
-    nonisolated static func takesSplitWrite(held: NavigationSplitViewVisibility?) -> Bool { held == nil }
+    nonisolated static func takesSplitWrite(held: HeldColumns?) -> Bool { held == nil }
+
+    #if DEBUG
+    nonisolated static func columnsName(_ v: NavigationSplitViewVisibility) -> String {
+        v == .detailOnly ? "detailOnly" : v == .doubleColumn ? "doubleColumn" : v == .all ? "all" : "automatic"
+    }
+    #endif
 }
 
-/// The detail column before a chat is chosen (a wide window only; collapsed, the list is in front).
+/// The list over the chat (the open Duo upright), or beside it.
+private struct ChatsSplitStyle: ViewModifier {
+    var overlays: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if overlays {
+            content.navigationSplitViewStyle(.prominentDetail)
+        } else {
+            content.navigationSplitViewStyle(.balanced)
+        }
+    }
+}
+
+/// The detail column before a chat is chosen (only in a split view; in one column the list is in front).
 struct NoChatPlaceholder: View {
     private static let vory = BotLookSpec(shape: "cloud", eyes: "classic", hex: "#3B7BFF", finish: "flat")
 

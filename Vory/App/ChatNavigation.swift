@@ -157,6 +157,7 @@ struct ChatDetailStack<Placeholder: View>: View {
                 }
         }
         .id(made)
+        .environment(\.inChatsDetailColumn, true)
     }
 }
 
@@ -171,6 +172,8 @@ struct ChatDetailStack<Placeholder: View>: View {
     static let shared = ChatPathProbe()
     static let isOn = DemoMode.given.contains("-vory-path-probe")
     private(set) var lines: [String] = []
+    /// The Chats split view's columns by name, for the window readout (`-vory-geometry-probe`).
+    var columns = "-"
     @ObservationIgnored private var buffer: [String] = []
     @ObservationIgnored private var publishing = false
     @ObservationIgnored private var lastBody: Bool?
