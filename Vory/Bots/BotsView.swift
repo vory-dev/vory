@@ -244,7 +244,7 @@ struct BotsView: View {
 
     private func load() async {
         guard let rt = model.runtime else { return }
-        if rt.profiles.isEmpty { await rt.loadProfiles() }
+        await rt.loadProfiles()
         await Self.read(canRename: { await BotRename.supported(on: rt.api) }, call: { try await rt.rpc($0, $1) }, inUse: { model.runtime === rt }) { part in
             switch part {
             case .canRename(let can): renameSupported = can
