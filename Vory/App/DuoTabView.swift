@@ -198,6 +198,8 @@ struct DuoComposeSheetRequest: Identifiable, Equatable, Sendable {
         var path = NavigationPath() {
             didSet { ChatStarts.shared.path(of: self, is: path) }
         }
+        /// The bot whose pages the path holds, on Bots.
+        var bot: BotOnGateway?
     }
     @ObservationIgnored private var tabPathBoxes: [AppModel.AppTab: TabPathBox] = [:]
     @ObservationIgnored private var tabComposedDepth: [AppModel.AppTab: Int] = [:]
@@ -395,7 +397,7 @@ struct DuoTabNavigationStack<Content: View>: View {
             NavigationStack(path: DuoState.shared.pathBinding(for: tab)) {
                 content()
                     .navigationDestination(for: DuoState.ComposedChatRoute.self) { composed in
-                        ConversationView(route: composed.route)
+                        ConversationView(route: composed.route).leaves(withBot: composed.route.profile)
                     }
                     .navigationDestination(for: DuoState.ComposedRoomRoute.self) { composed in
                         RoomView(room: composed.route.room, initialText: composed.route.initialText)
@@ -414,7 +416,7 @@ struct DuoTabNavigationStack<Content: View>: View {
         NavigationStack(path: path ?? $ownPath) {
             content()
                 .navigationDestination(for: DuoState.ComposedChatRoute.self) { composed in
-                    ConversationView(route: composed.route).pushedPage()
+                    ConversationView(route: composed.route).leaves(withBot: composed.route.profile).pushedPage()
                 }
                 .navigationDestination(for: DuoState.ComposedRoomRoute.self) { composed in
                     RoomView(room: composed.route.room, initialText: composed.route.initialText).pushedPage()

@@ -59,12 +59,15 @@ import VoryCore
         private(set) var id = ""
         /// The bot it's with, by the name that bot had.
         private(set) var bot: String?
+        /// The same when nobody named one for the chat: the bot it was made with.
+        private(set) var itsBot: String?
         var making: Making?
 
         func keep(_ chat: ChatSession) {
             self.chat = chat
             id = chat.storedID
             bot = chat.profile
+            itsBot = chat.profileName
         }
     }
 
@@ -84,6 +87,9 @@ import VoryCore
         guard let runtime, let chat = chats[runtime.connection.id]?.chat, runtime.chats.contains(where: { $0 === chat }) else { return nil }
         return chat
     }
+
+    /// The bot the chat on this gateway is with, also when that chat is closed or can't be opened. Nil if it isn't known.
+    func bot(on gateway: UUID?) -> String? { gateway.flatMap { chats[$0]?.itsBot } }
 
     /// What a page says in place of a chat whose first message belongs to another gateway.
     struct OnAnotherGateway: LocalizedError {

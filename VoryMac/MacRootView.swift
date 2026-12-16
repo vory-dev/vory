@@ -178,6 +178,12 @@ private struct MainSplitView: View {
                         guard note.userInfo?["connectionID"] as? UUID == model.runtime?.connection.id else { return }
                         chatPath = NavigationPath()
                     }
+                    // A deleted bot's, and only its own.
+                    .onReceive(NotificationCenter.default.publisher(for: .hermesBotDeleted)) { note in
+                        guard let bot = note.userInfo?["name"] as? String, let connectionID = note.userInfo?["connectionID"] as? UUID,
+                              model.showsChat(of: bot, connectionID: connectionID, path: chatPath) else { return }
+                        chatPath = NavigationPath()
+                    }
                     .navigationSplitViewColumnWidth(min: 320, ideal: 380, max: 560)
             } detail: {
                 // The chat beside the list (`ChatNavigation`): shared with the iPad and the
@@ -346,7 +352,8 @@ private struct Sidebar: View {
     private func badge(_ tab: AppModel.AppTab) -> Int {
         switch tab {
         case .chats, .approvals: return model.runtime?.needsAttention.count ?? 0
-        case .settings: return model.companionUpdateAvailable ? 1 : 0
+        // What the top of Settings lists (#824).
+        case .settings: return SettingsAttention.reasons(for: model).count
         default: return 0
         }
     }

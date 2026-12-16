@@ -3,7 +3,7 @@ import XCTest
 /// #392 point 4: in the demo the pages whose changes it can't keep are read-only, under one line saying so
 /// (`demo.readonly`): Model, Config, API Keys & Environment, Tools, Skills, MCP Servers, Approvals, Profile, and a bot's
 /// SOUL.md. On each the line is there in its set words, nothing adds, changes or removes (no Add, no Create
-/// Profile, no Save, no switch enabled), and the page still reads. New bot and Edit bot… are nowhere in the demo. Over the
+/// Profile, no Save, no switch enabled), and the page still reads. New bot, Edit bot… and Delete bot… are nowhere in the demo. Over the
 /// mock (HERMES_E2E_URL / TOKEN / BUNDLE) the same pages have no line and their controls are there.
 /// `testTheDemosPagesAudit` opens each page in the demo and prints every audit finding (DEMO-RO-AUDIT) at every place
 /// down the page for a compare with the build before; HERMES_E2E_SHOTS keeps a still of each page (DEMO-RO still lines
@@ -257,14 +257,15 @@ final class DemoReadOnlyUITests: XCTestCase {
         }
     }
 
-    /// A bot's SOUL.md in the demo: a held press on a bot opens the bot's page, whose Profile row opens its settings,
+    /// A bot's SOUL.md in the demo: a tap on a bot's card opens the bot's page, whose Profile row opens its settings,
     /// whose Instructions row opens the page.
     func testInTheDemoABotsInstructionsAreReadOnly() throws {
         continueAfterFailure = true
         launchDemo(tab: "bots")
-        let bot = app.cells.firstMatch
-        XCTAssertTrue(bot.waitForExistence(timeout: 30), "no bot on the Bots page")
-        bot.press(forDuration: 1.2); pause(2)
+        let bot = any("bots.card.gizmo")
+        XCTAssertTrue(bot.waitForExistence(timeout: 30), "no gizmo card on the Bots page")
+        waitForFullWindow()
+        bot.tap(); pause(2)
         let profile = app.buttons.matching(NSPredicate(format: "label == 'Profile'")).allElementsBoundByIndex.first { $0.exists && $0.isHittable }
         XCTAssertNotNil(profile, "no Profile row on the bot's page")
         if let profile { print("DEMO-RO soul: the bot's Profile row \(f(profile.frame))"); profile.tap(); pause(2) }
@@ -285,18 +286,26 @@ final class DemoReadOnlyUITests: XCTestCase {
         print("DEMO-RO-AUDIT soul done, \(n) issues")
     }
 
-    /// New bot and Edit bot… are nowhere in the demo: the Bots page, its bar and the chat list's bar.
+    /// New bot, Edit bot… and Delete bot… are nowhere in the demo: the Bots page, its bar, the chat list's bar and a
+    /// bot's own menu.
     func testTheDemoOffersNoNewOrEditBot() throws {
         continueAfterFailure = true
         launchDemo(tab: "bots")
-        XCTAssertTrue(app.cells.firstMatch.waitForExistence(timeout: 30), "no bot on the Bots page")
+        // Not the default bot, whose menu has no Delete bot… on any gateway.
+        let card = any("bots.card.gizmo")
+        XCTAssertTrue(card.waitForExistence(timeout: 30), "no gizmo card on the Bots page")
         for id in ["bots.newBot", "chats.newBot"] { XCTAssertFalse(any(id).exists && any(id).isHittable, "\(id) is offered in the demo") }
         XCTAssertFalse(offered("New bot"), "New bot is offered on the Bots page in the demo")
-        // A bot's own menu: no Edit bot… (the press above opens its settings; a context menu is the Mac's and the iPad's).
-        app.cells.firstMatch.press(forDuration: 1.2); pause(1.5)
-        XCTAssertFalse(offered("Edit bot…"), "Edit bot… is offered in the demo")
-        XCTAssertFalse(offered("Delete bot"), "Delete bot is offered in the demo")
-        print("DEMO-RO bots: New bot \(offered("New bot") ? "OFFERED" : "none"), Edit bot… \(offered("Edit bot…") ? "OFFERED" : "none")")
+        waitForFullWindow()
+        // Press and hold opens the bot's menu. What it has shows that it is open; without that, what it lacks says nothing.
+        card.press(forDuration: 1.2); pause(1.5)
+        let there = ["New chat", "Chats", "Make active", "Edit bot…", "Rename bot…", "Bot settings", "Delete bot…"].filter { app.buttons[$0].exists }
+        print("DEMO-RO bots: gizmo's menu \(there)")
+        guard there.contains("New chat"), there.contains("Bot settings") else {
+            throw XCTSkip("NOT TESTED: the bot's menu did not open: \(there)")
+        }
+        XCTAssertFalse(there.contains("Edit bot…"), "Edit bot… is offered in the demo")
+        XCTAssertFalse(there.contains("Delete bot…"), "Delete bot… is offered in the demo")
     }
 
     /// Over the mock nothing is read-only: no line, and each page's own controls there.

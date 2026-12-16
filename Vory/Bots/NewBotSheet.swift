@@ -25,6 +25,8 @@ struct NewBotSheet: View {
     @State private var draft = BotLookDraft()
     @AppStorage(BotAvatarStore.glassAllKey) private var glassAll = false
     @State private var busy = false
+    /// The bot's delete is on its way: leaving wouldn't stop it, so there is no Cancel meanwhile.
+    @State private var deleting = false
     @State private var error: String?
     @FocusState private var nameFocused: Bool
     /// Rename bot… under the name when editing, where the gateway has the route (#315).
@@ -97,15 +99,16 @@ struct NewBotSheet: View {
                 } header: { Text("Model") } footer: { Text(editing == nil ? "Starting from another bot copies its config, skills and instructions." : "New chats with this bot use the model; running chats keep theirs.") }
                 if let error { Section { Text(error).font(.footnote).foregroundStyle(.red) } }
                 if let e = editing {
+                    let deletable = BotDelete.canDelete(e, isEphemeral: runtime.isEphemeral)
                     Section {
-                        Button(role: .destructive) { confirmDelete = true } label: { Label("Delete \(e.label)", systemImage: "trash") }
-                            .disabled(busy || e.isDefault == true)
+                        Button(role: .destructive) { confirmDelete = true } label: { Label(deleting ? "Deleting \(e.label)…" : "Delete \(e.label)", systemImage: "trash") }
+                            .disabled(busy || !deletable)
                             // Asked from its own button, so the bubble opens beside it and not at the top of the form.
                             .confirmationDialog(BotDelete.question(editing?.label ?? "this bot"), isPresented: $confirmDelete, titleVisibility: .visible) {
                                 Button("Delete bot", role: .destructive) { Task { await deleteBot() } }
                             } message: { Text(BotDelete.consequence) }
                     } footer: {
-                        Text(e.isDefault == true ? "The default bot cannot be deleted." : "Removes the profile and its folder from the gateway: its SOUL.md, config and chats go with it.")
+                        Text(deletable ? BotDelete.consequence : "The default bot cannot be deleted.")
                     }
                 }
             }
@@ -114,9 +117,9 @@ struct NewBotSheet: View {
             .contentMargins(.top, 6, for: .scrollContent)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(deleting) }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(busy ? (editing == nil ? "Creating…" : "Saving…") : (editing == nil ? "Create" : "Save")) { Task { if editing == nil { await create() } else { await save() } } }.disabled(!canCreate)
+                    Button(deleting ? "Deleting…" : busy ? (editing == nil ? "Creating…" : "Saving…") : (editing == nil ? "Create" : "Save")) { Task { if editing == nil { await create() } else { await save() } } }.disabled(!canCreate)
                 }
             }
             .task {
@@ -136,7 +139,9 @@ struct NewBotSheet: View {
             }
         }
         .presentationDetents([.large])
+        .interactiveDismissDisabled(deleting)
         .leaves(with: runtime)
+        .leaves(withBot: editing?.name)
     }
 
     /// The bot as it will look: `BotAvatar` shows what's stored, and nothing of a new bot is.
@@ -163,11 +168,12 @@ struct NewBotSheet: View {
 
     private func deleteBot() async {
         guard let e = editing else { return }
-        busy = true; defer { busy = false }
+        busy = true; deleting = true; error = nil
+        defer { busy = false; deleting = false }
         do {
+            // The sheet closes with the bot, or with its gateway.
             try await BotDelete.delete(e.name, runtime: runtime, inUse: model.runtime)
-            dismiss()
-        } catch { self.error = error.localizedDescription }
+        } catch { self.error = BotDelete.failure(e.label, error) }
     }
 
     private func create() async {
@@ -218,17 +224,97 @@ struct BotEdit {
 /// page's menu (#139) both ask first, with the same words (`question`, `consequence`).
 enum BotDelete {
     static func question(_ label: String) -> String { "Delete \(label)?" }
-    static let consequence = "Its SOUL.md, config and chats on the gateway are removed. This cannot be undone."
+    static let consequence = "This removes the bot's folder on the gateway: its SOUL.md, config, skills, chats and API keys. Its gateway is stopped first. This cannot be undone."
 
-    /// `inUse`: the gateway Vory is on as the question is answered. When it isn't the bot's own any more, nothing is sent,
-    /// and this is false.
+    enum Failure: LocalizedError {
+        /// The gateway's own words.
+        case refused(String)
+        /// No answer, and the bot is still there: its folder goes last, so the gateway can still be at it.
+        case unanswered
+        /// No answer, and no list of bots to tell by.
+        case unknown
+        var errorDescription: String? {
+            switch self {
+            case .refused(let words): words
+            case .unanswered: "The gateway didn't answer in time, and the bot is still there."
+            case .unknown: "The gateway didn't answer. Check Bots before you try again."
+            }
+        }
+    }
+
+    /// What is said when a delete failed. One that may have gone through, or still may, isn't called a failure.
+    static func failure(_ label: String, _ error: any Error) -> String {
+        switch error {
+        case Failure.unanswered: "The gateway didn't answer in time, and \(label) is still there. The delete may still finish. Check Bots again in a minute."
+        case Failure.unknown: error.localizedDescription
+        default: "Could not delete \(label): \(error.localizedDescription)"
+        }
+    }
+
+    /// Not the default bot, which is the gateway's own home and Hermes refuses to delete, and none in the demo.
+    static func canDelete(_ bot: ProfileInfo, isEphemeral: Bool) -> Bool {
+        !isEphemeral && bot.isDefault != true && bot.name != "default"
+    }
+
+    /// The bot the app goes to when the one it was on is deleted: the one set as the default bot, else the gateway's
+    /// default, else the first one left.
+    static func next(after deleted: String, defaultBot: String?, bots: [ProfileInfo]) -> String? {
+        let left = bots.filter { $0.name != deleted }
+        return (left.first { $0.name == defaultBot } ?? left.first { $0.isDefault == true } ?? left.first)?.name
+    }
+
+    /// Whether a failure says that the bot is still there. The others don't: the answer got lost, or it was an error of the
+    /// gateway's own, which can come once the folder is gone. "Not found" is a bot that went before.
+    static func isRefusal(_ error: any Error) -> Bool {
+        switch error {
+        case HermesAPIError.http(let status, _): (400..<500).contains(status) && status != 404
+        case HermesAPIError.unauthorized, HermesAPIError.sessionExpired, HermesAPIError.cloudflareAccess, HermesAPIError.insecureRedirect,
+             Failure.refused: true
+        default: false
+        }
+    }
+
+    /// The gateway can take ten seconds or more: it stops the bot's own gateway first. `inUse`: the gateway Vory is on as
+    /// the question is answered. When it isn't the bot's own any more, or the bot's delete is on its way already, nothing is
+    /// sent, and this is false.
     @discardableResult
     @MainActor static func delete(_ name: String, runtime: GatewayRuntime, inUse: GatewayRuntime?) async throws -> Bool {
-        guard inUse === runtime else { return false }
-        let _: JSONValue = try await runtime.api.send("DELETE", "/api/profiles/\(name)", body: EmptyBody())
-        if runtime.selectedProfile == name { runtime.selectedProfile = runtime.profiles.first { $0.name != name }?.name }
+        let connectionID = runtime.connection.id
+        guard inUse === runtime, BotDeletes.shared.start(name, on: connectionID) else { return false }
+        defer { BotDeletes.shared.end(name, on: connectionID) }
+        do {
+            let r: JSONValue = try await runtime.api.send("DELETE", "/api/profiles/\(name)", body: EmptyBody())
+            if r["ok"]?.boolValue == false { throw Failure.refused(r["error"]?.stringValue ?? "The gateway refused.") }
+        } catch where !isRefusal(error) {
+            // The gateway's bots say whether it went through.
+            guard let now: ProfilesResponse = try? await runtime.api.get("/api/profiles") else { throw Failure.unknown }
+            if now.profiles.contains(where: { $0.name == name }) {
+                if case HermesAPIError.transport = error { throw Failure.unanswered }
+                throw error
+            }
+        }
+        for chat in runtime.chats where chat.profileName == name { runtime.closeChat(chat) }
+        // Before the app goes to the next bot: a chat that doesn't know its bot goes by the current one.
+        NotificationCenter.default.post(name: .hermesBotDeleted, object: runtime, userInfo: ["name": name, "connectionID": connectionID])
+        BotDeletes.shared.wentThrough(name, on: connectionID)
+        takeOff(name, from: runtime)
         await runtime.loadProfiles()
         NotificationCenter.default.post(name: .hermesSessionsChanged, object: nil)
         return true
+    }
+
+    /// A deleted bot isn't the current one any more, nor on its gateway's list here: the read that follows can fail.
+    @MainActor static func takeOff(_ name: String, from runtime: GatewayRuntime) {
+        if runtime.selectedProfile == name {
+            runtime.selectedProfile = next(after: name, defaultBot: runtime.defaultProfile, bots: runtime.profiles)
+        }
+        runtime.profiles.removeAll { $0.name == name }
+    }
+
+    /// The gateway in use, when it has to be asked for its bots again after a delete that went through `sender`: Vory left
+    /// that gateway meanwhile and came back, and the list it read then can still have the bot.
+    @MainActor static func needsList(_ inUse: GatewayRuntime?, after sender: GatewayRuntime?, on connectionID: UUID) -> GatewayRuntime? {
+        guard let inUse, inUse !== sender, inUse.connection.id == connectionID else { return nil }
+        return inUse
     }
 }

@@ -197,6 +197,27 @@ extension DemoNoTraceTests {
             }
         }
 
+        /// A bot's delete answered once Vory has left its gateway: the chat still open from there is that bot's, and no other
+        /// gateway's bot of that name.
+        @Test func aChatOpenFromTheGatewayBeforeIsStillItsBots() async throws {
+            try await alone { models in
+                // One that couldn't open its chat, too: there the route has the bot.
+                for opened in [true, false] {
+                    let m = try models.model(), asked = ChatRoute(storedID: chat, title: nil, profile: opened ? nil : "gizmo")
+                    AppModel.activateStandInForTests = nil
+                    await m.startDemo()
+                    let before = ChatSession(runtime: try #require(m.runtime), storedID: chat, title: nil, profile: "gizmo")
+                    m.chatPath.append(asked)
+                    if opened { m.chatAppeared(before, page: UUID(), chatsRoute: asked) } else { m.chatFailed(asked, inChats: true) }
+                    AppModel.activateStandInForTests = { _ in }
+                    await m.endDemo()
+                    #expect(m.showsChat(of: "gizmo", connectionID: GatewayConnection.demoID, path: m.chatPath), "opened \(opened)")
+                    #expect(!m.showsChat(of: "quill", connectionID: GatewayConnection.demoID, path: m.chatPath))
+                    #expect(!m.showsChat(of: "gizmo", connectionID: UUID(), path: m.chatPath))
+                }
+            }
+        }
+
         /// A page that couldn't open its chat on the gateway before tries again on this one, with no second page over it.
         @Test func aPageThatFailedOnTheGatewayBeforeTriesAgainHere() async throws {
             try await alone { models in

@@ -176,6 +176,9 @@ final class AppModel {
         /// New Chat put its chat into the page, in place of the one `route` names (#949). Only the page can tell: a chat's own
         /// id can change too.
         var hasNewChat = false
+        /// The saved gateway the page came up on, and the bot it shows, for when the chat itself is gone.
+        var connectionID: UUID?
+        var bot: String?
         var id: String { chat?.storedID ?? shownID }
         /// It shows "Could not open chat": there is no chat, or its attach failed and this device has none of its messages.
         var failed: Bool { openFailed || (chat?.resumeError != nil && chat?.items.isEmpty == true) }
@@ -185,20 +188,30 @@ final class AppModel {
         guard let page = lastChatsPage, ChatNavigation.ends(path, with: page.route) else { return nil }
         return page
     }
+    /// Whether the page `path` ends with shows a chat of this bot on this gateway, in use or left meanwhile. With New Chat's in
+    /// it, the bot its route names is the one of the chat before: if New Chat's isn't known, it's no bot's. A bot it noted is one
+    /// of the gateway it came up on.
+    func showsChat(of bot: String, connectionID: UUID, path: NavigationPath) -> Bool {
+        guard let page = chatsPage(at: path) else { return false }
+        let gateway = page.chat?.runtime.connection.id ?? (page.gatewayLeft || page.bot != nil ? page.connectionID : runtime?.connection.id)
+        return gateway == connectionID && (page.chat?.profileName ?? page.bot ?? (page.hasNewChat ? nil : page.route.profile)) == bot
+    }
     /// Something was opened on `path`. With the same words as the page before it (closed, and opened again), it's a page anew:
     /// what that one showed, or that it failed, says nothing about this one, whose chat is on its way.
     private func openedOnChats(_ path: NavigationPath) {
         guard let route = chatsPage(at: path)?.route else { return }
-        lastChatsPage = ChatsPage(route: route, shownID: route.storedID ?? "", chat: nil)
+        lastChatsPage = ChatsPage(route: route, shownID: route.storedID ?? "", chat: nil, connectionID: runtime?.connection.id)
     }
 
     /// How often each stored chat was asked for again where it couldn't be opened: its page tries again at each change.
     private(set) var openTries: [String: Int] = [:]
     /// A chat page that couldn't open its chat. Only one in the Chats path (`inChats`) can be asked to try again. With New
-    /// Chat's in it (`isNewChats`) it isn't the chat `route` names that failed: that one gets a page anew.
-    func chatFailed(_ route: ChatRoute, inChats: Bool, isNewChats: Bool = false) {
+    /// Chat's in it (`isNewChats`) it isn't the chat `route` names that failed: that one gets a page anew. `bot` is New Chat's
+    /// then, if it's known.
+    func chatFailed(_ route: ChatRoute, inChats: Bool, isNewChats: Bool = false, bot: String? = nil) {
         guard inChats, let id = route.storedID else { return }
-        lastChatsPage = ChatsPage(route: route, shownID: isNewChats ? "" : id, chat: nil, openFailed: true, hasNewChat: isNewChats)
+        lastChatsPage = ChatsPage(route: route, shownID: isNewChats ? "" : id, chat: nil, openFailed: true, hasNewChat: isNewChats,
+                                  connectionID: runtime?.connection.id, bot: bot)
         // It isn't on its way any more.
         if comingChat == .stored(id) { comingChat = nil }
     }
@@ -264,7 +277,8 @@ final class AppModel {
     /// The page in the Chats path that shows its chat, from now on.
     private func shownOnChats(_ page: ShownPage) {
         guard let route = page.chatsRoute, let chat = page.chat else { return }
-        lastChatsPage = ChatsPage(route: route, shownID: chat.storedID, chat: chat, hasNewChat: page.isNewChats)
+        lastChatsPage = ChatsPage(route: route, shownID: chat.storedID, chat: chat, hasNewChat: page.isNewChats,
+                                  connectionID: chat.runtime.connection.id, bot: chat.profileName)
         // Back in view after a switch, still with the chat of the gateway before.
         if let runtime, chat.runtime !== runtime { lastChatsPage?.gatewayLeft = true }
     }
@@ -673,6 +687,20 @@ final class AppModel {
         NotificationCenter.default.addObserver(forName: .hermesMessageSent, object: nil, queue: .main) { [weak self] n in
             let chat = n.object as? ChatSession
             Task { @MainActor in await self?.messageSent(on: chat) }
+        }
+        // A deleted bot's chat goes back to the list, and only its own. Here, not in a view: Bots can be the tab in front.
+        // The Mac's window has its path itself.
+        NotificationCenter.default.addObserver(forName: .hermesBotDeleted, object: nil, queue: .main) { [weak self] n in
+            guard let bot = n.userInfo?["name"] as? String, let connectionID = n.userInfo?["connectionID"] as? UUID else { return }
+            let sender = n.object as? GatewayRuntime
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.showsChat(of: bot, connectionID: connectionID, path: self.chatPath) { self.chatPath = NavigationPath() }
+                if let again = BotDelete.needsList(self.runtime, after: sender, on: connectionID) {
+                    // Once everyone has heard of it: a chat that doesn't know its bot goes by the current one.
+                    Task { BotDelete.takeOff(bot, from: again); await again.loadProfiles() }
+                }
+            }
         }
         #if os(iOS)
         // Started while the phone was locked (a watch message, a notification, the backup task),

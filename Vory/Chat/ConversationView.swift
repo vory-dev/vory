@@ -700,7 +700,8 @@ struct ConversationView: View {
         loadError = why
         loadFailure = failure
         loadAsked = gateway
-        model.chatFailed(route, inChats: inChats, isNewChats: hasNewChat)
+        let newChats = hasNewChat ? start ?? ChatStarts.shared.kept(for: route) : nil
+        model.chatFailed(route, inChats: inChats, isNewChats: newChats != nil, bot: newChats?.bot(on: model.runtime?.connection.id))
     }
 
     // The thread, the dock, the header and the keyboard watcher live apart from the body: inside
