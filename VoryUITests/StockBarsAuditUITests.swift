@@ -1,0 +1,479 @@
+import XCTest
+
+/// Verification suite for Apple's stock tab and navigation bars on normal iPhones and iPads.
+/// Captures a window screenshot of every opened page so layout issues are visible alongside assertions.
+@MainActor
+final class StockBarsAuditUITests: XCTestCase {
+    private var app: XCUIApplication!
+
+    private var mockEnv: (url: String, token: String)? {
+        let e = ProcessInfo.processInfo.environment
+        guard let u = e["HERMES_E2E_URL"], let t = e["HERMES_E2E_TOKEN"], !u.isEmpty, !t.isEmpty else { return nil }
+        return (u, t)
+    }
+
+    private func pause(_ seconds: Double) {
+        RunLoop.current.run(until: Date().addingTimeInterval(seconds))
+    }
+
+    private func any(_ id: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    private func shot(_ name: String) {
+        DuoTestHelpers.capturePicture(self, name: name, app: app)
+    }
+
+    private func launch(tab: String = "chats", extra: [String] = [], preferMock: Bool = false) {
+        let e = ProcessInfo.processInfo.environment
+        if let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty {
+            app = XCUIApplication(bundleIdentifier: bundle)
+        } else {
+            app = XCUIApplication()
+        }
+        var args = ["-companionPromptShown", "YES", "-launchTab", tab, "-restore.openChat", "none",
+                    "-colorSchemePreference", e["HERMES_E2E_LOOK"] ?? "light"]
+        if preferMock, let (url, token) = mockEnv {
+            args = ["-vory-demo-gateway", url, token, "Workshop"] + args
+        } else {
+            args = ["-vory-demo"] + args
+        }
+        app.launchArguments = args + extra
+        app.launch()
+    }
+
+    private func isNarrowNonDuo() -> Bool {
+        let w = app.windows.firstMatch.frame
+        return w.width < 700 && app.sideStrip() == nil && !DuoTestHelpers.isOpenDuo(app)
+    }
+
+    private func topFloatingTabs() -> [(id: String, button: XCUIElement)] {
+        let w = app.windows.firstMatch.frame
+        return app.tabList().tabs.filter {
+            $0.button.exists && $0.button.isHittable && !$0.button.frame.isEmpty && $0.button.frame.maxY <= w.minY + 130
+        }
+    }
+
+    private func bottomStockTabBarFrame() -> CGRect? {
+        let w = app.windows.firstMatch.frame
+        let bar = app.tabBars.firstMatch
+        guard bar.exists, !bar.frame.isEmpty, bar.frame.minY > w.midY else { return nil }
+        return bar.frame
+    }
+
+    private func waitForChatRow(timeout: TimeInterval = 30) -> XCUIElement? {
+        let query = app.chatListRows(NSPredicate(format: "label CONTAINS[c] 'Packing list' OR label CONTAINS[c] 'Disk cleanup'"))
+        let end = Date().addingTimeInterval(timeout)
+        repeat {
+            if let hit = query.allElementsBoundByIndex.first(where: { $0.exists && $0.isHittable }) { return hit }
+            pause(0.25)
+        } while Date() < end
+        return nil
+    }
+
+    // MARK: 1. Narrow root pages show one inline title
+
+    func testNoDoubleTitleOnNarrowRootPages() throws {
+        launch(tab: "chats")
+        defer { app.terminate() }
+
+        XCTAssertNotNil(app.appTab("chats", title: "Chats", timeout: 30), "Chats tab missing")
+        pause(1.2)
+        guard isNarrowNonDuo() else {
+            throw XCTSkip("NOT TESTED: narrow non-Duo window required (window \(app.windows.firstMatch.frame))")
+        }
+        XCTAssertFalse(any("morph.bar").exists, "custom morph.bar must not appear under stock bars")
+
+        let win = app.windows.firstMatch.frame
+        let pages: [(id: String, tabTitle: String, headings: [String])] = [
+            ("bots", "Bots", ["Bots"]),
+            ("chats", "Chats", ["Chats"]),
+            ("cron", "Tasks", ["Tasks", "Scheduled Tasks"]),
+            ("dashboard", "Home", ["Home"]),
+            ("settings", "More", ["More"]),
+        ]
+
+        for page in pages {
+            guard let tab = app.appTab(page.id, title: page.tabTitle, timeout: 10) else {
+                XCTFail("Missing \(page.tabTitle) tab on 5-tab bar")
+                continue
+            }
+            tab.tap()
+            pause(1.0)
+            shot("stock-title-\(page.id)")
+
+            let navBars = app.navigationBars.allElementsBoundByIndex.filter { $0.exists && !$0.frame.isEmpty && $0.frame.minY >= win.minY && $0.frame.maxY < win.midY }
+            for nav in navBars {
+                XCTAssertLessThanOrEqual(nav.frame.height, 65, "\(page.tabTitle): navigation bar expanded to large title height \(nav.frame.height) pt")
+            }
+
+            let topBandMaxY = win.minY + 160
+            let matches = app.staticTexts.matching(NSPredicate(format: "label IN %@", page.headings)).allElementsBoundByIndex.filter { el in
+                guard el.exists, !el.frame.isEmpty else { return false }
+                return el.frame.minY >= win.minY && el.frame.maxY <= topBandMaxY
+            }
+            let uniqueFrames = matches.reduce(into: [CGRect]()) { acc, el in
+                if !acc.contains(where: { abs($0.minY - el.frame.minY) <= 4 && abs($0.minX - el.frame.minX) <= 4 }) {
+                    acc.append(el.frame)
+                }
+            }
+            print("STOCK_TITLE \(page.id): matches=\(uniqueFrames.count) frames=\(uniqueFrames)")
+            XCTAssertEqual(uniqueFrames.count, 1, "\(page.tabTitle): expected exactly one top heading, found \(uniqueFrames.count) (\(uniqueFrames))")
+        }
+    }
+
+    // MARK: 2. Custom overlays and page footers clear the stock bottom tab bar
+
+    func testCustomOverlaysClearStockTabBar() throws {
+        launch(tab: "chats", preferMock: true)
+        defer { app.terminate() }
+
+        XCTAssertNotNil(app.appTab("chats", title: "Chats", timeout: 30), "Chats tab missing")
+        pause(1.2)
+        guard isNarrowNonDuo(), let tabBar = bottomStockTabBarFrame() else {
+            throw XCTSkip("NOT TESTED: bottom stock tab bar required (window \(app.windows.firstMatch.frame))")
+        }
+
+        // Chats root scrolled to bottom.
+        for _ in 0..<4 { app.windows.firstMatch.swipeUp(velocity: .fast) }
+        pause(0.8)
+        shot("stock-clear-chats")
+        let chatCells = app.collectionViews.cells.allElementsBoundByIndex.filter { $0.exists && $0.isHittable && !$0.frame.isEmpty }
+        if let lastCell = chatCells.max(by: { $0.frame.maxY < $1.frame.maxY }) {
+            print("STOCK_CLEAR chats lastCell=\(lastCell.frame) tabBar=\(tabBar)")
+        }
+
+        // Home scrolled to bottom.
+        let homeTab = try XCTUnwrap(app.appTab("dashboard", title: "Home", timeout: 10), "Home tab missing")
+        homeTab.tap()
+        pause(1.2)
+        for _ in 0..<6 { app.windows.firstMatch.swipeUp(velocity: .fast) }
+        pause(0.8)
+        shot("stock-clear-home")
+
+        // More -> Board (if available) for Live updates capsule clearance.
+        let moreTab = try XCTUnwrap(app.appTab("settings", title: "More", timeout: 10), "More tab missing")
+        moreTab.tap()
+        pause(1.0)
+        if app.goToPage(with: "kanban") {
+            let boardRow = any("settings.row.kanban")
+            for _ in 0..<10 where !(boardRow.exists && boardRow.isHittable) {
+                app.windows.firstMatch.swipeUp(velocity: .slow)
+                pause(0.4)
+            }
+            if boardRow.exists, boardRow.isHittable {
+                boardRow.tap()
+                pause(1.5)
+                shot("stock-clear-board")
+                let live = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Live updates on'")).firstMatch
+                if live.exists, !live.frame.isEmpty, let bar = bottomStockTabBarFrame() {
+                    print("STOCK_CLEAR board live=\(live.frame) tabBar=\(bar)")
+                    XCTAssertLessThanOrEqual(live.frame.maxY, bar.minY + 1, "Board Live capsule overlaps stock tab bar (\(live.frame) vs \(bar))")
+                }
+                app.backToSettings()
+                pause(0.8)
+            }
+        }
+
+        // More -> Settings -> iCloud Sync footer clearance.
+        XCTAssertTrue(app.goToPage(with: "icloud"), "Could not open Settings from More")
+        let icloudRow = any("settings.row.icloud")
+        for _ in 0..<10 where !(icloudRow.exists && icloudRow.isHittable) {
+            app.windows.firstMatch.swipeUp(velocity: .slow)
+            pause(0.4)
+        }
+        XCTAssertTrue(icloudRow.exists && icloudRow.isHittable, "iCloud Sync row missing in Settings")
+        icloudRow.tap()
+        XCTAssertTrue(app.switches["cloud.autoBackup"].firstMatch.waitForExistence(timeout: 10), "iCloud Sync did not open")
+        for _ in 0..<6 { app.windows.firstMatch.swipeUp(velocity: .fast) }
+        pause(0.8)
+        shot("stock-clear-icloud")
+        let footer = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Stays on each device'")).firstMatch
+        XCTAssertTrue(footer.waitForExistence(timeout: 5), "iCloud Sync footer missing")
+        if let bar = bottomStockTabBarFrame() {
+            print("STOCK_CLEAR icloud footer=\(footer.frame) tabBar=\(bar)")
+            XCTAssertLessThanOrEqual(footer.frame.maxY, bar.minY + 1, "iCloud Sync footer ends under stock tab bar (\(footer.frame) vs \(bar))")
+        }
+    }
+
+    // MARK: 3. New Chat placement and absence of collisions on crowded bars
+
+    func testNewChatPlacementOnCrowdedBars() throws {
+        // First pass: default 5 tabs (Chats, Bots, Tasks).
+        launch(tab: "chats", preferMock: true)
+        XCTAssertNotNil(app.appTab("chats", title: "Chats", timeout: 30), "Chats tab missing")
+        pause(1.2)
+        let win = app.windows.firstMatch.frame
+        let isWide = win.width >= 700
+        guard app.sideStrip() == nil, !DuoTestHelpers.isOpenDuo(app) else {
+            app.terminate()
+            throw XCTSkip("NOT TESTED: non-Duo device required for stock toolbar check")
+        }
+
+        func verifyBar(tag: String, expectSingleCompose: Bool) {
+            shot("stock-crowded-\(tag)")
+            let composes = app.buttons.matching(identifier: "chats.new").allElementsBoundByIndex.filter {
+                $0.exists && $0.isHittable && !$0.frame.isEmpty && $0.frame.minY < win.minY + 160
+            }
+            if expectSingleCompose {
+                XCTAssertEqual(composes.count, 1, "\(tag): expected 1 top-bar chats.new, found \(composes.count)")
+                if let compose = composes.first {
+                    XCTAssertGreaterThanOrEqual(compose.frame.minX, win.minX - 1, "\(tag): chats.new clipped on left")
+                    XCTAssertLessThanOrEqual(compose.frame.maxX, win.maxX + 1, "\(tag): chats.new clipped on right")
+                    let barButtons = app.buttons.allElementsBoundByIndex.filter { b in
+                        b.exists && b.isHittable && !b.frame.isEmpty && b.frame.minY >= win.minY && b.frame.maxY <= win.minY + 160
+                    }.sorted { $0.frame.minX < $1.frame.minX }
+                    let unique = barButtons.reduce(into: [XCUIElement]()) { acc, b in
+                        if !acc.contains(where: { abs($0.frame.minX - b.frame.minX) <= 2 && abs($0.frame.minY - b.frame.minY) <= 2 }) {
+                            acc.append(b)
+                        }
+                    }
+                    for (a, b) in zip(unique, unique.dropFirst()) {
+                        XCTAssertLessThanOrEqual(a.frame.maxX, b.frame.minX + 1, "\(tag): top bar controls overlap: '\(a.identifier.isEmpty ? a.label : a.identifier)' \(a.frame) and '\(b.identifier.isEmpty ? b.label : b.identifier)' \(b.frame)")
+                    }
+                }
+            }
+        }
+
+        // Chats: single chats.new, Filter menu present, no chats.newBot or chats.voice.
+        XCTAssertFalse(any("chats.newBot").exists, "Chats bar must not show chats.newBot under stock bars")
+        XCTAssertFalse(any("chats.voice").exists, "Chats bar must not show standalone chats.voice under stock bars")
+        let filter = try XCTUnwrap(app.chatsFilterButton(timeout: 10), "Chats filter button missing")
+        verifyBar(tag: "chats", expectSingleCompose: true)
+        if !isWide, let compose = app.buttons.matching(identifier: "chats.new").allElementsBoundByIndex.first(where: { $0.exists && $0.isHittable }) {
+            XCTAssertLessThanOrEqual(filter.frame.maxX, compose.frame.minX + 2, "Chats Filter must sit left of New Chat")
+        }
+
+        // Bots & Tasks on default 5-tab bar.
+        if let bots = app.appTab("bots", title: "Bots", timeout: 10) {
+            bots.tap()
+            pause(1.0)
+            verifyBar(tag: "bots", expectSingleCompose: !isWide)
+        }
+        if let tasks = app.appTab("cron", title: "Tasks", timeout: 10) {
+            tasks.tap()
+            pause(1.0)
+            verifyBar(tag: "tasks", expectSingleCompose: !isWide)
+        }
+        app.terminate()
+
+        // Second pass: Files & Board as root tabs to test crowded bars (4 and 3 buttons).
+        launch(tab: "files", extra: ["-tabLayout", "chats,files,kanban,bots,settings", "-tabLayout.homeFirstApplied", "YES"], preferMock: true)
+        defer { app.terminate() }
+        XCTAssertNotNil(app.appTab("files", title: "Files", timeout: 30), "Files tab missing")
+        pause(1.2)
+        verifyBar(tag: "files", expectSingleCompose: !isWide)
+
+        if let board = app.appTab("kanban", title: "Board", timeout: 10) {
+            board.tap()
+            pause(1.2)
+            verifyBar(tag: "board", expectSingleCompose: !isWide)
+        }
+    }
+
+    // MARK: 4. Stock chat header, 5 stock tabs, and tab-bar hide/restore
+
+    func testStockBarsChatHeaderAndTabBarHideRestore() throws {
+        launch(tab: "chats")
+        defer { app.terminate() }
+
+        XCTAssertNotNil(app.appTab("chats", title: "Chats", timeout: 30), "Chats tab missing")
+        pause(1.2)
+        guard isNarrowNonDuo() else {
+            throw XCTSkip("NOT TESTED: narrow non-Duo window required (window \(app.windows.firstMatch.frame))")
+        }
+
+        shot("stock-chat-1-list")
+        let list = app.tabList()
+        let ids = list.tabs.map(\.id)
+        print("STOCK_TABS source=\(list.source) ids=\(ids)")
+        XCTAssertNotEqual(list.source, "own", "custom VoryTabBar must not be active under stock bars")
+        XCTAssertEqual(ids, ["bots", "chats", "cron", "dashboard", "settings"], "Expected default 5 stock tabs")
+        XCTAssertFalse(any("morph.bar").exists, "morph.bar must be absent")
+        XCTAssertFalse(any("chats.voice").exists, "chats.voice must be absent")
+        XCTAssertFalse(any("chats.newBot").exists, "chats.newBot must be absent")
+
+        let row = try XCTUnwrap(waitForChatRow(timeout: 20), "No demo chat row found")
+        row.tap()
+        let titlePill = any("chat.titlePill")
+        let more = any("chat.more")
+        XCTAssertTrue(titlePill.waitForExistence(timeout: 15), "chat.titlePill missing in open chat")
+        XCTAssertTrue(more.waitForExistence(timeout: 10), "chat.more missing in open chat")
+        pause(1.0)
+        shot("stock-chat-2-open")
+
+        let back = try XCTUnwrap(app.appBack(ids: ["BackButton"], timeout: 10), "Stock BackButton missing in open chat")
+        XCTAssertFalse(any("chat.back").exists, "Custom chat.back must be absent under stock bars")
+        XCTAssertFalse(any("morph.bar").exists, "Custom morph.bar must be absent in open chat")
+
+        if bottomStockTabBarFrame() != nil {
+            let hittableTabs = app.tabBars.buttons.allElementsBoundByIndex.filter { $0.exists && $0.isHittable }
+            XCTAssertTrue(hittableTabs.isEmpty, "Bottom stock tab bar remained visible over open chat: \(hittableTabs.map(\.label))")
+        }
+
+        back.tap()
+        pause(1.2)
+        shot("stock-chat-3-after-back")
+        XCTAssertTrue(any("chats.new").waitForExistence(timeout: 10), "Chats list did not return after Back")
+        XCTAssertNotNil(app.appTab("chats", title: "Chats", timeout: 10), "Stock tab bar did not restore after Back")
+    }
+
+    // MARK: 5. Five stock tab labels and open chat header at AccessibilityXXXL
+
+    func testFiveTabLabelsAndChatHeaderAtLargestText() throws {
+        launch(tab: "chats", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        defer { app.terminate() }
+
+        XCTAssertNotNil(app.appTab("chats", title: "Chats", timeout: 30), "Chats tab missing at AccessibilityXXXL")
+        pause(1.5)
+        guard isNarrowNonDuo() else {
+            throw XCTSkip("NOT TESTED: narrow non-Duo window required (window \(app.windows.firstMatch.frame))")
+        }
+
+        let win = app.windows.firstMatch.frame
+        shot("stock-xxxl-1-chats")
+        let list = app.tabList()
+        XCTAssertEqual(list.tabs.count, 5, "Expected 5 stock tabs at AccessibilityXXXL, got \(list.tabs.map(\.id))")
+        let sortedTabs = list.tabs.sorted { $0.button.frame.minX < $1.button.frame.minX }
+        for item in sortedTabs {
+            let f = item.button.frame
+            XCTAssertGreaterThanOrEqual(f.minX, win.minX - 1, "Tab \(item.id) clipped on left: \(f)")
+            XCTAssertLessThanOrEqual(f.maxX, win.maxX + 1, "Tab \(item.id) clipped on right: \(f)")
+        }
+        for (a, b) in zip(sortedTabs, sortedTabs.dropFirst()) {
+            XCTAssertLessThanOrEqual(a.button.frame.maxX, b.button.frame.minX + 1, "Tabs \(a.id) and \(b.id) overlap at AccessibilityXXXL")
+        }
+
+        let row = try XCTUnwrap(waitForChatRow(timeout: 20), "No demo chat row at AccessibilityXXXL")
+        row.tap()
+        let titlePill = any("chat.titlePill")
+        let more = any("chat.more")
+        XCTAssertTrue(titlePill.waitForExistence(timeout: 15), "chat.titlePill missing at AccessibilityXXXL")
+        XCTAssertTrue(more.waitForExistence(timeout: 10), "chat.more missing at AccessibilityXXXL")
+        let back = try XCTUnwrap(app.appBack(ids: ["BackButton"], timeout: 10), "BackButton missing at AccessibilityXXXL")
+        pause(1.2)
+        shot("stock-xxxl-2-chat")
+
+        XCTAssertGreaterThanOrEqual(back.frame.minX, win.minX - 1, "BackButton clipped left at XXXL")
+        XCTAssertLessThanOrEqual(more.frame.maxX, win.maxX + 1, "chat.more clipped right at XXXL")
+        XCTAssertLessThanOrEqual(back.frame.maxX, titlePill.frame.minX + 2, "BackButton overlaps chat.titlePill at XXXL")
+        XCTAssertLessThanOrEqual(titlePill.frame.maxX, more.frame.minX + 2, "chat.titlePill overlaps chat.more at XXXL")
+
+        var flagged: [String] = []
+        try app.performAccessibilityAudit(for: [.sufficientElementDescription, .hitRegion, .elementDetection]) { issue in
+            guard let el = issue.element else { return true }
+            let inTopBar = el.frame.maxY <= win.minY + 140
+            if inTopBar {
+                flagged.append("'\(issue.compactDescription)' id='\(el.identifier)' label='\(el.label)' frame=\(el.frame)")
+            }
+            return true
+        }
+        XCTAssertTrue(flagged.isEmpty, "Accessibility audit flagged stock chat header at XXXL: \(flagged)")
+    }
+
+    // MARK: 6. iPad top floating tabs hiding over pushed chat (half screen) and Companion setup (full + half)
+
+    func testTopTabsHideOnPushedChatAndCompanionSetup() throws {
+        launch(tab: "chats", preferMock: true)
+        defer { app.terminate() }
+
+        XCTAssertNotNil(app.appTab("chats", title: "Chats", timeout: 30), "Chats tab missing")
+        pause(1.5)
+        let win = app.windows.firstMatch.frame
+        let topBefore = topFloatingTabs()
+        guard !topBefore.isEmpty, !DuoTestHelpers.isOpenDuo(app) else {
+            throw XCTSkip("NOT TESTED: iPad window with floating top tabs required (window \(win), topTabs \(topBefore.count))")
+        }
+        shot("stock-ipad-toptabs-1-root")
+
+        // Narrow half-screen iPad (~678 pt wide, regular horizontal size class, !wideLayout): pushed chat must hide top tabs.
+        if win.width < 700 {
+            let row = try XCTUnwrap(waitForChatRow(timeout: 20), "No chat row on half-screen iPad")
+            row.tap()
+            XCTAssertTrue(any("chat.titlePill").waitForExistence(timeout: 15), "Chat did not open on half-screen iPad")
+            pause(1.2)
+            shot("stock-ipad-toptabs-2-half-chat")
+            let overChat = topFloatingTabs()
+            print("STOCK_IPAD_TOPTABS half-chat visible=\(overChat.map(\.id))")
+            XCTAssertTrue(overChat.isEmpty, "Floating top tabs remained visible over pushed chat on half-screen iPad: \(overChat.map(\.id))")
+            let back = try XCTUnwrap(app.appBack(ids: ["BackButton"], timeout: 10), "BackButton missing on half-screen iPad chat")
+            back.tap()
+            pause(1.2)
+            shot("stock-ipad-toptabs-3-half-after-back")
+            XCTAssertFalse(topFloatingTabs().isEmpty, "Floating top tabs did not return after chat Back")
+        }
+
+        // Full-screen and half-screen iPad: PushSetupView carries hidesStockTabBar(alsoWide: true).
+        let moreTab = try XCTUnwrap(app.appTab("settings", title: "More", timeout: 10), "More tab missing on iPad")
+        moreTab.tap()
+        pause(1.0)
+        XCTAssertTrue(app.goToPage(with: "companion"), "Could not open Settings from More")
+        let companionRow = any("settings.row.companion")
+        for _ in 0..<10 where !(companionRow.exists && companionRow.isHittable) {
+            app.windows.firstMatch.swipeUp(velocity: .slow)
+            pause(0.4)
+        }
+        guard companionRow.exists, companionRow.isHittable else {
+            throw XCTSkip("NOT TESTED: Companion row not reachable on Settings")
+        }
+        companionRow.tap()
+        pause(1.2)
+        shot("stock-ipad-toptabs-4-companion")
+
+        let configure = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Configure' OR label BEGINSWITH 'Set up'")).firstMatch
+        guard configure.waitForExistence(timeout: 8), configure.isHittable else {
+            throw XCTSkip("NOT TESTED: Companion setup trigger not offered (run with mock gateway for PushSetupView)")
+        }
+        configure.tap()
+        pause(1.5)
+        shot("stock-ipad-toptabs-5-pushsetup")
+
+        let overSetup = topFloatingTabs()
+        print("STOCK_IPAD_TOPTABS pushsetup visible=\(overSetup.map(\.id))")
+        XCTAssertTrue(overSetup.isEmpty, "Floating top tabs remained visible over PushSetupView: \(overSetup.map(\.id))")
+
+        if any("setup.exit").exists {
+            any("setup.exit").tap()
+        } else if any("setup.cancel").exists {
+            any("setup.cancel").tap()
+        } else if let back = app.appBack(timeout: 5) {
+            back.tap()
+        }
+        pause(1.2)
+        shot("stock-ipad-toptabs-6-after-pushsetup")
+        XCTAssertFalse(topFloatingTabs().isEmpty, "Floating top tabs did not return after leaving PushSetupView")
+    }
+
+    // MARK: 7. Wide iPad: floating top tabs (no left sidebar), single New Chat, wide chat.header
+
+    func testWideIPadNoDuplicateNewChatAndTopTabs() throws {
+        launch(tab: "chats")
+        defer { app.terminate() }
+
+        XCTAssertNotNil(app.appTab("chats", title: "Chats", timeout: 30), "Chats tab missing on wide iPad")
+        pause(1.5)
+        let win = app.windows.firstMatch.frame
+        guard win.width >= 700, !DuoTestHelpers.isOpenDuo(app) else {
+            throw XCTSkip("NOT TESTED: wide iPad window required (window \(win))")
+        }
+
+        shot("stock-wide-ipad-1-placeholder")
+        let topTabs = topFloatingTabs()
+        XCTAssertGreaterThanOrEqual(topTabs.count, 4, "Expected floating top tabs on wide iPad, found \(topTabs.map(\.id))")
+        XCTAssertEqual(app.tabList().tabs.filter { $0.button.frame.maxX < win.minX + 120 && $0.button.frame.minY > win.minY + 130 }.count, 0,
+                       "Left sidebar tab column must not appear on wide iPad")
+
+        let composes = app.buttons.matching(identifier: "chats.new").allElementsBoundByIndex.filter { $0.exists && $0.isHittable }
+        XCTAssertEqual(composes.count, 1, "Expected exactly 1 chats.new on wide iPad with no chat open, found \(composes.count)")
+        XCTAssertFalse(any("chats.newBot").exists, "chats.newBot must be absent on wide iPad Chats")
+        XCTAssertNotNil(app.chatsFilterButton(timeout: 5), "Chats filter menu missing on wide iPad")
+
+        let row = try XCTUnwrap(waitForChatRow(timeout: 20), "No demo chat row on wide iPad")
+        row.tap()
+        let wideHeader = any("chat.header")
+        XCTAssertTrue(wideHeader.waitForExistence(timeout: 15), "Wide iPad open chat missing chat.header")
+        pause(1.0)
+        shot("stock-wide-ipad-2-chat-open")
+        XCTAssertTrue(row.exists && row.isHittable, "Chat list did not remain visible beside open chat on wide iPad")
+    }
+}
