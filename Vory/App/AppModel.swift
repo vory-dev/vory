@@ -87,7 +87,7 @@ final class AppModel {
     /// Signing a gateway in again by itself, after Face ID, from a sign-in this device was asked
     /// to remember, when the session runs out for good.
     let rememberedSignIn: RememberedSignInCoordinator
-    let lock = AppLock()
+    let lock: AppLock
     let push = PushRegistrar()
     private(set) var runtime: GatewayRuntime? {
         // Another gateway, or none any more: the chat on its way and the one open on Chats are the one before's. They don't
@@ -273,7 +273,10 @@ final class AppModel {
     private struct ShownPage { let page: UUID; let tab: AppTab; weak var chat: ChatSession?; let chatsRoute: ChatRoute?; let isNewChats: Bool }
     /// The chat in front: the one of the last page still up on the tab in front. None when that tab shows no chat, whatever is
     /// left open on another one.
-    var chatInFront: ChatSession? { shownPages.last { $0.tab == selectedTab && $0.chat != nil }?.chat }
+    var chatInFront: ChatSession? { pageInFront?.chat }
+    /// That page only shows its chat: another bot's, opened from a notice.
+    var chatInFrontIsReadOnly: Bool { pageInFront?.chatsRoute?.readOnly == true }
+    private var pageInFront: ShownPage? { shownPages.last { $0.tab == selectedTab && $0.chat != nil } }
     /// The page in the Chats path that shows its chat, from now on.
     private func shownOnChats(_ page: ShownPage) {
         guard let route = page.chatsRoute, let chat = page.chat else { return }
@@ -643,9 +646,10 @@ final class AppModel {
         return !isDuo && !hidden && !(selectedTab == .chats && !wideLayout && chatsOnScreen > 0)
     }
 
-    /// `store`: the saved gateways (tests give their own).
-    init(store: ConnectionStore = ConnectionStore()) {
+    /// `store`: the saved gateways, `lock`: the app's own lock (tests give their own).
+    init(store: ConnectionStore = ConnectionStore(), lock: AppLock = AppLock()) {
         self.store = store
+        self.lock = lock
         rememberedSignIn = RememberedSignInCoordinator(vault: store.remembered)
         rememberedSignIn.canPromptNow = { [weak self] in self?.canAskForSignInNow ?? false }
         // Settings, looks and gateways through the person's iCloud (it reads nothing until the

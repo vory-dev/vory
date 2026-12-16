@@ -36,7 +36,7 @@ import Testing
 
     /// Chats with `beside` open on it, or nothing, after `home` was opened on Home.
     private func window(beside: ChatSession?, home: ChatSession) -> AppModel {
-        let model = AppModel()
+        let model = AppModel(lock: AppLock(defaults: UserDefaults(suiteName: domain)!))
         model.selectedTab = .chats
         if let beside {
             model.chatPath = NavigationPath([route(beside.storedID)])

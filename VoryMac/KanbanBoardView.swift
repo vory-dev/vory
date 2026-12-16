@@ -22,7 +22,8 @@ struct MacBoardView: View {
     private let ownStore: KanbanStore?
     private let rt: GatewayRuntime?
     private var store: KanbanStore? { ownStore ?? rt?.kanban }
-    private var active: Bool { ownStore != nil || model.selectedTab == .kanban }
+    /// In front, and not behind the app's lock: the keys, the menu's requests and the board's reading wait till it's open.
+    private var active: Bool { ownStore != nil || (model.selectedTab == .kanban && !model.lock.isLocked) }
     private var selectedTask: KanbanTask? { selectedID.flatMap { store?.board?.task(id: $0) } }
 
     /// `initialSelection`: a card whose inspector is open from the start (previews and tests).
