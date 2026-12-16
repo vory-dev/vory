@@ -1004,14 +1004,16 @@ final class AppModel {
         guard var r = PendingRoute(notification: userInfo) else { return }
         r.action = action
         r.replyText = replyText
-        bringingUp = r
-        pendingRoute = r
-        selectedTab = .chats
-        if Self.opensApp(action: action, confirms: ApprovalConfirm.isOn) { chatAsked = true }
-        routing = Task { await ensureConnection(for: r) }
+        // Answered without opening the app: the page the person left stays in front (#911).
+        let opens = Self.opensApp(action: action, confirms: ApprovalConfirm.isOn)
+        if opens { bringingUp = r; showOnChats(r) }
+        routing = Task { await ensureConnection(for: r, shown: opens) }
     }
     /// What the last notification set off, its gateway's start included. The tests wait for its end.
     @ObservationIgnored private(set) var routing: Task<Void, Never>?
+
+    /// Asks the Chats list for a notification's chat, and turns to it.
+    private func showOnChats(_ r: PendingRoute) { pendingRoute = r; selectedTab = .chats; chatAsked = true }
 
     /// Whether a notification answered this way opens the app: tapped, it does. A reply goes out without it, and so does
     /// an Approve or a Deny unless it's confirmed in the chat (`LocalNotifier.registerCategories`).
@@ -1019,7 +1021,8 @@ final class AppModel {
         action == nil || (confirms && action != LocalNotifier.replyAction)
     }
 
-    private func ensureConnection(for r: PendingRoute) async {
+    /// `shown`: its chat is asked for already. If not, it is once the answer couldn't be given, so the person finds out.
+    private func ensureConnection(for r: PendingRoute, shown: Bool = true) async {
         // Launched in the background for a notification action: keep the process alive long enough
         // to connect and send, and bring the saved gateway up first.
         #if os(iOS)
@@ -1047,9 +1050,21 @@ final class AppModel {
                 while rt.socketState != .open, Date() < deadline { try? await Task.sleep(for: .milliseconds(250)) }
                 if let chat = try? await rt.openChat(storedID: r.storedSessionID, title: nil, profile: r.profile) {
                     LiveActivityController.note("reply from notification → sending to \(r.storedSessionID.prefix(12))")
-                    await chat.send(text)
+                    let before = Self.errorRows(of: chat)
+                    let back = await chat.send(text)
+                    if let back {
+                        // Never attached: `back` is why, and nothing in the chat has the words. Else it's what a command puts in
+                        // the reply bar.
+                        let refused = chat.resumeError != nil
+                        keepReply(refused ? text : back, for: chat.storedID, on: rt)
+                        if refused { chat.banner = "Your reply wasn't sent. " + back }
+                    }
+                    // One the gateway didn't take once the chat was attached has only its error row in the chat.
+                    if back != nil || !Self.errorRows(of: chat).isSubset(of: before) { notAnswered(r, shown: shown, on: rt) }
                 } else {
                     LiveActivityController.note("reply from notification: could not open the chat")
+                    keepReply(text, for: r.storedSessionID, on: rt)
+                    notAnswered(r, shown: shown, on: rt)
                 }
                 return
             }
@@ -1059,6 +1074,7 @@ final class AppModel {
                     // Gone (answered elsewhere, withdrawn, its turn over), or none named and not
                     // just one waiting: the chat opens on its cards (`pendingRoute`), and nothing
                     // is answered.
+                    notAnswered(r, shown: shown, on: rt)
                     LiveActivityController.note("\(choice) from outside the chat: \(r.cardKeys.isEmpty ? "no single approval waits" : "the approval it names is not waiting"), nothing sent")
                     return
                 }
@@ -1068,10 +1084,35 @@ final class AppModel {
                     approvalConfirm = ApprovalConfirm(storedID: chat.storedID, cardID: card.id, choice: choice)
                     LiveActivityController.note("\(choice) from the Lock Screen: waiting for the confirmation")
                 } else {
-                    await chat.respond(card: card, result: ["choice": .string(choice)])
+                    // Over, refused, or nobody knows whether it went: the chat says which.
+                    let end = await chat.respond(card: card, result: ["choice": .string(choice)])
+                    if end != .taken { notAnswered(r, shown: shown, on: rt) }
                 }
-            }
+            } else { notAnswered(r, shown: shown, on: rt) }
         }
+    }
+
+    /// An answer couldn't be given on `rt`: its chat comes to the front, unless it was asked for already. Not once another
+    /// gateway is in use: that one would be asked for it.
+    private func notAnswered(_ r: PendingRoute, shown: Bool, on rt: GatewayRuntime) {
+        guard !shown, runtime?.connection.id == rt.connection.id else { return }
+        showOnChats(r)
+    }
+
+    /// The words of a reply that didn't go, for its chat's reply bar: an empty one takes them, as the chat opens or at once
+    /// where it's open. The demo's go with the demo.
+    private func keepReply(_ words: String, for storedID: String, on rt: GatewayRuntime) {
+        guard !rt.isEphemeral || runtime === rt else { return }
+        ComposerDrafts.keep(words, for: storedID, on: rt)
+        replyKept = ReplyKept(storedID: storedID)
+    }
+    /// A reply's words were just kept for this chat; each time is another one.
+    struct ReplyKept: Equatable { let id = UUID(); let storedID: String }
+    private(set) var replyKept: ReplyKept?
+
+    /// The rows of a chat that say what went wrong, by id.
+    private static func errorRows(of chat: ChatSession) -> Set<String> {
+        Set(chat.items.filter { if case .error = $0.kind { return true }; return false }.map(\.id))
     }
 
     /// The approval an Approve or Deny from outside the chat is for: the card the notification

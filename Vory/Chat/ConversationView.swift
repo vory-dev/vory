@@ -674,6 +674,12 @@ struct ConversationView: View {
             // chats keep it up for the next message.
             .environment(\.composerFocusesAfterSend, !chat.runtime.connection.isDemo)
             .disabled(chat.resumeError != nil && chat.items.isEmpty)
+            // A notification's reply that didn't go, with this page open: its words come into an empty reply bar, never over
+            // something the person is writing or editing. `open` takes them otherwise.
+            .onChange(of: model.replyKept) { _, kept in
+                guard inChats, kept?.storedID == chat.storedID, composerText.isEmpty, chat.editingID == nil else { return }
+                if let draft = ComposerDrafts.load(for: chat) { composerText = draft }
+            }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
                 if Self.keepsDockHeight($0, window: windowGeometry.bounds.height) { dockHeight = $0 }
             }
@@ -1845,6 +1851,13 @@ enum ComposerDrafts {
         if chat.runtime.isEphemeral { return demo[key(for: chat)] }
         let t = UserDefaults.standard.string(forKey: key(for: chat)) ?? ""
         return t.isEmpty ? nil : t
+    }
+
+    /// Words for a chat that may not be open. A draft that is there already stays.
+    static func keep(_ text: String, for storedID: String, on runtime: GatewayRuntime) {
+        let k = "composerDraft." + storedID
+        if runtime.isEphemeral { if demo[k] == nil { demo[k] = text } }
+        else if UserDefaults.standard.string(forKey: k)?.isEmpty ?? true { UserDefaults.standard.set(text, forKey: k) }
     }
 
     static func save(_ text: String, for chat: ChatSession) {

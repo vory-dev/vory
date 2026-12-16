@@ -113,7 +113,7 @@ extension DemoNoTraceTests {
                         if asksAgain { m.openStoredChat(id: later, profile: nil) }
                     }
                     m.route(from: notification(["connection_id": two.id.uuidString]), action: action, replyText: action == nil ? nil : words)
-                    #expect(m.routeWaits)
+                    #expect(m.routeWaits == (action == nil))
                     await m.routing?.value
                     await picked?.value
                     try #require(handed == [two.id] && m.runtime?.connection.isDemo == true, "no other gateway was in use")
