@@ -46,7 +46,7 @@ import VoryCore
         #expect(roomBack == room)
     }
 
-    /// #831: the detail column's stack, made with a chat open, lets a write that empties the path go until it has
+    /// #831, #834: the detail column's stack lets a write that empties the path go until it has
     /// shown a chat. A Back or a close comes once the chat is shown, so it's taken; so is every write that keeps one.
     @Test func theDetailLetsAnEmptyingWriteGoOnlyWhileItSettles() {
         #expect(!ChatNavigation.takesDetailWrite(from: 1, to: 0, settling: true))
@@ -57,9 +57,14 @@ import VoryCore
         #expect(ChatNavigation.takesDetailWrite(from: 2, to: 1, settling: true))
     }
 
-    @Test func theDetailSettlesOnlyWhenMadeWithAChatOpen() {
+    /// #831, #834: on iOS every detail stack settles at mount, also one made empty; on the Mac only one made with a chat open.
+    @Test func theDetailSettlesAtMountByPlatform() {
         #expect(ChatNavigation.settlesAtMount(pathCount: 1))
         #expect(ChatNavigation.settlesAtMount(pathCount: 2))
+        #if os(iOS)
+        #expect(ChatNavigation.settlesAtMount(pathCount: 0))
+        #else
         #expect(!ChatNavigation.settlesAtMount(pathCount: 0))
+        #endif
     }
 }

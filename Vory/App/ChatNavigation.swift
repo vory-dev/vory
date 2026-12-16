@@ -90,14 +90,22 @@ enum ChatNavigation {
         return storedID.isEmpty ? nil : storedID
     }
 
-    /// Whether the detail column's stack takes a write of its path (#831). While it settles (made with a chat open,
-    /// and nothing shown yet), a write that empties a path holding a chat is let go; every other write is taken.
+    /// Whether the detail column's stack takes a write of its path (#831, #834). While it settles (on iOS from mount,
+    /// including one made empty; on the Mac when made with a chat open, until it has shown a chat), a write that empties
+    /// a path holding a chat is let go; every other write is taken.
     static func takesDetailWrite(from old: Int, to new: Int, settling: Bool) -> Bool {
         !(settling && old > 0 && new == 0)
     }
 
-    /// Whether a detail stack settles when it's made (#831): only when it's made with a chat open.
-    static func settlesAtMount(pathCount: Int) -> Bool { pathCount > 0 }
+    /// Whether a detail stack settles when it's made (#831, #834): on iOS every stack settles, also one made empty;
+    /// on the Mac only one made with a chat open.
+    static func settlesAtMount(pathCount: Int) -> Bool {
+        #if os(iOS)
+        return true
+        #else
+        return pathCount > 0
+        #endif
+    }
 }
 
 /// The detail column's stack: the placeholder until a chat is chosen, and the chat or group
@@ -106,14 +114,17 @@ enum ChatNavigation {
 /// way between chats.
 ///
 /// Made with a chat open (the Chats page going from one column to two, as the Duo opens or turns onto its side), the
-/// stack emptied the path in the moment it went in, before it had shown the chat, and the chat closed (#831). So
-/// until it has shown a chat, a write that empties a path holding a chat is let go, and the stack is made again,
-/// once, on the next turn, from the path the model still holds. A person closes a chat only once it's shown, so a
-/// close is always taken; an emptying write after the stack was made again is taken too, as before.
+/// stack emptied the path in the moment it went in, before it had shown the chat, and the chat closed (#831). On iOS a
+/// stack made empty did the same upright on the open Duo when its first chat opened while the list left (#834). So on
+/// iOS every stack settles from the moment it's made (on the Mac only one made with a chat open): until it has shown a
+/// chat, a write that empties a path holding a chat is let go, and the stack is made again, once, on the next turn, from
+/// the path the model still holds. A person closes a chat only once it's shown, so a close is always taken; an emptying
+/// write after the stack was made again is taken too, as before.
 struct ChatDetailStack<Placeholder: View>: View {
     @Binding var path: NavigationPath
     @ViewBuilder var placeholder: () -> Placeholder
-    /// Set when the stack is made with a chat open; cleared once it shows a chat or is made again (#831).
+    /// Set on iOS whenever the stack is made, and on the Mac when made with a chat open; cleared once it shows a chat or
+    /// is made again (#831, #834).
     @State private var settling: Bool
     /// Bumped to make the stack again after a let-go write (#831).
     @State private var made = 0
