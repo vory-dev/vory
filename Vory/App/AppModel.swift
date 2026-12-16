@@ -28,6 +28,21 @@ struct PendingRoute: Hashable, Sendable {
     var title: String?
     /// The tab to go back to when this chat closes (the way the compose circle's chats do).
     var returnTab: AppModel.AppTab?
+    /// From a notification that matches no gateway saved on this device: the one in use is asked for the chat.
+    var stray = false
+    /// Whether it says which gateway it's from. A Companion that was set up without an address for this device sends the one it
+    /// uses itself, which can be its own machine's: that says nothing here.
+    var namesItsGateway: Bool {
+        if connectionID != nil { return true }
+        guard let named = namedAddress else { return false }
+        guard let url = try? GatewayURL.normalize(named) else { return true }
+        return !CloudGateways.isLoopback(host: url.host)
+    }
+    /// The address it names, written as the saved ones are; nil when it names none or an empty one.
+    var namedAddress: String? {
+        guard let named = gateway?.trimmingCharacters(in: .whitespacesAndNewlines), !named.isEmpty else { return nil }
+        return (try? GatewayURL.normalize(named))?.description ?? named
+    }
 
     /// What Approve or Deny answers (`ChatSession.approvalToAnswer(named:)`): that and nothing
     /// else, or with none the chat's approval when it has just one.
@@ -81,13 +96,23 @@ final class AppModel {
         // a bot: it's a bot of the gateway before, and the page would ask for it here.
         didSet {
             guard oldValue !== runtime else { return }
-            if oldValue != nil { comingChat = nil }
+            if oldValue != nil { comingChat = nil; strayChat = strayAsked }
             if let page = lastChatsPage, !page.openFailed || (oldValue != nil && page.route.profile?.isEmpty == false) { lastChatsPage?.gatewayLeft = true }
         }
     }
     /// A chat asked for from outside the chat list (a link, a notification, Siri, the reopening at launch), waiting for
     /// the list to take it (`takeRoute`).
-    var pendingRoute: PendingRoute?
+    var pendingRoute: PendingRoute? {
+        didSet { if pendingRoute != nil { strayChat = strayAsked } }
+    }
+    /// The chat asked for last, when a notification that matches no saved gateway asked for it: its page has words of its own
+    /// if the gateway in use doesn't have the chat (`ChatNotOpened`, #914). Until the chat came up (`chatCameUp`), or another
+    /// gateway is in use.
+    private(set) var strayChat: String?
+    /// The waiting request's chat, when such a notification asked for it.
+    private var strayAsked: String? { pendingRoute.flatMap { $0.stray ? $0.storedSessionID : nil } }
+    /// A stored chat is attached: the gateway in use has it, so a later failure has nothing to do with the notification.
+    func chatCameUp(_ id: String?) { if let id, id == strayChat { strayChat = nil } }
     /// A chat asked for from outside that the list has opened and that isn't on screen yet: a stored one by its id (a link
     /// and the reopening at launch ask for the same chat with different words), or a new one. The list sets it as it opens
     /// one, and clears it as it opens anything else.
@@ -120,12 +145,14 @@ final class AppModel {
         guard let r = pendingRoute, r == bringingUp, let target = gateway(for: r) else { return false }
         return runtime?.connection.id != target.id
     }
-    /// The gateway a request is for: the one it names by its id here or by its address, else the one in use. One that was
-    /// deleted on this device is named by neither, so its request doesn't wait.
-    private func gateway(for r: PendingRoute) -> GatewayConnection? {
-        r.connectionID.flatMap { store.connection(id: $0) }
-            ?? store.connections.first { c in r.gateway.map { c.gateway.description == $0 } ?? false }
-            ?? store.active
+    /// The gateway a request is for: the saved one it names, else the one in use. One that was deleted on this device isn't
+    /// saved, so its request doesn't wait.
+    private func gateway(for r: PendingRoute) -> GatewayConnection? { savedGateway(for: r) ?? store.active }
+    /// The saved gateway a request names, by its id here, its address or its backup address; nil when none is.
+    private func savedGateway(for r: PendingRoute) -> GatewayConnection? {
+        if let c = r.connectionID.flatMap({ store.connection(id: $0) }) { return c }
+        guard let named = r.namedAddress else { return nil }
+        return store.connections.first { $0.gateway.description == named } ?? store.connections.first { $0.alternate?.description == named }
     }
 
     /// The page in the Chats path that last showed a chat or said it couldn't open one. It outlives the page's time on show:
@@ -1004,6 +1031,8 @@ final class AppModel {
         guard var r = PendingRoute(notification: userInfo) else { return }
         r.action = action
         r.replyText = replyText
+        // Naming none, with just one saved here, it's from that one as far as anyone can tell.
+        r.stray = savedGateway(for: r) == nil && (r.namesItsGateway || store.connections.count > 1)
         // Answered without opening the app: the page the person left stays in front (#911).
         let opens = Self.opensApp(action: action, confirms: ApprovalConfirm.isOn)
         if opens { bringingUp = r; showOnChats(r) }

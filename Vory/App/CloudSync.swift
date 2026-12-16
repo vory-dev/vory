@@ -554,7 +554,10 @@ enum CloudGateways {
         // The demo copy's whole world is a mock on this machine, its "iCloud" included.
         if DemoMode.isOn { return false }
         #endif
-        let host = c.gateway.host.lowercased()
+        return isLoopback(host: c.gateway.host)
+    }
+    nonisolated static func isLoopback(host: String) -> Bool {
+        let host = host.lowercased()
         return host == "localhost" || host == "::1" || host == "[::1]" || host.hasPrefix("127.") || host.hasSuffix(".localhost")
     }
 

@@ -923,13 +923,20 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
 
     /// A one-off run (a scheduled task, say) the gateway never kept, one it dropped on restart,
     /// or a chat deleted elsewhere: said so instead of quoting the error.
-    static let goneBanner = "The gateway no longer has this chat. It may have been a one-off run, or the gateway restarted without it. Start a new chat to carry on."
+    public nonisolated static let goneBanner = "The gateway no longer has this chat. It may have been a one-off run, or the gateway restarted without it. Start a new chat to carry on."
     /// The gateway's answer for a chat it does not have ("session not found", 4007).
     static func isGone(_ why: String) -> Bool { why.localizedCaseInsensitiveContains("not found") }
 
     /// The last attach failed because the gateway has no such chat: a connection that comes up
     /// later cannot attach it, so it is not tried again on its own (a reopen still tries).
     private var attachGone = false
+
+    /// Why the last attach failed, where the chat's page has words of its own for it; nil for any other reason.
+    public enum OpenFailure: Sendable {
+        /// The gateway answered that it has no such chat.
+        case noSuchChat
+    }
+    public private(set) var openFailure: OpenFailure?
 
     /// Attaches again a chat whose attach failed, as it was opened (`beginResume`); a chat
     /// attached, attaching, or one the gateway does not have is left alone. Whether it did.
@@ -966,6 +973,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         }
         isResuming = true
         resumeError = nil
+        openFailure = nil
         let needsPrefetch = items.isEmpty
         resumeTask = Task { [weak self] in
             guard let self else { return }
@@ -979,6 +987,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
                 // A chat the gateway does not have opened with its cached rows: they read as the
                 // chat, and a send was the first sign it is gone (#422).
                 attachGone = Self.isGone(why)
+                openFailure = attachGone && error is RPCError ? .noSuchChat : nil
                 if attachGone { banner = Self.goneBanner; bannerIsReconnect = true }
             }
             isResuming = false

@@ -1,6 +1,33 @@
 import SwiftUI
 import VoryCore
 
+/// What a chat's page says in place of a chat it couldn't open.
+struct ChatNotOpened: Equatable {
+    var title = "Could not open chat"
+    var detail: String
+    /// The words say the chat may be on another gateway.
+    private(set) var maybeElsewhere = false
+
+    /// `why`: the error's own words. `gateway`: the name of the gateway that was asked. `stray`: the chat was asked for by a
+    /// notification that matches no saved gateway.
+    init(why: String, failure: ChatSession.OpenFailure?, gateway: String, stray: Bool) {
+        detail = why
+        if failure == .noSuchChat, stray {
+            title = "This chat isn't on \(gateway)"
+            detail = "The notification may be from a gateway that isn't saved on this device, or that has a different address here."
+            maybeElsewhere = true
+        }
+    }
+
+    /// Whether the dock's banner shows beside these words: not the one that the gateway no longer has the chat, which would say
+    /// something else about the same thing.
+    func allows(banner: String) -> Bool { !maybeElsewhere || banner != ChatSession.goneBanner }
+
+    @MainActor var page: some View {
+        ContentUnavailableView(title, systemImage: "exclamationmark.triangle", description: Text(detail))
+    }
+}
+
 struct ConversationView: View {
     @Environment(AppModel.self) private var model
     var route: ChatRoute
@@ -586,6 +613,17 @@ struct ConversationView: View {
         }
     }
 
+    /// What the page says in place of a chat that couldn't be opened on `runtime`'s gateway.
+    private func notOpened(_ why: String, _ failure: ChatSession.OpenFailure?, on runtime: GatewayRuntime?) -> ChatNotOpened {
+        ChatNotOpened(why: why, failure: failure, gateway: runtime?.connection.name ?? "",
+                      stray: inChats && route.storedID != nil && model.strayChat == route.storedID)
+    }
+    /// The same for a chat whose attach failed; nil while there's something of the chat to show.
+    private func notOpened(_ chat: ChatSession) -> ChatNotOpened? {
+        guard let why = chat.resumeError, chat.items.isEmpty else { return nil }
+        return notOpened(why, chat.openFailure, on: chat.runtime)
+    }
+
     private func couldNotOpen(_ why: String) {
         loadError = why
         model.chatFailed(route, inChats: inChats)
@@ -619,11 +657,14 @@ struct ConversationView: View {
             .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
             #endif
             .overlay {
-                if let e = chat.resumeError, chat.items.isEmpty {
-                    ContentUnavailableView("Could not open chat", systemImage: "exclamationmark.triangle", description: Text(e))
+                if let words = notOpened(chat) {
+                    words.page
                         // Centred in what is left above the composer and the keyboard.
                         .padding(.bottom, dockHeight + windowGeometry.keyboardOverlap)
                 }
+            }
+            .onChange(of: !chat.isResuming && chat.resumeError == nil, initial: true) { _, up in
+                if up, inChats { model.chatCameUp(route.storedID) }
             }
     }
 
@@ -669,7 +710,7 @@ struct ConversationView: View {
     #endif
 
     private func dock(_ chat: ChatSession) -> some View {
-        BottomDock(chat: chat, text: $composerText, quote: $composerQuote, namespace: glassNamespace, readOnly: route.readOnly)
+        BottomDock(chat: chat, text: $composerText, quote: $composerQuote, namespace: glassNamespace, readOnly: route.readOnly, notOpened: notOpened(chat))
             // Demo mode's chats put the keyboard away after a send (#490: swiping it away was hard); the app's own
             // chats keep it up for the next message.
             .environment(\.composerFocusesAfterSend, !chat.runtime.connection.isDemo)
@@ -938,6 +979,8 @@ struct BottomDock: View {
     var namespace: Namespace.ID
     /// Another bot's chat: a Read-only pill where the composer would be.
     var readOnly = false
+    /// What the page says in place of the chat, if it couldn't be opened.
+    var notOpened: ChatNotOpened?
     /// Under the composer, to the dock's bottom edge.
     static let bottomPadding: CGFloat = 8
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -954,7 +997,7 @@ struct BottomDock: View {
                     ReattachRow(chat: chat)
                         .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
-                if let banner = chat.banner {
+                if let banner = chat.banner, notOpened?.allows(banner: banner) ?? true {
                     HStack {
                         Text(banner).font(.footnote).lineLimit(3)
                             .accessibilityIdentifier("chat.banner")
