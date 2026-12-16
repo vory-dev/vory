@@ -480,7 +480,7 @@ struct MainTabView: View {
             let vertical = edge != nil
             let isDuoLive = DuoPoseRules.isDuo(
                 barsVertical: vertical,
-                statusStrip: VoryTabBar.statusStrip(windowGeometry.safeArea) != nil,
+                statusStrip: StatusStrip.side(of: windowGeometry.safeArea) != nil,
                 hasFold: regions.reported.contains { $0.kind == .fold },
                 statusInCorner: regions.statusInCorner(width: windowGeometry.bounds.width),
                 remembered: DuoDeviceMemory.shared.isRemembered
@@ -1117,7 +1117,7 @@ enum StripItemsFinder {
     }
 
     /// Resolves which side of `window` carries a vertical strip (if any):
-    /// 1. `VoryTabBar.statusStrip(safe)` from `overrideSafe` or `window.safeAreaInsets`.
+    /// 1. `StatusStrip.side(of: safe)` from `overrideSafe` or `window.safeAreaInsets`.
     /// 2. On iOS 27.1+ when no `overrideSafe` is forced, falls back to `verticalBarEdge` on the window or root VC
     ///    so a stock `DuoTabView` vertical strip is still recognized even if safe-area insets differ from the custom bar's check.
     static func stripSide(in window: UIWindow, safeArea overrideSafe: EdgeInsets? = nil) -> (side: StripSide?, safe: EdgeInsets, edgeDesc: String) {
@@ -1133,7 +1133,7 @@ enum StripItemsFinder {
             case .trailing: edgeDesc = "trailing"
             default: edgeDesc = "unspecified"
             }
-            if let status = VoryTabBar.statusStrip(safe) {
+            if let status = StatusStrip.side(of: safe) {
                 return (status == .leading ? .leading(width: safe.leading) : .trailing(width: safe.trailing), safe, edgeDesc)
             }
             if overrideSafe == nil {
@@ -1146,7 +1146,7 @@ enum StripItemsFinder {
             }
             return (nil, safe, edgeDesc)
         } else {
-            if let status = VoryTabBar.statusStrip(safe) {
+            if let status = StatusStrip.side(of: safe) {
                 return (status == .leading ? .leading(width: safe.leading) : .trailing(width: safe.trailing), safe, edgeDesc)
             }
             return (nil, safe, edgeDesc)
@@ -1728,7 +1728,7 @@ enum StripItemsFinder {
 
     /// The shown strip controls under `root` whose window frames stand in the strip.
     static func controls(in root: UIView, window: UIWindow, safe: EdgeInsets) -> [Item] {
-        guard let status = VoryTabBar.statusStrip(safe) else { return [] }
+        guard let status = StatusStrip.side(of: safe) else { return [] }
         let side: StripSide = status == .leading ? .leading(width: safe.leading) : .trailing(width: safe.trailing)
         let walker = StripWalker(window: window, side: side, excluded: [])
         walker.walkView(root, level: 0, ownerButton: nil)

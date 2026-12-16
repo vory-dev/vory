@@ -658,28 +658,8 @@ struct DuoTabView<Content: View>: View {
     var tabs: [AppModel.AppTab]
     @ViewBuilder var content: (AppModel.AppTab) -> Content
 
-    private var selection: Binding<AppModel.AppTab> {
-        Binding(
-            get: { model.selectedTab },
-            set: { newTab in
-                if model.composeReturnTab != nil { model.composeReturnTab = nil }
-                if newTab == model.selectedTab {
-                    #if DEBUG
-                    ChatPathProbe.shared.note("tab reselect \(newTab) atRoot \(model.tabAtRoot[newTab].map { $0 ? "yes" : "no" } ?? "unset")")
-                    #endif
-                    if model.tabAtRoot[newTab] == false {
-                        model.popToRoot[newTab, default: 0] += 1
-                    }
-                    model.tabReselected[newTab, default: 0] += 1
-                } else {
-                    model.selectedTab = newTab
-                }
-            }
-        )
-    }
-
     var body: some View {
-        TabView(selection: selection) {
+        TabView(selection: model.stockTabSelection) {
             ForEach(tabs, id: \.self) { tab in
                 Tab(value: tab) {
                     content(tab)
@@ -722,18 +702,7 @@ struct DuoTabView<Content: View>: View {
     }
 
     private func badgeCount(for tab: AppModel.AppTab) -> Int {
-        Self.badgeCount(for: tab, chatsWaiting: model.runtime?.needsAttention.count ?? 0,
-                        settingsReasons: SettingsAttention.reasons(for: model))
-    }
-
-    /// The stock tab badge's number: Chats counts waiting cards; Settings counts the reasons listed at the top of its
-    /// page (#824), as the other tab bar does.
-    static func badgeCount(for tab: AppModel.AppTab, chatsWaiting: Int, settingsReasons: [SettingsAttention.Reason]) -> Int {
-        switch tab {
-        case .chats: return chatsWaiting
-        case .settings: return settingsReasons.count
-        default: return 0
-        }
+        tab.badgeCount(chatsWaiting: model.runtime?.needsAttention.count ?? 0, settingsReasons: SettingsAttention.reasons(for: model))
     }
 }
 
@@ -1712,7 +1681,7 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
     static func stripBand(in window: UIWindow) -> (minX: CGFloat, maxX: CGFloat)? {
         let ins = window.safeAreaInsets
         let safe = EdgeInsets(top: ins.top, leading: ins.left, bottom: ins.bottom, trailing: ins.right)
-        if let status = VoryTabBar.statusStrip(safe) {
+        if let status = StatusStrip.side(of: safe) {
             return status == .leading
                 ? (0, safe.leading)
                 : (window.bounds.width - safe.trailing, window.bounds.width)

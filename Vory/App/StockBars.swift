@@ -1,0 +1,18 @@
+/// Apple's tab bar and navigation bars on the iPhone and the iPad, in place of Vory's own (`VoryTabBar`, `MorphTopBar`). One
+/// switch for both and for what goes with them, so that a page never has two bars or two New Chat buttons. The iPhone Duo has
+/// Apple's bars already and doesn't ask.
+enum StockBars {
+    /// Fixed for a launch. A DEBUG build takes `-vory-stock-bars` and `-vory-custom-bars`, from the arguments kept for a launch
+    /// by a link too (`DemoMode.given`).
+    nonisolated static let enabled: Bool = {
+        #if DEBUG
+        if DemoMode.given.contains("-vory-stock-bars") { return true }
+        if DemoMode.given.contains("-vory-custom-bars") { return false }
+        #endif
+        return false
+    }()
+
+    /// Whether an open chat has Apple's bar along the top because of the switch: on an iPhone and in an iPad's narrow window.
+    /// A chat in a wide window keeps its own header, and the Duo's bar doesn't depend on the switch.
+    nonisolated static func chatHasBar(isDuo: Bool, wide: Bool, enabled: Bool = StockBars.enabled) -> Bool { enabled && !isDuo && !wide }
+}

@@ -646,7 +646,7 @@ final class AppModel {
         selectedTab = Self.initialLaunchTab(defaults: .standard, hiddenTabs: [.kanban])
         if DuoDeviceMemory.shared.isRemembered {
             let launchGeo = DuoDeviceMemory.shared.launchGeometry()
-            if launchGeo.seeded, VoryTabBar.statusStrip(launchGeo.safeArea) != nil {
+            if launchGeo.seeded, StatusStrip.side(of: launchGeo.safeArea) != nil {
                 tabBarVertical = true
             }
         }

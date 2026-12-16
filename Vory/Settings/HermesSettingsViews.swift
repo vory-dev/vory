@@ -1096,6 +1096,7 @@ struct SessionsView: View {
                 Menu {
                     Button { showAdvanced = true } label: { Label("Advanced", systemImage: "internaldrive") }
                 } label: { Label("Options", systemImage: "gearshape") }
+                .accessibilityIdentifier("sessions.options")
                 }
             }
         }

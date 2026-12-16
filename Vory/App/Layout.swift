@@ -101,6 +101,20 @@ struct VerticalBarEdge<Content: View>: View {
     #endif
 }
 
+/// A status strip like the Duo's: the status and the bars' items stand along one side of the window.
+enum StatusStrip {
+    /// Minimum side safe-area width of a Duo status strip (`side(of:)`, `StripItemsFinder`, `ChatHeader`).
+    static let itemWidth: CGFloat = 50
+    /// The side of a status strip like the Duo's (closed, or open on its side: the safe area 84 on one side, 0 on the
+    /// other): one side deep enough for the strip's items, the other none. Nil anywhere else, an iPhone held sideways among
+    /// them (its Dynamic Island's inset on both sides) (#542).
+    static func side(of safe: EdgeInsets) -> HorizontalEdge? {
+        if safe.trailing >= itemWidth, safe.leading < 1 { return .trailing }
+        if safe.leading >= itemWidth, safe.trailing < 1 { return .leading }
+        return nil
+    }
+}
+
 /// Layout rules for the floating top bar on non-Duo iPhones and Split View panes, plus the closed Duo's
 /// surface/chat-band metrics.
 enum TopBarRoom {

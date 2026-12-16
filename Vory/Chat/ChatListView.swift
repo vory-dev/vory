@@ -518,7 +518,7 @@ struct ChatListView: View {
             } else {
                 ToolbarItem(placement: .topBarLeading) { profileMenu }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if !model.isInDemo { Button { showNewBot = true } label: { Image(systemName: "plus") }.accessibilityLabel("New bot") }
+                    if !model.isInDemo { Button { showNewBot = true } label: { Image(systemName: "plus") }.accessibilityLabel("New bot").accessibilityIdentifier("chats.newBot") }
                     if model.wideLayout {
                         Menu { viewSortRow; viewFilterRow } label: { Image(systemName: "line.3.horizontal.decrease.circle") }
                             .simultaneousGesture(TapGesture().onEnded { Smooth.animate("viewMenu") })
@@ -1177,9 +1177,9 @@ struct ChatListView: View {
                 .disabled(selection.isEmpty).help("Move to Project").accessibilityIdentifier("chats.select.move")
         }
         Button { let list = picked; endSelecting(); Task { await archive(list) } } label: { Label("Archive", systemImage: "archivebox") }
-            .disabled(selection.isEmpty).help("Archive")
+            .disabled(selection.isEmpty).help("Archive").accessibilityIdentifier("chats.select.archive")
         Button(role: .destructive) { pendingDeleteMany = true } label: { Label("Delete", systemImage: "trash") }
-            .disabled(selection.isEmpty).help("Delete")
+            .disabled(selection.isEmpty).help("Delete").accessibilityIdentifier("chats.select.delete")
     }
 
     private func archive(_ list: [StoredSession]) async {

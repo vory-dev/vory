@@ -77,6 +77,12 @@ struct ConversationView: View {
     /// Open Duo on its side or as a book: the chat's name stands in a glass pill, centered over the thread in a bar of its
     /// own (`DuoOpenPillTopBar`). The closed Duo keeps its header.
     private var duoOpenPillBar: Bool { model.isDuo && model.tabBarVertical && wide }
+    /// The open Duo upright's bar on an iPhone and in an iPad's narrow window, with Apple's bars on there (`StockBars`).
+    private var nonDuoStockChatBar: Bool { StockBars.chatHasBar(isDuo: model.isDuo, wide: wide) }
+    /// Apple's bar stands along the top of this chat.
+    private var stockHorizontalChatBar: Bool { duoUpright || nonDuoStockChatBar }
+    /// The chat's controls are in Apple's bar, along the top or at the Duo's side.
+    private var usesStockNavBar: Bool { model.isDuo || nonDuoStockChatBar }
     /// The fold of a partly open Duo across the window (a laptop pose): the dock moves up above
     /// it, with Apple's margin, when the keyboard has pushed it onto the fold, and while an open
     /// list (+, "/", "@") would reach across it from under the fold (Duo stage 2;
@@ -96,7 +102,7 @@ struct ConversationView: View {
     /// The header's bottom in the window: the stock horizontal bar on open Duo upright, the morph bar's chat row on
     /// a non-Duo narrow iPhone, or this view's own header elsewhere; 0 until measured.
     private var chatHeaderBottom: CGFloat {
-        if duoUpright {
+        if stockHorizontalChatBar {
             return windowGeometry.safeArea.top
         }
         if MorphTopBar.active(model) {
@@ -386,12 +392,13 @@ struct ConversationView: View {
         // owns the edge swipe, content swipe (iOS 26+), and Back/More morph both ways natively.
         // In the Chats page's detail column there is no Back: the split view's own Show Sidebar brings the list. On a wide
         // Duo elsewhere a `.topBarLeading` Back item comes by the pane's place (`VerticalChatBar.showsBack`).
-        // Everywhere else (standard iPhones, iPad) the navigation bar stays hidden as before.
-        .navigationTitle(model.isDuo ? "" : (pageShown ? (resolvedChat?.title ?? route.title ?? "") : model.selectedTab.title))
-        .toolbar(model.isDuo ? .visible : .hidden, for: .navigationBar)
+        // Everywhere else (standard iPhones, iPad) the navigation bar stays hidden as before, unless Apple's bars are on
+        // there (`nonDuoStockChatBar`): then it is the open Duo upright's bar.
+        .navigationTitle(usesStockNavBar ? "" : (pageShown ? (resolvedChat?.title ?? route.title ?? "") : model.selectedTab.title))
+        .toolbar(usesStockNavBar ? .visible : .hidden, for: .navigationBar)
         .toolbar {
-            if model.isDuo {
-                if wide, VerticalChatBar.showsBack(barsVertical: model.tabBarVertical, wide: wide, paneMeasured: paneMeasured, paneMinX: paneMinX, safeLeading: windowGeometry.safeArea.leading, sidebarButton: inChatsDetailColumn) {
+            if usesStockNavBar {
+                if model.isDuo, wide, VerticalChatBar.showsBack(barsVertical: model.tabBarVertical, wide: wide, paneMeasured: paneMeasured, paneMinX: paneMinX, safeLeading: windowGeometry.safeArea.leading, sidebarButton: inChatsDetailColumn) {
                     ToolbarItem(id: DuoStripItemID.leading, placement: .topBarLeading) {
                         Button { dismiss() } label: { Label("Back", systemImage: "chevron.left") }
                             .accessibilityLabel("Back")
@@ -399,7 +406,7 @@ struct ConversationView: View {
                     }
                     .duoAxisVerticalPreferred(model.tabBarVertical)
                 }
-                if duoUpright {
+                if stockHorizontalChatBar {
                     ToolbarItem(placement: .principal) {
                         if let activeChat = resolvedChat {
                             DuoChatPrincipalHeader(chat: activeChat, onProfile: { showProfile = true }, onRename: { renaming = true })
@@ -413,8 +420,9 @@ struct ConversationView: View {
                 // Upright, the ring is declared from frame 0 beside More, so that trailing set never changes
                 // mid-transition. On the vertical strip it joins only once the push settles (`ringItemDeclared`), and
                 // More stands alone until then. A pop keeps it, since nothing marks the strip unsettled while the page
-                // leaves the stack. Before the chat resolves the ring is unknown and disabled.
-                if ringItemDeclared {
+                // leaves the stack. Before the chat resolves the ring is unknown and disabled. An iPad has its ring in the
+                // message bar, in a narrow window too.
+                if ringItemDeclared, model.isDuo || ContextRingPlacement.current == .topBar {
                     ToolbarItem(id: DuoStripItemID.context, placement: .topBarTrailing) {
                         DuoContextToolbarButton(
                             chat: resolvedChat,
@@ -550,12 +558,12 @@ struct ConversationView: View {
             .modifier(DuoOpenPillTopBar(active: duoOpenPillBar) { duoStripTitleBar(chat) })
             // On a non-Duo one-column layout MorphTopBar draws the chat's controls; on open Duo upright
             // the stock horizontal navigation bar carries them, on its side or as a book the pill's bar above;
-            // elsewhere (iPad, closed Duo) this header draws over the thread.
-            .overlay(alignment: .top) { if !MorphTopBar.active(model) && !duoUpright && !duoOpenPillBar { header(chat) } }
+            // elsewhere (iPad, closed Duo) this header draws over the thread. With `nonDuoStockChatBar` it is as upright.
+            .overlay(alignment: .top) { if !MorphTopBar.active(model) && !stockHorizontalChatBar && !duoOpenPillBar { header(chat) } }
             // Voice mode runs out of sight under its pill, and in front on its own screen.
             .overlay(alignment: .top) {
                 if HandsFreeSession.shared.isActive(for: chat), HandsFreeSession.shared.minimized {
-                    HandsFreePill(chat: chat).padding(.top, headerHeight + 6).transition(.move(edge: .top).combined(with: .opacity))
+                    HandsFreePill(chat: chat).padding(.top, nonDuoStockChatBar ? 8 : headerHeight + 6).transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
             .fullScreenCover(isPresented: Binding(get: { HandsFreeSession.shared.isActive(for: chat) && !HandsFreeSession.shared.minimized },
@@ -704,8 +712,9 @@ struct ConversationView: View {
         let stockTopBar = false
         #else
         // On the open Duo a bar insets the thread natively: upright the stock horizontal navigation bar, on its side or as
-        // a book the pill's. Everywhere else, reserve space for the floating header until measured.
-        let stockTopBar = duoUpright || duoOpenPillBar
+        // a book the pill's. With `nonDuoStockChatBar` it is as upright. Everywhere else, reserve space for the floating
+        // header until measured.
+        let stockTopBar = stockHorizontalChatBar || duoOpenPillBar
         let (dockTopArg, fallback, top, fade, hdrBottom) = (
             dockTop,
             dockHeight + windowGeometry.keyboardOverlap,
@@ -1334,7 +1343,7 @@ struct ChatHeader: View {
     private var listBeside: Bool { wide && sideFrame.minX > windowGeometry.safeArea.leading + 1 }
     /// Closed Duo and open Duo on its side or as a book: UIKit's vertical side strip carries stock Back and More,
     /// while `messagesSide` draws only the bot face, name/status and `ChatBand` at top-left.
-    private var duoSide: Bool { model.tabBarVertical && VoryTabBar.statusStrip(windowGeometry.safeArea) != nil }
+    private var duoSide: Bool { model.tabBarVertical && StatusStrip.side(of: windowGeometry.safeArea) != nil }
     @State private var showContextPopover = false
     private var showsHeaderContextRing: Bool { ContextRingPlacement.current == .topBar }
     #else

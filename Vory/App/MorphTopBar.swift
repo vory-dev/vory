@@ -510,8 +510,9 @@ struct MorphTopBar: View {
     private var topPadding: CGFloat { TopBarRoom.barPadding(paneSafeTop: windowGeometry.paneSafeTop) }
     @Environment(\.windowGeometry) private var windowGeometry
     /// On by default (2026-10-12: "the morphing is perfect"); `-vory-morph-off` brings the
-    /// shipped chrome back for a comparison, in DEBUG only: Release never reads it.
+    /// shipped chrome back for a comparison, in DEBUG only: Release never reads it. Off with Apple's bars.
     static var on: Bool {
+        guard !StockBars.enabled else { return false }
         #if DEBUG
         return !ProcessInfo.processInfo.arguments.contains("-vory-morph-off")
         #else

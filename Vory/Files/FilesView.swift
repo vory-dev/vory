@@ -132,6 +132,7 @@ struct FilesView: View {
                     if !MorphTopBar.active(model) {
                     Button { withAnimation { showHidden.toggle() } } label: { Label(showHidden ? "Hide hidden files" : "Show hidden files", systemImage: showHidden ? "eye" : "eye.slash") }
                         .accessibilityValue(showHidden ? "Hidden files shown" : "Hidden files not shown")
+                        .accessibilityIdentifier("files.hidden")
                     }
                 }
                 ToolbarItem(placement: .primaryAction) { if !MorphTopBar.active(model) { Button { pickFiles() } label: { Label("Upload", systemImage: "square.and.arrow.up") }.accessibilityIdentifier("files.upload") } }

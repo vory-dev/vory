@@ -72,16 +72,6 @@ struct VoryTabBar: View {
     nonisolated static func reservedHeight(safeBottom: CGFloat) -> CGFloat { 56 - overhang(safeBottom: safeBottom) + max(0, 13 - safeBottom) }
     /// The same, for this window as it is now.
     static func reservedHeight(in geometry: WindowGeometry) -> CGFloat { reservedHeight(safeBottom: geometry.safeArea.bottom) }
-    /// Minimum side safe-area width of a Duo status strip (`statusStrip`, `StripItemsFinder`, `ChatHeader`).
-    static let stripItemWidth: CGFloat = 50
-    /// The side of a status strip like the Duo's (closed, or open on its side: the safe area 84 on one side, 0 on the
-    /// other): one side deep enough for the strip's items, the other none. Nil anywhere else, an iPhone held sideways among
-    /// them (its Dynamic Island's inset on both sides) (#542).
-    static func statusStrip(_ safe: EdgeInsets) -> HorizontalEdge? {
-        if safe.trailing >= stripItemWidth, safe.leading < 1 { return .trailing }
-        if safe.leading >= stripItemWidth, safe.trailing < 1 { return .leading }
-        return nil
-    }
     /// The longest the bar group (the capsule and the circles) runs along the bottom: its length on the
     /// widest iPhone, the 17 Pro Max (440 pt wide, less the two 21 pt side margins), so no iPhone
     /// reaches it (the iPhone app is portrait-only). An iPad and the open Duo upright keep the
@@ -430,49 +420,10 @@ struct HidesTabBar: ViewModifier {
     }
 }
 
-/// Marks a tab's root page: on screen means the tab is at its root. Chats reports through its
-/// navigation path instead (a pushed chat keeps the list alive underneath). A tap on the tab
-/// while deeper pops the stack the way a swipe back would, animated.
-struct TabRoot: ViewModifier {
-    @Environment(AppModel.self) private var model
-    /// The page's pull-to-refresh state when its `.reloadable` is applied outside this marker
-    /// (Bots, Files): by environment then, by preference when it sits inside (Home, Projects,
-    /// the Board, Status, Sessions, Tasks). The bar's title capsule hosts the wheel either way;
-    /// Bots and Files had no wheel (2026-10-12).
-    @Environment(PullRefreshState.self) private var pullAround: PullRefreshState?
-    @State private var pullBelow: PullRefreshState?
-    var tab: AppModel.AppTab
-    private func publishPull() { guard !model.isDuo else { return }; model.pullStates[tab] = pullBelow ?? pullAround }
-    func body(content: Content) -> some View {
-        content
-            // The bar draws this page's actions (`barTab`); the page leaves its own out.
-            .environment(\.barTab, tab)
-            // Every root page shares the Chats page's heading (2026-10-12); the pull-to-
-            // refresh wheel sits beside it on the pages that can refresh.
-            .pageHeading(tab.title, on: !model.wideLayout && !MorphTopBar.active(model))
-            // On the Duo, every root tab carries the shared vertical strip items (Search, Bot, Compose) or upright Compose.
-            .duoRootToolbar(tab: tab)
-            // Out of the accessibility tree while another tab is up. RootView hides the whole
-            // page, but that flag sits outside the navigation stack, a UIKit container the flag
-            // does not pass through: Home's blocks, bots and chat rows stayed in the Chats
-            // tab's tree, off-screen, and VoiceOver and XCTest found the same chat twice (#326).
-            .accessibilityHidden(model.selectedTab != tab)
-            // The page's pull-to-refresh state, for the bar's title capsule to host its wheel.
-            .onPreferenceChange(PullRefreshKey.self) { r in Task { @MainActor in pullBelow = r.state; publishPull() } }
-            .onChange(of: pullAround.map(ObjectIdentifier.init), initial: true) { _, _ in publishPull() }
-            // Registers this tab's stack for `TabPageAccessibility` on non-Duo iPhones; room is 0.
-            .background(TopBarRoomProbe(tab: tab, room: 0).frame(width: 0, height: 0))
-            .background(PopToRootProbe(tab: tab))
-            // Non-Duo MorphTopBar chrome & arrival probe only; on Duo, `.pageHeading`, `.duoRootToolbar`,
-            // and `DuoChatsRootBarBridge` own the stock bar and root tracking with no extra child VC.
-            .modifier(TabRootMorphChrome(tab: tab, morphActive: MorphTopBar.active(model), isDuo: model.isDuo))
-    }
-}
-
 /// Applies `MorphTopBar`-only navigation bar modifiers and `RootArrivalProbe` on non-Duo iPhones and iPad;
 /// no-op on iPhone Duo so stock `.pageHeading` + `.duoRootToolbar` match `ChatListView` without stacking
 /// an extra empty `.toolbar`, `.automatic` title mode, or `RootArrivalProbe` child controller.
-private struct TabRootMorphChrome: ViewModifier {
+struct TabRootMorphChrome: ViewModifier {
     @Environment(AppModel.self) private var model
     var tab: AppModel.AppTab
     var morphActive: Bool
@@ -945,40 +896,8 @@ struct TopBarRoomProbe: UIViewControllerRepresentable {
     }
 }
 
-/// A zero-size view under a tab's root page that finds the UIKit navigation controller behind
-/// the NavigationStack and pops it to the root, animated, whenever `popToRoot` bumps.
-private struct PopToRootProbe: UIViewRepresentable {
-    @Environment(AppModel.self) private var model
-    var tab: AppModel.AppTab
-
-    func makeUIView(context: Context) -> UIView { let v = UIView(); v.isUserInteractionEnabled = false; return v }
-    func updateUIView(_ v: UIView, context: Context) {
-        let bump = model.popToRoot[tab, default: 0]
-        guard bump != context.coordinator.seen else { return }
-        context.coordinator.seen = bump
-        guard bump > 0 else { return }
-        DispatchQueue.main.async {
-            var r: UIResponder? = v
-            while let n = r { if let nav = n as? UINavigationController { nav.popToRootViewController(animated: true); return }; r = n.next }
-            // The probe sits in the root page, which is inside the stack's hosting controller.
-            if let nav = v.parentViewController?.navigationController { nav.popToRootViewController(animated: true) }
-        }
-    }
-    func makeCoordinator() -> Coordinator { Coordinator() }
-    final class Coordinator { var seen = 0 }
-}
-
-private extension UIView {
-    var parentViewController: UIViewController? {
-        var r: UIResponder? = self
-        while let n = r { if let vc = n as? UIViewController { return vc }; r = n.next }
-        return nil
-    }
-}
-
 extension View {
     func hidesTabBar() -> some View { modifier(HidesTabBar()) }
-    func tabRoot(_ tab: AppModel.AppTab) -> some View { modifier(TabRoot(tab: tab)) }
 }
 
 #if DEBUG

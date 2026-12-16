@@ -19,24 +19,23 @@ struct SettingsAttentionTests {
     }
 
     #if os(iOS)
-    // DuoTabView is iOS-only (the iPhone Duo); VoryMacTests builds this file too.
-    // The Duo's stock tab badge counts the same reasons. DuoTabView is generic and its static does not use its content:
-    // EmptyView only fills the parameter.
+    // Apple's tab bar is iOS-only here; VoryMacTests builds this file too.
+    // Its badge on Settings counts the same reasons.
     private static let both: [SettingsAttention.Reason] = [.restartNeeded, .companionUpdate]
 
-    @MainActor @Test func theDuoSettingsBadgeCountsEveryReason() {
-        #expect(DuoTabView<EmptyView>.badgeCount(for: .settings, chatsWaiting: 0, settingsReasons: Self.both) == 2)
-        #expect(DuoTabView<EmptyView>.badgeCount(for: .settings, chatsWaiting: 0, settingsReasons: [.restartNeeded]) == 1)
-        #expect(DuoTabView<EmptyView>.badgeCount(for: .settings, chatsWaiting: 0, settingsReasons: [.companionUpdate]) == 1)
-        #expect(DuoTabView<EmptyView>.badgeCount(for: .settings, chatsWaiting: 0, settingsReasons: []) == 0)
+    @Test func theSettingsBadgeCountsEveryReason() {
+        #expect(AppModel.AppTab.settings.badgeCount(chatsWaiting: 0, settingsReasons: Self.both) == 2)
+        #expect(AppModel.AppTab.settings.badgeCount(chatsWaiting: 0, settingsReasons: [.restartNeeded]) == 1)
+        #expect(AppModel.AppTab.settings.badgeCount(chatsWaiting: 0, settingsReasons: [.companionUpdate]) == 1)
+        #expect(AppModel.AppTab.settings.badgeCount(chatsWaiting: 0, settingsReasons: []) == 0)
     }
 
-    @MainActor @Test func theDuoChatsBadgeCountsWaitingCardsOnly() {
-        #expect(DuoTabView<EmptyView>.badgeCount(for: .chats, chatsWaiting: 3, settingsReasons: Self.both) == 3)
+    @Test func theChatsBadgeCountsWaitingCardsOnly() {
+        #expect(AppModel.AppTab.chats.badgeCount(chatsWaiting: 3, settingsReasons: Self.both) == 3)
     }
 
-    @MainActor @Test func anotherDuoTabHasNoBadge() {
-        #expect(DuoTabView<EmptyView>.badgeCount(for: .bots, chatsWaiting: 3, settingsReasons: Self.both) == 0)
+    @Test func anotherTabHasNoBadge() {
+        #expect(AppModel.AppTab.bots.badgeCount(chatsWaiting: 3, settingsReasons: Self.both) == 0)
     }
     #endif
 }

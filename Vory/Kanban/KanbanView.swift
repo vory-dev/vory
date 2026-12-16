@@ -245,6 +245,8 @@ struct KanbanView: View {
                 Button { Task { await store?.nudge() } } label: { Label("Nudge Dispatcher", systemImage: "hare") }
                 Button { Task { await store?.refresh() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
             } label: { Label("Board options", systemImage: "ellipsis.circle") }
+            // At the Board tab's root under the morph bar this one is hidden, and the bar's own has the name.
+            .accessibilityIdentifier(barDrawsNew ? "" : "board.options")
             }
             // The Board tab's root under the morph bar: the bar draws New Task. Pushed from
             // Settings › Board the bar draws it too, beside its Back (#426, #435).

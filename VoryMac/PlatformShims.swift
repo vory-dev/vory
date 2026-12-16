@@ -63,7 +63,7 @@ extension View {
 
 // MARK: - Tab bar
 //
-// The iOS tab bar's view modifiers (in `VoryTabBar.swift`, iOS-only). There is no bar to hide
+// The iOS tab bar's view modifiers (in `VoryTabBar.swift` and `TabRoot.swift`, iOS-only). There is no bar to hide
 // or a tab to be the root of here; the sidebar has that job.
 
 extension View {
