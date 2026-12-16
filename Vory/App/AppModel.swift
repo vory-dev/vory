@@ -93,10 +93,11 @@ final class AppModel {
         // Another gateway, or none any more: the chat on its way and the one open on Chats are the one before's. They don't
         // stand in for a chat asked for on this one, which can have the same id (a gateway deleted and added again). A page
         // that couldn't open its chat shows nothing of that gateway, and can still try again on this one. Not one that names
-        // a bot: it's a bot of the gateway before, and the page would ask for it here.
+        // a bot: it's a bot of the gateway before, and the page would ask for it here. What a button asked for there and
+        // nobody took yet opens nothing here either.
         didSet {
             guard oldValue !== runtime else { return }
-            if oldValue != nil { comingChat = nil; strayChat = strayAsked }
+            if oldValue != nil { comingChat = nil; strayChat = strayAsked; dropButtonRequests() }
             if let page = lastChatsPage, !page.openFailed || (oldValue != nil && page.route.profile?.isEmpty == false) { lastChatsPage?.gatewayLeft = true }
         }
     }
@@ -119,7 +120,9 @@ final class AppModel {
     enum ComingChat: Equatable { case stored(String), new }
     @ObservationIgnored var comingChat: ComingChat?
     /// A chat was asked for and isn't on screen yet, waiting for the list or opened by it.
-    var chatIsComing: Bool { pendingRoute != nil || newChatAsk != nil || comingChat != nil }
+    var chatIsComing: Bool {
+        pendingRoute != nil || newChatAsk != nil || comingChat != nil || newChatRequest != nil || newChatSheetRequest != nil || voiceChatRequest != nil
+    }
 
     /// The waiting request, for the chat list to open now; nil when there is none, or its chat is on screen or on its way.
     /// Whoever takes it clears it, so a list made anew (a fold, a turn) finds nothing left. The list asks when it appears
@@ -234,9 +237,9 @@ final class AppModel {
         comingChat = coming
     }
 
-    /// A chat was asked for from outside since the launch (on the Mac, since the window before this one closed), a new one
-    /// or voice mode included: the chosen first screen stays behind it, also once the chat is on screen. The reopening at
-    /// launch doesn't count, nor an answer given on a notification without opening the app.
+    /// A chat was asked for since the launch (on the Mac, since the window before this one closed), from outside or with a
+    /// button, a new one or voice mode included: the chosen first screen stays behind it, also once the chat is on screen. The
+    /// reopening at launch doesn't count, nor an answer given on a notification without opening the app.
     @ObservationIgnored var chatAsked = false
     /// The chosen first screen (Open Vory on) comes to the front, unless a chat was asked for.
     func openOnLaunchTab(_ tab: AppTab) {
@@ -301,7 +304,11 @@ final class AppModel {
     /// approvals" is on: the chat shows it as a question and answers only on a yes.
     var approvalConfirm: ApprovalConfirm?
     var activationError: String?
-    var selectedTab: AppTab = .chats
+    var selectedTab: AppTab = .chats {
+        // What a button or Siri asked for on the tab before and nobody took yet isn't wanted any more: coming back opens
+        // nothing. Siri's own change to Chats comes before its ask.
+        didSet { if oldValue != selectedTab { dropButtonRequests(); dropNewChatAsk() } }
+    }
 
     /// Resolves the initial tab before the first `TabView` mounts so `UITabBarController` lands
     /// directly on the user's chosen launch tab with zero post-first-layout selection flip.
@@ -425,8 +432,8 @@ final class AppModel {
     var hiddenTabs: Set<AppTab> { runtime?.kanban.isPresent == true ? [] : [.kanban] }
 
     /// Raised when the compose circle is tapped; the screen in front decides which bot the new
-    /// chat is with.
-    var newChatRequest: UUID?
+    /// chat is with, and takes it (`takeNewChatRequest`).
+    var newChatRequest: UUID? { didSet { if newChatRequest != nil { buttonAsked(for: .newChat) } } }
     /// "Start voice mode" (Siri, a Shortcut, the Action Button): the next new chat starts hands-free.
     var voiceModeRequested = false
     private var voiceModeRequestedAt: Date?
@@ -454,6 +461,7 @@ final class AppModel {
         composeProfile = profile
         selectedTab = .chats
         chatAsked = true
+        dropButtonRequests()
         newChatAsk = NewChatAsk(at: Date())
     }
     /// The new chat asked for, for the chat list to start now; nil when there is none. Whoever takes it clears it. It waits
@@ -462,13 +470,17 @@ final class AppModel {
     func takeNewChat(gatewayUp: Bool, now: Date = Date()) -> NewChatAsk? {
         guard let ask = newChatAsk else { return nil }
         guard selectedTab == .chats, now.timeIntervalSince(ask.at) < 20 else {
-            newChatAsk = nil
-            voiceModeRequested = false
+            dropNewChatAsk()
             return nil
         }
         guard gatewayUp else { return nil }
         newChatAsk = nil
         return ask
+    }
+    private func dropNewChatAsk() {
+        guard newChatAsk != nil else { return }
+        newChatAsk = nil
+        voiceModeRequested = false
     }
 
     /// One of the recent chats, from Siri, a Shortcut or Spotlight (#310), or from Home's Pick up
@@ -484,11 +496,40 @@ final class AppModel {
     struct ChatStepRequest { let direction: Int; let id = UUID() }
     var chatStepRequest: ChatStepRequest?
     /// The compose circle held down: the full New Message sheet instead of a fresh chat.
-    var newChatSheetRequest: UUID?
+    var newChatSheetRequest: UUID? { didSet { if newChatSheetRequest != nil { buttonAsked(for: .newMessage) } } }
     /// The mic circle beside it (or a bot picked under it): a fresh chat with that bot (nil:
     /// the selected one), straight into voice mode (#237).
     struct VoiceChatRequest { let profile: String?; let id = UUID() }
-    var voiceChatRequest: VoiceChatRequest?
+    var voiceChatRequest: VoiceChatRequest? { didSet { if voiceChatRequest != nil { buttonAsked(for: .voiceChat) } } }
+
+    /// These three, which a button asks for on the tab in front: whoever asks for another tab goes there first.
+    private enum ButtonRequest { case newChat, newMessage, voiceChat }
+    @ObservationIgnored private var buttonAskedAt = Date.distantPast
+    /// The newest counts: the other two are dropped, and a new chat Siri asked for that still waits.
+    private func buttonAsked(for request: ButtonRequest) {
+        buttonAskedAt = Date()
+        chatAsked = true
+        dropButtonRequests(but: request)
+        dropNewChatAsk()
+    }
+    /// What a button asked for, for the page that answers on `tab` to do now; nil when another tab is in front. The page may
+    /// be made only after the tap, so the chat list also looks as it appears. Whoever takes a request clears it, another tab
+    /// drops it, and so do 20 seconds (the Mac's window closed, then opened again): one tap opens one chat, and none opens by
+    /// itself later.
+    private func take<Request>(_ request: Request?, on tab: AppTab, now: Date) -> Request? {
+        guard let request, selectedTab == tab else { return nil }
+        dropButtonRequests()
+        return now.timeIntervalSince(buttonAskedAt) < 20 ? request : nil
+    }
+    /// Only what is set is written: every write runs whoever reads it again, also nil over nil.
+    private func dropButtonRequests(but kept: ButtonRequest? = nil) {
+        if kept != .newChat, newChatRequest != nil { newChatRequest = nil }
+        if kept != .newMessage, newChatSheetRequest != nil { newChatSheetRequest = nil }
+        if kept != .voiceChat, voiceChatRequest != nil { voiceChatRequest = nil }
+    }
+    func takeNewChatRequest(on tab: AppTab, now: Date = Date()) -> Bool { take(newChatRequest, on: tab, now: now) != nil }
+    func takeNewChatSheetRequest(now: Date = Date()) -> Bool { take(newChatSheetRequest, on: .chats, now: now) != nil }
+    func takeVoiceChatRequest(now: Date = Date()) -> VoiceChatRequest? { take(voiceChatRequest, on: .chats, now: now) }
     /// The tab the compose circle was tapped on when that was not Chats: the chat opens on
     /// Chats, and that tab comes back once the chat (or the sheet) is closed. Cleared by any
     /// other way of opening a chat and by a tap on the bar.
@@ -790,6 +831,8 @@ final class AppModel {
     /// The units' stand-in for `activate`'s runtime (#632): set, a gateway past the demo's guard is handed to it and no
     /// runtime starts, so nothing connects and nothing is written. DEBUG only, checked absent from Release at each cut.
     static var activateStandInForTests: ((GatewayConnection) -> Void)?
+    /// The units' gateway in use, one that was never started: nothing connects on its own. DEBUG only.
+    func useForTests(_ rt: GatewayRuntime?) { runtime = rt }
     /// #708: activateSavedConnection returned at the unit-test host's guard. DEBUG only.
     @ObservationIgnored private(set) var savedConnectionSkipped = false
     #endif

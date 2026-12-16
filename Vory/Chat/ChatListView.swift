@@ -306,7 +306,8 @@ struct ChatListView: View {
             // Compose: one tap is a fresh chat with the current bot, straight in (a tester:
             // "I shouldn't have to name it or choose appearance"); a long press is the
             // Messages-style sheet (To: bots, project, first message, files).
-            .onChange(of: model.newChatRequest) { _, r in if r != nil { openFreshChat() } }
+            // Asked for before the list was there, it's done as the list appears; so are the next two.
+            .onChange(of: model.newChatRequest, initial: true) { _, _ in if model.takeNewChatRequest(on: .chats) { openFreshChat() } }
             // The list's own actions asked for from outside (the morph prototype's bar, the
             // shared menu items).
             .onChange(of: model.chatListRequest) { _, r in
@@ -324,13 +325,14 @@ struct ChatListView: View {
                 case .selectDelete: pendingDeleteMany = true
                 }
             }
-            .onChange(of: model.newChatSheetRequest) { _, r in
-                guard r != nil, model.selectedTab == .chats, runtime != nil else { returnFromCompose(); return }
+            .onChange(of: model.newChatSheetRequest, initial: true) { _, _ in
+                guard model.takeNewChatSheetRequest() else { return }
+                guard runtime != nil else { returnFromCompose(); return }
                 sheetStarted = false
                 showNewChat = true
             }
             // The mic circle beside it: a fresh chat, straight into voice mode (#237).
-            .onChange(of: model.voiceChatRequest?.id) { _, id in if id != nil, let r = model.voiceChatRequest { openVoiceChat(r) } }
+            .onChange(of: model.voiceChatRequest?.id, initial: true) { _, _ in if let r = model.takeVoiceChatRequest() { openVoiceChat(r) } }
             .sheet(isPresented: $showNewBot) { if let runtime { NewBotSheet(runtime: runtime).sheetFrame().withAppModel() } }
             .sheet(isPresented: $showProjects) { NavigationStack { GatewayPage { ProjectsView(rt: $0, inSheet: true) }.toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { showProjects = false } } } }.sheetFrame().withAppModel() }
             .sheet(isPresented: $movingSelection) {
