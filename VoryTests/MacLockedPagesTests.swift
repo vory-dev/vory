@@ -108,14 +108,15 @@ import Testing
         #expect(PageFocus.holder(of: w.firstResponder) === a, "the page gets what it had, not what asked behind the lock")
     }
 
-    /// Tab has to reach the button that opens the lock.
+    /// The focus isn't taken from a view that's in none of the pages, as the lock's own button. Whether Tab gets there isn't
+    /// tried here.
     @Test func whatIsNotOnAPageKeepsTheFocusAtTheLock() async throws {
         let (w, a, _, beside) = window(), focus = PageFocus()
         #expect(w.makeFirstResponder(a))
         focus.lock(Page.chats, in: w)
         #expect(w.makeFirstResponder(beside))
         try await aMoment()
-        #expect(PageFocus.holder(of: w.firstResponder) === beside, "the lock's own button can't be reached by the keyboard")
+        #expect(PageFocus.holder(of: w.firstResponder) === beside, "the focus was taken from a view in none of the pages")
         focus.unlock(Page.chats, in: w)
         #expect(PageFocus.holder(of: w.firstResponder) === a)
     }
