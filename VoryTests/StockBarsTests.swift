@@ -49,11 +49,11 @@ import UIKit
     @Test func fiveTabsAndMoreWithTheSwitchOn() {
         #expect(StockBars.usesMore(isDuo: true, enabled: false))
         #expect(StockBars.usesMore(isDuo: true, enabled: true))
-        #if os(macOS)
-        #expect(!StockBars.usesMore(isDuo: false, enabled: true))
-        #else
         #expect(!StockBars.usesMore(isDuo: false, enabled: false))
         #expect(StockBars.usesMore(isDuo: false, enabled: true))
+        #if os(macOS)
+        #expect(!StockBars.usesMore(isDuo: false))
+        #else
         #expect(TabLayout.maxTabs(isDuo: false, stockBars: false) == 4)
         #expect(TabLayout.maxTabs(isDuo: false, stockBars: true) == 5)
         // Fresh install and untouched old 4-tab default get the five-tab default.
@@ -74,16 +74,39 @@ import UIKit
         #endif
     }
 
-    /// Read in the source, since these tests run in a DEBUG build: without its DEBUG lines the switch only says off.
+    /// StockBars is always off on macOS (including DEBUG) so shared views never flip Mac behavior.
+    @Test func stockBarsIsAlwaysOffOnMacOS() throws {
+        #if os(macOS)
+        #expect(!StockBars.enabled)
+        #expect(!StockBars.chatHasBar(isDuo: false, wide: false))
+        #expect(!StockBars.pageHidesTabBar(isDuo: false, wide: false, alsoWide: true))
+        #expect(!StockBars.usesMore(isDuo: false))
+        #endif
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: root.appendingPathComponent("Vory/App/StockBars.swift"), encoding: .utf8)
+        let lines = source.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        let first = try #require(lines.firstIndex(of: "nonisolated static let enabled: Bool = {"))
+        let last = try #require(lines[first...].firstIndex(of: "}()"))
+        let body = Array(lines[(first + 1)..<last])
+        let macStart = try #require(body.firstIndex(of: "#if os(macOS)"))
+        let macElse = try #require(body[(macStart + 1)...].firstIndex(of: "#else"))
+        let macBranch = Array(body[(macStart + 1)..<macElse])
+        #expect(macBranch == ["return false"])
+    }
+
+    /// Read in the source, since these tests run in a DEBUG build: without its DEBUG lines the iOS switch only says off.
     @Test func theSwitchIsOffInARelease() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let source = try String(contentsOf: root.appendingPathComponent("Vory/App/StockBars.swift"), encoding: .utf8)
         let lines = source.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
         let first = try #require(lines.firstIndex(of: "nonisolated static let enabled: Bool = {"))
         let last = try #require(lines[first...].firstIndex(of: "}()"))
+        let body = Array(lines[(first + 1)..<last])
+        let macElse = try #require(body.firstIndex(of: "#else"))
+        let iosEnd = try #require(body.lastIndex(of: "#endif"))
         var release: [String] = []
         var debug = false
-        for line in lines[(first + 1)..<last] {
+        for line in body[(macElse + 1)..<iosEnd] {
             switch line {
             case "#if DEBUG": debug = true
             case "#endif": debug = false
