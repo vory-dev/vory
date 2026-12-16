@@ -348,7 +348,7 @@ struct GroupMembersSheet: View {
                 Section {
                     ForEach(Array(room.members.enumerated()), id: \.offset) { _, m in
                         if let p = model.runtime?.profiles.first(where: { $0.name == m.profile }) {
-                            NavigationLink { ProfileCardView(profileName: p.name) } label: { row(m, model: p.model) }
+                            NavigationLink { ProfileCardView(profileName: p.name, runtime: model.runtime) } label: { row(m, model: p.model) }
                         } else {
                             row(m, model: nil)
                         }

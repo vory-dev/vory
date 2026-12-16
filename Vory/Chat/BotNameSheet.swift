@@ -9,6 +9,10 @@ struct BotNameSheet: View {
     var profileName: String
     var gatewayName: String?
     var gatewayTitle: String?
+    /// The bot's gateway. Once Vory has left it, the sheet closes and keeps nothing (#933): the one in use then can have a bot
+    /// of the same name.
+    let runtime: GatewayRuntime?
+    @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var title = ""
@@ -46,11 +50,12 @@ struct BotNameSheet: View {
         .padding(20)
         .frame(minWidth: 340)
         .onAppear {
-            let own = BotNames.names(for: profileName)
+            let own = BotNames.names(for: profileName, gateway: runtime?.connection.id)
             name = own?.displayName ?? ""
             title = own?.title ?? ""
             focused = .name
         }
+        .leaves(with: runtime)
         #if os(iOS)
         .presentationDetents([.height(280)])
         .presentationDragIndicator(.hidden)
@@ -61,7 +66,7 @@ struct BotNameSheet: View {
     }
 
     private func save() {
-        BotNames.set(displayName: name, title: title, for: profileName)
+        if model.runtime === runtime { BotNames.set(displayName: name, title: title, for: profileName, gateway: runtime?.connection.id) }
         dismiss()
     }
 }

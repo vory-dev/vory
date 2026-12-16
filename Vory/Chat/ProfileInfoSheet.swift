@@ -24,14 +24,24 @@ struct ProfileInfoSheet: View {
         return estimated ? "About \(value)" : value
     }
 
+    private var gateway: GatewayRuntime? { Self.gateway(ofChat: chat?.runtime, inUse: model.runtime) }
+
+    /// The gateway the card works on: the one in use, for a card opened without a chat and for a chat of the same saved
+    /// gateway. After signing in to that one again the chat still has the runtime from before. With another gateway in use it
+    /// stays the chat's own, and the card closes.
+    static func gateway(ofChat chat: GatewayRuntime?, inUse: GatewayRuntime?) -> GatewayRuntime? {
+        guard let chat else { return inUse }
+        return inUse?.connection.id == chat.connection.id ? inUse : chat
+    }
+
     var body: some View {
         NavigationStack {
             #if os(iOS)
             // The card's own round buttons over its header stand in for the bar.
-            ProfileCardView(profileName: profileName, chat: chat, floatingControls: true, onClose: { dismiss() })
+            ProfileCardView(profileName: profileName, runtime: gateway, chat: chat, floatingControls: true, onClose: { dismiss() })
                 .toolbar(.hidden, for: .navigationBar)
             #else
-            ProfileCardView(profileName: profileName, chat: chat)
+            ProfileCardView(profileName: profileName, runtime: gateway, chat: chat)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             #endif
         }
@@ -58,6 +68,9 @@ struct ProfileInfoSheet: View {
 /// Every setting saves as it is changed.
 struct ProfileCardView: View {
     var profileName: String
+    /// The gateway the card was opened on: it reads from it and saves to it. Once Vory has left it, the card closes, and what
+    /// was typed and not saved goes with it (#933): the one in use then can have a bot of the same name.
+    @State private var rt: GatewayRuntime?
     var chat: ChatSession? = nil
     /// Round buttons over the header (a sheet); a pushed page keeps the navigation bar's.
     var floatingControls = false
@@ -93,15 +106,15 @@ struct ProfileCardView: View {
     @AppStorage(ChatStyle.showSystemNotes) private var showSystemNotes = true
     @AppStorage(ChatStyle.showBots) private var showBots = false
 
-    init(profileName: String, chat: ChatSession? = nil, floatingControls: Bool = false, onClose: (() -> Void)? = nil) {
+    init(profileName: String, runtime: GatewayRuntime?, chat: ChatSession? = nil, floatingControls: Bool = false, onClose: (() -> Void)? = nil) {
         self.profileName = profileName
+        _rt = State(initialValue: runtime)
         self.chat = chat
         self.floatingControls = floatingControls
         self.onClose = onClose
         _tab = State(initialValue: chat != nil ? .thisChat : (AppModel.shared.isInDemo ? .instructions : .look))
     }
 
-    private var rt: GatewayRuntime? { model.runtime }
     /// No Look in the demo (#494): a look edited there, a colour or a photo, went to the person's own bot of the same
     /// name, and to their other devices.
     private var lookShown: Bool { !(rt?.isEphemeral ?? false) }
@@ -142,7 +155,7 @@ struct ProfileCardView: View {
         // On the card, not its Name row: the … menu over the header asks for it before the
         // list has built that row.
         .sheet(isPresented: $editingNames) {
-            BotNameSheet(profileName: profileName, gatewayName: profile?.displayName, gatewayTitle: profile?.botTitle)
+            BotNameSheet(profileName: profileName, gatewayName: profile?.displayName, gatewayTitle: profile?.botTitle, runtime: rt)
                 .sheetFrame()
                 .withAppModel()
         }
@@ -151,9 +164,11 @@ struct ProfileCardView: View {
         }
         .sheet(isPresented: $renamingBot) {
             // The card is the old name's; it closes with the rename done.
-            BotRenameSheet(profileName: profileName) { _ in if let onClose { onClose() } else { dismiss() } }
-                .sheetFrame()
-                .withAppModel()
+            if let rt {
+                BotRenameSheet(profileName: profileName, runtime: rt) { _ in if let onClose { onClose() } else { dismiss() } }
+                    .sheetFrame()
+                    .withAppModel()
+            }
         }
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -163,13 +178,14 @@ struct ProfileCardView: View {
             guard !loaded else { return }
             loaded = true
             description = profile?.description ?? ""
-            tint = BotColors.color(for: profileName)
-            avatar = BotAvatarStore.choice(for: profileName)
+            tint = BotColors.color(for: profileName, gateway: rt?.connection.id)
+            avatar = BotAvatarStore.choice(for: profileName, gateway: rt?.connection.id)
             if let rt {
                 options = try? await rt.api.get("/api/model/options", profile: profileName)
                 renameSupported = await BotRename.supported(on: rt.api)
             }
         }
+        .leaves(with: rt)
     }
 
     // MARK: The tabs' sections
@@ -177,9 +193,9 @@ struct ProfileCardView: View {
     /// Look: the shape grid and eyes, the colour row, a photo, Liquid Glass, Reset to default.
     @ViewBuilder private var lookSections: some View {
         Section {
-            CreatorStudio(profile: profileName, choice: $avatar)
+            CreatorStudio(profile: profileName, gateway: rt?.connection.id, choice: $avatar)
                 .onChange(of: avatar) { _, c in
-                    BotAvatarStore.set(c, for: profileName)
+                    BotAvatarStore.set(c, for: profileName, gateway: rt?.connection.id)
                     avatarsRaw = String(data: (try? JSONEncoder().encode(BotAvatarStore.stored())) ?? Data(), encoding: .utf8) ?? avatarsRaw
                 }
         } footer: { Text("How this bot looks everywhere: chats, \(DeviceWords.isMac ? "the menu bar" : "the Island"), notifications. Stored on this device.") }
@@ -188,7 +204,7 @@ struct ProfileCardView: View {
     /// Instructions: the SOUL.md page, and the description.
     @ViewBuilder private var instructionsSections: some View {
         Section {
-            NavigationLink { SoulEditorView(profileName: profileName).pushedPage(keepsOwnBar: true) } label: {
+            NavigationLink { SoulEditorView(profileName: profileName, runtime: rt).pushedPage(keepsOwnBar: true) } label: {
                 Label("Instructions (SOUL.md)", systemImage: "doc.text")
             }
         } footer: { Text("The bot's standing instructions. Edits are written to the gateway when you \(DeviceWords.tap) the check mark.") }
@@ -389,7 +405,7 @@ struct ProfileCardView: View {
     private func saveDescription() async {
         guard let rt else { return }
         do {
-            let _: JSONValue = try await rt.api.send("PUT", "/api/profiles/\(profileName)/description", json: .object(["description": .string(description)]))
+            guard try await BotCardSave(bot: profileName, runtime: rt).description(description, inUse: self.model.runtime) else { return }
             await rt.loadProfiles()
             status = "Saved description."
         } catch { status = error.localizedDescription }
@@ -398,7 +414,7 @@ struct ProfileCardView: View {
     private func saveModel(provider: String, model: String) async {
         guard let rt else { return }
         do {
-            let _: JSONValue = try await rt.api.send("PUT", "/api/profiles/\(profileName)/model", json: .object(["provider": .string(provider), "model": .string(model)]))
+            guard try await BotCardSave(bot: profileName, runtime: rt).model(model, provider: provider, inUse: self.model.runtime) else { return }
             await rt.loadProfiles()
             status = "Saved model \(model)."
         } catch { status = error.localizedDescription }
@@ -494,6 +510,8 @@ struct ProfileTabRow: View {
 /// Full-screen editor for SOUL.md; the check mark writes it back.
 struct SoulEditorView: View {
     var profileName: String
+    /// The card's gateway. The editor closes with it (#933): the next one's bot of this name never gets these instructions.
+    let runtime: GatewayRuntime?
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
@@ -540,20 +558,21 @@ struct SoulEditorView: View {
             if let error { Text(error).font(.footnote).foregroundStyle(.red).padding(8) }
         }
         .task {
-            guard let rt = model.runtime else { loading = false; return }
+            guard let runtime else { loading = false; return }
             do {
-                let r: JSONValue = try await rt.api.get("/api/profiles/\(profileName)/soul")
+                let r: JSONValue = try await runtime.api.get("/api/profiles/\(profileName)/soul")
                 text = r["content"]?.stringValue ?? ""; original = text
             } catch { self.error = error.localizedDescription }
             loading = false
         }
+        .leaves(with: runtime)
     }
 
     private func save() async {
-        guard let rt = model.runtime else { return }
+        guard let runtime else { return }
         saving = true; defer { saving = false }
         do {
-            let _: JSONValue = try await rt.api.send("PUT", "/api/profiles/\(profileName)/soul", json: .object(["content": .string(text)]))
+            guard try await BotCardSave(bot: profileName, runtime: runtime).instructions(text, inUse: model.runtime) else { return }
             original = text
             error = nil
             dismiss()

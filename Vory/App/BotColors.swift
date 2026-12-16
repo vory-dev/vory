@@ -55,36 +55,37 @@ enum BotColors {
     /// Deterministic palette pick: same name, same colour, on every device.
     static func defaultHex(for profile: String) -> String { BotPalette.defaultHex(for: profile) }
 
-    static func color(for profile: String, overrides: [String: String]? = nil) -> Color {
-        Color(hex: hex(for: profile, overrides: overrides)) ?? .accentColor
+    static func color(for profile: String, overrides: [String: String]? = nil, gateway: UUID? = BotLookGateway.current) -> Color {
+        Color(hex: hex(for: profile, overrides: overrides, gateway: gateway)) ?? .accentColor
     }
 
     @MainActor static func set(_ color: Color, for profile: String) { set(hex: color.hexString, for: profile) }
 
-    /// A colour picked for a bot (the look editor's colour row too): the gateway in use's own (#573); the demo's, in
-    /// memory, while it runs.
-    @MainActor static func set(hex: String, for profile: String) {
+    /// A colour picked for a bot (the look editor's colour row too): its gateway's own (#573: the gateway in use unless one
+    /// is named); the demo's, in memory, while it runs.
+    @MainActor static func set(hex: String, for profile: String, gateway: UUID? = BotLookGateway.current) {
         if DemoLooks.keep(color: hex, for: profile) { return }
         var map = stored()
-        map[BotLookGateway.key(profile)] = hex
+        map[BotLookGateway.key(profile, gateway: gateway)] = hex
         save(map)
     }
 
-    /// "Reset to default": the gateway in use's own colour goes (#573). Where the bot has a colour from before, which other
-    /// gateways may show, an empty one of its own stands in, so that one neither changes nor shows here. In the demo, the
-    /// demo bot's own colour comes back.
-    @MainActor static func reset(for profile: String) {
+    /// "Reset to default": the bot's own colour on its gateway (the one in use unless one is named) goes (#573). Where the bot
+    /// has a colour from before, which other gateways may show, an empty one of its own stands in, so that one neither changes
+    /// nor shows here. In the demo, the demo bot's own colour comes back.
+    @MainActor static func reset(for profile: String, gateway: UUID? = BotLookGateway.current) {
         if DemoLooks.keep(color: DemoBots.all.first { $0.name == profile }?.hex ?? defaultHex(for: profile), for: profile) { return }
         var map = stored()
-        let own = BotLookGateway.key(profile)
+        let own = BotLookGateway.key(profile, gateway: gateway)
         map[own] = own != profile && map[profile] != nil ? "" : nil
         save(map)
     }
 
-    /// A new bot's colour, picked under its draft name in the new-bot sheet, goes to its name on the gateway in use.
-    @MainActor static func moveDraft(from draft: String, to name: String) {
+    /// A new bot's colour, picked under its draft name in the new-bot sheet, goes to its name on that gateway (the one in
+    /// use unless one is named).
+    @MainActor static func moveDraft(from draft: String, to name: String, gateway: UUID? = BotLookGateway.current) {
         var map = stored()
-        let from = BotLookGateway.key(draft), to = BotLookGateway.key(name)
+        let from = BotLookGateway.key(draft, gateway: gateway), to = BotLookGateway.key(name, gateway: gateway)
         if let c = map[from] { map[to] = c }
         map[from] = nil
         save(map)

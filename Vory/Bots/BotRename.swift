@@ -24,7 +24,7 @@ enum BotRename {
     static let reserved: Set<String> = ["hermes", "default", "test", "tmp", "root", "sudo"]
 
     enum Refusal: Equatable {
-        case empty, same, reserved, taken, isDefault, connectedThroughIt, offline
+        case empty, same, reserved, taken, isDefault, connectedThroughIt
         var message: String {
             switch self {
             case .empty: "Type a name."
@@ -33,7 +33,6 @@ enum BotRename {
             case .taken: "A bot with this name already exists."
             case .isDefault: "The default bot's folder cannot be renamed."
             case .connectedThroughIt: "Vory is connected through this bot's own gateway, which the rename stops. Connect through another bot first."
-            case .offline: "The gateway is not reachable."
             }
         }
     }
@@ -60,32 +59,36 @@ enum BotRename {
     /// Everything Vory keeps under the old folder name moves to the new one: the bot's own name
     /// and title, its colour, its look and photo, and the default bot when it was this one.
     /// The old keys go, so the cloud's entries for the old name are retired on the next pass.
-    /// The gateway in use's (#573): its own entries move, and a look from before, which other gateways may still show,
-    /// is copied to the new name as this gateway's own and left where it was.
-    @MainActor static func moveLocalState(from old: String, to new: String, defaults: UserDefaults = .standard) {
-        let oldOwn = BotLookGateway.key(old), newOwn = BotLookGateway.key(new)
+    /// `gateway`'s (#573), the one the bot is on: its own entries move, and a look from before, which other gateways may
+    /// still show, is copied to the new name as this gateway's own and left where it was.
+    @MainActor static func moveLocalState(from old: String, to new: String, gateway: UUID? = BotLookGateway.current, defaults: UserDefaults = .standard) {
+        let oldOwn = BotLookGateway.key(old, gateway: gateway), newOwn = BotLookGateway.key(new, gateway: gateway)
         var names = BotNames.stored(defaults)
-        if let e = BotLookGateway.value(in: names, for: old) { names[newOwn] = e; names[oldOwn] = nil; BotNames.save(names, defaults) }
+        if let e = BotLookGateway.value(in: names, for: old, gateway: gateway) { names[newOwn] = e; names[oldOwn] = nil; BotNames.save(names, defaults) }
         // The colour follows even when it was never chosen: the palette's pick is by name, and
         // a renamed bot should not change colour.
         var colors = BotColors.stored()
-        colors[newOwn] = BotLookGateway.value(in: colors, for: old) ?? BotColors.defaultHex(for: old)
+        colors[newOwn] = BotLookGateway.value(in: colors, for: old, gateway: gateway) ?? BotColors.defaultHex(for: old)
         colors[oldOwn] = nil
         BotColors.save(colors)
         var avatars = BotAvatarStore.stored()
-        let photoFrom = BotLookGateway.readKey(in: avatars, for: old)
-        if let a = BotLookGateway.value(in: avatars, for: old) { avatars[newOwn] = a; avatars[oldOwn] = nil; BotAvatarStore.save(avatars) }
+        let photoFrom = BotLookGateway.readKey(in: avatars, for: old, gateway: gateway)
+        if let a = BotLookGateway.value(in: avatars, for: old, gateway: gateway) { avatars[newOwn] = a; avatars[oldOwn] = nil; BotAvatarStore.save(avatars) }
         BotAvatarStore.movePhoto(fromKey: photoFrom, toKey: newOwn, keep: photoFrom != oldOwn)
         if defaults.string(forKey: GatewayRuntime.defaultProfileKey) == old { defaults.set(new, forKey: GatewayRuntime.defaultProfileKey) }
     }
 
     /// The rename itself: the gateway's call, then Vory's own keys, the bot list and the
-    /// connection. Returns the bot's new folder name as the gateway spelled it.
-    @MainActor static func rename(_ old: String, to new: String, on rt: GatewayRuntime) async throws -> String {
+    /// connection. Returns the bot's new folder name as the gateway spelled it. `inUse`: the gateway Vory is on as the
+    /// rename is confirmed. When it isn't the bot's own any more, nothing is sent, and there is no name.
+    @discardableResult
+    @MainActor static func rename(_ old: String, to new: String, on rt: GatewayRuntime, inUse: GatewayRuntime?) async throws -> String? {
+        guard inUse === rt else { return nil }
         let n = cleaned(new)
         let r: JSONValue = try await rt.api.send("PATCH", "/api/profiles/\(old)", json: .object(["new_name": .string(n)]))
         let final = r["name"]?.stringValue ?? n
-        moveLocalState(from: old, to: final)
+        // Vory can be on another gateway by now, with a bot of the old name.
+        moveLocalState(from: old, to: final, gateway: rt.connection.id)
         if rt.selectedProfile == old { rt.selectedProfile = final }
         // Its open chats were under the old name; they come back from the reloaded list.
         rt.forgetChats(of: old)

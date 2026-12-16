@@ -929,7 +929,8 @@ struct AppearanceView: View {
             if let rt = model.runtime, !rt.profiles.isEmpty {
                 Section {
                     ForEach(rt.profiles) { p in
-                        BotColorRow(profile: p.name, label: p.label)
+                        // Anew with another gateway: the row reads its colour as it appears, and this bot's there is another (#933).
+                        BotColorRow(profile: p.name, label: p.label).id("\(rt.connection.id) \(p.name)")
                     }
                 } header: { Text("Bot colors") } footer: { Text("Shown in chat headers, the Bots list and \(DeviceWords.isMac ? "the menu bar" : "each bot's Live Activity"). Stored on this device.") }
             }

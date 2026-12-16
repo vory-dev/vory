@@ -4,11 +4,14 @@ import VoryCore
 /// Creates a bot: a Hermes profile on the gateway (name, description, default model) plus its
 /// look from the Creator Studio, kept on this device under the new name.
 struct NewBotSheet: View {
-    var runtime: GatewayRuntime
+    /// The gateway in use as the sheet opened. Once Vory has left it, the sheet closes (#933): the one in use then can have a
+    /// bot of the same name.
+    @State private var runtime: GatewayRuntime
     /// Set, the sheet edits this bot instead of creating one: description, model and look, with
     /// Delete at the bottom. The name stays, because the gateway has no rename call (a profile
     /// is its folder); the sheet says so.
-    var editing: ProfileInfo? = nil
+    var editing: ProfileInfo?
+    @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var confirmDelete = false
@@ -24,6 +27,11 @@ struct NewBotSheet: View {
     /// Rename bot… under the name when editing, where the gateway has the route (#315).
     @State private var renameSupported = false
     @State private var renamingBot = false
+
+    init(runtime: GatewayRuntime, editing: ProfileInfo? = nil) {
+        _runtime = State(initialValue: runtime)
+        self.editing = editing
+    }
 
     /// Profile names are folder names on the gateway: letters, digits, dash and underscore.
     private var cleanName: String { BotRename.cleaned(name) }
@@ -45,7 +53,7 @@ struct NewBotSheet: View {
                     .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
                 }
                 Section {
-                    CreatorStudio(profile: draftKey, choice: $choice)
+                    CreatorStudio(profile: draftKey, gateway: runtime.connection.id, choice: $choice)
                 } header: { Text("Creator Studio") }
                 Section {
                     TextField("Name", text: $name)
@@ -124,24 +132,18 @@ struct NewBotSheet: View {
             }
             .sheet(isPresented: $renamingBot) {
                 // This sheet edits the old name; the renamed bot's card is the place for the rest.
-                if let e = editing { BotRenameSheet(profileName: e.name) { _ in dismiss() }.sheetFrame().withAppModel() }
+                if let e = editing { BotRenameSheet(profileName: e.name, runtime: runtime) { _ in dismiss() }.sheetFrame().withAppModel() }
             }
         }
         .presentationDetents([.large])
+        .leaves(with: runtime)
     }
 
     private func save() async {
         guard let e = editing else { return }
         busy = true; defer { busy = false }
-        let n = e.name
         do {
-            let d = description.trimmingCharacters(in: .whitespacesAndNewlines)
-            if d != (e.description ?? "") { let _: JSONValue = try await runtime.api.send("PUT", "/api/profiles/\(n)/description", json: .object(["description": .string(d)])) }
-            if !modelName.isEmpty, modelName != (e.model ?? "") || provider != (e.provider ?? "") {
-                let _: JSONValue = try await runtime.api.send("PUT", "/api/profiles/\(n)/model", json: .object(["provider": .string(provider), "model": .string(modelName)]))
-            }
-            BotAvatarStore.set(choice, for: n)
-            await runtime.loadProfiles()
+            try await BotEdit(description: description, provider: provider, model: modelName, look: choice).save(e, runtime: runtime, inUse: model.runtime)
             dismiss()
         } catch { self.error = error.localizedDescription }
     }
@@ -150,12 +152,13 @@ struct NewBotSheet: View {
         guard let e = editing else { return }
         busy = true; defer { busy = false }
         do {
-            try await BotDelete.delete(e.name, runtime: runtime)
+            try await BotDelete.delete(e.name, runtime: runtime, inUse: model.runtime)
             dismiss()
         } catch { self.error = error.localizedDescription }
     }
 
     private func create() async {
+        guard model.runtime === runtime else { return }
         busy = true; defer { busy = false }
         let n = cleanName
         do {
@@ -165,13 +168,38 @@ struct NewBotSheet: View {
             let d = description.trimmingCharacters(in: .whitespacesAndNewlines)
             if !d.isEmpty { let _: JSONValue? = try? await runtime.api.send("PUT", "/api/profiles/\(n)/description", json: .object(["description": .string(d)])) }
             if !modelName.isEmpty { let _: JSONValue? = try? await runtime.api.send("PUT", "/api/profiles/\(n)/model", json: .object(["provider": .string(provider), "model": .string(modelName)])) }
-            // The look chosen under the draft key belongs to the new name now.
-            BotAvatarStore.set(choice, for: n)
-            BotColors.moveDraft(from: draftKey, to: n)
+            // The look chosen under the draft key belongs to the new name now, on this gateway.
+            BotAvatarStore.set(choice, for: n, gateway: runtime.connection.id)
+            BotColors.moveDraft(from: draftKey, to: n, gateway: runtime.connection.id)
             await runtime.loadProfiles()
             NotificationCenter.default.post(name: .hermesSessionsChanged, object: nil)
             dismiss()
         } catch { self.error = error.localizedDescription }
+    }
+}
+
+/// What Edit bot saves: the description and the model on the bot's gateway, and the look on this device.
+struct BotEdit {
+    var description: String
+    var provider: String
+    var model: String
+    var look: BotAvatarChoice
+
+    /// `inUse`: the gateway Vory is on as Save is tapped. When it isn't the bot's own any more, nothing is sent or kept, and
+    /// this is false.
+    @discardableResult
+    @MainActor func save(_ bot: ProfileInfo, runtime: GatewayRuntime, inUse: GatewayRuntime?) async throws -> Bool {
+        guard inUse === runtime else { return false }
+        let n = bot.name
+        let d = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        if d != (bot.description ?? "") { let _: JSONValue = try await runtime.api.send("PUT", "/api/profiles/\(n)/description", json: .object(["description": .string(d)])) }
+        if !model.isEmpty, model != (bot.model ?? "") || provider != (bot.provider ?? "") {
+            let _: JSONValue = try await runtime.api.send("PUT", "/api/profiles/\(n)/model", json: .object(["provider": .string(provider), "model": .string(model)]))
+        }
+        // Vory can be on another gateway by now, with a bot of the same name.
+        BotAvatarStore.set(look, for: n, gateway: runtime.connection.id)
+        await runtime.loadProfiles()
+        return true
     }
 }
 
@@ -181,10 +209,15 @@ enum BotDelete {
     static func question(_ label: String) -> String { "Delete \(label)?" }
     static let consequence = "Its SOUL.md, config and chats on the gateway are removed. This cannot be undone."
 
-    @MainActor static func delete(_ name: String, runtime: GatewayRuntime) async throws {
+    /// `inUse`: the gateway Vory is on as the question is answered. When it isn't the bot's own any more, nothing is sent,
+    /// and this is false.
+    @discardableResult
+    @MainActor static func delete(_ name: String, runtime: GatewayRuntime, inUse: GatewayRuntime?) async throws -> Bool {
+        guard inUse === runtime else { return false }
         let _: JSONValue = try await runtime.api.send("DELETE", "/api/profiles/\(name)", body: EmptyBody())
         if runtime.selectedProfile == name { runtime.selectedProfile = runtime.profiles.first { $0.name != name }?.name }
         await runtime.loadProfiles()
         NotificationCenter.default.post(name: .hermesSessionsChanged, object: nil)
+        return true
     }
 }

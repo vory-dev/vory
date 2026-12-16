@@ -173,8 +173,11 @@ private struct MainSplitView: View {
             } content: {
                 ChatListView(detailPath: $chatPath)
                     // A renamed bot's open chat is stale (#315): back to the placeholder;
-                    // the list has the chat again under the new name.
-                    .onReceive(NotificationCenter.default.publisher(for: .hermesBotRenamed)) { _ in chatPath = NavigationPath() }
+                    // the list has the chat again under the new name. Not for a bot of a gateway Vory has left (#933).
+                    .onReceive(NotificationCenter.default.publisher(for: .hermesBotRenamed)) { note in
+                        guard note.userInfo?["connectionID"] as? UUID == model.runtime?.connection.id else { return }
+                        chatPath = NavigationPath()
+                    }
                     .navigationSplitViewColumnWidth(min: 320, ideal: 380, max: 560)
             } detail: {
                 // The chat beside the list (`ChatNavigation`): shared with the iPad and the

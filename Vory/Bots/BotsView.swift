@@ -13,10 +13,16 @@ struct BotsView: View {
     @State private var searchText = ""
     @State private var searchPresented = false
     /// A bot being edited in the same sheet that creates one.
-    @State private var editing: ProfileInfo?
+    @State private var editing: Asked?
     /// A bot whose folder is being renamed, and one about to be deleted, from its menu (#139).
-    @State private var renaming: ProfileInfo?
-    @State private var deleting: ProfileInfo?
+    @State private var renaming: Asked?
+    @State private var deleting: Asked?
+    /// With the gateway it was asked on: the answer can come once Vory is on another one, with a bot of the same name (#933).
+    private struct Asked: Identifiable {
+        let bot: ProfileInfo
+        let runtime: GatewayRuntime
+        var id: String { bot.id }
+    }
     /// Rename bot… is offered only where the gateway has the route (#315).
     @State private var renameSupported = false
     @State private var path = NavigationPath()
@@ -31,8 +37,17 @@ struct BotsView: View {
              : EvenColumns.items(2, spacing: 14)
     }
 
+    /// A bot's page, with the gateway it was opened on: it reads from that one and leaves with it (#933).
+    struct BotRoute: Hashable {
+        var bot: ProfileInfo
+        var gateway: InUse
+    }
+
     /// Press and hold a bot: its settings page (colour, look, description, model, instructions).
-    struct BotSettingsRoute: Hashable { var profile: String }
+    struct BotSettingsRoute: Hashable {
+        var profile: String
+        var gateway: InUse
+    }
 
     private func pushToStack<V: Hashable>(_ value: V) {
         #if os(iOS)
@@ -73,14 +88,16 @@ struct BotsView: View {
                 showNewBot = true
             })
             .sheet(isPresented: $showNewBot) { if let rt = model.runtime { NewBotSheet(runtime: rt).sheetFrame().withAppModel() } }
-            .sheet(item: $editing) { p in if let rt = model.runtime { NewBotSheet(runtime: rt, editing: p).sheetFrame().withAppModel() } }
-            .sheet(item: $renaming) { p in BotRenameSheet(profileName: p.name) { _ in renaming = nil }.sheetFrame().withAppModel() }
-            .confirmationDialog(BotDelete.question(deleting?.label ?? "this bot"), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-                                titleVisibility: .visible, presenting: deleting) { p in
-                Button("Delete bot", role: .destructive) { Task { await delete(p) } }
+            .sheet(item: $editing) { a in NewBotSheet(runtime: a.runtime, editing: a.bot).sheetFrame().withAppModel() }
+            .sheet(item: $renaming) { a in BotRenameSheet(profileName: a.bot.name, runtime: a.runtime) { _ in renaming = nil }.sheetFrame().withAppModel() }
+            .confirmationDialog(BotDelete.question(deleting?.bot.label ?? "this bot"), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                                titleVisibility: .visible, presenting: deleting) { d in
+                Button("Delete bot", role: .destructive) { Task { await delete(d) } }
             } message: { _ in Text(BotDelete.consequence) }
-            .navigationDestination(for: ProfileInfo.self) { BotDetailView(profile: $0).pushedPage() }
-            .navigationDestination(for: BotSettingsRoute.self) { r in ProfileCardView(profileName: r.profile).untitledPage() }
+            // The question is closed with its gateway.
+            .onChange(of: deleting.map { $0.runtime !== model.runtime } ?? false) { _, left in if left { deleting = nil } }
+            .navigationDestination(for: BotRoute.self) { r in BotDetailView(profile: r.bot, runtime: r.gateway.runtime).pushedPage() }
+            .navigationDestination(for: BotSettingsRoute.self) { r in ProfileCardView(profileName: r.profile, runtime: r.gateway.runtime).untitledPage() }
             .navigationDestination(for: Room.self) { RoomView(room: $0).pushedPage() }
             .navigationDestination(for: ChatRoute.self) { ConversationView(route: $0).pushedPage() }
             .reloadable(ownWheel: !(model.isDuo && !wide)) { await load() }
@@ -108,12 +125,12 @@ struct BotsView: View {
                         #if os(macOS)
                         // The Mac: a click opens the bot's settings (its look, instructions and
                         // model); its chats and the rest are a right-click away (2026-10-13).
-                        path.append(BotSettingsRoute(profile: p.name))
+                        path.append(BotSettingsRoute(profile: p.name, gateway: InUse(runtime: rt)))
                         #else
                         BotAmbient.shared.tap(profile: p.name)
                         // The push covers the card at once: the bot page's face plays it as it lands.
                         BotAmbient.shared.markArrival(profile: p.name)
-                        pushToStack(p)
+                        pushToStack(BotRoute(bot: p, gateway: InUse(runtime: rt)))
                         #endif
                     } label: {
                         BotCardCell(runtime: rt, profile: p, slot: i, slots: rt.profiles.count)
@@ -163,26 +180,31 @@ struct BotsView: View {
     /// has neither Rename nor Delete (Edit Bot says why).
     @ViewBuilder private func botActions(_ p: ProfileInfo, _ rt: GatewayRuntime) -> some View {
         Button { pushToStack(ChatNavigation.tokened(ChatRoute(storedID: nil, title: nil, profile: p.name))) } label: { Label("New chat", systemImage: "square.and.pencil") }
-        Button { pushToStack(p) } label: { Label("Chats", systemImage: "bubble.left.and.bubble.right") }
+        Button { pushToStack(BotRoute(bot: p, gateway: InUse(runtime: rt))) } label: { Label("Chats", systemImage: "bubble.left.and.bubble.right") }
         if rt.selectedProfile != p.name {
             Button { rt.selectedProfile = p.name } label: { Label("Make active", systemImage: "checkmark.circle") }
         }
         Divider()
         // Not in the demo (#494): Edit Bot has the look editor, which wrote the person's own bot's look.
-        if !rt.isEphemeral { Button { editing = p } label: { Label("Edit bot…", systemImage: "pencil") } }
+        if !rt.isEphemeral { Button { editing = Asked(bot: p, runtime: rt) } label: { Label("Edit bot…", systemImage: "pencil") } }
         if renameSupported, p.isDefault != true {
-            Button { renaming = p } label: { Label("Rename bot…", systemImage: "folder.badge.gearshape") }
+            Button { renaming = Asked(bot: p, runtime: rt) } label: { Label("Rename bot…", systemImage: "folder.badge.gearshape") }
         }
-        Button { pushToStack(BotSettingsRoute(profile: p.name)) } label: { Label("Bot settings", systemImage: "slider.horizontal.3") }
+        Button { pushToStack(BotSettingsRoute(profile: p.name, gateway: InUse(runtime: rt))) } label: { Label("Bot settings", systemImage: "slider.horizontal.3") }
         if p.isDefault != true {
             Divider()
-            Button(role: .destructive) { deleting = p } label: { Label("Delete bot…", systemImage: "trash") }
+            Button(role: .destructive) { deleting = Asked(bot: p, runtime: rt) } label: { Label("Delete bot…", systemImage: "trash") }
         }
     }
 
-    private func delete(_ p: ProfileInfo) async {
-        guard let rt = model.runtime else { return }
-        do { try await BotDelete.delete(p.name, runtime: rt); error = nil } catch { self.error = error.localizedDescription }
+    private func delete(_ d: Asked) async {
+        do {
+            guard try await BotDelete.delete(d.bot.name, runtime: d.runtime, inUse: model.runtime), model.runtime === d.runtime else { return }
+            error = nil
+        } catch {
+            // The page is the gateway in use's.
+            if model.runtime === d.runtime { self.error = error.localizedDescription }
+        }
     }
 
     private func load() async {
@@ -540,6 +562,9 @@ struct BotRow: View {
 struct BotDetailView: View {
     @Environment(AppModel.self) private var model
     var profile: ProfileInfo
+    /// The gateway the page was opened on. It closes once Vory has left it (#933): the one in use then can have a bot of the
+    /// same name.
+    let runtime: GatewayRuntime?
     @State private var sessions: [StoredSession] = []
     /// The gateway has answered for the list (or there is none to ask): until then it is not known to be empty.
     @State private var loaded = false
@@ -549,7 +574,7 @@ struct BotDetailView: View {
     var body: some View {
         SettingsList {
             Section {
-                NavigationLink { ProfileCardView(profileName: profile.name).pushedPage() } label: {
+                NavigationLink { ProfileCardView(profileName: profile.name, runtime: runtime).pushedPage() } label: {
                     HStack(spacing: 12) {
                         BotAvatar(profile: profile.name, size: 36)
                         Text("Profile")
@@ -563,7 +588,7 @@ struct BotDetailView: View {
                 }
                 ForEach(sessions) { s in
                     NavigationLink(value: ChatRoute(storedID: s.id, title: s.displayTitle, profile: profile.name)) {
-                        SessionRow(session: s, needsYou: model.runtime?.needsAttention.contains(s.id) ?? false, live: model.runtime?.chatForStored(s.id)?.isRunning ?? false)
+                        SessionRow(session: s, needsYou: runtime?.needsAttention.contains(s.id) ?? false, live: runtime?.chatForStored(s.id)?.isRunning ?? false)
                     }
                     .contextMenu { Button(role: .destructive) { pendingDelete = s } label: { Label("Delete", systemImage: "trash") } } preview: { SessionPreview(session: s).withAppModel() }
                 }
@@ -582,10 +607,11 @@ struct BotDetailView: View {
             Button("Delete", role: .destructive) { if let s = pendingDelete { Task { await delete(s) } } }
             Button("Cancel", role: .cancel) {}
         } message: { Text("This removes the session and its transcript from the gateway.") }
+        .leaves(with: runtime)
     }
 
     private func load() async {
-        guard let rt = model.runtime else { loaded = true; return }
+        guard let rt = runtime else { loaded = true; return }
         do {
             let r: SessionListResponse = try await rt.api.get("/api/sessions", query: [URLQueryItem(name: "order", value: "recent"), URLQueryItem(name: "limit", value: "100")], profile: profile.name)
             sessions = r.sessions
@@ -595,14 +621,22 @@ struct BotDetailView: View {
     }
 
     private func delete(_ s: StoredSession) async {
-        guard let rt = model.runtime else { return }
-        if let chat = rt.chatForStored(s.id) { rt.closeChat(chat) }
+        guard let rt = runtime else { return }
         // A refusal is said; swallowed, the chat came back with the list as if never deleted (#467).
         var failure: String?
-        do { try await SessionMutation.deleteAndForget(rt.api, id: s.id, profile: profile.name, connection: rt.connection.id) }
+        do { guard try await Self.delete(s, of: profile.name, runtime: rt, inUse: model.runtime) else { return } }
         catch { failure = SessionMutation.message(for: error) ?? error.localizedDescription }
         await load()
         if let failure { error = "Could not delete \u{201C}\(s.displayTitle)\u{201D}: \(failure)" }
+    }
+
+    /// `inUse`: the gateway Vory is on as the question is answered. When it isn't the page's any more, nothing is sent, and
+    /// this is false.
+    static func delete(_ s: StoredSession, of bot: String, runtime: GatewayRuntime, inUse: GatewayRuntime?) async throws -> Bool {
+        guard inUse === runtime else { return false }
+        if let chat = runtime.chatForStored(s.id) { runtime.closeChat(chat) }
+        try await SessionMutation.deleteAndForget(runtime.api, id: s.id, profile: bot, connection: runtime.connection.id)
+        return true
     }
 }
 

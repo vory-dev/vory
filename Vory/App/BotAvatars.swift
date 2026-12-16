@@ -88,11 +88,12 @@ enum BotAvatarStore {
         return raw
     }
 
-    @MainActor static func set(_ choice: BotAvatarChoice, for profile: String) {
+    /// `gateway`: the one the bot is on (the gateway in use unless one is named).
+    @MainActor static func set(_ choice: BotAvatarChoice, for profile: String, gateway: UUID? = BotLookGateway.current) {
         // A look picked in the demo is the demo's only.
         if DemoLooks.keep(avatar: choice.raw, for: profile) { return }
         var map = stored()
-        map[BotLookGateway.key(profile)] = choice.raw
+        map[BotLookGateway.key(profile, gateway: gateway)] = choice.raw
         save(map)
     }
 
@@ -108,8 +109,18 @@ enum BotAvatarStore {
     /// The photo a bot shows on the gateway in use: its own when its look is its own there, else the one from before.
     static func photoURL(for profile: String) -> URL? { photoURL(forKey: BotLookGateway.readKey(in: stored(), for: profile)) }
 
-    /// A bot's photo, set on the gateway in use: kept as that gateway's own.
-    static func savePhoto(_ data: Data, for profile: String) throws { try savePhoto(data, forKey: BotLookGateway.key(profile)) }
+    /// A bot's photo, kept as its gateway's own (the gateway in use unless one is named).
+    static func savePhoto(_ data: Data, for profile: String, gateway: UUID? = BotLookGateway.current) throws {
+        try savePhoto(data, forKey: BotLookGateway.key(profile, gateway: gateway))
+    }
+
+    /// Keeps a photo picked for a bot of `gateway`, which can take a while to come. False, and nothing is kept, when another
+    /// gateway or the demo is in use by then: the page it was picked on has closed (#933).
+    static func keepPicked(_ data: Data, for profile: String, gateway: UUID?) throws -> Bool {
+        guard BotLookGateway.current == gateway else { return false }
+        try savePhoto(data, for: profile, gateway: gateway)
+        return true
+    }
 
     /// Downscales to 320 px and writes a JPEG; the same key's cached image is dropped.
     static func savePhoto(_ data: Data, forKey key: String) throws {
@@ -144,9 +155,10 @@ enum BotAvatarStore {
         photoGen.bump()
     }
 
-    /// A bot's own photo on the gateway in use goes; one from before, which other gateways may show, stays.
-    static func removePhoto(for profile: String) {
-        let key = BotLookGateway.key(profile)
+    /// A bot's own photo on its gateway (the one in use unless one is named) goes; one from before, which other gateways may
+    /// show, stays.
+    static func removePhoto(for profile: String, gateway: UUID? = BotLookGateway.current) {
+        let key = BotLookGateway.key(profile, gateway: gateway)
         if let url = photoURL(forKey: key) { try? FileManager.default.removeItem(at: url) }
         photoCache.removeObject(forKey: key as NSString)
         photoGen.bump()
@@ -169,6 +181,8 @@ enum BotAvatarStore {
 struct CreatorStudio: View {
     @Environment(\.colorScheme) private var colorScheme
     var profile: String
+    /// The bot's gateway: what is picked here is kept for its bot, and never for one of the same name on another (#933).
+    let gateway: UUID?
     @Binding var choice: BotAvatarChoice
     @AppStorage(BotColors.storageKey) private var colorsRaw = ""
     @State private var custom: Color = .accentColor
@@ -180,7 +194,7 @@ struct CreatorStudio: View {
 
     enum StudioTab: String, CaseIterable { case body, eyes, colour }
 
-    private var hex: String { BotColors.hex(for: profile) }
+    private var hex: String { BotColors.hex(for: profile, gateway: gateway) }
     private var current: BotLookSpec { choice.spec(hex: hex) }
     private var shape: String { current.shape }
     private var eyes: String { current.eyes }
@@ -212,7 +226,7 @@ struct CreatorStudio: View {
             HStack {
                 Button("Reset to default") {
                     choice = .default
-                    BotColors.reset(for: profile)
+                    BotColors.reset(for: profile, gateway: gateway)
                     colorsRaw = String(data: (try? JSONEncoder().encode(BotColors.stored())) ?? Data(), encoding: .utf8) ?? ""
                 }
                 .font(.subheadline)
@@ -223,7 +237,7 @@ struct CreatorStudio: View {
         }
         .padding(.vertical, 6)
         .animation(.snappy, value: tab)
-        .onAppear { custom = BotColors.color(for: profile) }
+        .onAppear { custom = BotColors.color(for: profile, gateway: gateway) }
     }
 
     /// A tile's face: the picked one lives and moves, the others are cached stills. Eighteen
@@ -317,7 +331,7 @@ struct CreatorStudio: View {
             .buttonStyle(.plain).foregroundStyle(.tint)
             Spacer()
             if choice == .photo {
-                Button("Back to the bot") { BotAvatarStore.removePhoto(for: profile); choice = .studio(shape: shape, eyes: eyes, glass: glass) }
+                Button("Back to the bot") { BotAvatarStore.removePhoto(for: profile, gateway: gateway); choice = .studio(shape: shape, eyes: eyes, glass: glass) }
                     .font(.subheadline)
                     .buttonStyle(.borderless)
             }
@@ -327,7 +341,7 @@ struct CreatorStudio: View {
             Task {
                 do {
                     guard let data = try await item.loadTransferable(type: Data.self) else { return }
-                    try BotAvatarStore.savePhoto(data, for: profile)
+                    guard try BotAvatarStore.keepPicked(data, for: profile, gateway: gateway) else { return }
                     photoVersion += 1
                     photoError = nil
                     choice = .photo
@@ -338,7 +352,7 @@ struct CreatorStudio: View {
     }
 
     private func setColour(_ h: String) {
-        BotColors.set(hex: h, for: profile)
+        BotColors.set(hex: h, for: profile, gateway: gateway)
         colorsRaw = String(data: (try? JSONEncoder().encode(BotColors.stored())) ?? Data(), encoding: .utf8) ?? ""
     }
 }
