@@ -39,7 +39,19 @@ final class ArchivedFilterUITests: XCTestCase {
         return clear() ? row(title) : nil
     }
 
-    private var filters: XCUIElement { app.buttons["chats.filters"].firstMatch }
+    /// Opens the Filters menu directly (`chats.filters`) or through the combined View menu (`chats.view`).
+    private func openFiltersMenu() {
+        guard let control = app.chatsFilterButton(timeout: 5) else {
+            XCTFail("no filters menu")
+            return
+        }
+        let combined = control.identifier == "chats.view"
+        control.tap(); pause(1)
+        if combined {
+            let sub = app.buttons.matching(NSPredicate(format: "identifier == 'chats.filters' OR label BEGINSWITH 'Filter'")).firstMatch
+            if sub.waitForExistence(timeout: 3) { sub.tap(); pause(0.8) }
+        }
+    }
 
     /// An item of the open filters menu: a toggle shows as a button or a switch.
     private func menuItem(_ label: String) -> XCUIElement {
@@ -49,8 +61,7 @@ final class ArchivedFilterUITests: XCTestCase {
 
     /// The filters menu opened, `label` tapped (the menu closes with it).
     private func pick(_ label: String) {
-        XCTAssertTrue(filters.waitForExistence(timeout: 5), "no filters menu")
-        filters.tap(); pause(1)
+        openFiltersMenu()
         let item = menuItem(label)
         XCTAssertTrue(item.waitForExistence(timeout: 5), "no \(label) in the filters menu")
         item.tap(); pause(3)
@@ -60,7 +71,7 @@ final class ArchivedFilterUITests: XCTestCase {
     /// the menu is closed through the system's own dismiss region: a tap at the top of the screen could land on the
     /// bar's title and open something else.
     private func clearFilters() {
-        filters.tap(); pause(1)
+        openFiltersMenu()
         let clear = menuItem("Clear filters")
         if clear.exists {
             clear.tap()
@@ -89,7 +100,7 @@ final class ArchivedFilterUITests: XCTestCase {
 
     /// Back from a chat to the list.
     private func back() {
-        let button = ["chat.back", "page.back"].map { app.buttons[$0].firstMatch }.first { $0.exists && $0.isHittable }
+        let button = app.appBack(timeout: 5)
         XCTAssertNotNil(button, "no Back in the chat")
         button?.tap(); pause(2)
     }
@@ -122,8 +133,8 @@ final class ArchivedFilterUITests: XCTestCase {
         // A reload (a pull) and a page switch.
         app.swipeDown(velocity: .fast); pause(3)
         XCTAssertNil(reveal(chat), "the archived chat came back with a reload")
-        app.buttons["tab.settings"].firstMatch.tap(); pause(1.5)
-        app.buttons["tab.chats"].firstMatch.tap(); pause(3)
+        try XCTUnwrap(app.appTab("settings", title: "Settings", timeout: 10), "no Settings tab").tap(); pause(1.5)
+        try XCTUnwrap(app.appTab("chats", title: "Chats", timeout: 10), "no Chats tab").tap(); pause(3)
         XCTAssertNil(reveal(chat), "the archived chat came back with a page switch")
         shot("archived-filter-off")
 

@@ -138,14 +138,14 @@ final class DemoEntryUITests: XCTestCase {
         tryDemo.tap()
         XCTAssertTrue(text("Packing list for the lake weekend").firstMatch.waitForExistence(timeout: 30), "the demo's chats did not load")
 
-        let settings = app.buttons["tab.settings"].firstMatch
-        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        let settings = try XCTUnwrap(app.appTab("settings", title: "Settings", timeout: 10), "no Settings tab")
         settings.tap()
         XCTAssertTrue(text("Vory demo").firstMatch.waitForExistence(timeout: 10), "Settings does not name the demo's gateway")
         XCTAssertTrue(app.staticTexts["Demo"].firstMatch.exists, "no Demo tag by the gateway's name")
-        let leave = app.buttons["settings.leaveDemo"].firstMatch
+        let leave = app.buttons.matching(NSPredicate(format: "identifier IN {'settings.leaveDemo', 'more.leaveDemo'}")).firstMatch
         XCTAssertTrue(leave.waitForExistence(timeout: 10), "no Leave demo")
-        XCTAssertTrue(app.buttons["settings.connectGateway"].firstMatch.exists, "no Connect your gateway")
+        let connect = app.buttons.matching(NSPredicate(format: "identifier IN {'settings.connectGateway', 'more.connectGateway'}")).firstMatch
+        XCTAssertTrue(connect.exists, "no Connect your gateway")
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         shot.name = "demo-settings"; shot.lifetime = .keepAlways; add(shot)
         leave.tap()
@@ -176,15 +176,14 @@ final class DemoEntryUITests: XCTestCase {
         XCTAssertFalse(text("Unlock Vory's full potential").firstMatch.exists, "the Companion prompt showed for the demo")
         XCTAssertFalse(text("The Companion is already here").firstMatch.exists, "the Companion prompt showed for the demo")
 
-        let settings = app.buttons["tab.settings"].firstMatch
-        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        let settings = try XCTUnwrap(app.appTab("settings", title: "Settings", timeout: 10), "no Settings tab")
         settings.tap()
         XCTAssertTrue(text("Vory demo").firstMatch.waitForExistence(timeout: 10))
         XCTAssertFalse(text("Unlock Vory's full potential").firstMatch.exists, "Settings offered the Companion for the demo")
 
         // Status stands under the gateways: a row of a lazy list is only there once scrolled to. Sign-in's would be between the
         // Gateway row and the Companion's, so both of those are on screen when it is looked for.
-        app.buttons["settings.row.gateways"].firstMatch.tap()
+        try XCTUnwrap(app.gatewaysRow(timeout: 10), "no Gateways row").tap()
         func line(_ name: String) -> XCUIElement { app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", name + ":")).firstMatch }
         XCTAssertTrue(app.descendants(matching: .any)["settings.addGateway"].firstMatch.waitForExistence(timeout: 10), "Gateways and Status did not open")
         for _ in 0..<8 where !(line("Gateway").exists && line("Companion").exists && line("Companion").isHittable) {

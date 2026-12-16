@@ -101,8 +101,8 @@ final class ReplyBar59UITests: XCTestCase {
     /// still be open, or VOID. A close with no pill after it is the caller's FAIL. The perf log's GEO lines show any
     /// change in the thread's height near the tap, so a card hit shows.
     private func dismissKeyboard() throws {
-        let headerEl = el("chat.header"), dock = el("chat.dock").frame, win = app.windows.firstMatch.frame
-        let header = headerEl.exists ? headerEl.frame : .zero
+        let headerRect = app.chatHeaderFrame(timeout: 0), dock = el("chat.dock").frame, win = app.windows.firstMatch.frame
+        let header = headerRect ?? .zero
         let top = max(win.minY, header.maxY) + 4, bottom = dock.minY - 4
         let rows = app.descendants(matching: .any).matching(identifier: "thread.row.user").allElementsBoundByIndex
         guard let row = rows.last(where: { $0.frame.midY > top && $0.frame.midY < bottom && $0.frame.width > 64 }) else {
@@ -110,7 +110,7 @@ final class ReplyBar59UITests: XCTestCase {
             throw XCTSkip("no user row in the band to tap beside")
         }
         let x = row.frame.minX + 8, y = row.frame.midY
-        let line = "DISMISS tap at (\(Int(x)),\(Int(y))) beside user row \(f(row.frame)) header \(headerEl.exists ? f(header) : "none") dock \(f(dock))"
+        let line = "DISMISS tap at (\(Int(x)),\(Int(y))) beside user row \(f(row.frame)) header \(headerRect.map { f($0) } ?? "none") dock \(f(dock))"
         say(line)
         underPoint(CGPoint(x: x, y: y))   // what the chat holds under the point, just before the tap
         app.windows.firstMatch.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x - win.minX, dy: y - win.minY)).tap()
@@ -147,7 +147,7 @@ final class ReplyBar59UITests: XCTestCase {
     /// stops moving (two reads within 1 pt), up to four drags; each logged. True when it stood still.
     private func scrollToEnd() -> Bool {
         let win = app.windows.firstMatch.frame, dock = el("chat.dock").frame, origin = app.coordinate(withNormalizedOffset: .zero)
-        let header = el("chat.header").exists ? el("chat.header").frame.maxY : win.minY
+        let header = app.chatHeaderFrame(timeout: 0)?.maxY ?? win.minY
         let rows = { self.app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'thread.row.'")).allElementsBoundByIndex }
         var last: CGFloat = -1
         for i in 1...4 {
@@ -537,7 +537,10 @@ final class ReplyBar59UITests: XCTestCase {
         // and the List may not have made it yet. Up to six swipes up on the list, a drag only (no tap), until it's
         // hittable. The list is the one that holds the Settings page's own first row (on the iPad,
         // collectionViews.firstMatch can be the sidebar's); none, VOID, with no swipe anywhere else.
-        guard el("settings.row.gateways").waitForExistence(timeout: 3) else {
+        guard app.waitForSettingsRoot(timeout: 3), app.goToPage(with: "voice") else {
+            say("VOID settings: no Settings or More root (the Settings page didn't open); nothing else tapped"); return false
+        }
+        guard el("settings.row.gateways").waitForExistence(timeout: 5) else {
             say("VOID settings: no settings.row.gateways (the Settings page didn't open); nothing else tapped"); return false
         }
         let row = el("settings.row.voice")
@@ -692,7 +695,7 @@ final class ReplyBar59UITests: XCTestCase {
         let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'thread.row.'")).allElementsBoundByIndex
         // The topmost row whose top is in the band (below the header, 40 pt above the dock), whatever its height (the
         // demo's reply row can be 676 pt tall and run past the dock).
-        let header = el("chat.header").exists ? el("chat.header").frame.maxY : 140
+        let header = app.chatHeaderFrame(timeout: 0)?.maxY ?? 140
         guard let row = rows.filter({ $0.frame.minY > header && $0.frame.minY < dock.minY - 40 }).min(by: { $0.frame.minY < $1.frame.minY }) else {
             say("VOID scrolled-up: no row below \(Int(header)) and above \(Int(dock.minY)); rows: "
                 + rows.map { "\($0.identifier) \(f($0.frame))" }.joined(separator: "; "))

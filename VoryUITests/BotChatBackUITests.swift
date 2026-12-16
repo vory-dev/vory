@@ -39,11 +39,10 @@ final class BotChatBackUITests: XCTestCase {
         print("BOTCHAT-PILL \(pill.label)")
 
         // Back: the chat it came from, with its own bar, not the list.
-        let back = app.descendants(matching: .any).matching(identifier: "chat.back").firstMatch
-        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        let back = try XCTUnwrap(app.appBack(timeout: 5), "no Back button")
         back.tap()
         sleep(2)
-        print("BACK-PILL \(pill.exists ? pill.label : "none") list=\(app.buttons["chats.newBot"].exists)")
+        print("BACK-PILL \(pill.exists ? pill.label : "none") list=\(app.chatsFilterButton(timeout: 0) != nil)")
         XCTAssertTrue(pill.exists, "Back from the Bot Chat left no chat open (it went to the list)")
         XCTAssertFalse(pill.label.contains("Bot Chat"), "the bar still shows the Bot Chat")
         XCTAssertEqual(pill.label, firstChat, "Back from the Bot Chat did not return to the chat it came from")

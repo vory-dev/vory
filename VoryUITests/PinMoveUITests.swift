@@ -93,8 +93,10 @@ final class PinMoveUITests: XCTestCase {
                 .first { $0.isHittable && $0.frame.maxX < window.midX } ?? row(title)
         }
         listRow(subject).tap()
+        let headerFrame = app.chatHeaderFrame(timeout: 15)
+        XCTAssertNotNil(headerFrame, "the chat did not open beside the list")
         let header = app.descendants(matching: .any).matching(identifier: "chat.header").firstMatch
-        XCTAssertTrue(header.waitForExistence(timeout: 15), "the chat did not open beside the list")
+        let pill = app.descendants(matching: .any).matching(identifier: "chat.titlePill").firstMatch
         let opened = header.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", subject)).firstMatch
         pause(2)
         shot("pin-wide-open")
@@ -107,9 +109,11 @@ final class PinMoveUITests: XCTestCase {
             b.tap()
             pause(2.4)
             shot("pin-wide-\(name)")
-            XCTAssertTrue(header.exists, "the chat beside the list closed when it was \(name)")
-            XCTAssertTrue(opened.exists || header.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "Rewrite")).firstMatch.exists,
-                          "another chat is open beside the list after it was \(name)")
+            XCTAssertNotNil(app.chatHeaderFrame(timeout: 2), "the chat beside the list closed when it was \(name)")
+            let sameTitle = opened.exists
+                || header.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "Rewrite")).firstMatch.exists
+                || (pill.exists && (pill.label.localizedCaseInsensitiveContains(subject) || pill.label.localizedCaseInsensitiveContains("Rewrite")))
+            XCTAssertTrue(sameTitle, "another chat is open beside the list after it was \(name)")
         }
     }
 

@@ -76,8 +76,8 @@ final class RotationKeepsStackUITests: XCTestCase {
 
     /// The thread's top: under the chat's header (its bottom edge), or the window's top when there's none.
     private func threadTop() -> Double {
-        let header = element("chat.header")
-        return header.exists ? Double(header.frame.maxY) : Double(app.windows.firstMatch.frame.minY)
+        if let header = app.chatHeaderFrame(timeout: 0) { return Double(header.maxY) }
+        return Double(app.windows.firstMatch.frame.minY)
     }
 
     /// The thread's room's bottom: the dock's top, or the window's bottom when there's none.

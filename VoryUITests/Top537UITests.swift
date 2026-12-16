@@ -520,16 +520,18 @@ final class Top537UITests: XCTestCase {
     private func setUpState(_ setup: String) -> Bool {
         switch setup {
         case "filter":
-            let view = app.buttons["chats.view"].firstMatch
-            guard view.waitForExistence(timeout: 20) else { say("VOID SETUP filter: no View button in the list column's bar"); return false }
+            guard let view = app.chatsFilterButton(timeout: 20) else { say("VOID SETUP filter: no View/Filter button in the list column's bar"); return false }
+            let combined = view.identifier == "chats.view"
             // The menu's own item, never a button of that name already on the page: the ones there before the menu
             // opened are counted, and the item is the last of those found after it.
             let named = app.buttons.matching(NSPredicate(format: "label == 'Home lab'"))
             let already = named.count
             pause(2); view.tap(); pause(1)
-            let filters = app.buttons["chats.filters"].firstMatch
-            guard filters.waitForExistence(timeout: 5) else { say("VOID SETUP filter: no Filters in the View menu"); return false }
-            pause(0.5); filters.tap()
+            if combined {
+                let filters = app.buttons["chats.filters"].firstMatch
+                guard filters.waitForExistence(timeout: 5) else { say("VOID SETUP filter: no Filters in the View menu"); return false }
+                pause(0.5); filters.tap()
+            }
             let deadline = Date().addingTimeInterval(5)
             while named.count <= already, Date() < deadline { pause(0.5) }
             let found = named.count

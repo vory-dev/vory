@@ -96,7 +96,7 @@ final class DemoReadOnlyUITests: XCTestCase {
     /// again from the top, once.
     private func openSettingsRow(_ id: String, firstWait: TimeInterval = 30) {
         let row = any("settings.row.\(id)"), top = any(XCUIApplication.pagesOnMore.contains(id) ? "more.row.gateways" : "settings.row.gateways")
-        XCTAssertTrue(any("settings.row.gateways").waitForExistence(timeout: firstWait), "no Settings rows")
+        XCTAssertTrue(app.waitForSettingsRoot(timeout: firstWait), "no Settings rows")
         waitForFullWindow()
         XCTAssertTrue(app.goToPage(with: id), "no More page for \(id)")
         let limit = app.windows.firstMatch.frame.maxY - 150
@@ -123,7 +123,7 @@ final class DemoReadOnlyUITests: XCTestCase {
     }
     private func back() {
         app.backToSettings()
-        for _ in 0..<10 where !(any("settings.row.gateways").exists && any("settings.row.gateways").isHittable) { drag(up: false); pause(0.3) }
+        for _ in 0..<10 where !((any("settings.row.gateways").exists && any("settings.row.gateways").isHittable) || (any("more.row.gateways").exists && any("more.row.gateways").isHittable)) { drag(up: false); pause(0.3) }
     }
     /// An audited element's enabled state, for the allowance file's join (read-392.py): unknown when the audit names no
     /// element, gone when it has left the tree.
@@ -140,18 +140,20 @@ final class DemoReadOnlyUITests: XCTestCase {
     /// What stays enabled in the demo, exactly: the bar's Back and the tab bar (by identifier), Model's Refresh (it only
     /// reads), and the pages' Bot picker (choosing which bot a page shows is the app's own).
     /// The search fields are search fields, not text fields, so no query below catches them. Each allowance is printed as it's used.
-    static let allowedIDs: Set<String> = ["page.back", "chat.back", "page.botPicker"]
+    static let allowedIDs: Set<String> = ["BackButton", "page.back", "chat.back", "page.botPicker"]
     static let allowedLabels: Set<String> = ["Refresh model list", "Asking the providers…"]
 
-    /// Vory's own tab bar (VoryTabBar) is a view of the app's, not a UITabBar, so `app.tabBars` doesn't find it: its
-    /// frame is taken from its own tab items (the "tab." buttons), widened along the bar to the window's edge. It is the
-    /// app's chrome on every tab, not part of a page: its tabs, and the Voice chat and New Chat beside them, which the
-    /// demo keeps working (its chats are live), are left out of a page's controls, as a UITabBar's would be.
+    /// The tab bar's frame (custom VoryTabBar, system tab bar, or Duo side strip), widened along its edge so
+    /// chrome controls are excluded from a page's judged controls.
     private var voryTabBar: CGRect? {
-        let items = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tab.'")).allElementsBoundByIndex.filter(\.exists).map(\.frame)
-        guard let first = items.first else { return nil }
-        let u = items.dropFirst().reduce(first) { $0.union($1) }
         let w = app.windows.firstMatch.frame
+        let u: CGRect
+        switch app.barRead(timeout: 0) {
+        case .own(let f), .system(let f): u = f
+        case .strip(let s): u = s.frame
+        case .none: return nil
+        }
+        guard !u.isEmpty else { return nil }
         return u.width >= u.height ? CGRect(x: w.minX, y: u.minY - 4, width: w.width, height: u.height + 8)
                                    : CGRect(x: u.minX - 4, y: w.minY, width: u.width + 8, height: w.height)
     }

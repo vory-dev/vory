@@ -49,11 +49,10 @@ final class ThreadLayoutUITests: XCTestCase {
     /// to 40 s for either the list's New Chat button or the chat's Back, by element.
     private func toTheChatList() {
         let newChat = app.buttons["chats.new"].firstMatch
-        let back = app.buttons["chat.back"].firstMatch
         let deadline = Date().addingTimeInterval(40)
         while Date() < deadline {
             if newChat.exists, newChat.isHittable { return }
-            if back.exists, back.isHittable {
+            if let back = app.appBack(timeout: 0) {
                 back.tap()
                 // Hittable, not only there: the button exists off screen while the tab bar slides back.
                 let settled = Date().addingTimeInterval(10)
@@ -120,13 +119,16 @@ final class ThreadLayoutUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(gap, 6, "\(label): \(last.id) ends \(Int(gap)) pt above the dock: under the bar")
     }
 
-    /// At the top of the thread, its first row starts below the header band's fade.
+    /// At the top of the thread, its first row starts below the header band's fade (custom header) or below the
+    /// stock navigation bar.
     private func checkTopClearsTheHeader(_ label: String) {
         let rows = threadRows().filter { $0.frame.height > 0 }
-        guard let first = rows.min(by: { $0.frame.minY < $1.frame.minY }), header.exists else { XCTFail("\(label): no rows or no header"); return }
-        let gap = first.frame.minY - header.frame.maxY
-        if gap < bandFade - 1 { shot("thread-top-under-band-\(label)") }
-        XCTAssertGreaterThanOrEqual(gap, bandFade - 1, "\(label): \(first.id) starts \(Int(gap)) pt below the header, inside the \(Int(bandFade)) pt fade")
+        guard let first = rows.min(by: { $0.frame.minY < $1.frame.minY }),
+              let headerFrame = app.chatHeaderFrame(timeout: 2) else { XCTFail("\(label): no rows or no header"); return }
+        let gap = first.frame.minY - headerFrame.maxY
+        let required: CGFloat = header.exists ? (bandFade - 1) : -0.5
+        if gap < required { shot("thread-top-under-band-\(label)") }
+        XCTAssertGreaterThanOrEqual(gap, required, "\(label): \(first.id) starts \(Int(gap)) pt below the header (required \(Int(required)) pt)")
     }
 
     /// On-screen overlaps that held from one check to the next (#410): what a person sees. A
@@ -136,7 +138,7 @@ final class ThreadLayoutUITests: XCTestCase {
     private var lastOnScreen: Set<String> = []
 
     private func noteOnScreen(_ rows: [Row], _ label: String) {
-        let top = header.exists ? header.frame.maxY : 0
+        let top = app.chatHeaderFrame(timeout: 0)?.maxY ?? 0
         let bottom = dock.exists ? dock.frame.minY : app.frame.maxY
         var now: Set<String> = []
         for (a, b) in zip(rows, rows.dropFirst()) where a.frame.height > 0 && b.frame.height > 0 && b.frame.minY < a.frame.maxY - 1 {

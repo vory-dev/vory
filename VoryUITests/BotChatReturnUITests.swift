@@ -8,7 +8,7 @@ import XCTest
 final class BotChatReturnUITests: XCTestCase {
     private var app: XCUIApplication!
     private var pill: XCUIElement { app.descendants(matching: .any).matching(identifier: "chat.titlePill").firstMatch }
-    private var back: XCUIElement { app.descendants(matching: .any).matching(identifier: "chat.back").firstMatch }
+    private var back: XCUIElement { app.appBack(timeout: 0) ?? app.buttons["BackButton"].firstMatch }
     private var more: XCUIElement { app.descendants(matching: .any).matching(identifier: "chat.more").firstMatch }
     private var notice: XCUIElement { app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Messaged work")).firstMatch }
     private var sent: XCUIElement { app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Can you look at the log host")).firstMatch }
@@ -23,7 +23,7 @@ final class BotChatReturnUITests: XCTestCase {
     /// What the bar shows, for the log.
     private func bar(_ step: String) {
         print("BOTCHAT-BAR \(step): pill=\(pill.exists ? pill.label : "none") back=\(back.exists) more=\(more.exists) "
-              + "listControls=\(app.buttons["chats.newBot"].exists)")
+              + "listControls=\(app.chatsFilterButton(timeout: 0) != nil)")
     }
 
     /// The chat just made, as a row of the list (still New chat, or named for the log host). Not `chats.new`: on the Duo

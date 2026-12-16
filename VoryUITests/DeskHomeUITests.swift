@@ -170,7 +170,7 @@ final class DeskHomeUITests: XCTestCase {
         let end = Date().addingTimeInterval(30)
         repeat {
             if let back = app.appBack(timeout: 0), back.isHittable { return "chat" }
-            if any("chats.sort").exists && any("chats.sort").isHittable { return "chats" }
+            if app.chatsFilterButton(timeout: 0)?.isHittable == true { return "chats" }
             if any("home.heading").exists && any("home.heading").isHittable { return "home" }
             pause(0.5)
         } while Date() < end

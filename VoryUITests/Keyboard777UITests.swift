@@ -119,8 +119,8 @@ final class Keyboard777UITests: XCTestCase {
                 throw XCTSkip("no software keyboard")
             }
             pause(1.2)
-            let header = el("chat.header")
-            say("\(cycle) up dock \(f(el("chat.dock").frame)) keyboard \(keyboardFrame) header \(header.exists ? f(header.frame) : "-")")
+            let header = app.chatHeaderFrame(timeout: 0)
+            say("\(cycle) up dock \(f(el("chat.dock").frame)) keyboard \(keyboardFrame) header \(header.map { f($0) } ?? "-")")
             if cycle % 2 == 1 { closeByTap(cycle) } else { closeBySwipe(cycle) }
             if !waitKeyboard(false, 5) {
                 redone += 1
