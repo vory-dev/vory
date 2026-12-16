@@ -57,17 +57,123 @@ struct BotLooksGatewaySideTests {
         }
     }
 
-    /// The new-bot sheet's colour, picked under the draft name: the new bot's own on the gateway in use.
+    /// What the New Bot sheet does with a look: as it's picked, and at Create.
+    private struct NewBot {
+        var name = ""
+        var choice = BotAvatarChoice.default
+        var draft = BotLookDraft()
+        var preview: String { draft.hex(for: name) }
+        mutating func pick(_ hex: String) { draft.color = hex }
+        mutating func pick(photo: Data) { draft.photo = try? BotAvatarStore.squared(photo); choice = .photo }
+        @MainActor func create(on gateway: UUID) { draft.give(choice, to: name, gateway: gateway) }
+    }
+    /// What can be typed as the look is picked: the whole name, half of it, nothing yet.
+    private let moments = ["scribe", "scr", ""]
+
+    /// The new-bot sheet's color, picked at any moment: the new bot's own on its gateway, and nobody else's (#943).
     @Test func aNewBotsDraftColourBecomesItsOwn() {
+        for typed in moments {
+            keepingStoredLooks {
+                BotLookGateway.current = a
+                var new = NewBot(name: typed)
+                new.pick(red)
+                new.name = "scribe"
+                #expect(new.preview == red, "picked with \"\(typed)\" typed, it left the preview")
+                new.create(on: a)
+                #expect(BotColors.hex(for: "scribe") == red, "picked with \"\(typed)\" typed, the bot didn't get it")
+                #expect(BotColors.stored().count == 1, "picked with \"\(typed)\" typed, it was kept for another name too")
+                BotLookGateway.current = b
+                #expect(BotColors.hex(for: "scribe") == BotPalette.defaultHex(for: "scribe"))
+            }
+        }
+    }
+
+    /// The same for its photo, which has no file until the bot is made.
+    @Test func aNewBotsPhotoBecomesItsOwn() {
+        let photo = Self.noisyJPEG()
+        let files = moments.map { BotLookGateway.key($0.isEmpty ? "new-bot" : $0, gateway: a) }.compactMap { BotAvatarStore.photoURL(forKey: $0) }
+        func clear() { for f in files { try? FileManager.default.removeItem(at: f) } }
+        func there() -> Int { files.filter { FileManager.default.fileExists(atPath: $0.path) }.count }
+        #expect(files.count == moments.count)
+        for typed in moments {
+            clear()
+            keepingStoredLooks {
+                defer { clear() }
+                BotLookGateway.current = a
+                var new = NewBot(name: typed)
+                new.pick(photo: photo)
+                new.name = "scribe"
+                #expect(there() == 0, "picked with \"\(typed)\" typed, it was kept before Create")
+                new.create(on: a)
+                #expect(BotAvatarStore.choice(for: "scribe") == .photo)
+                #expect(FileManager.default.fileExists(atPath: files[0].path), "picked with \"\(typed)\" typed, the bot didn't get it")
+                #expect(there() == 1, "picked with \"\(typed)\" typed, it was kept for another name too")
+            }
+        }
+    }
+
+    /// Cancel keeps nothing, and the sheet opened again starts clean.
+    @Test func aNewBotThatIsCancelledLeavesNoColor() {
+        for typed in moments {
+            keepingStoredLooks {
+                BotLookGateway.current = a
+                var new = NewBot(name: typed)
+                new.pick(red)
+                #expect(BotColors.stored().isEmpty, "picked with \"\(typed)\" typed, it was kept before Create")
+                let next = NewBot(name: typed)
+                #expect(next.preview == BotPalette.defaultHex(for: typed.isEmpty ? "new-bot" : typed))
+            }
+        }
+    }
+
+    /// A bot whose name is typed on the way to another keeps its color.
+    @Test func aBotKeepsItsColorWhileItsNameIsTyped() {
         keepingStoredLooks {
             BotLookGateway.current = a
-            BotColors.set(hex: red, for: "new-bot")
-            BotColors.moveDraft(from: "new-bot", to: "scribe")
-            #expect(BotColors.hex(for: "scribe") == red)
-            #expect(BotColors.stored().keys.allSatisfy { !$0.contains("new-bot") }, "the draft's colour was left behind")
-            BotLookGateway.current = b
-            #expect(BotColors.hex(for: "scribe") == BotPalette.defaultHex(for: "scribe"))
+            BotColors.set(hex: green, for: "scr")
+            var new = NewBot(name: "scr")
+            new.pick(red)
+            #expect(BotColors.hex(for: "scr") == green)
+            new.name = "scribe"
+            new.create(on: a)
+            #expect(BotColors.hex(for: "scr") == green && BotColors.hex(for: "scribe") == red)
         }
+    }
+
+    /// With no color picked the bot has the one its preview showed: the palette's for its name, whatever a bot of that name
+    /// had here before.
+    @Test func aNewBotWithoutAColorHasThePreviewsOne() {
+        for left in ["", BotLookGateway.key("scribe", gateway: a), "scribe"] {
+            keepingStoredLooks {
+                BotLookGateway.current = a
+                if !left.isEmpty { UserDefaults.standard.set(#"{"\#(left)":"\#(green)"}"#, forKey: BotColors.storageKey) }
+                let new = NewBot(name: "scribe"), shown = new.preview
+                new.create(on: a)
+                #expect(BotColors.hex(for: "scribe") == shown, "a color left under \"\(left)\" came back")
+                #expect(shown == BotPalette.defaultHex(for: "scribe"))
+            }
+        }
+    }
+
+    /// A photo that can't be kept: the bot has its first look, not an empty face.
+    @Test func aNewBotWithoutItsPhotoHasItsFirstLook() {
+        keepingStoredLooks {
+            BotLookGateway.current = a
+            // A look left by an earlier bot of that name, or the first look would be there without anything given.
+            let left = BotAvatarChoice.studio(shape: BotLookSpec.shapes.last!, eyes: BotLookSpec.defaultEyes, glass: true)
+            BotAvatarStore.set(left, for: "scribe", gateway: a)
+            #expect(BotAvatarStore.choice(for: "scribe") == left && left != .default)
+            BotLookDraft().give(.photo, to: "scribe", gateway: a)
+            #expect(BotAvatarStore.choice(for: "scribe") == .default)
+        }
+    }
+
+    /// "Liquid Glass for all bots": a pick is drawn as glass and stays what was picked, so the bot isn't glass for good.
+    @Test func aPickIsDrawnAsGlassForAllBotsAndStaysThePick() {
+        let pick = BotAvatarChoice.default
+        #expect(BotAvatarStore.drawn(pick, glassAll: true).isGlass && !pick.isGlass)
+        #expect(BotAvatarStore.drawn(pick, glassAll: false) == pick)
+        #expect(BotAvatarStore.drawn(.photo, glassAll: true) == .photo)
     }
 
     /// The demo (#573 (c)): the editor's colour and its reset stay in memory, never under the demo's gateway.

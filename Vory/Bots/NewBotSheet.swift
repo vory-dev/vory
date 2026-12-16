@@ -21,6 +21,9 @@ struct NewBotSheet: View {
     @State private var provider = ""
     @State private var modelName = ""
     @State private var choice: BotAvatarChoice = .default
+    /// A new bot's color and photo, until Create.
+    @State private var draft = BotLookDraft()
+    @AppStorage(BotAvatarStore.glassAllKey) private var glassAll = false
     @State private var busy = false
     @State private var error: String?
     @FocusState private var nameFocused: Bool
@@ -35,9 +38,6 @@ struct NewBotSheet: View {
 
     /// Profile names are folder names on the gateway: letters, digits, dash and underscore.
     private var cleanName: String { BotRename.cleaned(name) }
-    /// The studio stores looks by profile name; while the name is being typed they live under
-    /// a draft key and move to the real name on create.
-    private var draftKey: String { editing?.name ?? (cleanName.isEmpty ? "new-bot" : cleanName) }
     private var canCreate: Bool { editing != nil ? !busy : (!cleanName.isEmpty && !busy && !runtime.profiles.contains { $0.name == cleanName }) }
 
     var body: some View {
@@ -45,7 +45,7 @@ struct NewBotSheet: View {
             SettingsList {
                 Section {
                     VStack(spacing: 6) {
-                        BotAvatar(profile: draftKey, size: 84, active: true, override: choice)
+                        if let e = editing { BotAvatar(profile: e.name, size: 84, active: true, override: choice) } else { draftFace }
                         Text(cleanName.isEmpty ? "New bot" : cleanName).font(.title3.weight(.semibold))
                     }
                     .frame(maxWidth: .infinity)
@@ -53,7 +53,7 @@ struct NewBotSheet: View {
                     .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
                 }
                 Section {
-                    CreatorStudio(profile: draftKey, gateway: runtime.connection.id, choice: $choice)
+                    CreatorStudio(profile: editing?.name ?? cleanName, gateway: runtime.connection.id, choice: $choice, draft: editing == nil ? $draft : nil)
                 } header: { Text("Creator Studio") }
                 Section {
                     TextField("Name", text: $name)
@@ -139,6 +139,19 @@ struct NewBotSheet: View {
         .leaves(with: runtime)
     }
 
+    /// The bot as it will look: `BotAvatar` shows what's stored, and nothing of a new bot is.
+    private var draftFace: some View {
+        Group {
+            if choice == .photo, let data = draft.photo, let photo = UIImage(data: data) {
+                Image(uiImage: photo).resizable().scaledToFill().frame(width: 84, height: 84).clipShape(Circle())
+            } else {
+                BotFaceView(spec: BotAvatarStore.drawn(choice, glassAll: glassAll).spec(hex: draft.hex(for: cleanName)), size: 84, active: true, mood: .init(profile: cleanName.isEmpty ? "new-bot" : cleanName))
+            }
+        }
+        .frame(width: 84, height: 84)
+        .accessibilityHidden(true)
+    }
+
     private func save() async {
         guard let e = editing else { return }
         busy = true; defer { busy = false }
@@ -168,9 +181,7 @@ struct NewBotSheet: View {
             let d = description.trimmingCharacters(in: .whitespacesAndNewlines)
             if !d.isEmpty { let _: JSONValue? = try? await runtime.api.send("PUT", "/api/profiles/\(n)/description", json: .object(["description": .string(d)])) }
             if !modelName.isEmpty { let _: JSONValue? = try? await runtime.api.send("PUT", "/api/profiles/\(n)/model", json: .object(["provider": .string(provider), "model": .string(modelName)])) }
-            // The look chosen under the draft key belongs to the new name now, on this gateway.
-            BotAvatarStore.set(choice, for: n, gateway: runtime.connection.id)
-            BotColors.moveDraft(from: draftKey, to: n, gateway: runtime.connection.id)
+            draft.give(choice, to: n, gateway: runtime.connection.id)
             await runtime.loadProfiles()
             NotificationCenter.default.post(name: .hermesSessionsChanged, object: nil)
             dismiss()

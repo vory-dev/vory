@@ -80,16 +80,6 @@ enum BotColors {
         map[own] = own != profile && map[profile] != nil ? "" : nil
         save(map)
     }
-
-    /// A new bot's colour, picked under its draft name in the new-bot sheet, goes to its name on that gateway (the one in
-    /// use unless one is named).
-    @MainActor static func moveDraft(from draft: String, to name: String, gateway: UUID? = BotLookGateway.current) {
-        var map = stored()
-        let from = BotLookGateway.key(draft, gateway: gateway), to = BotLookGateway.key(name, gateway: gateway)
-        if let c = map[from] { map[to] = c }
-        map[from] = nil
-        save(map)
-    }
 }
 
 extension Color {
@@ -135,7 +125,7 @@ struct BotAvatar: View {
     /// The looks of the chat this face is in, where it has its own (`BotLookScope`: the tour's demo over a gateway in use).
     @Environment(\.botLookScope) private var lookScope
     private var choice: BotAvatarChoice {
-        if let override { return override }
+        if let override { return BotAvatarStore.drawn(override, glassAll: glassAll) }
         if let scoped = lookScope?.avatar(for: profile) { return BotAvatarChoice(raw: BotAvatarStore.effective(scoped, glassAll: glassAll)) }
         // The demo's bots wear the demo's looks while it runs (`DemoLooks`), as `BotAvatarStore.choice` has them: read
         // from the stored map here, a live face (working, large, drawn, or just tapped) took the stored body in the
