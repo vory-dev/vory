@@ -935,6 +935,16 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     public enum OpenFailure: Sendable {
         /// The gateway answered that it has no such chat.
         case noSuchChat
+        /// The gateway didn't answer: it's down, restarting or out of reach.
+        case noAnswer
+
+        /// What an error says of itself; nil for any other reason. A chat that waits for the socket gets `notConnected` or a
+        /// timeout however the attempts end: the socket's state tells those apart (`SocketState.failsThoughAnswered`).
+        public init?(_ error: Error) {
+            if case .notConnected? = error as? SocketError { self = .noAnswer; return }
+            guard ConnectProblem.of(error)?.isAway == true else { return nil }
+            self = .noAnswer
+        }
     }
     public private(set) var openFailure: OpenFailure?
 
@@ -987,7 +997,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
                 // A chat the gateway does not have opened with its cached rows: they read as the
                 // chat, and a send was the first sign it is gone (#422).
                 attachGone = Self.isGone(why)
-                openFailure = attachGone && error is RPCError ? .noSuchChat : nil
+                openFailure = attachGone && error is RPCError ? .noSuchChat : OpenFailure(error)
                 if attachGone { banner = Self.goneBanner; bannerIsReconnect = true }
             }
             isResuming = false

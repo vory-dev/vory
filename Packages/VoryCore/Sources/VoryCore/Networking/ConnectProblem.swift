@@ -54,6 +54,15 @@ public enum ConnectProblem: Sendable, Equatable {
         }
     }
 
+    /// Nothing that answers is the gateway: it's down, restarting or out of reach. In every other case something did answer, and
+    /// what it said is the reason (#915).
+    public var isAway: Bool {
+        switch self {
+        case .noAnswer, .restarting, .cloudflareOrigin: return true
+        case .cloudflareSignIn, .webPage, .http, .insecureRedirect: return false
+        }
+    }
+
     /// Whether `location` (a redirect's target, or the address a redirect ended at) is Cloudflare Access's sign-in:
     /// its `/cdn-cgi/access/` paths, or a team's `cloudflareaccess.com` domain.
     public static func isAccessSignIn(_ location: String?) -> Bool {

@@ -12,6 +12,14 @@ public enum SocketState: Sendable, Equatable {
     case failed(String)
 
     public var isOpen: Bool { self == .open }
+    /// The attempts fail for a reason other than a gateway out of reach: a refused sign-in, or a problem that isn't one.
+    public var failsThoughAnswered: Bool {
+        switch self {
+        case .authRejected: return true
+        case .unreachable(let problem, _): return !problem.isAway
+        case .idle, .connecting, .open, .reconnecting, .failed: return false
+        }
+    }
     public var label: String {
         switch self {
         case .idle: return "Offline"

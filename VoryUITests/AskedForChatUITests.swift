@@ -20,14 +20,14 @@ final class AskedForChatUITests: XCTestCase {
     /// The link names no bot, so the gateway is asked for the chat's bot before its page can open it.
     private static let link = URL(string: "vory://chat/20260921_154212_a1b2c3")!
     private static let home = URL(string: "vory://home")!
-    private static let failedTitle = "Could not open chat"
+    private static let failedTitles = ["Could not open chat", "Couldn't reach Workshop"]
 
     private func pause(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
     private func byID(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
     private func shows(_ e: XCUIElement) -> Bool { e.exists && e.isHittable }
     private var dock: XCUIElement { byID("chat.dock") }
     private var chatInFront: Bool { shows(dock) }
-    private var failed: Bool { app.staticTexts[Self.failedTitle].firstMatch.exists }
+    private var failed: Bool { Self.failedTitles.contains { app.staticTexts[$0].firstMatch.exists } }
     private var window: String { let f = app.windows.firstMatch.frame; return "\(Int(f.width))x\(Int(f.height))" }
     /// The path's readout: "count N", then what happened to it, oldest first.
     private var path: [String] {

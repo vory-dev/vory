@@ -9,13 +9,18 @@ struct ChatNotOpened: Equatable {
     private(set) var maybeElsewhere = false
 
     /// `why`: the error's own words. `gateway`: the name of the gateway that was asked. `stray`: the chat was asked for by a
-    /// notification that matches no saved gateway.
-    init(why: String, failure: ChatSession.OpenFailure?, gateway: String, stray: Bool) {
+    /// notification that matches no saved gateway. `state`: that gateway's socket now, while it's the one in use. With no name
+    /// to give, the words stay the plain ones.
+    init(why: String, failure: ChatSession.OpenFailure?, gateway: String, stray: Bool, state: SocketState? = nil) {
         detail = why
+        guard !gateway.isEmpty else { return }
         if failure == .noSuchChat, stray {
             title = "This chat isn't on \(gateway)"
             detail = "The notification may be from a gateway that isn't saved on this device, or that has a different address here."
             maybeElsewhere = true
+        } else if failure == .noAnswer, state?.failsThoughAnswered != true {
+            title = "Couldn't reach \(gateway)"
+            detail = "Check that the gateway is running and that this device can connect to it."
         }
     }
 
@@ -36,6 +41,9 @@ struct ConversationView: View {
 
     @State private var chat: ChatSession?
     @State private var loadError: String?
+    @State private var loadFailure: ChatSession.OpenFailure?
+    /// The gateway that was asked when there's no chat. Another one may be in use by the time the page is read.
+    @State private var loadAsked: GatewayConnection?
     @State private var showContext = false
     #if os(iOS)
     @State private var showBarContextPopover = false
@@ -331,7 +339,7 @@ struct ConversationView: View {
                     // restored when the chat opens, cleared by a send (the composer empties the text).
                     .onChange(of: composerText) { _, t in ComposerDrafts.save(t, for: chat) }
             } else if let loadError {
-                ContentUnavailableView("Could not open chat", systemImage: "exclamationmark.triangle", description: Text(loadError))
+                notOpened(loadError, loadFailure, on: loadAsked).page
             } else {
                 ProgressView("Opening…")
             }
@@ -609,23 +617,26 @@ struct ConversationView: View {
             }
         } catch {
             // Cancelled: the page went, or it tries again. The next run says how it ends.
-            if !Task.isCancelled { couldNotOpen(error.localizedDescription) }
+            if !Task.isCancelled { couldNotOpen(error.localizedDescription, ChatSession.OpenFailure(error), on: runtime.connection) }
         }
     }
 
-    /// What the page says in place of a chat that couldn't be opened on `runtime`'s gateway.
-    private func notOpened(_ why: String, _ failure: ChatSession.OpenFailure?, on runtime: GatewayRuntime?) -> ChatNotOpened {
-        ChatNotOpened(why: why, failure: failure, gateway: runtime?.connection.name ?? "",
-                      stray: inChats && route.storedID != nil && model.strayChat == route.storedID)
+    /// What the page says in place of a chat that couldn't be opened on this gateway.
+    private func notOpened(_ why: String, _ failure: ChatSession.OpenFailure?, on gateway: GatewayConnection?) -> ChatNotOpened {
+        let inUse = model.runtime.flatMap { $0.connection.id == gateway?.id ? $0 : nil }
+        return ChatNotOpened(why: why, failure: failure, gateway: gateway?.name ?? "",
+                             stray: inChats && route.storedID != nil && model.strayChat == route.storedID, state: inUse?.socketState)
     }
     /// The same for a chat whose attach failed; nil while there's something of the chat to show.
     private func notOpened(_ chat: ChatSession) -> ChatNotOpened? {
         guard let why = chat.resumeError, chat.items.isEmpty else { return nil }
-        return notOpened(why, chat.openFailure, on: chat.runtime)
+        return notOpened(why, chat.openFailure, on: chat.runtime.connection)
     }
 
-    private func couldNotOpen(_ why: String) {
+    private func couldNotOpen(_ why: String, _ failure: ChatSession.OpenFailure? = nil, on gateway: GatewayConnection? = nil) {
         loadError = why
+        loadFailure = failure
+        loadAsked = gateway
         model.chatFailed(route, inChats: inChats)
     }
 
