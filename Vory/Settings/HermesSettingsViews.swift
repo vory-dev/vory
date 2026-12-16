@@ -38,19 +38,19 @@ struct ModelSettingsView: View {
     }
 
     @Environment(AppModel.self) private var model
-    @State private var options: ModelOptionsResult?
-    @State private var auxiliary: JSONValue?
-    @State private var error: String?
-    @State private var confirm: (message: String, provider: String, modelName: String, scope: String, task: String?)?
-    @State private var refreshing = false
+    @State private var models = BotModels()
 
     let bot: PageBot?
 
     var body: some View {
         SettingsList {
+            PageBotPickerSection(scope: .hermesSetup)
             SettingsHeaderSection(title: "Model", symbol: "cpu", color: .blue, description: "The default model and provider for this bot.")
             DemoReadOnlyNote()
-            if let o = options {
+            // With the models there too: a pick the gateway refused is said on the page it was made on. The same words once.
+            if let refusal = models.refusal { said(refusal) }
+            if let trouble = models.loadError, trouble != models.refusal { said(trouble) }
+            if let o = models.options {
                 Section {
                     // The gateway's model id carries its provider ("anthropic/…"): shown as it is,
                     // the provider put in front only when the id lacks it (it read "x/x/model").
@@ -58,13 +58,13 @@ struct ModelSettingsView: View {
                     // The gateway keeps each provider's model list for an hour and serves a
                     // stale one for up to a week while it refreshes behind; only an explicit
                     // refresh asks every provider again (15 s or more).
-                    Button { Task { await load(refresh: true) } } label: {
-                        HStack { Label(refreshing ? "Asking the providers…" : "Refresh model list", systemImage: "arrow.clockwise"); if refreshing { Spacer(); ProgressView().controlSize(.small) } }
+                    Button { Task { await models.load(bot, refresh: true) } } label: {
+                        HStack { Label(models.refreshing ? "Asking the providers…" : "Refresh model list", systemImage: "arrow.clockwise"); if models.refreshing { Spacer(); ProgressView().controlSize(.small) } }
                     }
-                    .disabled(refreshing)
-                    modelMenu(title: "Change default model", providers: o.providers) { p, m in Task { await set(scope: "main", task: nil, provider: p, model: m, confirmed: false) } }
+                    .disabled(models.refreshing)
+                    modelMenu(title: "Change default model", providers: o.providers) { p, m in save(BotModels.Pick(row: .init(scope: "main", task: nil), provider: p, model: m)) }
                 } header: { Text("Main model") } footer: { Text("Writes model.default and model.provider in this profile's config.yaml. New sessions use it; running chats keep their own model.") }
-                if let tasks = auxiliary?["tasks"]?.arrayValue {
+                if let tasks = models.auxiliary?["tasks"]?.arrayValue {
                     Section("Auxiliary models") {
                         ForEach(tasks, id: \.self) { t in
                             let task = t["task"]?.stringValue ?? ""
@@ -72,23 +72,22 @@ struct ModelSettingsView: View {
                             let mdl = t["model"]?.stringValue ?? ""
                             // The model id may name its provider already: not repeated (as Current).
                             modelMenu(title: task.replacingOccurrences(of: "_", with: " ").capitalized + ": " + (mdl.isEmpty ? prov : Self.currentModelLine(provider: prov, model: mdl)), providers: o.providers, allowAuto: true) { p, m in
-                                Task { await set(scope: "auxiliary", task: task, provider: p, model: m, confirmed: false) }
+                                save(BotModels.Pick(row: .init(scope: "auxiliary", task: task), provider: p, model: m))
                             }
                         }
                     }
                 }
-            } else if let error {
-                if RestartRequiredCallout.matches(error) { RestartRequiredCallout(message: error) }
-                else { Text(error).foregroundStyle(.red) }
-            } else { ProgressView() }
+            } else if models.loadError == nil { ProgressView() }
         }
-        .reloadable { await load(refresh: true) }
-        .task { await load() }
-        .alert("Confirm model", isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } })) {
-            Button("Use it anyway") { if let c = confirm { Task { await set(scope: c.scope, task: c.task, provider: c.provider, model: c.modelName, confirmed: true) } } }
+        .reloadable { await models.load(bot, refresh: true) }
+        .task { await models.load(bot) }
+        .alert("Confirm model", isPresented: Binding(get: { models.confirm != nil }, set: { if !$0 { models.confirm = nil } })) {
+            Button("Use it anyway") { if let c = models.confirm { save(c.pick, confirmed: true) } }
             Button("Cancel", role: .cancel) {}
-        } message: { Text(confirm?.message ?? "") }
+        } message: { Text(models.confirm?.message ?? "") }
     }
+
+    private func save(_ pick: BotModels.Pick, confirmed: Bool = false) { Task { await models.save(pick, confirmed: confirmed, for: bot) } }
 
     private func modelMenu(title: String, providers: [ModelProvider], allowAuto: Bool = false, pick: @escaping (String, String) -> Void) -> some View {
         Menu {
@@ -103,27 +102,10 @@ struct ModelSettingsView: View {
         .disabled(model.isInDemo)
     }
 
-    private func load(refresh: Bool = false) async {
-        guard let bot else { return }
-        if refresh { refreshing = true }
-        defer { refreshing = false }
-        do {
-            options = try await bot.runtime.api.get("/api/model/options", query: refresh ? [URLQueryItem(name: "refresh", value: "true")] : [], profile: bot.name)
-            auxiliary = try? await bot.runtime.api.get("/api/model/auxiliary", profile: bot.name)
-            error = nil
-        } catch { self.error = error.localizedDescription }
-    }
-
-    private func set(scope: String, task: String?, provider: String, model: String, confirmed: Bool) async {
-        guard let bot else { return }
-        var body: [String: JSONValue] = ["scope": .string(scope), "provider": .string(provider), "model": .string(model)]
-        if let task { body["task"] = .string(task) }
-        if confirmed { body["confirm_expensive_model"] = true }
-        do {
-            let r: JSONValue = try await bot.runtime.api.send("POST", "/api/model/set", profile: bot.name, json: .object(body))
-            if r["confirm_required"]?.boolValue == true { confirm = (r["confirm_message"]?.stringValue ?? "This model may be expensive.", provider, model, scope, task); return }
-            await load()
-        } catch { self.error = error.localizedDescription }
+    /// What the gateway said, with the way out where it is a restart.
+    @ViewBuilder private func said(_ words: String) -> some View {
+        if let bot, RestartRequiredCallout.matches(words) { RestartRequiredCallout(message: words, bot: bot) }
+        else { Text(words).foregroundStyle(.red) }
     }
 }
 
@@ -138,6 +120,7 @@ struct ConfigFormView: View {
     @State private var saving: Set<String> = []
     /// What the gateway has taken since the config was last read, by key.
     @State private var saved: [String: JSONValue] = [:]
+    @State private var loads = LatestLoad()
 
     let bot: PageBot?
 
@@ -156,6 +139,7 @@ struct ConfigFormView: View {
 
     var body: some View {
         SettingsList {
+            PageBotPickerSection(scope: .hermesSetup)
             SettingsHeaderSection(title: "Config", symbol: "slider.horizontal.3", color: .gray, description: "Every setting in this bot's config, grouped the way the gateway reports them.")
             DemoReadOnlyNote()
             if let error { Text(error).foregroundStyle(.red).font(.footnote) }
@@ -223,12 +207,15 @@ struct ConfigFormView: View {
 
     private func load() async {
         guard let bot else { return }
+        let turn = loads.next()
         do {
-            config = try await bot.runtime.api.get("/api/config", profile: bot.name)
-            saved = [:]
-            schema = try await bot.runtime.api.get("/api/config/schema", profile: bot.name)
-            error = nil
-        } catch { self.error = error.localizedDescription }
+            let values: JSONValue = try await bot.runtime.api.get("/api/config", profile: bot.name)
+            guard turn.counts else { return }
+            config = values; saved = [:]
+            let fields: ConfigSchemaResponse = try await bot.runtime.api.get("/api/config/schema", profile: bot.name)
+            guard turn.counts else { return }
+            schema = fields; error = nil
+        } catch { if turn.reportsFailure { self.error = error.localizedDescription } }
     }
 
     private func write(_ dotted: String, _ v: JSONValue) async {
@@ -337,6 +324,7 @@ struct EnvView: View {
     @State private var search = ""
     @State private var showAdd = false
     @State private var newKey = ""
+    @State private var loads = LatestLoad()
 
     let bot: PageBot?
     private var grouped: [(String, [String])] {
@@ -347,6 +335,7 @@ struct EnvView: View {
 
     var body: some View {
         SettingsList {
+            PageBotPickerSection(scope: .hermesSetup)
             SettingsHeaderSection(title: "API Keys & Environment", symbol: "key.fill", color: .orange, description: "Provider keys and environment variables the gateway uses.")
             DemoReadOnlyNote()
             if let error { Text(error).foregroundStyle(.red).font(.footnote) }
@@ -401,8 +390,11 @@ struct EnvView: View {
 
     private func load() async {
         guard let bot else { return }
-        do { vars = try await bot.runtime.api.get("/api/env", profile: bot.name); error = nil }
-        catch { self.error = error.localizedDescription }
+        let turn = loads.next()
+        do {
+            let answer: [String: EnvVarInfo] = try await bot.runtime.api.get("/api/env", profile: bot.name)
+            if turn.counts { vars = answer; error = nil }
+        } catch { if turn.reportsFailure { self.error = error.localizedDescription } }
     }
 
     private func save(_ key: String, _ value: String) async {
@@ -431,10 +423,12 @@ struct ToolsView: View {
     @Environment(AppModel.self) private var model
     @State private var toolsets: [ToolsetInfo] = []
     @State private var error: String?
+    @State private var loads = LatestLoad()
     let bot: PageBot?
 
     var body: some View {
         SettingsList {
+            PageBotPickerSection(scope: .more)
             SettingsHeaderSection(title: "Tools", symbol: "wrench.and.screwdriver", color: .teal, description: "What the bot may do: each tool on or off.")
             DemoReadOnlyNote()
             if let error { Text(error).foregroundStyle(.red).font(.footnote) }
@@ -457,8 +451,11 @@ struct ToolsView: View {
 
     private func load() async {
         guard let bot else { return }
-        do { toolsets = try await bot.runtime.api.get("/api/tools/toolsets", profile: bot.name); error = nil }
-        catch { self.error = error.localizedDescription }
+        let turn = loads.next()
+        do {
+            let answer: [ToolsetInfo] = try await bot.runtime.api.get("/api/tools/toolsets", profile: bot.name)
+            if turn.counts { toolsets = answer; error = nil }
+        } catch { if turn.reportsFailure { self.error = error.localizedDescription } }
     }
 
     private func toggle(_ t: ToolsetInfo, _ enabled: Bool) async {
@@ -475,10 +472,12 @@ struct SkillsView: View {
     @State private var skills: [SkillInfo] = []
     @State private var error: String?
     @State private var search = ""
+    @State private var loads = LatestLoad()
     let bot: PageBot?
 
     var body: some View {
         SettingsList {
+            PageBotPickerSection(scope: .more)
             SettingsHeaderSection(title: "Skills", symbol: "sparkles", color: .purple, description: "The skills installed for this bot and what they add.")
             DemoReadOnlyNote()
             if let error { Text(error).foregroundStyle(.red).font(.footnote) }
@@ -499,8 +498,11 @@ struct SkillsView: View {
 
     private func load() async {
         guard let bot else { return }
-        do { skills = try await bot.runtime.api.get("/api/skills", profile: bot.name); error = nil }
-        catch { self.error = error.localizedDescription }
+        let turn = loads.next()
+        do {
+            let answer: [SkillInfo] = try await bot.runtime.api.get("/api/skills", profile: bot.name)
+            if turn.counts { skills = answer; error = nil }
+        } catch { if turn.reportsFailure { self.error = error.localizedDescription } }
     }
 
     private func toggle(_ s: SkillInfo, _ enabled: Bool) async {
@@ -518,10 +520,12 @@ struct MCPView: View {
     @State private var error: String?
     @State private var testResult: String?
     @State private var pendingDelete: MCPServerInfo?
+    @State private var loads = LatestLoad()
     let bot: PageBot?
 
     var body: some View {
         SettingsList {
+            PageBotPickerSection(scope: .more)
             SettingsHeaderSection(title: "MCP Servers", symbol: "point.3.connected.trianglepath.dotted", color: .mint, description: "External tool servers the bot can call, and whether each is on.")
             DemoReadOnlyNote()
             if let error { Text(error).foregroundStyle(.red).font(.footnote) }
@@ -552,11 +556,11 @@ struct MCPView: View {
 
     private func load() async {
         guard let bot else { return }
+        let turn = loads.next()
         do {
             let raw: JSONValue = try await bot.runtime.api.get("/api/mcp/servers", profile: bot.name)
-            servers = Self.parse(raw)
-            error = nil
-        } catch { self.error = error.localizedDescription }
+            if turn.counts { servers = Self.parse(raw); error = nil }
+        } catch { if turn.reportsFailure { self.error = error.localizedDescription } }
     }
 
     static func parse(_ raw: JSONValue) -> [MCPServerInfo] {
@@ -602,14 +606,15 @@ struct MCPView: View {
 struct ApprovalsView: View {
     @Environment(AppModel.self) private var model
     @State private var rules = ApprovalRules()
-    private var rt: GatewayRuntime? { model.runtime }
-    private var pageBot: PageBot? { PageBot(current: rt) }
+    /// Not in a `BotPage`: what it shows goes by the bot already, and a refused save stays on the page after another is picked.
+    private var pageBot: PageBot? { model.pageBot(on: .hermesSetup) }
     /// The picker's titles by the gateway's mode, for the demo's read-only row.
     static let modeTitles = ["smart": "Smart", "manual": "Manual", "off": "Off"]
 
     var body: some View {
         let bot = pageBot
         SettingsList {
+            PageBotPickerSection(scope: .hermesSetup)
             SettingsHeaderSection(title: "Approvals", symbol: "checkmark.shield", color: .green, description: "How commands get approved — manual, smart or off — and what is always allowed.")
             DemoReadOnlyNote()
             if let bot {
@@ -693,6 +698,7 @@ struct CronView: View {
     @State private var raw: [String: JSONValue] = [:]
     @State private var error: String?
     @State private var showCreate = false
+    @State private var loads = LatestLoad()
     let rt: GatewayRuntime?
     /// Add scheduled task, where the gateway can make one (#428, `CronCreateSupport`).
     private var canCreate: Bool { CronCreateSupport.shared.canCreate(on: rt) }
@@ -737,9 +743,11 @@ struct CronView: View {
 
     private func load() async {
         guard let rt else { return }
+        let turn = loads.next()
         do {
             // No profile filter: the dashboard lists every profile's jobs when none is given.
             let r: JSONValue = try await rt.api.get("/api/cron/jobs")
+            guard turn.counts else { return }
             let arr = r["jobs"]?.arrayValue ?? r["items"]?.arrayValue ?? r.arrayValue ?? []
             var out: [CronJob] = []; var rawMap: [String: JSONValue] = [:]
             for j in arr {
@@ -754,7 +762,7 @@ struct CronView: View {
             jobs = out; raw = rawMap; error = nil
             // The list is the gateway's word that it keeps scheduled tasks: the + comes with it (`CronCreateSupport`).
             await CronCreateSupport.shared.listLoaded(on: rt)
-        } catch { self.error = error.localizedDescription }
+        } catch { if turn.reportsFailure { self.error = error.localizedDescription } }
     }
 }
 
@@ -1060,6 +1068,7 @@ struct SessionsView: View {
     @State private var error: String?
     @State private var stats: JSONValue?
     @State private var showAdvanced = false
+    @State private var loads = LatestLoad()
     let bot: PageBot?
     /// The Sessions tab's root under the phone's morph bar, which draws Options.
     private var barDrawsOptions: Bool { MorphTopBar.active(model) && barTab == .sessions }
@@ -1068,6 +1077,7 @@ struct SessionsView: View {
 
     var body: some View {
         SettingsList {
+            PageBotPickerSection(scope: .more)
             SettingsHeaderSection(title: "Sessions", symbol: "list.bullet.rectangle", color: .cyan, description: "Every conversation on the gateway, with search and storage.")
             if let error { Text(error).foregroundStyle(.red).font(.footnote) }
             Section {
@@ -1108,17 +1118,22 @@ struct SessionsView: View {
 
     private func load() async {
         guard let bot else { return }
+        let turn = loads.next()
         do {
+            let found: [StoredSession]
             if search.isEmpty {
                 let r: SessionListResponse = try await bot.runtime.api.get("/api/sessions", query: [URLQueryItem(name: "archived", value: "include"), URLQueryItem(name: "limit", value: "100")], profile: bot.name)
-                sessions = r.sessions
+                found = r.sessions
             } else {
                 let r: JSONValue = try await bot.runtime.api.get("/api/sessions/search", query: [URLQueryItem(name: "q", value: search)], profile: bot.name)
-                sessions = (r["sessions"]?.arrayValue ?? r["results"]?.arrayValue ?? []).compactMap { try? $0.decode(StoredSession.self) }
+                found = (r["sessions"]?.arrayValue ?? r["results"]?.arrayValue ?? []).compactMap { try? $0.decode(StoredSession.self) }
             }
-            stats = try? await bot.runtime.api.get("/api/sessions/stats", profile: bot.name)
-            error = nil
-        } catch { self.error = error.localizedDescription }
+            guard turn.counts else { return }
+            sessions = found
+            let totals: JSONValue? = try? await bot.runtime.api.get("/api/sessions/stats", profile: bot.name)
+            guard turn.counts else { return }
+            stats = totals; error = nil
+        } catch { if turn.reportsFailure { self.error = error.localizedDescription } }
     }
 
     private func delete(_ s: StoredSession) async {
@@ -1139,9 +1154,11 @@ struct ChannelsView: View {
     let bot: PageBot?
     @State private var platforms: [JSONValue] = []
     @State private var error: String?
+    @State private var loads = LatestLoad()
 
     var body: some View {
         SettingsList {
+            PageBotPickerSection(scope: .more)
             SettingsHeaderSection(title: "Channels", symbol: "antenna.radiowaves.left.and.right", color: .brown, description: "Messaging platforms the gateway is connected to.")
             if let error { Text(error).foregroundStyle(.red).font(.footnote) }
             ForEach(Array(platforms.enumerated()), id: \.offset) { _, p in
@@ -1156,14 +1173,19 @@ struct ChannelsView: View {
             }
             Section { Text("Channel setup (bot tokens, allowlists) happens on the gateway machine or its web dashboard.").font(.footnote).foregroundStyle(.secondary) }
         }
-        .task {
-            guard let bot else { return }
-            do {
-                let raw: JSONValue = try await bot.runtime.api.get("/api/messaging/platforms", profile: bot.name)
-                let container = raw["platforms"] ?? raw
-                if let arr = container.arrayValue { platforms = arr }
-                else if let obj = container.objectValue { platforms = obj.keys.sorted().map { k in var o = obj[k]?.objectValue ?? [:]; o["id"] = .string(k); return .object(o) } }
-            } catch { self.error = error.localizedDescription }
-        }
+        .task { await load() }
+    }
+
+    private func load() async {
+        guard let bot else { return }
+        let turn = loads.next()
+        do {
+            let raw: JSONValue = try await bot.runtime.api.get("/api/messaging/platforms", profile: bot.name)
+            guard turn.counts else { return }
+            let container = raw["platforms"] ?? raw
+            if let arr = container.arrayValue { platforms = arr }
+            else if let obj = container.objectValue { platforms = obj.keys.sorted().map { k in var o = obj[k]?.objectValue ?? [:]; o["id"] = .string(k); return .object(o) } }
+            error = nil
+        } catch { if turn.reportsFailure { self.error = error.localizedDescription } }
     }
 }

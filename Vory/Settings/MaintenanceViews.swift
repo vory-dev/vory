@@ -5,16 +5,15 @@ import VoryCore
 /// Shown wherever the dashboard answers 503 "Restart required": the process is serving code
 /// older than its checkout on disk and refuses risky imports until it is restarted.
 struct RestartRequiredCallout: View {
-    @Environment(AppModel.self) private var model
     var message: String
+    /// The bot on the page: Restart is for its gateway.
+    var bot: PageBot
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Label("Hermes needs a restart", systemImage: "arrow.triangle.2.circlepath").font(.headline)
             Text(message).font(.footnote).foregroundStyle(.secondary)
-            if let rt = model.runtime {
-                MaintenanceButtons(runtime: rt, compact: true)
-            }
+            MaintenanceButtons(runtime: bot.runtime, profile: bot.name, compact: true)
         }
         .padding(.vertical, 4)
     }

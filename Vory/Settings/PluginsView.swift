@@ -3,23 +3,24 @@ import VoryCore
 
 /// Settings › Plugins: what is installed on the gateway, Vory's own companion first.
 struct PluginsView: View {
-    @Environment(AppModel.self) private var model
     @State private var hub: PluginsHub?
     @State private var error: String?
     @State private var loading = false
+    @State private var loads = LatestLoad()
+    let bot: PageBot?
 
-    private var runtime: GatewayRuntime? { model.runtime }
     private static func isCompanion(_ p: PluginsHub.Plugin) -> Bool { let n = p.name.lowercased(); return n.contains("vory") || n == "hermes-push" || n == "hermes_push" }
     private var companion: PluginsHub.Plugin? { hub?.plugins.first(where: Self.isCompanion) }
     private var others: [PluginsHub.Plugin] { (hub?.plugins ?? []).filter { !Self.isCompanion($0) && $0.userHidden != true }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending } }
 
     var body: some View {
         SettingsList {
+            PageBotPickerSection(scope: .more)
             SettingsHeaderSection(title: "Plugins", symbol: "puzzlepiece.extension.fill", color: .orange,
                                   description: "Everything the gateway loads beside the agent itself: Vory's companion, the plugins you installed, and the ones Hermes ships with.")
             Section {
                 if let c = companion {
-                    PluginRow(plugin: c, highlight: true)
+                    PluginRow(plugin: c, highlight: true, bot: bot)
                     let bundled = PushSetupModel.bundledPluginVersion
                     if let v = c.version, v != bundled {
                         Label("This build carries companion \(bundled); Settings › Companion updates it.", systemImage: "arrow.down.circle")
@@ -33,7 +34,7 @@ struct PluginsView: View {
             Section {
                 if loading, hub == nil { ProgressView() }
                 if let error { Text(error).font(.footnote).foregroundStyle(.red) }
-                ForEach(others) { p in PluginRow(plugin: p, highlight: false) }
+                ForEach(others) { p in PluginRow(plugin: p, highlight: false, bot: bot) }
                 if hub != nil, others.isEmpty { Text("No other plugins.").foregroundStyle(.secondary) }
             } header: { Text("On the gateway") } footer: {
                 Text("Enabling, disabling and installing happen on the gateway (hermes plugins …) or its dashboard; the list here follows.")
@@ -41,16 +42,19 @@ struct PluginsView: View {
         }
         .untitledPage()
         .reloadable { await load() }
-        .task(id: runtime?.connection.id) { await load() }
+        .task { await load() }
     }
 
     private func load() async {
-        guard let rt = runtime else { return }
-        loading = true; defer { loading = false }
+        guard let bot else { return }
+        let turn = loads.next()
+        loading = true; defer { if turn.counts { loading = false } }
         do {
-            hub = try await rt.api.get("/api/dashboard/plugins/hub", profile: rt.selectedProfile)
-            error = nil
+            let answer: PluginsHub = try await bot.runtime.api.get("/api/dashboard/plugins/hub", profile: bot.name)
+            guard turn.counts else { return }
+            hub = answer; error = nil
         } catch {
+            guard turn.reportsFailure else { return }
             if let e = error as? HermesAPIError, case .http(let code, _) = e, code == 404 { self.error = "This gateway has no plugins hub yet (it needs a newer Hermes)." }
             else if let e = error as? HermesAPIError, case .decoding = e { self.error = "This gateway answered without a plugin list (it needs a newer Hermes)." }
             else { self.error = error.localizedDescription }
@@ -61,6 +65,7 @@ struct PluginsView: View {
 struct PluginRow: View {
     var plugin: PluginsHub.Plugin
     var highlight: Bool
+    var bot: PageBot?
 
     private var status: (text: String, color: Color) {
         switch plugin.runtimeStatus ?? "" {
@@ -72,7 +77,7 @@ struct PluginRow: View {
     }
 
     var body: some View {
-        NavigationLink { PluginDetailView(plugin: plugin).pushedPage() } label: {
+        NavigationLink { PluginDetailView(plugin: plugin).leaves(with: bot, on: .more).pushedPage() } label: {
             HStack(spacing: 12) {
                 Image(systemName: highlight ? "bell.badge.fill" : plugin.hasDashboardManifest == true ? "rectangle.on.rectangle" : "puzzlepiece.extension")
                     .foregroundStyle(highlight ? Color.vory : .secondary).frame(width: 24)

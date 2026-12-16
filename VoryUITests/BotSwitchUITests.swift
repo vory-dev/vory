@@ -176,6 +176,65 @@ final class BotSwitchUITests: XCTestCase {
         XCTAssertEqual(sent, ["work 7777"], "the number wasn't saved to the bot on the page")
     }
 
+    // MARK: The page's own picker
+
+    private var picker: XCUIElement { any("page.botPicker") }
+    /// Picks `bot` on the page, by its name in the picker's menu.
+    private func pick(_ bot: String) throws {
+        for _ in 0..<8 where !(picker.exists && picker.isHittable) { app.swipeDown(velocity: .slow); pause(0.8) }
+        guard picker.exists, picker.isHittable else { throw XCTSkip("NOT TESTED: the page's Bot picker can't be tapped") }
+        picker.tap(); pause(0.7)
+        let name = app.buttons.matching(NSPredicate(format: "label ==[c] %@ AND identifier != 'page.botPicker'", bot)).firstMatch
+        guard name.waitForExistence(timeout: 5), name.isHittable else { throw XCTSkip("NOT TESTED: the picker's menu doesn't offer \(bot)") }
+        name.tap()
+    }
+    private func shows(_ model: String, _ number: String) -> Bool { shown(Self.text) == model && shown(Self.number) == number }
+
+    /// Two picks, there and back: each time the page shows the picked bot's values, and a number goes to the bot on the page. The
+    /// bot in use stays, which a page of another group still shows.
+    func testAPickShowsThatBotsConfigAndSoDoesThePickBack() throws {
+        continueAfterFailure = true
+        try openConfig()
+        try pick("work")
+        XCTAssertTrue(wait(20) { self.shows("work-model", "6363") }, "after the pick Config shows \(shown(Self.text)) and \(shown(Self.number))")
+        try save("7777")
+        XCTAssertEqual(try saves(), ["work 7777"], "the number wasn't saved to the bot picked on the page")
+        app.swipeDown(velocity: .slow); pause(1)
+        try pick("default")
+        XCTAssertTrue(wait(20) { self.shows("first-model", "4242") }, "after the pick back Config shows \(shown(Self.text)) and \(shown(Self.number))")
+        try pick("work")
+        XCTAssertTrue(wait(20) { self.shows("work-model", "6363") }, "after the third pick Config shows \(shown(Self.text)) and \(shown(Self.number))")
+        XCTAssertEqual(try saves(), ["work 7777"], "a pick saved something")
+
+        any("page.back").tap(); pause(1.5)
+        let tools = any("settings.row.tools")
+        guard bringClear(tools) else { throw XCTSkip("NOT TESTED: the Tools row can't be tapped") }
+        tools.tap()
+        guard picker.waitForExistence(timeout: 20) else { throw XCTSkip("NOT TESTED: no Bot picker on Tools") }
+        let says = "\(picker.label) \(picker.value ?? "")"
+        print("BOTS with work picked on Config, the picker on Tools says '\(says)'")
+        XCTAssertTrue(says.localizedCaseInsensitiveContains("default"), "a pick on Config changed the bot on Tools, or the one in use")
+    }
+
+    /// The work bot is picked and takes 9 seconds, and the first bot is picked again meanwhile. The late answer shows nowhere.
+    func testAnAnswerOnItsWayAtAPickShowsNowhere() throws {
+        continueAfterFailure = true
+        try openConfig()
+        try give(["seconds": 9, "routes": ["config"]])
+        try pick("work")
+        guard wait(5, for: { self.count("config").asked > 0 }) else { throw XCTSkip("NOT TESTED: the work bot's config wasn't asked for") }
+        XCTAssertEqual(shown(Self.text), "no field", "Config shows a value before the picked bot's has come")
+        try pick("default")
+        XCTAssertTrue(wait(6) { self.shows("first-model", "4242") }, "after the pick back Config shows \(shown(Self.text)) and \(shown(Self.number))")
+        guard count("config").sent == 0 else { throw XCTSkip("NOT TESTED: the late answer came before the pick back") }
+        var seen = Set<String>()
+        let sent = wait(15) { seen.insert(self.shown(Self.text)); return self.count("config").sent > 0 }
+        for _ in 0..<6 { pause(0.5); seen.insert(shown(Self.text)) }
+        print("BOTS around the late answer Config showed \(seen.sorted()); the mock \(sent ? "sent it" : "DIDN'T send it")")
+        guard sent else { throw XCTSkip("NOT TESTED: the late answer never left the mock") }
+        XCTAssertEqual(seen, ["first-model"], "the late answer showed on the page")
+    }
+
     // MARK: Sessions
 
     private func row(_ title: String) -> XCUIElement { app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch }

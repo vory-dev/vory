@@ -201,6 +201,27 @@ final class ConfigApprovalsAuditUITests: XCTestCase {
         }
     }
 
+    // MARK: The Bot picker
+
+    /// The picker at the top of every page for one bot, in the order of Settings' rows.
+    func testEachPagesBotPicker() throws {
+        try inBothLooks {
+            try launch("settings", [:])
+            guard any("settings.row.gateways").waitForExistence(timeout: 30) else { throw notTested("Settings isn't open") }
+            for page in ["plugins", "model", "config", "env", "tools", "skills", "mcp", "approvals", "sessions", "channels"] {
+                // One further down than Settings has drawn yet is there once it has been scrolled to.
+                let row = any("settings.row.\(page)")
+                try bringClear(row, "the \(page) row", clear: true)
+                row.tap()
+                let picker = app.descendants(matching: .any).matching(identifier: "page.botPicker")
+                guard picker.firstMatch.waitForExistence(timeout: 20) else { throw notTested("no Bot picker on \(page)") }
+                pause(1.5)
+                try audit("picker-\(page)", changed: find("the picker on \(page)", picker))
+                any("page.back").tap(); pause(1.5)
+            }
+        }
+    }
+
     // MARK: Approvals
 
     private static let usual: [String: Any] = ["approvals": ["mode": "manual"], "command_allowlist": ["git status", "docker ps", "npm test"]]

@@ -278,7 +278,7 @@ private struct MainSplitView: View {
         case .files: GatewayPage { FilesView(rt: $0) }
         case .projects: NavigationStack { GatewayPage { ProjectsView(rt: $0) } }
         case .status: NavigationStack { StatusView() }
-        case .sessions: NavigationStack { BotPage { SessionsView(bot: $0) } }
+        case .sessions: NavigationStack { BotPage(.more) { SessionsView(bot: $0) } }
         case .cron: NavigationStack { GatewayPage { CronView(rt: $0) } }
         case .kanban: NavigationStack { GatewayPage { MacBoardView(rt: $0) } }
         case .approvals: NavigationStack { ApprovalsView() }

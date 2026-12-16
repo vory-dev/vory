@@ -138,9 +138,9 @@ final class DemoReadOnlyUITests: XCTestCase {
     }
 
     /// What stays enabled in the demo, exactly: the bar's Back and the tab bar (by identifier), Model's Refresh (it only
-    /// reads), and Profile's bot rows (choosing which bot Settings shows is the app's own). The search fields are search
-    /// fields, not text fields, so no query below catches them. Each allowance is printed as it's used.
-    static let allowedIDs: Set<String> = ["page.back", "chat.back", "profile.row"]
+    /// reads), and Profile's bot rows and the pages' Bot picker (choosing which bot Settings or a page shows is the app's own).
+    /// The search fields are search fields, not text fields, so no query below catches them. Each allowance is printed as it's used.
+    static let allowedIDs: Set<String> = ["page.back", "chat.back", "profile.row", "page.botPicker"]
     static let allowedLabels: Set<String> = ["Refresh model list", "Asking the providers…"]
 
     /// Vory's own tab bar (VoryTabBar) is a view of the app's, not a UITabBar, so `app.tabBars` doesn't find it: its

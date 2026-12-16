@@ -14,16 +14,6 @@ struct PageBot: Hashable {
         hasher.combine(name)
     }
 
-    /// The app's current bot, where there is a gateway.
-    @MainActor init?(current runtime: GatewayRuntime?) {
-        guard let runtime else { return nil }
-        self.init(runtime: runtime, name: runtime.selectedProfile)
-    }
-    init(runtime: GatewayRuntime, name: String?) {
-        self.runtime = runtime
-        self.name = name
-    }
-
     @MainActor var label: String { runtime.profiles.first { $0.name == name }?.label ?? name ?? "this bot" }
 }
 
@@ -57,8 +47,7 @@ struct PageBot: Hashable {
     private var loadError: String?
     /// A save the gateway refused. It names its bot, and stays when the page has moved on to another.
     private(set) var saveError: String?
-    /// Counts the loads: an answer that comes after a later load was asked for is dropped.
-    @ObservationIgnored private var loads = 0
+    private let loads = LatestLoad()
     @ObservationIgnored private var sending: Task<Void, Never>?
     /// The rows whose save hasn't been answered yet, each with its bot.
     private var saving: [(bot: PageBot, row: Row)] = []
@@ -84,20 +73,17 @@ struct PageBot: Hashable {
 
     private func read(_ page: PageBot?) async {
         if bot != page { bot = page; shown = nil; loadError = nil }
-        loads += 1
+        let turn = loads.next()
         guard let page else { return }
-        let mine = loads
         do {
             let config = try await Self.config(of: page)
-            guard mine == loads else { return }
+            guard turn.counts else { return }
             shown = Values(mode: Self.mode(config["approvals"]?["mode"]),
                            timeout: config["approvals"]?["timeout"]?.doubleValue ?? 300,
                            allowlist: config["command_allowlist"]?.arrayValue?.compactMap(\.stringValue) ?? [])
             loadError = nil
         } catch {
-            // Leaving the page ends its load: nothing went wrong.
-            guard mine == loads, !Task.isCancelled else { return }
-            loadError = error.localizedDescription
+            if turn.reportsFailure { loadError = error.localizedDescription }
         }
     }
 
