@@ -54,8 +54,10 @@ struct MacVoiceHUD: View {
 
     private func content(_ chat: ChatSession) -> some View {
         // `levels` and `liveText` are the session's, whichever engine is on (Standard's listener or Live).
-        let p = VoiceHUDPresentation.make(state: session.state, spoken: session.spoken, liveText: session.liveText,
-                                          goal: ChatGoals.shared.goal(for: chat.storedID) ?? chat.statusLine, error: session.lastError)
+        let locked = model.lock.isLocked
+        let open = VoiceHUDPresentation.make(state: session.state, spoken: session.spoken, liveText: session.liveText,
+                                             goal: ChatGoals.shared.goal(for: chat.storedID) ?? chat.statusLine, error: session.lastError)
+        let p = locked ? open.behindTheLock : open
         let tint = BotColors.color(for: chat.profileName)
         return ZStack {
             LinearGradient(colors: [tint.opacity(0.45), Color.black.opacity(0.92)], startPoint: .top, endPoint: .bottom)
@@ -95,8 +97,10 @@ struct MacVoiceHUD: View {
                                     .accessibilityIdentifier("voice.mutedBadge")
                             }
                             Spacer(minLength: 0)
-                            Text(chat.title).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
-                                .frame(maxWidth: 120, alignment: .trailing).layoutPriority(-1)
+                            if !locked {
+                                Text(chat.title).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                                    .frame(maxWidth: 120, alignment: .trailing).layoutPriority(-1)
+                            }
                         }
                         if let line = p.line {
                             Text(line).font(.caption).foregroundStyle(p.lineIsWarning ? Color.orange : Color.secondary).lineLimit(2)
@@ -108,8 +112,12 @@ struct MacVoiceHUD: View {
                         }
                         // The whole conversation, scrolling, following the newest words until the
                         // person scrolls up to read back; the window can be made taller for it.
-                        VoiceTranscriptView(lines: session.transcriptLines, prompt: VoiceHUDPresentation.prompt(live: session.isLive))
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        if locked {
+                            Spacer(minLength: 0)
+                        } else {
+                            VoiceTranscriptView(lines: session.transcriptLines, prompt: VoiceHUDPresentation.prompt(live: session.isLive))
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        }
                         if p.showsWaveform {
                             HandsFreeWaveform(levels: session.levels, tint: tint).frame(height: 18).transition(.opacity)
                         }
@@ -165,6 +173,7 @@ struct VoiceControlRow: View {
                 .disabled(!p.muteEnabled)
                 .accessibilityIdentifier("voice.mute")
             control(p.pauseSymbol, label: p.pauseLabel, on: paused, action: pause)
+                .disabled(!p.pauseEnabled)
                 .accessibilityIdentifier("voice.pause")
             Spacer(minLength: 0)
             Button(action: end) { Label("End", systemImage: "xmark") }
@@ -215,6 +224,19 @@ struct VoiceHUDPresentation: Equatable {
     var muteSymbol = "mic.fill"
     var pauseLabel = "Pause"
     var pauseSymbol = "pause.fill"
+    var pauseEnabled = true
+
+    static let lockedHint = "Unlock Vory to keep going."
+    /// The same while the app is locked: nothing of the chat, no way on, and End as ever.
+    var behindTheLock: VoiceHUDPresentation {
+        var p = self
+        p.line = Self.lockedHint
+        p.lineIsWarning = false
+        p.showsApproval = false
+        p.showsWaveform = false
+        p.pauseEnabled = false
+        return p
+    }
 
     /// What the empty transcript says: Standard answers at a pause, Live answers as it goes.
     static let prompt = "Say something. I'll answer when you pause."

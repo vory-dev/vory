@@ -84,6 +84,9 @@ final class HandsFreeSession {
         #endif
     }
 
+    /// Asked before the loop starts or goes on after a pause: on the Mac the app's lock says no (`VoiceAtTheLock`).
+    @ObservationIgnored var mayGoOn: () -> Bool = { true }
+
     var isActive: Bool { chat != nil && state.phase != .ended }
     func isActive(for chat: ChatSession) -> Bool { isActive && self.chat === chat }
 
@@ -171,6 +174,7 @@ final class HandsFreeSession {
     // MARK: Start and end
 
     func start(chat: ChatSession) {
+        guard mayGoOn() else { return }
         if isActive { end() }
         // The session follows the chat's turn through observation, with the app away too
         // (a locked phone): the chat keeps telling it, and tells now what it held back.
@@ -209,6 +213,8 @@ final class HandsFreeSession {
                 self?.chat = nil
                 return
             }
+            // The answer can take a while, and the app may have locked meanwhile.
+            guard self?.mayGoOn() != false else { self?.end(); return }
             self?.state.note = nil
             self?.open()
         }
@@ -276,7 +282,11 @@ final class HandsFreeSession {
     func mute() { isLive ? liveMute(true) : run(state.handle(.mute)) }
     func unmute() { isLive ? liveMute(false) : run(state.handle(.unmute)) }
     func pause() { isLive ? livePause(true) : run(state.handle(.pause)) }
-    func resume() { if demo == nil { player.restartAfterChange() }; isLive ? livePause(false) : run(state.handle(.resume)) }
+    func resume() {
+        guard mayGoOn() else { return }
+        if demo == nil { player.restartAfterChange() }
+        isLive ? livePause(false) : run(state.handle(.resume))
+    }
     func toggleMute() { state.isMuted ? unmute() : mute() }
     func togglePause() { state.phase == .paused ? resume() : pause() }
 

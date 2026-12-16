@@ -469,10 +469,24 @@ final class AppModel {
         return voiceModeWanted ? voiceModeRequestedAt?.addingTimeInterval(20) : nil
     }
     func requestVoiceMode(profile: String? = nil) {
+        #if os(macOS)
+        if lock.isLocked { voiceAskedAtLock = (profile, .now); return }
+        #endif
         voiceModeRequested = true
         voiceModeRequestedAt = Date()
         askForNewChat(profile: profile)
     }
+    #if os(macOS)
+    /// Voice mode asked for while the app was locked (Siri, a Shortcut): no chat is made and no microphone opened behind the lock.
+    @ObservationIgnored private var voiceAskedAtLock: (profile: String?, at: ContinuousClock.Instant)?
+    /// The lock has opened: what was asked for at it starts now. Only for a minute, so the microphone doesn't open by itself
+    /// long after.
+    func lockOpened(at now: ContinuousClock.Instant = .now) {
+        guard let ask = voiceAskedAtLock else { return }
+        voiceAskedAtLock = nil
+        if now - ask.at < .seconds(60) { requestVoiceMode(profile: ask.profile) }
+    }
+    #endif
     /// A new chat from Siri or a Shortcut, with the bot named or the default one (#310).
     func requestNewChat(profile: String?) { askForNewChat(profile: profile) }
 

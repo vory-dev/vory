@@ -34,7 +34,12 @@ struct VoryMacApp: App {
         MacBotMotion.migrateAnimateSwitch()
         MacBotMotion.apply()
         _model = State(initialValue: AppModel.shared)
+        _voiceAtTheLock = State(initialValue: VoiceAtTheLock(lock: AppModel.shared.lock, session: HandsFreeSession.shared) {
+            if VoiceCoordinator.shared.isSpeaking { VoiceCoordinator.shared.stop() }
+        })
     }
+
+    @State private var voiceAtTheLock: VoiceAtTheLock
 
     @State private var boardCommands = BoardCommands.shared
     @State private var voice = VoiceCoordinator.shared
@@ -104,7 +109,7 @@ struct VoryMacApp: App {
                     ActivationRecheck.companion.runIfDue { await model.refreshCompanionUpdateFlag() }
                 }
                 .onChange(of: model.lock.isLocked) { _, locked in
-                    if !locked { Task { await model.signInAgainIfExpired() } }
+                    if !locked { model.lockOpened(); Task { await model.signInAgainIfExpired() } }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
                     LocalNotifier.isForeground = false

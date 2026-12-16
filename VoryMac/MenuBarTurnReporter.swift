@@ -117,7 +117,13 @@ struct TurnMenu: View {
                 voiceRow(chat)
                 Divider().padding(.horizontal, 12)
             }
-            if board.turns.isEmpty {
+            if isLocked {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Vory is locked").font(.subheadline.weight(.semibold))
+                    Text(Self.counts(running: board.running, attention: board.attention)).font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(12)
+            } else if board.turns.isEmpty {
                 HStack(spacing: 10) {
                     BotFaceView(spec: BotLookSpec(shape: "cloud", eyes: "classic", hex: "#3B7BFF", finish: "flat"), size: 28, active: false, mood: BotFaceView.Mood(profile: "vory-menubar"))
                     VStack(alignment: .leading, spacing: 1) {
@@ -136,11 +142,29 @@ struct TurnMenu: View {
             HStack {
                 Button("Open Vory") { open(nil) }.buttonStyle(.plain).font(.caption)
                 Spacer()
-                Text(board.attention > 0 ? "\(board.attention) need\(board.attention == 1 ? "s" : "") you" : "\(board.running) working").font(.caption).foregroundStyle(.secondary)
+                if !isLocked {
+                    Text(board.attention > 0 ? "\(board.attention) need\(board.attention == 1 ? "s" : "") you" : "\(board.running) working").font(.caption).foregroundStyle(.secondary)
+                }
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
         }
         .frame(width: 320)
+    }
+
+    /// Behind the app's lock the panel says how much is going on, not what, and answers nothing.
+    private var isLocked: Bool { model.lock.isLocked }
+
+    static func counts(running: Int, attention: Int) -> String {
+        let needs = attention > 0 ? "\(attention) need\(attention == 1 ? "s" : "") you" : nil
+        let works = running > 0 ? "\(running) working" : nil
+        let parts = [needs, works].compactMap { $0 }
+        return parts.isEmpty ? "Nothing running" : parts.joined(separator: " · ")
+    }
+
+    /// Answers the approval a row shows, unless the app locked since the row was drawn.
+    static func answer(_ card: PendingCard, of chat: ChatSession, _ choice: String, in model: AppModel) async {
+        guard !model.lock.isLocked else { return }
+        await chat.respond(card: card, result: ["choice": .string(choice)])
     }
 
     private func row(_ t: TurnBoard.Turn) -> some View {
@@ -159,9 +183,9 @@ struct TurnMenu: View {
                 Text(t.attention ? t.detail : (ChatGoals.shared.goal(for: t.id) ?? t.detail)).font(.caption).foregroundStyle(t.attention ? .orange : .secondary).lineLimit(2)
                 HStack(spacing: 8) {
                     if t.attention, let chat = t.chat, let card = chat.firstCard, card.method == "approval" {
-                        Button("Allow once") { Task { await chat.respond(card: card, result: ["choice": "once"]) } }
+                        Button("Allow once") { Task { await Self.answer(card, of: chat, "once", in: model) } }
                             .buttonStyle(.borderedProminent).controlSize(.small)
-                        Button("Deny") { Task { await chat.respond(card: card, result: ["choice": "deny"]) } }
+                        Button("Deny") { Task { await Self.answer(card, of: chat, "deny", in: model) } }
                             .buttonStyle(.bordered).controlSize(.small)
                     }
                     Button(t.attention ? "Answer in Vory" : "Open") { open(t.id) }
@@ -181,7 +205,7 @@ struct TurnMenu: View {
                     Image(systemName: "waveform.badge.mic").font(.caption.weight(.semibold)).foregroundStyle(.tint).accessibilityHidden(true)
                     Text("Voice mode · \(voice.state.title)").font(.subheadline.weight(.semibold)).lineLimit(1)
                 }
-                Text(chat.title).font(.caption).lineLimit(1)
+                if !isLocked { Text(chat.title).font(.caption).lineLimit(1) }
                 HStack(spacing: 8) {
                     Button(voice.state.isMuted ? "Unmute" : "Mute") { voice.toggleMute() }
                         .buttonStyle(.bordered).controlSize(.small)
@@ -199,7 +223,7 @@ struct TurnMenu: View {
         }
         .padding(12)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Voice mode, \(voice.state.title), \(chat.title)")
+        .accessibilityLabel(isLocked ? "Voice mode, \(voice.state.title)" : "Voice mode, \(voice.state.title), \(chat.title)")
     }
 
     /// Brings the app forward, on the chat when one is named.
@@ -207,7 +231,7 @@ struct TurnMenu: View {
         // The window may be closed (the app lives on in the menu bar): this brings it back.
         openWindow(id: MacWindow.main)
         NSApp.activate()
-        guard let storedID else { return }
+        guard let storedID, !isLocked else { return }
         // The chat's bot goes with it, so it opens under its owner whatever is selected.
         var parts = URLComponents()
         parts.scheme = "vory"; parts.host = "chat"; parts.path = "/" + storedID
