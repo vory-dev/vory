@@ -1360,6 +1360,21 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
         return false
     }
 
+    static func selectedTabTopHidesBar(_ selected: UIViewController) -> Bool {
+        var queue: [UIViewController] = [selected]
+        while !queue.isEmpty {
+            let current = queue.removeFirst()
+            if let nav = current as? UINavigationController,
+               let top = nav.topViewController,
+               top !== nav.viewControllers.first,
+               top.hidesBottomBarWhenPushed {
+                return true
+            }
+            queue.append(contentsOf: current.children)
+        }
+        return false
+    }
+
     final class Controller: UIViewController {
         private var active: Bool
         private var didCoordinateHide = false
@@ -1504,14 +1519,13 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
             applyHidesBottomBar()
             noteDidAppearForSettlement()
             stands = true
-            guard active,
+            guard active, !didCoordinateHide,
                   let pair = DuoTabBarHider.nearestNavStackChild(from: self),
                   pair.stackVC !== pair.nav.viewControllers.first,
                   let tbc = pair.nav.tabBarController else { return }
             coordinatedTBC = tbc
             coordinatedNav = pair.nav
             if #available(iOS 18.0, *), DuoTabBarHider.tabBarVisiblyOnScreen(tbc) {
-                didCoordinateHide = false
                 hideATurnLater()
             }
         }
@@ -1568,6 +1582,13 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
                 guard let pair, let selected = tbc?.selectedViewController else { return false }
                 return !DuoTabBarHider.isDescendant(pair.nav, of: selected)
             }()
+            // If the newly selected tab's top page also hides the tab bar, clear our flag and leave the bar alone.
+            if leftSelectedTab, let selected = tbc?.selectedViewController,
+               DuoTabBarHider.selectedTabTopHidesBar(selected) {
+                didCoordinateHide = false
+                restoreScheduledForCoordinatorID = nil
+                return
+            }
             // Restore when popped or when another tab was selected (the target tab may have a pushed page open
             // over its root, so its root bar bridge does not run to bring the tab bar back).
             if didCoordinateHide {
