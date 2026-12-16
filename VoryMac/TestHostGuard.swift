@@ -23,12 +23,25 @@ enum TestHostGuard {
         guard tmp.hasPrefix(run + "/") else { return .stop("temporary folder outside the run folder") }
         return .proceed
     }
+
+    /// The folder for the bots' photos, made inside the host's temporary one. None when it can't be made, or when what stands
+    /// there leads out of it.
+    static func photoFolder(in temporary: URL?) -> URL? {
+        guard let temporary else { return nil }
+        let folder = temporary.appending(path: "BotAvatars", directoryHint: .isDirectory)
+        guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil,
+              FileManager.default.isWritableFile(atPath: folder.path) else { return nil }
+        let tmp = temporary.resolvingSymlinksInPath().standardizedFileURL.path
+        guard folder.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(tmp + "/") else { return nil }
+        return folder
+    }
 }
 
 extension VoryMacApp {
     /// #708, the app's first stored property: a unit-test host that isn't com.vorantx.vory.unittest, or has no run
-    /// folder, or a TMPDIR outside it, stops here with exit 78, before anything can write. One that may go on keeps its
-    /// Keychain in memory, holds iCloud and the delegate's work, and says so.
+    /// folder, or a TMPDIR outside it, or no folder there for the bots' photos, stops here with exit 78, before anything can
+    /// write outside. One that may go on keeps its Keychain in memory and its photos in that folder, holds iCloud and the
+    /// delegate's work, and says so.
     static func checkTestHost() {
         let env = ProcessInfo.processInfo.environment
         // Empty counts as missing, so URL(fileURLWithPath: "") never stands for the working folder.
@@ -45,6 +58,11 @@ extension VoryMacApp {
             say("VORY-708 STOP: \(reason)")
             _exit(78)
         case .proceed:
+            guard let photos = TestHostGuard.photoFolder(in: tmpdir.map({ URL(fileURLWithPath: $0, isDirectory: true) })) else {
+                say("VORY-708 STOP: no folder for the bots' photos in the temporary folder")
+                _exit(78)
+            }
+            BotAvatarStore.photosForTestHost = photos
             Keychain.memoryOnly = true
             CloudSync.heldForTestHost = true
             TestHostGuard.proceeded = true

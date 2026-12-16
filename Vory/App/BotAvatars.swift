@@ -101,10 +101,24 @@ enum BotAvatarStore {
         save(map)
     }
 
+    #if DEBUG && os(macOS)
+    /// #708: set by the Mac unit-test host's guard (VoryMacApp.checkTestHost) before anything reads a photo. The host's photos
+    /// are in its run's own temporary folder: built unsigned it has no sandbox, and Application Support is then the one in the
+    /// home folder. Never set in a normal launch.
+    nonisolated(unsafe) static var photosForTestHost: URL?
+    #endif
+
+    /// Where the photos are kept.
+    static var photoFolder: URL? {
+        #if DEBUG && os(macOS)
+        if let photosForTestHost { return photosForTestHost }
+        #endif
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appending(path: "BotAvatars", directoryHint: .isDirectory)
+    }
+
     /// A photo's file, by its key in the look maps: a bot's name, or "@<gateway>/<name>" for a gateway's own (#573).
     static func photoURL(forKey key: String) -> URL? {
-        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
-        let dir = base.appending(path: "BotAvatars", directoryHint: .isDirectory)
+        guard let dir = photoFolder else { return nil }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let safe = key.map { $0.isLetter || $0.isNumber ? String($0) : "_" }.joined()
         return dir.appending(path: "\(safe).jpg")

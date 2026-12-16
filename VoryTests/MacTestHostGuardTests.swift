@@ -57,6 +57,29 @@ import Testing
         print("VORY-708 SYMLINK run=\(run.path) tmp=\(viaPrivate.path)")
         #expect(TestHostGuard.verdict(isUnitTestHost: true, bundleID: Self.id, temporary: viaPrivate, runRoot: run) == .proceed)
     }
+
+    /// The photos' folder is made inside the temporary one. With a file in its place, with a link there that leads out, or with
+    /// no temporary folder, there is none, and the guard stops the host.
+    @Test func thePhotosFolderIsMadeInsideOrNotAtAll() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("vory-708-photos-" + UUID().uuidString, isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+        func temporary(_ name: String) throws -> URL {
+            let dir = root.appendingPathComponent(name, isDirectory: true)
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            return dir
+        }
+        let good = try temporary("good")
+        #expect(TestHostGuard.photoFolder(in: good)?.path == good.path + "/BotAvatars")
+        #expect(TestHostGuard.photoFolder(in: good) != nil, "a folder that is there already is as good")
+        let file = try temporary("file")
+        try Data().write(to: file.appendingPathComponent("BotAvatars"))
+        #expect(TestHostGuard.photoFolder(in: file) == nil)
+        let link = try temporary("link")
+        try fm.createSymbolicLink(at: link.appendingPathComponent("BotAvatars"), withDestinationURL: try temporary("outside"))
+        #expect(TestHostGuard.photoFolder(in: link) == nil)
+        #expect(TestHostGuard.photoFolder(in: nil) == nil)
+    }
 }
 
 /// #708 in the host the tests run in: what the guard and the holds did at launch. Each test holds the shared-session
@@ -97,6 +120,23 @@ import Testing
         #expect(CloudSync.heldForTestHost)
         #expect(!CloudSync.shared.startedForTests)
         #expect(CloudSync.shared.cloudIsInMemoryForTests)
+        }
+    }
+
+    /// The bots' photos of this host are in the temporary folder it was given, and a photo's file is too. The folder is looked
+    /// at first: asking for a file makes the folder it's in.
+    @Test func theBotsPhotosAreInTheRunsTemporaryFolder() async throws {
+        try await SharedSessionGate.run {
+        func resolved(_ url: URL) -> String { url.resolvingSymlinksInPath().standardizedFileURL.path }
+        let given = try #require(ProcessInfo.processInfo.environment["TMPDIR"].flatMap { $0.isEmpty ? nil : $0 }, "no TMPDIR given")
+        let tmp = resolved(URL(fileURLWithPath: given, isDirectory: true))
+        let folder = try #require(BotAvatarStore.photoFolder)
+        try #require(resolved(folder).hasPrefix(tmp + "/"), "the photos are in \(folder.path), not in \(tmp)")
+        let file = try #require(BotAvatarStore.photoURL(forKey: "vory-708-" + UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data([1]).write(to: file)
+        #expect(resolved(file).hasPrefix(resolved(folder) + "/"))
+        print("VORY-708 PHOTOS: \(resolved(folder))")
         }
     }
 

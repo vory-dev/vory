@@ -54,7 +54,10 @@ struct BotRenameTests {
         #expect(BotRename.refusal(renaming: "work", to: "ops2", profiles: profiles, connected: "default") == nil)
     }
 
-    @Test func voryKeysFollowTheBot() {
+    /// Holds the shared-session gate: with another suite's demo on, the looks go by the demo's gateway, and the photo is
+    /// copied there instead of moved.
+    @Test func voryKeysFollowTheBot() async throws {
+        try await SharedSessionGate.run {
         let old = "rn-old-\(UUID().uuidString.prefix(6).lowercased())", new = old + "-new"
         let suite = "bot-rename-\(UUID().uuidString)"
         let d = UserDefaults(suiteName: suite)!
@@ -62,7 +65,7 @@ struct BotRenameTests {
             d.removePersistentDomain(forName: suite)
             var c = BotColors.stored(); c[old] = nil; c[new] = nil; BotColors.save(c)
             var a = BotAvatarStore.stored(); a[old] = nil; a[new] = nil; BotAvatarStore.save(a)
-            BotAvatarStore.removePhoto(for: new)
+            for p in [old, new] { BotAvatarStore.removePhoto(for: p) }
         }
         BotNames.set(displayName: "Scribe", title: "Minutes", for: old, d)
         var colors = BotColors.stored(); colors[old] = "#123456"; BotColors.save(colors)
@@ -79,6 +82,7 @@ struct BotRenameTests {
         #expect(BotAvatarStore.photoURL(for: new).map { FileManager.default.fileExists(atPath: $0.path) } == true)
         #expect(BotAvatarStore.photoURL(for: old).map { FileManager.default.fileExists(atPath: $0.path) } == false)
         #expect(d.string(forKey: GatewayRuntime.defaultProfileKey) == new)
+        }
     }
 
     @Test func aBotWithNothingKeptKeepsOnlyItsColour() {

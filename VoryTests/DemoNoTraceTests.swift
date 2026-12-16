@@ -36,9 +36,9 @@ import Testing
             .appendingPathComponent("vory-media", isDirectory: true)
     }
 
+    /// Where the app keeps them: on the Mac that's the test host's own folder.
     private static var botPhotos: URL {
-        (FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory)
-            .appending(path: "BotAvatars", directoryHint: .isDirectory)
+        BotAvatarStore.photoFolder ?? FileManager.default.temporaryDirectory.appending(path: "BotAvatars", directoryHint: .isDirectory)
     }
 
     private static func files(in dir: URL) -> Set<String> {
@@ -62,8 +62,8 @@ import Testing
         return UserDefaults.standard.dictionaryRepresentation().keys.filter { k in ids.contains { k.uppercased().contains($0) } }.sorted()
     }
 
-    /// The app's own folders under Caches and Application Support (the transcripts, the media and the pictures), walked
-    /// through: whatever in them is named after the demo's gateway.
+    /// The app's own folders under Caches (the transcripts and the media) and the bots' photos, walked through: whatever in
+    /// them is named after the demo's gateway.
     private static func demoFiles() -> [String] {
         let id = GatewayConnection.demoID.uuidString
         let fm = FileManager.default
@@ -71,9 +71,7 @@ import Testing
         if let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first {
             roots += ["transcripts", "vory-media", "vory-web-images", "vory-voice-previews"].map { caches.appending(path: $0, directoryHint: .isDirectory) }
         }
-        if let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
-            roots.append(support.appending(path: "BotAvatars", directoryHint: .isDirectory))
-        }
+        roots.append(botPhotos)
         var out: [String] = []
         for root in roots {
             guard let walk = fm.enumerator(at: root, includingPropertiesForKeys: nil) else { continue }
