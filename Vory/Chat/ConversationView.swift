@@ -725,6 +725,7 @@ struct ConversationView: View {
                 dock(chat).frame(maxWidth: wide ? ChatStyle.readingColumn : .infinity, alignment: .bottom)
                     .padding(.bottom, max(0, restDistance - keyboard) + lift)
                     .environment(\.chatHeaderBottom, chatHeaderBottom)
+                    .environment(\.dockLift, lift)
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { dockSlotBottom = $0 }
                     .onPreferenceChange(ComposerListReach.self) { listReach = $0 }
                     .onChange(of: listReach > 0) { _, open in if !open { liftHeldForList = false } }
@@ -1035,10 +1036,9 @@ struct BottomDock: View {
                 }
                 if let banner = chat.banner, notOpened?.allows(banner: banner) ?? true {
                     HStack {
-                        Text(banner).font(.footnote).lineLimit(3)
-                            .accessibilityIdentifier("chat.banner")
-                            .padding(.vertical, 12)
-                        Spacer()
+                        // All the width beside the button, and no Spacer: words that scroll want the width too, and would share it.
+                        BannerWords(words: banner, identifier: "chat.banner")
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         // A 44 pt square to hit, the glyph its usual size: the audit's smallest target, as Cancel editing's.
                         Button { chat.banner = nil } label: {
                             Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary).frame(width: 44, height: 44).contentShape(.rect)
@@ -1134,8 +1134,7 @@ struct ReattachRow: View {
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
                                                   : AnyLayout(HStackLayout(spacing: 8))
         return layout {
-            Text(ChatSession.reattachFailedLine).font(.footnote).lineLimit(3)
-                .padding(.vertical, 12)
+            BannerWords(words: ChatSession.reattachFailedLine, identifier: "chat.reattach.words")
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button { chat.tryAgain() } label: {
                 Text("Try again").font(.footnote.weight(.semibold))
