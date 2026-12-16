@@ -671,7 +671,7 @@ final class AppModel {
         if HandsFreeSession.shared.chat?.runtime.isEphemeral == true { HandsFreeSession.shared.end() }
         // What it showed outside the app goes too: its turns' Live Activities and its notifications; and its drafts.
         DemoLeftovers.takeAway()
-        ComposerDrafts.forgetDemo()
+        ComposerDrafts.forgetDemo(runtime)
         await deactivate()
         DemoTraces.sweep()
         DemoTraces.sweepKeychain(store: store)
@@ -1080,19 +1080,20 @@ final class AppModel {
                 if let chat = try? await rt.openChat(storedID: r.storedSessionID, title: nil, profile: r.profile) {
                     LiveActivityController.note("reply from notification → sending to \(r.storedSessionID.prefix(12))")
                     let before = Self.errorRows(of: chat)
-                    let back = await chat.send(text)
-                    if let back {
-                        // Never attached: `back` is why, and nothing in the chat has the words. Else it's what a command puts in
-                        // the reply bar.
-                        let refused = chat.resumeError != nil
-                        keepReply(refused ? text : back, for: chat.storedID, on: rt)
-                        if refused { chat.banner = "Your reply wasn't sent. " + back }
+                    let left = await chat.send(text)
+                    switch left {
+                    case nil: break
+                    case .prefill(let words)?: chat.putBack(UnsentWords(words))
+                    case .notSent(let why)?:
+                        // Never attached: nothing in the chat has the words.
+                        chat.putBack(UnsentWords(text))
+                        chat.banner = "Your reply wasn't sent. " + why
                     }
                     // One the gateway didn't take once the chat was attached has only its error row in the chat.
-                    if back != nil || !Self.errorRows(of: chat).isSubset(of: before) { notAnswered(r, shown: shown, on: rt) }
+                    if left != nil || !Self.errorRows(of: chat).isSubset(of: before) { notAnswered(r, shown: shown, on: rt) }
                 } else {
                     LiveActivityController.note("reply from notification: could not open the chat")
-                    keepReply(text, for: r.storedSessionID, on: rt)
+                    ComposerDrafts.putBack(UnsentWords(text), for: r.storedSessionID, on: rt)
                     notAnswered(r, shown: shown, on: rt)
                 }
                 return
@@ -1127,17 +1128,6 @@ final class AppModel {
         guard !shown, runtime?.connection.id == rt.connection.id else { return }
         showOnChats(r)
     }
-
-    /// The words of a reply that didn't go, for its chat's reply bar: an empty one takes them, as the chat opens or at once
-    /// where it's open. The demo's go with the demo.
-    private func keepReply(_ words: String, for storedID: String, on rt: GatewayRuntime) {
-        guard !rt.isEphemeral || runtime === rt else { return }
-        ComposerDrafts.keep(words, for: storedID, on: rt)
-        replyKept = ReplyKept(storedID: storedID)
-    }
-    /// A reply's words were just kept for this chat; each time is another one.
-    struct ReplyKept: Equatable { let id = UUID(); let storedID: String }
-    private(set) var replyKept: ReplyKept?
 
     /// The rows of a chat that say what went wrong, by id.
     private static func errorRows(of chat: ChatSession) -> Set<String> {

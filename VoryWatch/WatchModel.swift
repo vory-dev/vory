@@ -501,7 +501,10 @@ final class WatchModel {
         }
         Task {
             guard let chat = try? await rt.openChat(storedID: sid, title: nil, profile: hermes["profile"] as? String) else { return }
-            if action == WatchNotifier.replyAction, let text = replyText, !text.isEmpty { await chat.send(text); return }
+            if action == WatchNotifier.replyAction, let text = replyText, !text.isEmpty {
+                if case .notSent(let why)? = await chat.send(text) { WatchNotifier.notSent(why) }
+                return
+            }
             let choice = action == WatchNotifier.approveOnceAction ? "once" : "deny"
             if let card = await chat.approvalToAnswer(named: names, waitingUpTo: 8) { await chat.respond(card: card, result: ["choice": .string(choice)]) }
         }

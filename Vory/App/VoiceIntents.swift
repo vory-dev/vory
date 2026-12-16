@@ -246,7 +246,7 @@ enum SiriAsk {
         await chat.beginQuickAnswers()
         defer { Task { await chat.endQuickAnswers() } }
         let waiter = ReplyWaiter(storedID: chat.storedID)
-        if let problem = await chat.send(q, voice: VoiceTurn()) { waiter.stop(); return problem }
+        if let left = await chat.send(q, voice: VoiceTurn()) { waiter.stop(); return left.said }
         if let reply = await waiter.wait(seconds: waitLimit, chat: chat) {
             let spoken = SpokenText.forSpeech(reply)
             if spoken.isEmpty { return "The bot answered; the answer is in the chat." }

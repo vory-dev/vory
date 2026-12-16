@@ -148,20 +148,22 @@ extension DemoNoTraceTests {
 
         private let words = "Two bags then"
 
-        /// The chat is here with its messages, and its attach fails: nothing in it has the words, so its reply bar does.
+        /// The chat is here with its messages, and its attach fails: nothing in it has the words, so its reply bar does, before
+        /// what's written there. A page that shows the chat is told.
         @Test func aReplyWhoseChatCannotBeAttachedIsKeptForItsReplyBar() async throws {
-            for draft in [nil, "Three, I think"] {
+            for (draft, open) in [(nil, false), ("Three, I think", false), ("Three, I think", true)] as [(String?, Bool)] {
                 try await onHome { m, rt in
                     let c = try await opened(rt, refusing: "session.resume", RPCError(code: 5000, message: "not now"))
                     try #require(!c.items.isEmpty)
                     c.resumeError = "not now"
                     if let draft { ComposerDrafts.save(draft, for: c) }
+                    if open { c.cameOnScreen() }
                     m.route(from: notification(["profile": "default"]), action: LocalNotifier.replyAction, replyText: words)
                     await m.routing?.value
                     #expect(asks(m, for: chat))
                     #expect(!says(words, in: c) && c.resumeError != nil, "sent after all")
-                    #expect(ComposerDrafts.load(for: c) == draft ?? words)
-                    #expect(m.replyKept?.storedID == chat, "an open page isn't told")
+                    #expect(ComposerDrafts.load(for: c) == (draft.map { words + "\n\n" + $0 } ?? words))
+                    #expect(c.unsent == (open ? [UnsentWords(words)] : []), "page open: \(open)")
                     let why = try #require(c.banner, "the chat doesn't say why")
                     #expect(why.hasPrefix("Your reply wasn't sent. ") && why.contains("not now"), "\(why)")
                 }
@@ -180,7 +182,6 @@ extension DemoNoTraceTests {
                 try #require(rt.chatForStored(other) == nil, "there was a chat")
                 #expect(asks(m, for: other))
                 #expect(ComposerDrafts.load(for: ChatSession(runtime: rt, storedID: other, title: nil)) == words)
-                #expect(m.replyKept?.storedID == other)
             }
         }
 

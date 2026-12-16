@@ -1501,22 +1501,19 @@ struct ComposerView: View {
         // The New Message sheet starts the chat with the words; the draft holds the rest.
         if let newMessage { newMessage.send(text); return }
         if chat.editingID != nil { await resendEdited(); return }
-        var t = text
-        Perf.stamp("slash: send \(t.prefix(30))")
-        if !quote.isEmpty {
-            // A Markdown quote the bot reads as context; the quoted bubble is left out of the
-            // app's own history recall.
-            let q = quote.split(separator: "\n", omittingEmptySubsequences: false).map { "> " + $0 }.joined(separator: "\n")
-            t = q + "\n\n" + t
-            quote = ""
-        }
+        // A quoted bubble goes above the words, for the bot to read as context.
+        let sent = UnsentWords(text, quote: quote)
+        Perf.stamp("slash: send \(text.prefix(30))")
+        if !quote.isEmpty { quote = "" }
         text = ""
+        // The draft too, now: words that can't go may be back before the page sees the bar change (#924).
+        ComposerDrafts.save("", for: chat)
         // The app's chats keep the cursor for the next message unless Close keyboard after sending is on (#350); the
         // tour's and the demo's put the keyboard away either way.
         focused = ComposerFocusRule.afterSend(placeKeepsFocus: focusesAfterSend, closeAfterSending: putsKeyboardAway)
         historyCursor = nil
         NotificationCenter.default.post(name: .hermesMessageSent, object: chat)
-        if let prefill = await chat.send(t) { text = prefill }
+        if await !chat.sendFromBar(sent) { historyCursor = nil }
     }
 
     /// Send while editing (#556): the gateway takes the old message and what followed it back, and these words go in its
@@ -1539,9 +1536,10 @@ struct ComposerView: View {
     private func steerNow() {
         let t = text
         text = ""
+        ComposerDrafts.save("", for: chat)
         historyCursor = nil
         Task {
-            if let back = await chat.steer(t) { text = back; return }
+            if let back = await chat.steer(t) { historyCursor = nil; chat.putBack(UnsentWords(back)); return }
             let words = t.trimmingCharacters(in: .whitespacesAndNewlines)
             if !words.isEmpty, chat.composerHistory.last != words { chat.composerHistory.append(words) }
         }

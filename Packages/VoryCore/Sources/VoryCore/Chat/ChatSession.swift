@@ -1536,20 +1536,37 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
 
     // MARK: Sending
 
-    /// Sends text (with staged attachments). Returns prefill text when a slash command asks the composer to prefill.
+    /// What a send leaves with its caller.
+    public enum SendLeft: Equatable, Sendable {
+        /// A command's words for the reply bar.
+        case prefill(String)
+        /// The chat isn't attached: nothing was sent, and the words are still the caller's. This is why.
+        case notSent(String)
+
+        /// Either one's words, for a place with no reply bar.
+        public var said: String {
+            switch self { case .prefill(let s), .notSent(let s): return s }
+        }
+    }
+
+    /// Words for the reply bar of the page that shows this chat, oldest first, until it takes them (#924).
+    public var unsent: [UnsentWords] = []
+    /// The banner of a message that couldn't go. Its words are in the reply bar again.
+    public nonisolated static func notSentLine(_ why: String) -> String { "Your message wasn't sent. " + why }
+
+    /// Sends text (with staged attachments), queued behind a running turn. `voice` marks a spoken turn: the gateway
+    /// then answers in short plain sentences, with the recent spoken exchange in mind. Returns nil unless it leaves something.
     @discardableResult
-    /// Sends a message (queued behind a running turn). `voice` marks a spoken turn: the gateway
-    /// then answers in short plain sentences, with the recent spoken exchange in mind.
-    public func send(_ rawText: String, voice: VoiceTurn? = nil) async -> String? {
+    public func send(_ rawText: String, voice: VoiceTurn? = nil) async -> SendLeft? {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         // A file still staging is part of this message: waited for before anything is decided, so a message of only
         // that file is not taken for an empty one.
         await stagingSettled()
         guard !text.isEmpty || !staged.isEmpty else { return nil }
         await awaitResume()
-        if let e = resumeError { return "This chat could not be opened on the gateway: \(e)" }
+        if let e = resumeError { return .notSent("This chat could not be opened on the gateway: \(e)") }
         if !text.isEmpty { composerHistory.append(text) }
-        if text.hasPrefix("/"), staged.isEmpty { return await dispatchSlash(text) }
+        if text.hasPrefix("/"), staged.isEmpty { return (await dispatchSlash(text)).map { .prefill($0) } }
         if isRunning {
             queue.append(QueuedMessage(text: text, voice: voice))
             return nil
@@ -2000,18 +2017,28 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
 
     /// The composer's Steer now: `text` into the running turn. Gives back the words for the composer to put back, as a
     /// failed send does: the text itself when the steer failed (said in the banner), and when no turn took it (the
-    /// gateway's "rejected": the turn had ended) whatever sending it as the next message gives back.
+    /// gateway's "rejected": the turn had ended) whatever sending it as the next message gives back, or the text if that
+    /// couldn't go (said in the banner too).
     @discardableResult
     public func steer(_ text: String) async -> String? {
         do {
             guard try await steerSending(text) == "rejected" else { return nil }
-            return await send(text)
+            return await sendRefusedSteer(text)
         } catch let e as RPCError where runtime.sessionAuthority && e.reason == "stale_generation" {
             // The turn ended between the tap and the call (#666): the words go as the next message. The reason is read as
             // `setModel` reads its own (#811).
-            return await send(text)
+            return await sendRefusedSteer(text)
         } catch {
             banner = error.localizedDescription
+            return text
+        }
+    }
+    private func sendRefusedSteer(_ text: String) async -> String? {
+        switch await send(text) {
+        case nil: return nil
+        case .prefill(let words)?: return words
+        case .notSent(let why)?:
+            banner = Self.notSentLine(why)
             return text
         }
     }

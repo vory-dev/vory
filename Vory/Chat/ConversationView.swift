@@ -294,6 +294,7 @@ struct ConversationView: View {
                         guard !model.chatGone(chat, page: pageID) else { return }
                         // Leaving the chat ends an edit: its words stay as the chat's draft, to send as a new message.
                         chat.cancelEdit()
+                        takeUnsent(chat)
                         // Leaving a chat: back to the default bot, when one is chosen.
                         model.runtime?.returnToDefaultProfile()
                     }
@@ -337,7 +338,10 @@ struct ConversationView: View {
                     }
                     // Whatever was typed survives leaving the chat: saved per session as it changes,
                     // restored when the chat opens, cleared by a send (the composer empties the text).
-                    .onChange(of: composerText) { _, t in ComposerDrafts.save(t, for: chat) }
+                    .onChange(of: composerText) { _, t in
+                        if !t.isEmpty { pageLifecycle.barIsCurrent = true }
+                        ComposerDrafts.save(t, for: chat)
+                    }
             } else if let loadError {
                 notOpened(loadError, loadFailure, on: loadAsked).page
             } else {
@@ -569,7 +573,16 @@ struct ConversationView: View {
                 }
                 chat = fresh
             }
-            if let chat, composerText.isEmpty, let draft = ComposerDrafts.load(for: chat) { composerText = draft }
+            // The draft is what this page last had, or that with words in front that came back while it was out of view (#924).
+            // One that doesn't end in this bar's words is another window's.
+            let mine = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let chat, composerText.isEmpty || chat.editingID == nil, let draft = ComposerDrafts.load(for: chat), draft != composerText,
+               draft.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix(mine) {
+                composerText = draft
+                // Words that still wait for the bar are in the draft too.
+                if !route.readOnly { chat.unsent = [] }
+            }
+            if !Task.isCancelled { pageLifecycle.barIsCurrent = true }
             // The compose sheet's model, when the gateway asks before it applies: the chat shows with the question, and
             // its voice mode and first message wait for the answer, so they run on the model the person chose (#27).
             // After Cancel, or a question dropped, they go on the chat's model, and the thread says so. Left before an
@@ -605,7 +618,10 @@ struct ConversationView: View {
                         try? FileManager.default.removeItem(at: u)
                     }
                 }
-                _ = await chat.send(t)
+                // What comes back may be here before the page counts as on screen, and then nothing tells the page (#924).
+                if await !chat.sendFromBar(UnsentWords(t)), composerText.isEmpty, !Task.isCancelled {
+                    composerText = chat.takeUnsent(into: "", quote: "", comingUp: true).words
+                }
                 NotificationCenter.default.post(name: .hermesSessionsChanged, object: nil)
             }
             // Opened for voice mode (the Chats page's mic, the sheet's Voice mode): hands-free
@@ -720,18 +736,23 @@ struct ConversationView: View {
     }
     #endif
 
+    private func takeUnsent(_ chat: ChatSession) {
+        guard !route.readOnly, !chat.unsent.isEmpty, chat.editingID == nil, !chat.resending else { return }
+        let bar = chat.takeUnsent(into: composerText, quote: composerQuote, comingUp: !pageLifecycle.barIsCurrent)
+        composerText = bar.words
+        composerQuote = bar.quote
+    }
+
     private func dock(_ chat: ChatSession) -> some View {
         BottomDock(chat: chat, text: $composerText, quote: $composerQuote, namespace: glassNamespace, readOnly: route.readOnly, notOpened: notOpened(chat))
             // Demo mode's chats put the keyboard away after a send (#490: swiping it away was hard); the app's own
             // chats keep it up for the next message.
             .environment(\.composerFocusesAfterSend, !chat.runtime.connection.isDemo)
             .disabled(chat.resumeError != nil && chat.items.isEmpty)
-            // A notification's reply that didn't go, with this page open: its words come into an empty reply bar, never over
-            // something the person is writing or editing. `open` takes them otherwise.
-            .onChange(of: model.replyKept) { _, kept in
-                guard inChats, kept?.storedID == chat.storedID, composerText.isEmpty, chat.editingID == nil else { return }
-                if let draft = ComposerDrafts.load(for: chat) { composerText = draft }
-            }
+            // Words that didn't go, from here or from a notification, and what a command gave back (#924). An edit in the bar
+            // ends first.
+            .onChange(of: chat.unsent, initial: true) { takeUnsent(chat) }
+            .onChange(of: chat.editingID != nil || chat.resending) { takeUnsent(chat) }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
                 if Self.keepsDockHeight($0, window: windowGeometry.bounds.height) { dockHeight = $0 }
             }
@@ -870,7 +891,11 @@ struct ConversationView: View {
 /// triggering SwiftUI view invalidations.
 @MainActor
 private final class ConversationPageLifecycle {
-    var isOnScreen = false
+    /// Off screen, the page has its reply bar's draft to take again as it comes up.
+    var isOnScreen = false { didSet { if !isOnScreen { barIsCurrent = false } } }
+    /// The reply bar is what the person left or wrote: the page has taken the chat's draft since it came up, or something was
+    /// written (#924).
+    var barIsCurrent = false
 }
 
 /// The iPhone Duo vertical strip's transition settlement: the strip declares the context ring only
@@ -1899,7 +1924,9 @@ enum ComposerDrafts {
     private static func key(for chat: ChatSession) -> String { "composerDraft." + (chat.storedID ?? chat.runtimeID) }
     /// The demo's drafts (#392), in memory for its run only.
     private static var demo: [String: String] = [:]
-    static func forgetDemo() { demo = [:] }
+    /// The demo that ended last: words that come back to one of its chats after that aren't kept (#924).
+    private static weak var over: GatewayRuntime?
+    static func forgetDemo(_ runtime: GatewayRuntime?) { demo = [:]; over = runtime }
 
     static func load(for chat: ChatSession) -> String? {
         if chat.runtime.isEphemeral { return demo[key(for: chat)] }
@@ -1907,14 +1934,18 @@ enum ComposerDrafts {
         return t.isEmpty ? nil : t
     }
 
-    /// Words for a chat that may not be open. A draft that is there already stays.
-    static func keep(_ text: String, for storedID: String, on runtime: GatewayRuntime) {
+    /// Words that didn't go, for a chat that may not be open: in front of the draft that's there (#924).
+    static func putBack(_ words: UnsentWords, for storedID: String, on runtime: GatewayRuntime) {
+        guard runtime !== over else { return }
         let k = "composerDraft." + storedID
-        if runtime.isEphemeral { if demo[k] == nil { demo[k] = text } }
-        else if UserDefaults.standard.string(forKey: k)?.isEmpty ?? true { UserDefaults.standard.set(text, forKey: k) }
+        let draft = runtime.isEphemeral ? demo[k] : UserDefaults.standard.string(forKey: k)
+        let text = words.back(into: draft ?? "", quote: "").message
+        guard !text.isEmpty else { return }
+        if runtime.isEphemeral { demo[k] = text } else { UserDefaults.standard.set(text, forKey: k) }
     }
 
     static func save(_ text: String, for chat: ChatSession) {
+        guard chat.runtime !== over else { return }
         if chat.runtime.isEphemeral { demo[key(for: chat)] = text.isEmpty ? nil : text; return }
         // Only a write that changes something: every defaults write re-runs the views that read
         // defaults (the chat list's filters), and an empty draft was written on every Back.
@@ -1922,5 +1953,41 @@ enum ComposerDrafts {
         let stored = UserDefaults.standard.string(forKey: k)
         if text.isEmpty { if stored != nil { UserDefaults.standard.removeObject(forKey: k) } }
         else if stored != text { UserDefaults.standard.set(text, forKey: k) }
+    }
+}
+
+extension ChatSession {
+    /// A message from the reply bar, which has let go of `words`. What a command gives back goes into the bar; so do the words
+    /// when the chat isn't attached, and the banner says why (#924). False when something went back.
+    @discardableResult
+    func sendFromBar(_ words: UnsentWords) async -> Bool {
+        switch await send(words.message) {
+        case nil: return true
+        case .prefill(let given)?: putBack(UnsentWords(given))
+        case .notSent(let why)?:
+            putBack(words)
+            banner = Self.notSentLine(why)
+        }
+        return false
+    }
+
+    /// Back into the reply bar. The chat's draft has the words at once, so that they're there whatever becomes of the app; a
+    /// page that shows the chat takes them into what's in its bar.
+    func putBack(_ words: UnsentWords) {
+        ComposerDrafts.putBack(words, for: storedID, on: runtime)
+        if isOnScreen { unsent.append(words) }
+    }
+
+    /// The reply bar once it has the words that wait for it; they wait no longer. A page that comes up with an empty bar takes
+    /// the draft in their place: it has them in front of all that was written there. On a page that's up, the bar is empty after
+    /// a failed Send too, and the words come back with the message they answer.
+    func takeUnsent(into text: String, quote: String, comingUp: Bool) -> UnsentWords {
+        let waiting = unsent
+        unsent = []
+        if comingUp, text.isEmpty, let draft = ComposerDrafts.load(for: self) { return UnsentWords(draft, quote: quote) }
+        let bar = UnsentWords.back(waiting, into: text, quote: quote)
+        // The draft had them in front of what was saved last; and a page on its way out doesn't see its text change.
+        ComposerDrafts.save(bar.words, for: self)
+        return bar
     }
 }

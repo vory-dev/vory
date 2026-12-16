@@ -335,10 +335,12 @@ final class WatchChatFeed {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
         if route == .live, let c = chat {
-            guard let why = await c.send(t) else { problem = nil; return }
-            guard c.resumeError != nil else {
-                problem = WatchFeedProblem.from(why)
-                throw WatchFeedSendError(why)
+            switch await c.send(t) {
+            case nil: problem = nil; return
+            case .prefill(let words)?:
+                problem = WatchFeedProblem.from(words)
+                throw WatchFeedSendError(words)
+            case .notSent?: break
             }
             liveRetryAt = WatchFeedRules.retryAfterFailedAttach(now: Date())
             route = .throughPhone
