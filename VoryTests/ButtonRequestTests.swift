@@ -189,8 +189,30 @@ import UIKit
     }
 
     #if os(iOS)
-    /// The chat list made anew, on screen for a moment.
-    private func showList(_ m: AppModel) throws {
+    @MainActor private final class OpenedRoutes {
+        var routes: [ChatRoute] = []
+        func record(_ route: ChatRoute) {
+            if !routes.contains(route) { routes.append(route) }
+        }
+    }
+
+    private struct ListHost: View {
+        @Bindable var model: AppModel
+        let opened: OpenedRoutes
+        var body: some View {
+            NavigationStack(path: $model.chatPath) {
+                ChatListView(inModelStack: true)
+                    .navigationDestination(for: ChatRoute.self) { route in
+                        Color.clear.onAppear { opened.record(route) }
+                    }
+            }
+            .environment(model)
+        }
+    }
+
+    /// The chat list made anew, on screen for a moment, returning the chat routes pushed onto its stack.
+    @discardableResult
+    private func showList(_ m: AppModel) throws -> [ChatRoute] {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         defer {
@@ -198,7 +220,8 @@ import UIKit
             window.isHidden = true
         }
         window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
-        let host = UIHostingController(rootView: NavigationStack { ChatListView(inModelStack: true) }.environment(m))
+        let opened = OpenedRoutes()
+        let host = UIHostingController(rootView: ListHost(model: m, opened: opened))
         window.rootViewController = host
         window.isHidden = false
         host.view.frame = window.bounds
@@ -206,6 +229,10 @@ import UIKit
             host.view.layoutIfNeeded()
             RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         }
+        for _ in 0..<20 where opened.routes.count < m.chatPath.count {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+        return opened.routes
     }
 
     /// Asked for on Home before the Chats page was ever opened: one chat as the list is made, and none when it's made again.
@@ -248,8 +275,9 @@ import UIKit
     }
 
     /// The list opened one chat, a fresh one with `bot`.
-    private func opened(with bot: String, in m: AppModel) -> Bool {
-        m.chatPath.count == 1 && ChatNavigation.ends(m.chatPath, with: ChatRoute(storedID: nil, title: nil, profile: bot))
+    private func opened(_ routes: [ChatRoute], with bot: String, in m: AppModel) -> Bool {
+        guard m.chatPath.count == 1, routes.count == 1, let route = routes.first else { return false }
+        return route.storedID == nil && route.profile == bot && route.token != nil && ChatNavigation.ends(m.chatPath, with: route)
     }
 
     /// A bot's page stays open on Bots behind the Chats page; New Chat there is with the bot the list shows (#937).
@@ -259,18 +287,18 @@ import UIKit
         m.composeProfile = "work"
         m.selectedTab = .chats
         m.nonDuoStartNewChat()
-        try showList(m)
-        #expect(opened(with: "home", in: m))
+        let routes = try showList(m)
+        #expect(opened(routes, with: "home", in: m))
     }
 
     /// The list opens the chat asked for with "work", and the next one is with the bot it shows.
     private func opensThatOneOnlyWithWork(_ m: AppModel) throws {
-        try showList(m)
-        #expect(opened(with: "work", in: m) && m.newChatRequest == nil && m.newChatAsk == nil)
+        let first = try showList(m)
+        #expect(opened(first, with: "work", in: m) && m.newChatRequest == nil && m.newChatAsk == nil)
         m.chatPath = NavigationPath()
         m.nonDuoStartNewChat()
-        try showList(m)
-        #expect(opened(with: "home", in: m), "the bot named for one chat is the next one's too")
+        let next = try showList(m)
+        #expect(opened(next, with: "home", in: m), "the bot named for one chat is the next one's too")
     }
 
     /// The bot named to Siri is for that one chat (#937).
@@ -315,8 +343,8 @@ import UIKit
         m.selectedTab = .bots
         m.nonDuoStartNewChat()
         #expect(m.selectedTab == .chats && m.composeReturnTab == .bots)
-        try showList(m)
-        #expect(opened(with: "home", in: m))
+        let routes = try showList(m)
+        #expect(opened(routes, with: "home", in: m))
     }
     #endif
 }

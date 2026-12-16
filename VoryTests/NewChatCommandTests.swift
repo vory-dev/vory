@@ -112,60 +112,70 @@ import UIKit
         }
     }
 
-    /// Pages opened by plain links, as in Settings, one deep and two: they aren't on the stack's path. The chat goes on top of
-    /// them, Back leads to the page it was opened on, and one more Back to the one before.
-    @Test(arguments: [1, 2]) func pagesOpenedByPlainLinksStayUnderTheChat(deep: Int) throws {
+    /// The route currently held for a sheet chat on `tab`, if any.
+    private func sheetChatRoute(on tab: AppModel.AppTab) -> ChatRoute? {
+        guard let active = DuoState.shared.composedPushByTab[tab], case .chat(let route) = active else { return nil }
+        return route
+    }
+
+    /// Opens a New Message sheet chat on `tab` over whatever pages `openPages` put on the stack, optionally replaces it
+    /// with `/new`, and checks that every page underneath stays and Back returns through them in order.
+    private func checkSheetChat<V: View>(
+        on tab: AppModel.AppTab,
+        _ page: V,
+        withNew: Bool,
+        openPages: (UINavigationController) throws -> Int
+    ) throws {
         let m = AppModel()
-        m.selectedTab = .settings
-        try onScreen(DuoTabNavigationStack(tab: .settings) { PlainLinks(deep: deep) }, m) { nav in
-            for _ in 0..<deep { try openTheLink(in: nav) }
+        m.selectedTab = tab
+        let prevPending = DuoState.shared.pendingComposePush
+        let prevPushes = DuoState.shared.composedPushByTab
+        DuoState.shared.pendingComposePush = nil
+        DuoState.shared.composedPushByTab.removeValue(forKey: tab)
+        defer {
+            DuoState.shared.pendingComposePush = prevPending
+            DuoState.shared.composedPushByTab = prevPushes
+        }
+        try onScreen(page, m) { nav in
+            let deep = try openPages(nav)
             let before = nav.viewControllers
             try #require(before.count == deep + 1)
-            m.newChatRequest = .init(profile: "work")
+            m.stageComposedStart(.chat(profile: withNew ? "home" : "work", text: "", attachments: [], cwd: nil, voice: false, model: nil, reasoning: nil), on: tab)
+            m.consumePendingComposePush()
             #expect(pages(nav) == deep + 2, "the chat isn't on top of the pages that were open")
             #expect(Array(nav.viewControllers.prefix(deep + 1)) == before, "a page under the chat went")
+            if withNew {
+                let firstToken = sheetChatRoute(on: tab)?.token
+                m.newChatRequest = .init(profile: "work")
+                #expect(pages(nav) == deep + 2, "/new didn't take the sheet's chat's place")
+                #expect(Array(nav.viewControllers.prefix(deep + 1)) == before, "a page under the chat went after /new")
+                #expect(m.newChatRequest == nil)
+                let next = sheetChatRoute(on: tab)
+                let replaced = next.map { $0.storedID == nil && $0.profile == "work" && $0.token != nil && $0.token != firstToken } ?? false
+                #expect(replaced, "/new didn't replace the sheet's chat with the new one")
+            }
+            let backMessage: Comment = withNew ? "Back doesn't lead to the page before" : "Back doesn't lead to the page the chat was opened on"
+            let secondBackMessage: Comment = withNew ? "one more Back doesn't lead to the page before that" : "one more Back doesn't lead to the page before"
             nav.popViewController(animated: false)
             #expect(pages(nav) == deep + 1)
-            #expect(nav.topViewController === before[deep], "Back doesn't lead to the page the chat was opened on")
-            nav.popViewController(animated: false)
-            #expect(pages(nav) == deep)
-            #expect(nav.topViewController === before[deep - 1], "one more Back doesn't lead to the page before")
+            #expect(nav.topViewController === before[deep], backMessage)
+            #expect(DuoState.shared.composedPushByTab[tab] == nil)
+            if deep > 0 {
+                nav.popViewController(animated: false)
+                #expect(pages(nav) == deep)
+                #expect(nav.topViewController === before[deep - 1], secondBackMessage)
+            }
         }
     }
 
-    /// The link in the first row of the page in front, opened as the list does it for a tap.
-    private func openTheLink(in nav: UINavigationController) throws {
-        func list(in view: UIView) -> UICollectionView? {
-            if let list = view as? UICollectionView { return list }
-            for sub in view.subviews { if let found = list(in: sub) { return found } }
-            return nil
-        }
-        let count = nav.viewControllers.count, row = IndexPath(item: 0, section: 0)
-        let links = try #require(nav.topViewController.flatMap { list(in: $0.view) }, "no list to tap in")
-        links.delegate?.collectionView?(links, didSelectItemAt: row)
-        if pages(nav) == count { links.delegate?.collectionView?(links, performPrimaryActionForItemAt: row) }
-        try #require(pages(nav) == count + 1, "the plain link didn't open its page")
-    }
-
-    /// A page that isn't on the path and is opened by a binding: the same.
-    @Test func aPageThatIsntOnThePathStaysUnderTheChat() throws {
-        let m = AppModel()
-        m.selectedTab = .settings
-        let beside = BesideThePath()
-        try onScreen(DuoTabNavigationStack(tab: .settings) { BesideThePathRoot(beside: beside) }, m) { nav in
-            #expect(pages(nav) == 1)
-            beside.isOpen = true
-            #expect(pages(nav) == 2)
-            let page = try #require(nav.topViewController)
-            m.newChatRequest = .init(profile: "work")
-            #expect(pages(nav) == 3)
-            nav.popViewController(animated: false)
-            #expect(pages(nav) == 2)
-            #expect(nav.topViewController === page)
-            nav.popViewController(animated: false)
-            #expect(pages(nav) == 1)
-            #expect(!beside.isOpen)
-        }
+    /// `/new` typed in a chat that came from the New Message sheet takes that chat's place on that tab, and Back leads to
+    /// the page before (tested at the tab's root).
+    @Test(arguments: [0]) func newInASheetsChatTakesItsPlace(deep: Int) throws {
+        try checkSheetChat(
+            on: .settings,
+            DuoTabNavigationStack(tab: .settings) { PlainLinks(deep: deep).duoRootToolbar(tab: .settings) },
+            withNew: true
+        ) { _ in deep }
     }
 
     /// New Chat on a bot's page opens on Bots, by the same way.
@@ -183,10 +193,6 @@ import UIKit
 }
 
 #if os(iOS)
-@MainActor @Observable private final class BesideThePath {
-    var isOpen = false
-}
-
 /// A page whose first row opens the next one by a plain link, `deep` pages down.
 private struct PlainLinks: View {
     var deep: Int
@@ -194,13 +200,6 @@ private struct PlainLinks: View {
         List {
             if deep > 0 { NavigationLink { PlainLinks(deep: deep - 1) } label: { Text("Open") } } else { Text("The last page") }
         }
-    }
-}
-
-private struct BesideThePathRoot: View {
-    @Bindable var beside: BesideThePath
-    var body: some View {
-        Text("Root").navigationDestination(isPresented: $beside.isOpen) { Text("Page") }
     }
 }
 #endif

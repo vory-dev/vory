@@ -400,8 +400,13 @@ import Vision
         var body: some View {
             ChatsSplitPage()
                 .environment(\.wideLayout, layout.wide)
+                .environment(\.chatsSplit, layout.wide)
                 .environment(\.windowGeometry, geometry)
                 .environment(model)
+                .onChange(of: layout.wide, initial: true) { _, wide in
+                    model.wideLayout = wide
+                    model.chatsSplit = wide
+                }
         }
     }
 
