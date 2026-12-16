@@ -263,7 +263,8 @@ private struct MainSplitView: View {
     @ViewBuilder private func page(_ tab: AppModel.AppTab) -> some View {
         switch tab {
         case .chats: EmptyView()   // the three-column layout above
-        case .dashboard: NavigationStack { DashboardView() }
+        // Chats open on Home, and `/new` there goes on top of them.
+        case .dashboard: DuoTabNavigationStack(tab: .dashboard) { DashboardView() }
         case .bots: BotsView()
         case .files: GatewayPage { FilesView(rt: $0) }
         case .projects: NavigationStack { GatewayPage { ProjectsView(rt: $0) } }

@@ -214,6 +214,13 @@ struct ConversationView: View {
         return route.storedID.flatMap { model.runtime?.chatForStored($0) }
     }
 
+    /// Whether `/new` typed in `posted` is for this page to pass on: the page shows that chat, and is on screen on the tab
+    /// `front`. The same chat can be open on another tab too, and the chat that came up last isn't always the one in front,
+    /// since hidden tabs stay mounted (#938).
+    static func passesOnNew(from posted: Any?, chat: ChatSession, onScreen: Bool, on tab: AppModel.AppTab?, front: AppModel.AppTab) -> Bool {
+        onScreen && (posted as? ChatSession) === chat && (tab ?? front) == front
+    }
+
     #if os(iOS)
     /// Whether the context ring item is in the trailing set. On the vertical strip (the Duo closed, or open on its
     /// side), a ring item that is in the trailing set on the push's first frame drops both the ring and More from the
@@ -295,7 +302,8 @@ struct ConversationView: View {
                         ClearsDelivered(chat: chat)
                     }
                     .onReceive(NotificationCenter.default.publisher(for: .hermesNewChatRequested)) { n in
-                        guard model.visibleChatID == chat.storedID else { return }
+                        guard Self.passesOnNew(from: n.object, chat: chat, onScreen: pageLifecycle.isOnScreen && pageShown,
+                                               on: pageTab, front: model.selectedTab) else { return }
                         model.newChatRequest = .init(profile: (n.userInfo?["profile"] as? String) ?? chat.profileName)
                     }
                     .onDisappear {

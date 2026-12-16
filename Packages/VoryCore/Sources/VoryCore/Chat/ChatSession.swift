@@ -2259,8 +2259,8 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
                 return nil
             }
         case "new", "reset", "clear":
-            // A fresh chat with this bot opens on top; this one stays as it is.
-            NotificationCenter.default.post(name: .hermesNewChatRequested, object: nil, userInfo: ["profile": profileName])
+            // A fresh chat with this bot opens on top; this one stays as it is. The page that shows it passes that on.
+            NotificationCenter.default.post(name: .hermesNewChatRequested, object: self, userInfo: ["profile": profileName])
             return nil
         case "help", "commands":
             var cat = catalogCache

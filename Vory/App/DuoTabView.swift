@@ -174,7 +174,7 @@ struct DuoComposeSheetRequest: Identifiable, Equatable, Sendable {
         case chat(ChatRoute)
         case group(RoomRoute)
     }
-    /// Concrete push route wrappers for Duo non-Chats `NavigationStack` destinations so each
+    /// Concrete push route wrappers for the non-Chats tabs' `NavigationStack` destinations so each
     /// `.navigationDestination(for:)` builds `ConversationView` / `RoomView` directly without a
     /// `switch` (`_ConditionalContent`) wrapper or colliding with tab-local `ChatRoute` destinations.
     struct ComposedChatRoute: Hashable {
@@ -190,7 +190,8 @@ struct DuoComposeSheetRequest: Identifiable, Equatable, Sendable {
     /// Staged by `NewChatSheet` on send / voice start and consumed in `.sheet(onDismiss:)` after the
     /// sheet's dismissal transition finishes so modal dismissal and navigation push never overlap.
     var pendingComposePush: PendingComposePush?
-    /// Active composed chat/group pushed onto each non-Chats tab's own `NavigationStack`.
+    /// Active composed chat/group pushed onto each non-Chats tab's own `NavigationStack`. Kept here while it's open on the
+    /// Duo; everywhere else that tab's stack takes it at once (`TabChatPushes`).
     var composedPushByTab: [AppModel.AppTab: ComposedDestination] = [:]
     /// Per-tab `NavigationPath` container so mutating one tab's path never invalidates other tabs.
     @MainActor @Observable final class TabPathBox {
@@ -224,13 +225,15 @@ struct DuoComposeSheetRequest: Identifiable, Equatable, Sendable {
 
     func appendComposed(_ destination: ComposedDestination, on tab: AppModel.AppTab) {
         let box = pathBox(for: tab)
-        switch destination {
-        case .chat(let route):
-            box.path.append(ComposedChatRoute(route: route))
-        case .group(let route):
-            box.path.append(ComposedRoomRoute(route: route))
-        }
+        Self.append(destination, to: &box.path)
         tabComposedDepth[tab] = box.path.count
+    }
+
+    static func append(_ destination: ComposedDestination, to path: inout NavigationPath) {
+        switch destination {
+        case .chat(let route): path.append(ComposedChatRoute(route: route))
+        case .group(let route): path.append(ComposedRoomRoute(route: route))
+        }
     }
 
     func isAtRoot(tab: AppModel.AppTab) -> Bool {
@@ -374,14 +377,17 @@ extension AppModel {
     }
 }
 
-/// Wraps a non-Chats tab's root stack: on iPhone Duo (`model.isDuo`), binds `NavigationStack(path:)`
-/// to `DuoState.shared.pathBinding(for: tab)` so composed chats push via stock `.navigationDestination(for:)`
-/// (matching Chats' stack push/pop lifecycle). Everywhere else (other iPhones, iPad, macOS), renders plain
-/// `NavigationStack` unchanged.
+/// Wraps a non-Chats tab's root stack. A new chat or group chat goes on the stack's path, over the page in front
+/// (`TabChatPushes`), and pushes via stock `.navigationDestination(for:)`, matching Chats' stack push/pop lifecycle.
+/// On iPhone Duo (`model.isDuo`) the path is `DuoState.shared.pathBinding(for: tab)`; everywhere else (other iPhones,
+/// iPad, macOS) the stack has its own, or the page's.
 struct DuoTabNavigationStack<Content: View>: View {
     @Environment(AppModel.self) private var model
     var tab: AppModel.AppTab
+    /// The path of a page that pushes on it itself (Bots), everywhere but on the Duo.
+    var path: Binding<NavigationPath>? = nil
     @ViewBuilder var content: () -> Content
+    @State private var ownPath = NavigationPath()
 
     var body: some View {
         #if os(iOS)
@@ -395,16 +401,49 @@ struct DuoTabNavigationStack<Content: View>: View {
                         RoomView(room: composed.route.room, initialText: composed.route.initialText)
                     }
             }
+            .modifier(TabChatPushes(tab: tab, path: DuoState.shared.pathBinding(for: tab)))
         } else {
-            NavigationStack {
-                content()
-            }
+            ownStack
         }
         #else
-        NavigationStack {
-            content()
-        }
+        ownStack
         #endif
+    }
+
+    private var ownStack: some View {
+        NavigationStack(path: path ?? $ownPath) {
+            content()
+                .navigationDestination(for: DuoState.ComposedChatRoute.self) { composed in
+                    ConversationView(route: composed.route).pushedPage()
+                }
+                .navigationDestination(for: DuoState.ComposedRoomRoute.self) { composed in
+                    RoomView(room: composed.route.room, initialText: composed.route.initialText).pushedPage()
+                }
+        }
+        .modifier(TabChatPushes(tab: tab, path: path ?? $ownPath))
+    }
+}
+
+/// Puts the chats asked for on `tab` on its stack, over the page in front, so Back leads to that page (#938). One path takes
+/// them all, so each goes on top of the one before. A modifier of its own, so a request runs this and not the tab's page.
+private struct TabChatPushes: ViewModifier {
+    @Environment(AppModel.self) private var model
+    var tab: AppModel.AppTab
+    @Binding var path: NavigationPath
+
+    func body(content: Content) -> some View {
+        content
+            // `/new` in a chat on this tab, and New Chat on a bot's page. The page is there before either can ask.
+            .onChange(of: model.newChatRequest?.id) { _, _ in
+                guard let r = model.takeNewChatRequest(on: tab) else { return }
+                DuoState.append(.chat(ChatRoute(storedID: nil, title: nil, profile: r.profile, token: UUID())), to: &path)
+            }
+            // A chat or group chat started from the New Message sheet. On the Duo it's on the path already (`appendComposed`).
+            .onChange(of: DuoState.shared.composedPushByTab[tab]) { _, composed in
+                guard !model.isDuo, let composed else { return }
+                DuoState.shared.composedPushByTab[tab] = nil
+                DuoState.append(composed, to: &path)
+            }
     }
 }
 
@@ -893,29 +932,14 @@ struct DuoComposeToolbarButton: View {
 /// - Vertical strip poses (`model.tabBarVertical`): Search (`.topBarPinnedTrailing`), Bot (`.topBarLeading`),
 ///   Compose (`.topBarTrailing`, `.verticalPreferred`), sitting top-to-bottom above Apple's stock `TabView`.
 /// - Open Duo upright (`!model.tabBarVertical`): Compose in the horizontal top bar.
-/// - For non-Chats tabs on all iPhones (Duo and non-Duo), also hosts the `.navigationDestination(item:)`
-///   slot that pushes a chat/group started from the root Compose sheet onto this tab's own `NavigationStack`
-///   without changing `model.selectedTab`, plus Duo's pre-configured stock Back item and root bar bridge
-///   for clean strip handover and interactive tab-bar return.
+/// - For non-Chats tabs on the Duo, also its pre-configured stock Back item and root bar bridge for clean strip
+///   handover and interactive tab-bar return.
 struct DuoRootToolbar: ViewModifier {
     @Environment(AppModel.self) private var model
     var tab: AppModel.AppTab
     var includeLeadingBot: Bool = true
     /// False where another bar on the page has Compose: the chat list's, standing over the empty detail column.
     var includeCompose: Bool = true
-
-    private var composedDestination: Binding<DuoState.ComposedDestination?> {
-        Binding(
-            get: { DuoState.shared.composedPushByTab[tab] },
-            set: { newValue in
-                if let newValue {
-                    DuoState.shared.composedPushByTab[tab] = newValue
-                } else {
-                    DuoState.shared.composedPushByTab.removeValue(forKey: tab)
-                }
-            }
-        )
-    }
 
     @MainActor @ToolbarContentBuilder private func stripToolbarItems() -> some ToolbarContent {
         if model.isDuo {
@@ -943,9 +967,7 @@ struct DuoRootToolbar: ViewModifier {
     }
 
     @ViewBuilder func body(content: Content) -> some View {
-        if tab == .chats {
-            content.toolbar { stripToolbarItems() }
-        } else if model.isDuo {
+        if tab != .chats, model.isDuo {
             // Match ChatListView's exact modifier order: DuoChatsRootBarBridge, InteractivePopEnabler,
             // then the strip .toolbar (concrete .navigationDestination registrations live outermost on
             // DuoTabNavigationStack, matching ChatsSplitPage).
@@ -954,16 +976,7 @@ struct DuoRootToolbar: ViewModifier {
                 .background(InteractivePopEnabler())
                 .toolbar { stripToolbarItems() }
         } else {
-            content
-                .toolbar { stripToolbarItems() }
-                .navigationDestination(item: composedDestination) { destination in
-                    switch destination {
-                    case .chat(let route):
-                        ConversationView(route: route).pushedPage()
-                    case .group(let route):
-                        RoomView(room: route.room, initialText: route.initialText).pushedPage()
-                    }
-                }
+            content.toolbar { stripToolbarItems() }
         }
     }
 }

@@ -45,15 +45,7 @@ struct BotsView: View {
     }
 
     var body: some View {
-        #if os(iOS)
-        if model.isDuo {
-            DuoTabNavigationStack(tab: .bots) { stackContent }
-        } else {
-            NavigationStack(path: $path) { stackContent }
-        }
-        #else
-        NavigationStack(path: $path) { stackContent }
-        #endif
+        DuoTabNavigationStack(tab: .bots, path: $path) { stackContent }
     }
 
     @ViewBuilder private var stackContent: some View {
@@ -553,7 +545,6 @@ struct BotDetailView: View {
     @State private var loaded = false
     @State private var error: String?
     @State private var pendingDelete: StoredSession?
-    @State private var composing = false
 
     var body: some View {
         SettingsList {
@@ -582,14 +573,9 @@ struct BotDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         // Landed from a card's tap: the bot's face here plays the reaction the push covered.
         .background(ArrivalProbe(profile: profile.name))
+        // New Chat while this page is in front is a chat with this bot, on top of the page (`TabChatPushes`).
         .onAppear { model.composeProfile = profile.name }
         .onDisappear { if model.composeProfile == profile.name { model.composeProfile = nil } }
-        // The compose circle in the tab bar, while this bot's page is in front: a chat with it. The page is there before the
-        // circle can ask for its bot, so it doesn't look as it appears.
-        .onChange(of: model.newChatRequest?.id) { _, _ in
-            if model.botInFront == profile.name, model.takeNewChatRequest(on: .bots) != nil { composing = true }
-        }
-        .navigationDestination(isPresented: $composing) { ConversationView(route: ChatRoute(storedID: nil, title: nil, profile: profile.name)).pushedPage() }
         .reloadable { await load() }
         .task { await load() }
         .alert("Delete chat?", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } })) {

@@ -266,7 +266,7 @@ import UIKit
     /// The list opens the chat asked for with "work", and the next one is with the bot it shows.
     private func opensThatOneOnlyWithWork(_ m: AppModel) throws {
         try showList(m)
-        #expect(opened(with: "work", in: m))
+        #expect(opened(with: "work", in: m) && m.newChatRequest == nil && m.newChatAsk == nil)
         m.chatPath = NavigationPath()
         m.nonDuoStartNewChat()
         try showList(m)
