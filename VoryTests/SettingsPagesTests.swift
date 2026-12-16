@@ -75,8 +75,20 @@ import Testing
         #expect(Self.gone(in: "Settings › More › Model") == ["More › Model"])
         #expect(Self.gone(in: "Settings › \(SettingsPage.approvals.title) › Always allowed").isEmpty)
         #expect(Self.gone(in: SettingsPage.system.path).isEmpty)
+        #expect(SettingsPage.system.path(isDuo: false, stockBars: false) == "Settings › More › System")
+        #expect(SettingsPage.env.path(isDuo: false, stockBars: false) == "Settings › API Keys & Environment")
+        #if os(macOS)
         #expect(SettingsPage.system.path == "Settings › More › System")
         #expect(SettingsPage.env.path == "Settings › API Keys & Environment")
+        #else
+        if StockBars.usesMore(isDuo: DuoState.isDuoCurrent) {
+            #expect(SettingsPage.system.path == "More › System")
+            #expect(SettingsPage.env.path == "More › Settings › API Keys & Environment")
+        } else {
+            #expect(SettingsPage.system.path == "Settings › More › System")
+            #expect(SettingsPage.env.path == "Settings › API Keys & Environment")
+        }
+        #endif
     }
 
     @Test func noSentenceNamesAPlaceThatIsGone() throws {

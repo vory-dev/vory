@@ -38,9 +38,9 @@ import UIKit
         defer { defaults.removePersistentDomain(forName: suite) }
 
         defaults.set("bots,chats,cron,dashboard,settings", forKey: TabLayout.duoStorageKey)
-        let layout = TabLayout.load(from: defaults, isDuo: false)
+        let layout = TabLayout.load(from: defaults, isDuo: false, stockBars: false)
         #expect(layout.tabs == [.dashboard, .chats, .bots, .settings])
-        #expect(TabLayout.maxTabs(isDuo: false) == 4)
+        #expect(TabLayout.maxTabs(isDuo: false, stockBars: false) == 4)
         #expect(layout.maxTabs == 4)
         #expect(layout.isFull)
 
@@ -49,9 +49,13 @@ import UIKit
         #expect(edited.tabs.count == 4 && !edited.contains(.cron))
 
         defaults.set("bots,chats,cron,dashboard,settings", forKey: TabLayout.storageKey)
-        let trimmed = TabLayout.load(from: defaults, isDuo: false)
+        let trimmed = TabLayout.load(from: defaults, isDuo: false, stockBars: false)
         #expect(trimmed.tabs.count == 4)
         #expect(trimmed.tabs == [.bots, .chats, .cron, .settings])
+
+        let stock = TabLayout.load(from: defaults, isDuo: false, stockBars: true)
+        #expect(stock.tabs == [.bots, .chats, .cron, .dashboard, .settings])
+        #expect(stock.maxTabs == 5)
     }
 
     @Test func duoUnsetGetsNewFiveWhenLegacyUnsetOrExactOldDefault() throws {
@@ -159,10 +163,10 @@ import UIKit
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        // Fresh Duo has Tasks (.cron) on the bar, so launchTab=cron resolves directly.
+        // Fresh Duo and fresh stock-bars iPhone both have Tasks (.cron) on the bar, so launchTab=cron resolves directly.
         defaults.set(AppModel.AppTab.cron.rawValue, forKey: "launchTab")
         #expect(AppModel.initialLaunchTab(defaults: defaults, isDuo: true) == .cron)
-        #expect(AppModel.initialLaunchTab(defaults: defaults, isDuo: false) == .chats)
+        #expect(AppModel.initialLaunchTab(defaults: defaults, isDuo: false) == (StockBars.enabled ? .cron : .chats))
 
         // Remembered Duo flag automatically picks Duo layout when isDuo is omitted.
         defaults.set(true, forKey: DuoDeviceMemory.detectedKey)
@@ -198,8 +202,8 @@ import UIKit
     @Test func duoNamesAndPathsUseMoreAndKeepSettingsElsewhere() {
         #expect(AppModel.AppTab.settings.title == "Settings")
         #expect(AppModel.AppTab.settings.symbol == "gear")
-        #expect(AppModel.AppTab.settings.title(isDuo: false) == "Settings")
-        #expect(AppModel.AppTab.settings.symbol(isDuo: false) == "gear")
+        #expect(AppModel.AppTab.settings.title(isDuo: false, stockBars: false) == "Settings")
+        #expect(AppModel.AppTab.settings.symbol(isDuo: false, stockBars: false) == "gear")
         #expect(AppModel.AppTab.settings.title(isDuo: true) == "More")
         #expect(AppModel.AppTab.settings.symbol(isDuo: true) == "ellipsis.circle")
 
@@ -208,18 +212,18 @@ import UIKit
             #expect(tab.symbol(isDuo: true) == tab.symbol)
         }
 
-        // Paths on non-Duo vs Duo.
-        #expect(SettingsPage.system.path(isDuo: false) == "Settings › More › System")
+        // Paths on non-Duo (custom bars) vs Duo.
+        #expect(SettingsPage.system.path(isDuo: false, stockBars: false) == "Settings › More › System")
         #expect(SettingsPage.system.path(isDuo: true) == "More › System")
-        #expect(SettingsPage.projects.path(isDuo: false) == "Settings › More › Projects")
+        #expect(SettingsPage.projects.path(isDuo: false, stockBars: false) == "Settings › More › Projects")
         #expect(SettingsPage.projects.path(isDuo: true) == "More › Projects")
-        #expect(SettingsPage.gateways.path(isDuo: false) == "Settings › Gateways and Status")
+        #expect(SettingsPage.gateways.path(isDuo: false, stockBars: false) == "Settings › Gateways and Status")
         #expect(SettingsPage.gateways.path(isDuo: true) == "More › Gateways and Status")
-        #expect(SettingsPage.approvals.path(isDuo: false) == "Settings › Approval rules")
+        #expect(SettingsPage.approvals.path(isDuo: false, stockBars: false) == "Settings › Approval rules")
         #expect(SettingsPage.approvals.path(isDuo: true) == "More › Settings › Approval rules")
-        #expect(SettingsPage.env.path(isDuo: false) == "Settings › API Keys & Environment")
+        #expect(SettingsPage.env.path(isDuo: false, stockBars: false) == "Settings › API Keys & Environment")
         #expect(SettingsPage.env.path(isDuo: true) == "More › Settings › API Keys & Environment")
-        #expect(SettingsPage.companion.path(isDuo: false) == "Settings › Companion")
+        #expect(SettingsPage.companion.path(isDuo: false, stockBars: false) == "Settings › Companion")
         #expect(SettingsPage.companion.path(isDuo: true) == "More › Settings › Companion")
         #expect(SettingsPage.notifications.path(isDuo: true) == "More › Settings › Notifications")
         #expect(SettingsPage.appearance.path(isDuo: true) == "More › Settings › Appearance")
@@ -234,10 +238,21 @@ import UIKit
     @Test func duoStatePathFollowsLiveDuoFlag() {
         #expect(DuoState.isDuoCurrent == DuoState.shared.isDuo)
         #expect(ConfigSetting.whereToChange("command_allowlist", isDuo: true) == "Change this in More › Settings › Approval rules.")
-        #expect(ConfigSetting.whereToChange("command_allowlist", isDuo: false) == "Change this in Settings › Approval rules.")
         let setup = PushSetupModel()
         #expect(CompanionStatusLine.of(setup, isDuo: true).contains("More › Settings › Companion"))
+        #if os(macOS)
+        #expect(ConfigSetting.whereToChange("command_allowlist", isDuo: false) == "Change this in Settings › Approval rules.")
         #expect(CompanionStatusLine.of(setup, isDuo: false).contains("Settings › Companion"))
         #expect(!CompanionStatusLine.of(setup, isDuo: false).contains("More › Settings"))
+        #else
+        if StockBars.enabled {
+            #expect(ConfigSetting.whereToChange("command_allowlist", isDuo: false) == "Change this in More › Settings › Approval rules.")
+            #expect(CompanionStatusLine.of(setup, isDuo: false).contains("More › Settings › Companion"))
+        } else {
+            #expect(ConfigSetting.whereToChange("command_allowlist", isDuo: false) == "Change this in Settings › Approval rules.")
+            #expect(CompanionStatusLine.of(setup, isDuo: false).contains("Settings › Companion"))
+            #expect(!CompanionStatusLine.of(setup, isDuo: false).contains("More › Settings"))
+        }
+        #endif
     }
 }

@@ -12,7 +12,7 @@ enum StockBars {
         if DemoMode.given.contains("-vory-stock-bars") { return true }
         if DemoMode.given.contains("-vory-custom-bars") { return false }
         #endif
-        return false
+        return true
         #endif
     }()
 

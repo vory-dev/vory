@@ -6,13 +6,13 @@ import UIKit
 #endif
 @testable import Vory
 
-/// Apple's bars on the iPhone and the iPad are off until every page is ready for them (`StockBars`): what the app decides with
-/// the switch in it is what it decided without.
+/// Apple's bars on the iPhone and the iPad (`StockBars`): what the app decides with the switch on by default on iOS,
+/// with the switch off, and on macOS where it stays off.
 @Suite struct StockBarsTests {
-    @Test func noChatHasABarFromTheSwitch() {
+    @Test func noChatHasABarWithTheSwitchOff() {
         for isDuo in [false, true] {
             for wide in [false, true] {
-                #expect(!StockBars.chatHasBar(isDuo: isDuo, wide: wide), "isDuo \(isDuo), wide \(wide)")
+                #expect(!StockBars.chatHasBar(isDuo: isDuo, wide: wide, enabled: false), "isDuo \(isDuo), wide \(wide)")
             }
         }
     }
@@ -23,13 +23,18 @@ import UIKit
         #expect(!StockBars.chatHasBar(isDuo: false, wide: true, enabled: true))
         #expect(!StockBars.chatHasBar(isDuo: true, wide: false, enabled: true))
         #expect(!StockBars.chatHasBar(isDuo: true, wide: true, enabled: true))
+        #if os(iOS)
+        #expect(StockBars.chatHasBar(isDuo: false, wide: false))
+        #expect(!StockBars.chatHasBar(isDuo: false, wide: true))
+        #expect(!StockBars.chatHasBar(isDuo: true, wide: false))
+        #endif
     }
 
-    @Test func noPageHidesApplesTabBarForTheSwitch() {
+    @Test func noPageHidesApplesTabBarWithTheSwitchOff() {
         for isDuo in [false, true] {
             for wide in [false, true] {
                 for alsoWide in [false, true] {
-                    #expect(!StockBars.pageHidesTabBar(isDuo: isDuo, wide: wide, alsoWide: alsoWide), "isDuo \(isDuo), wide \(wide), alsoWide \(alsoWide)")
+                    #expect(!StockBars.pageHidesTabBar(isDuo: isDuo, wide: wide, alsoWide: alsoWide, enabled: false), "isDuo \(isDuo), wide \(wide), alsoWide \(alsoWide)")
                 }
             }
         }
@@ -44,6 +49,12 @@ import UIKit
         for wide in [false, true] {
             #expect(!StockBars.pageHidesTabBar(isDuo: true, wide: wide, alsoWide: true, enabled: true))
         }
+        #if os(iOS)
+        #expect(StockBars.pageHidesTabBar(isDuo: false, wide: false, alsoWide: false))
+        #expect(StockBars.pageHidesTabBar(isDuo: false, wide: true, alsoWide: true))
+        #expect(!StockBars.pageHidesTabBar(isDuo: false, wide: true, alsoWide: false))
+        #expect(!StockBars.pageHidesTabBar(isDuo: true, wide: false, alsoWide: true))
+        #endif
     }
 
     @Test func fiveTabsAndMoreWithTheSwitchOn() {
@@ -94,8 +105,8 @@ import UIKit
         #expect(macBranch == ["return false"])
     }
 
-    /// Read in the source, since these tests run in a DEBUG build: without its DEBUG lines the iOS switch only says off.
-    @Test func theSwitchIsOffInARelease() throws {
+    /// Read in the source, since these tests run in a DEBUG build: without its DEBUG lines the iOS switch says on.
+    @Test func theSwitchIsOnInARelease() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let source = try String(contentsOf: root.appendingPathComponent("Vory/App/StockBars.swift"), encoding: .utf8)
         let lines = source.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
@@ -113,7 +124,7 @@ import UIKit
             default: if !debug { release.append(line) }
             }
         }
-        #expect(release == ["return false"])
+        #expect(release == ["return true"])
     }
 
     #if os(iOS)
@@ -162,22 +173,22 @@ import UIKit
         }
     }
 
-    /// The open Duo held upright comes first: its bar, the one an iPhone's chat would get, is what this reads.
-    @MainActor @Test func anIPhonesChatHasNoBarOfApples() throws {
+    /// With the switch on, an iPhone chat uses the same stock navigation bar as the open Duo upright.
+    @MainActor @Test func anIPhonesChatHasApplesBar() throws {
         let page = ConversationView(route: ChatRoute(storedID: "a chat", title: "Soil"))
         let duo = try bar(over: page, isDuo: true)
         #expect(duo.shown && duo.buttons > 0, "nothing read: \(duo)")
         let phone = try bar(over: page, isDuo: false)
-        #expect(!phone.shown && phone.buttons == 0, "\(phone)")
+        #expect(phone.shown && phone.buttons > 0, "\(phone)")
     }
 
-    /// New Chat stands in Apple's bar on the Duo only, as on an iPhone it's beside the tabs.
-    @MainActor @Test func anIPhonesTabHasNoNewChatInApplesBar() throws {
+    /// With the switch on, New Chat stands in Apple's bar on both the Duo and a normal iPhone.
+    @MainActor @Test func anIPhonesTabHasNewChatInApplesBar() throws {
         let page = Color.clear.tabRoot(.bots)
         let duo = try bar(over: page, isDuo: true)
         #expect(duo.buttons > 0, "nothing read: \(duo)")
         let phone = try bar(over: page, isDuo: false)
-        #expect(phone.buttons == 0, "\(phone)")
+        #expect(phone.buttons > 0, "\(phone)")
     }
 
     /// `page` pushed over an empty one: whether it takes Apple's tab bar away, and whether the view that does it is there.
@@ -199,13 +210,13 @@ import UIKit
         }
     }
 
-    /// A chat on the Duo comes first: it takes the bar away, so this reads it.
-    @MainActor @Test func anIPhonesChatLeavesApplesTabBarAlone() throws {
+    /// With the switch on, a pushed chat hides Apple's tab bar on both the Duo and a normal iPhone.
+    @MainActor @Test func anIPhonesChatHidesApplesTabBar() throws {
         let page = ConversationView(route: ChatRoute(storedID: "a chat", title: "Soil"))
         let duo = try pushed(page, isDuo: true)
         #expect(duo.hides && duo.hider, "nothing read: \(duo)")
         let phone = try pushed(page, isDuo: false)
-        #expect(!phone.hides, "\(phone)")
+        #expect(phone.hides && phone.hider, "\(phone)")
     }
 
     /// A chat inside the Chats split detail column leaves tab bar visibility to the split view instead of `DuoTabBarHider`.
@@ -215,27 +226,27 @@ import UIKit
         #expect(!result.hides, "detail column chat should not activate DuoTabBarHider: \(result)")
     }
 
-    /// Group chats and the Companion's setup: nothing of it is on the page, on an iPhone or on the Duo.
-    @MainActor @Test func aPageThatWillHideApplesTabBarHasNothingForItYet() throws {
+    /// Group chats and the Companion's setup hide Apple's tab bar off the Duo when the switch is on, leaving the Duo unchanged.
+    @MainActor @Test func aPageThatHidesApplesTabBarDoesSoOffTheDuo() throws {
         let there = try pushed(Color.clear.background(DuoTabBarHider(active: true)), isDuo: false)
         #expect(there.hides && there.hider, "nothing read: \(there)")
-        for isDuo in [false, true] {
-            let page = try pushed(Color.clear.hidesStockTabBar(alsoWide: true), isDuo: isDuo)
-            #expect(!page.hides && !page.hider, "isDuo \(isDuo): \(page)")
-        }
+        let phone = try pushed(Color.clear.hidesStockTabBar(alsoWide: true), isDuo: false)
+        #expect(phone.hides && phone.hider, "phone: \(phone)")
+        let duo = try pushed(Color.clear.hidesStockTabBar(alsoWide: true), isDuo: true)
+        #expect(!duo.hides, "duo: \(duo)")
     }
 
-    @MainActor @Test func anIPhoneKeepsVorysBarsAndTheirRoom() {
+    @MainActor @Test func anIPhoneUsesApplesBarsWithoutCustomBarRoom() {
         let wasDuo = DuoState.shared.isDuo
         defer { DuoState.shared.isDuo = wasDuo }
         DuoState.shared.isDuo = false
         let model = AppModel()
         model.wideLayout = false
         model.selectedTab = .bots
-        #expect(MorphTopBar.on)
-        #expect(MorphTopBar.active(model))
-        #expect(model.tabBarReserved)
-        #expect(model.tabBarReservedAtRest)
+        #expect(!MorphTopBar.on)
+        #expect(!MorphTopBar.active(model))
+        #expect(!model.tabBarReserved)
+        #expect(!model.tabBarReservedAtRest)
     }
 
     /// The selection that Apple's tab bar gets: the tab in front picked again goes back to its first page.
