@@ -120,7 +120,7 @@ struct FilesView: View {
                 switch r.kind {
                 case .filesHome: model.pageRequest = nil; path = nil
                 case .filesToggleHidden: model.pageRequest = nil; withAnimation { showHidden.toggle() }
-                case .filesUpload: model.pageRequest = nil; showImporter = true
+                case .filesUpload: model.pageRequest = nil; pickFiles()
                 default: break
                 }
             }
@@ -133,7 +133,7 @@ struct FilesView: View {
                         .accessibilityValue(showHidden ? "Hidden files shown" : "Hidden files not shown")
                     }
                 }
-                ToolbarItem(placement: .primaryAction) { if !MorphTopBar.active(model) { Button { showImporter = true } label: { Label("Upload", systemImage: "square.and.arrow.up") } } }
+                ToolbarItem(placement: .primaryAction) { if !MorphTopBar.active(model) { Button { pickFiles() } label: { Label("Upload", systemImage: "square.and.arrow.up") } } }
             }
             .reloadable { await load() }
             #if os(macOS)
@@ -254,6 +254,14 @@ struct FilesView: View {
         return provider
     }
     #endif
+
+    /// The system's picker, or with `-vory-demo-upload` the demo copy's made-up file straight away.
+    private func pickFiles() {
+        #if DEBUG
+        if let file = DemoMode.uploadFile() { Task { await upload([file]) }; return }
+        #endif
+        showImporter = true
+    }
 
     private func upload(_ urls: [URL]) async {
         guard let rt = model.runtime, let dir = listing?.path else { return }

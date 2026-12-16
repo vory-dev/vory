@@ -83,6 +83,15 @@ enum DemoMode {
         Task { await model.activate(other) }
     }
 
+    /// `-vory-demo-upload <name>`: what Files' Upload sends in place of the system's picker, a small made-up file of this name.
+    static func uploadFile() -> URL? {
+        let args = arguments
+        guard isOn, let i = args.firstIndex(of: "-vory-demo-upload"), args.indices.contains(i + 1) else { return nil }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(args[i + 1])
+        do { try Data("made up for a test".utf8).write(to: file) } catch { return nil }
+        return file
+    }
+
     /// The stand-in for iCloud: empty, or holding a backup made "on another device".
     static let cloud: MemoryCloudStore? = {
         guard isOn else { return nil }
