@@ -2768,6 +2768,8 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
 /// 2. For reply bar expansion: keyboard notification start/duration/curve alongside the bar's own
 ///    expansion animation start/duration/curve and pill/card heights.
 ///    Exposed on a 1 pt accessibility readout (`debug.kbexpand`).
+/// 3. On the same readout, each time the keyboard goes away (the field's focus then, and whether the bar folds) and each
+///    fold (the keyboard's own, or the wait after the focus ended). Kept here, outside any view's state: nothing redraws.
 /// Completely excluded from Release builds (`relgrep` verifies zero hits).
 @MainActor enum DuoMotionProbe {
     nonisolated static let isOn = DemoMode.given.contains("-vory-motion-probe")
@@ -2864,6 +2866,36 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
                 Double(cardHeight),
                 Double(kbHeight)
             )
+        }
+    }
+
+    /// The keyboard going away, as the composer's handler met it: what the fold is decided by, and the answer (#845).
+    struct KeyboardHideRecord: Equatable, Sendable {
+        var at: TimeInterval
+        var focused: Bool
+        var firstResponder: Bool
+        var resigning: Bool
+        var refocusing: Bool
+        var folds: Bool
+
+        nonisolated var formatted: String {
+            func bit(_ on: Bool) -> Int { on ? 1 : 0 }
+            return String(format: "at:%.4f", at)
+                + ",focused:\(bit(focused)),first:\(bit(firstResponder)),resigning:\(bit(resigning)),refocusing:\(bit(refocusing)),folds:\(bit(folds))"
+        }
+    }
+
+    /// The card folding to the pill: with the keyboard, or by the wait after the focus ended, and how long after the
+    /// last time the keyboard went away.
+    struct KeyboardFoldRecord: Equatable, Sendable {
+        enum Cause: String, Sendable { case hide, fallback }
+        var cause: Cause
+        var at: TimeInterval
+        var lastHide: TimeInterval?
+
+        nonisolated var formatted: String {
+            let after = lastHide.map { String(format: "%.2f", (at - $0) * 1000) } ?? "none"
+            return "by:\(cause.rawValue)," + String(format: "at:%.4f", at) + ",afterHideMs:\(after)"
         }
     }
 
@@ -3134,6 +3166,8 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
     private static weak var lastPushNav: UINavigationController?
     private static var trackedCoordinatorID: ObjectIdentifier?
     private static var keyboardRecord = KeyboardExpandRecord()
+    private static var keyboardHides: [KeyboardHideRecord] = []
+    private static var keyboardFolds: [KeyboardFoldRecord] = []
 
     static var activePushStartTime: TimeInterval? {
         guard let tracker = activeTracker, tracker.direction == .push else { return nil }
@@ -3148,6 +3182,8 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
         recordsByCase.removeAll()
         pushDetail = nil
         keyboardRecord = KeyboardExpandRecord()
+        keyboardHides.removeAll()
+        keyboardFolds.removeAll()
     }
 
     static func recordPushPickerFound(_ count: Int, nav: UINavigationController?) {
@@ -3261,6 +3297,17 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
         keyboardRecord.barCurve = barCurve
     }
 
+    static func recordKeyboardHide(focused: Bool, firstResponder: Bool, resigning: Bool, refocusing: Bool, folds: Bool) {
+        guard isOn else { return }
+        keyboardHides.append(.init(at: CACurrentMediaTime(), focused: focused, firstResponder: firstResponder,
+                                   resigning: resigning, refocusing: refocusing, folds: folds))
+    }
+
+    static func recordKeyboardFold(_ cause: KeyboardFoldRecord.Cause) {
+        guard isOn else { return }
+        keyboardFolds.append(.init(cause: cause, at: CACurrentMediaTime(), lastHide: keyboardHides.last?.at))
+    }
+
     static func recordComposerHeight(_ height: CGFloat, collapsed: Bool) {
         guard isOn, height > 0 else { return }
         if collapsed {
@@ -3288,7 +3335,17 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
     }
 
     static func keyboardReadout() -> String {
-        keyboardRecord.formatted
+        keyboardReadout(expand: keyboardRecord, hides: keyboardHides, folds: keyboardFolds)
+    }
+
+    /// The expansion's line as it always was, then the hides and the folds, numbered from 1, once there are any.
+    nonisolated static func keyboardReadout(expand: KeyboardExpandRecord, hides: [KeyboardHideRecord], folds: [KeyboardFoldRecord]) -> String {
+        guard !hides.isEmpty || !folds.isEmpty else { return expand.formatted }
+        var parts = [expand.formatted, "hides=\(hides.count)"]
+        for (n, hide) in hides.enumerated() { parts.append("hide\(n + 1)=\(hide.formatted)") }
+        parts.append("folds=\(folds.count)")
+        for (n, fold) in folds.enumerated() { parts.append("fold\(n + 1)=\(fold.formatted)") }
+        return parts.joined(separator: "|")
     }
 
     private static func destinationTrailingItemsSet(

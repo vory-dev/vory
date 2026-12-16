@@ -110,6 +110,8 @@ struct ComposerView: View {
     @State private var expandAnimation: Animation = .spring(duration: 0.25, bounce: 0)
     /// Duo only: pending hardware-keyboard fallback task when `focused` toggles without a software keyboard notification.
     @State private var keyboardFallbackTask: Task<Void, Never>?
+    /// Duo only: the mounted field, whose own state says whether the keyboard going away ends its focus (#845).
+    @State private var fieldState = ComposerFieldState()
     /// True only on the iPhone Duo (`DuoState.shared.isDuo`, identical to `AppModel.isDuo` without requiring
     /// `@Environment(AppModel.self)` in onboarding/sheet/preview hosts). Non-Duo iPhones and the iPad keep 74's composer.
     private var duoReplyBar: Bool { DuoState.shared.isDuo }
@@ -653,12 +655,22 @@ struct ComposerView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { note in
             guard duoReplyBar else { return }
+            let folds = fieldState.collapsesOnKeyboardHide(focused: focused)
+            #if DEBUG
+            if DuoMotionProbe.isOn, newMessage == nil, !chat.isDraft { fieldState.recordHide(focused: focused, folds: folds) }
+            #endif
+            // Before any state is written: each write here redraws the field, and between two hardware keys a redraw
+            // still carries the text from before the last one (#845).
+            guard folds else { return }
             keyboardFallbackTask?.cancel()
             keyboardFallbackTask = nil
             let spec = ReplyBarKeyboardMotion.parse(userInfo: note.userInfo)
             let anim = ReplyBarKeyboardMotion.animation(duration: spec.duration, curveRaw: spec.curveRaw, reduceMotion: reduceMotion)
             expandAnimation = anim
             if keyboardExpanded {
+                #if DEBUG
+                if DuoMotionProbe.isOn, newMessage == nil, !chat.isDraft { DuoMotionProbe.recordKeyboardFold(.hide) }
+                #endif
                 withAnimation(anim) { keyboardExpanded = false }
             }
         }
@@ -672,6 +684,9 @@ struct ComposerView: View {
                 if delayMs > 0 { try? await Task.sleep(for: .milliseconds(delayMs)) }
                 guard !Task.isCancelled else { return }
                 guard focused == isFocused, keyboardExpanded != isFocused else { return }
+                #if DEBUG
+                if DuoMotionProbe.isOn, !isFocused, newMessage == nil, !chat.isDraft { DuoMotionProbe.recordKeyboardFold(.fallback) }
+                #endif
                 expandAnimation = anim
                 withAnimation(anim) { keyboardExpanded = isFocused }
             }
@@ -722,7 +737,8 @@ struct ComposerView: View {
                          onDictate: newMessage == nil && !readOnlyBar ? { dictation.start() } : nil,
                          refocus: refocus,
                          hiddenForPill: duoReplyBar && (collapsed || holding),
-                         duoKeyboardSync: duoReplyBar)
+                         duoKeyboardSync: duoReplyBar,
+                         fieldState: fieldState)
         #else
         ComposerTextView(text: $text, placeholder: newMessage?.placeholder ?? "Type / for commands", focused: $focused, maxLines: visibleLines,
                          accessibilityID: newMessage != nil ? "newchat.text" : "composer.text",

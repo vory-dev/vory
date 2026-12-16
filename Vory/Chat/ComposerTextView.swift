@@ -418,6 +418,31 @@ final class ComposedKeys {
     }
 }
 #else
+/// The composer's mounted field, for its keyboard-hide handler: UIKit's own state at the moment of the notification,
+/// ahead of `focused`. Not observed, so nothing redraws by it. A field made later (the mic's bar takes the first one
+/// away) replaces the one before it.
+@MainActor final class ComposerFieldState {
+    weak var field: PasteTextView?
+
+    func collapsesOnKeyboardHide(focused: Bool) -> Bool {
+        ReplyBarKeyboardMotion.collapsesOnKeyboardHide(focused: focused,
+                                                       isFirstResponder: field?.isFirstResponder ?? false,
+                                                       isResigning: field?.coordinator?.isResigning ?? false,
+                                                       isRefocusing: field?.coordinator?.refocusing ?? false)
+    }
+
+    #if DEBUG
+    /// The motion probe's note of the keyboard going away: what the fold was decided by, and the answer.
+    func recordHide(focused: Bool, folds: Bool) {
+        DuoMotionProbe.recordKeyboardHide(focused: focused,
+                                          firstResponder: field?.isFirstResponder ?? false,
+                                          resigning: field?.coordinator?.isResigning ?? false,
+                                          refocusing: field?.coordinator?.refocusing ?? false,
+                                          folds: folds)
+    }
+    #endif
+}
+
 /// The composer's text field as a UIKit text view. SwiftUI's TextField lost Paste on the phone
 /// and could not take an image from the pasteboard, so the keyboard never offered its
 /// "Paste from Screenshots". This one declares a paste configuration for text, images, video
@@ -471,6 +496,8 @@ struct ComposerTextView: UIViewRepresentable {
     /// Duo only: enables pill accessibility hiding and window-move refocus when `focused` is true.
     /// False on non-Duo iPhones and the iPad so they keep 74's exact behavior.
     var duoKeyboardSync = false
+    /// Duo only: where the composer finds this field when the keyboard goes away.
+    var fieldState: ComposerFieldState? = nil
 
     /// Accessibility identifier applied to `PasteTextView`. On the Duo (`duoKeyboardSync == true`) while
     /// the field stays mounted under the collapsed pill (`hiddenForPill == true`), the identifier is
@@ -530,6 +557,7 @@ struct ComposerTextView: UIViewRepresentable {
         v.text = text
         v.placeholderLabel.isHidden = !text.isEmpty
         v.coordinator = context.coordinator
+        fieldState?.field = v
         return v
     }
 
@@ -659,6 +687,9 @@ struct ComposerTextView: UIViewRepresentable {
                     v.resignFirstResponder()
                     v.becomeFirstResponder()
                     self.refocusing = false
+                    // Duo only: the keyboard went without folding the bar, as it was to come back at once. A field that
+                    // didn't take its focus back has neither, and the card would stand without both (#845).
+                    if self.parent.duoKeyboardSync, !v.isFirstResponder { self.parent.focused = false }
                 } else {
                     v.becomeFirstResponder()
                 }
