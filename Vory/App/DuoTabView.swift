@@ -883,6 +883,8 @@ struct DuoMoreToolbarButton<MenuContent: View>: View {
 /// - Tinted `.primary` (black in light mode, white in dark mode) instead of the app accent blue.
 struct DuoComposeToolbarButton: View {
     var tint: Color = DuoStripStyle.actionTint
+    /// True on non-Duo iPhones and iPads with `StockBars.enabled`, where tap starts a blank chat or voice mode directly.
+    var nonDuo: Bool = false
     @Environment(AppModel.self) private var model
     @AppStorage(ComposeAction.tapKey) private var tapRaw = ComposeAction.tapDefault.rawValue
     @AppStorage(ComposeAction.duoSkipMenuKey) private var skipMenu = false
@@ -893,11 +895,35 @@ struct DuoComposeToolbarButton: View {
         return rt.profiles.first { $0.name == name }?.label ?? (name.isEmpty ? "bot" : name)
     }
 
+    private func startQuickChat() {
+        if nonDuo {
+            model.nonDuoStartNewChat()
+        } else {
+            model.duoStartNewChat()
+        }
+    }
+
+    private func startVoiceChat(_ profile: String? = nil) {
+        if nonDuo {
+            model.nonDuoStartVoiceChat(profile)
+        } else {
+            model.duoStartVoiceChat()
+        }
+    }
+
+    private func startOptionsSheet() {
+        if nonDuo {
+            model.presentComposeSheet(mode: .options, initialProfile: nil)
+        } else {
+            model.duoStartNewChatSheet()
+        }
+    }
+
     private func run(_ action: ComposeAction) {
         switch action {
-        case .quick: model.duoStartNewChat()
-        case .voice: model.duoStartVoiceChat()
-        case .sheet: model.duoStartNewChatSheet()
+        case .quick: startQuickChat()
+        case .voice: startVoiceChat()
+        case .sheet: startOptionsSheet()
         case .none: break
         }
     }
@@ -915,17 +941,30 @@ struct DuoComposeToolbarButton: View {
             } else {
                 Menu {
                     Button {
-                        model.duoStartNewChat()
+                        startQuickChat()
                     } label: {
                         Label("New chat with \(botLabel)", systemImage: "square.and.pencil")
                     }
                     Button {
-                        model.duoStartVoiceChat()
+                        startVoiceChat()
                     } label: {
                         Label("Voice mode", systemImage: "waveform.badge.mic")
                     }
+                    if nonDuo, let profiles = model.runtime?.profiles, profiles.count > 1 {
+                        Menu {
+                            ForEach(profiles) { profile in
+                                Button {
+                                    startVoiceChat(profile.name)
+                                } label: {
+                                    Text(profile.label)
+                                }
+                            }
+                        } label: {
+                            Label("Voice mode with…", systemImage: "waveform.badge.mic")
+                        }
+                    }
                     Button {
-                        model.duoStartNewChatSheet()
+                        startOptionsSheet()
                     } label: {
                         Label("New chat with options…", systemImage: "slider.horizontal.3")
                     }
@@ -1022,6 +1061,12 @@ struct DuoRootToolbar: ViewModifier {
                     DuoComposeToolbarButton()
                 }
                 .duoAxisVerticalPreferred(model.tabBarVertical)
+            }
+        } else if StockBars.enabled, tab != .chats, includeCompose {
+            // Non-Duo root tabs carry one top-right New Chat menu (with Voice mode) when Apple's bars are on.
+            // Chats emits its own in ChatListView so wide iPad never duplicates chats.new on NoChatPlaceholder.
+            ToolbarItem(placement: .topBarTrailing) {
+                DuoComposeToolbarButton(nonDuo: true)
             }
         }
     }
@@ -1189,6 +1234,7 @@ struct DuoChatPrincipalHeader: View {
         .accessibilityAction { open() }
         .accessibilityAction(named: "Rename chat", onRename)
         .accessibilityAction(named: "Bot info", onProfile)
+        .accessibilityShowsLargeContentViewer { Label(chat.title, systemImage: "person.text.rectangle") }
         .accessibilityIdentifier("chat.titlePill")
     }
 }

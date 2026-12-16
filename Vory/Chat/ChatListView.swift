@@ -515,6 +515,20 @@ struct ChatListView: View {
                 ToolbarItem(placement: .principal) {
                     Color.clear.frame(width: 1, height: 44).accessibilityHidden(true)
                 }
+            } else if StockBars.enabled {
+                ToolbarItem(placement: .topBarLeading) { profileMenu }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Menu { viewSortRow; viewFilterRow } label: {
+                        Label(filtering ? "Filters (on)" : "Filter",
+                              systemImage: filtering || prefs.sortKey != "recent"
+                                  ? "line.3.horizontal.decrease.circle.fill"
+                                  : "line.3.horizontal.decrease.circle")
+                    }
+                    .simultaneousGesture(TapGesture().onEnded { Smooth.animate("viewMenu") })
+                    .accessibilityLabel(filtering ? "Filters (on)" : "Filter")
+                    .accessibilityIdentifier("chats.view")
+                    DuoComposeToolbarButton(nonDuo: true)
+                }
             } else {
                 ToolbarItem(placement: .topBarLeading) { profileMenu }
                 ToolbarItemGroup(placement: .topBarTrailing) {
@@ -1160,7 +1174,7 @@ struct ChatListView: View {
     /// slide. A wide window's list (iPad) keeps its step: it sits in a split view's column, in
     /// UIKit's hosting like a pushed chat, which the cut did not reach (likely the same for the
     /// column; not recorded). The Mac never had the cut.
-    private var selectMotion: Animation? { MorphTopBar.cutsPages && !model.wideLayout ? nil : .snappy }
+    private var selectMotion: Animation? { (StockBars.enabled || MorphTopBar.cutsPages) && !model.wideLayout ? nil : .snappy }
 
     /// What the morph bar shows while selecting (#408): nil when not selecting, the page is not on
     /// show, or the bar is not over the list (a wide window, the Mac: the toolbar has them).

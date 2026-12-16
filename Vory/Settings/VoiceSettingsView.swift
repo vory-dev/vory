@@ -35,10 +35,17 @@ struct VoiceSettingsView: View {
 
     /// Where voice mode starts from, in this platform's words.
     static var voiceModeWhere: String {
+        voiceModeWhere(isDuo: DuoState.isDuoCurrent, stockBars: StockBars.enabled)
+    }
+
+    static func voiceModeWhere(isDuo: Bool, stockBars: Bool) -> String {
         #if os(macOS)
         "Voice mode is in the Chat menu (⇧⌘V), the Voice Chat button over the chat list, or a chat's + panel."
         #else
-        UserDefaults.standard.object(forKey: VoryTabBar.showVoiceKey) as? Bool ?? true
+        if !isDuo && stockBars {
+            return "Voice mode is in New Chat's press-and-hold menu, in a chat's + panel, or by holding a chat's mic when Hold the mic to is set to Start voice mode."
+        }
+        return UserDefaults.standard.object(forKey: VoryTabBar.showVoiceKey) as? Bool ?? true
             ? "Voice mode is in a chat's + panel and the mic beside the compose button; with Hold the mic to set to Start voice mode, holding a chat's mic starts it too."
             : "Voice mode is in a chat's + panel; with Hold the mic to set to Start voice mode, holding a chat's mic starts it too."
         #endif

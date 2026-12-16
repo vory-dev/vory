@@ -271,5 +271,21 @@ import UIKit
         #expect(tbc.tabBar.items?.count == 5)
         #expect(tbc.tabBar.items?.map { $0.title ?? "" } == ["Bots", "Chats", "Tasks", "Home", "More"])
     }
+
+    /// `NoChatPlaceholder` does not add a duplicate New Chat button on non-Duo devices (wide iPad keeps New Chat on `ChatListView`).
+    @MainActor @Test func noChatPlaceholderDoesNotEmitTrailingComposeOffTheDuo() throws {
+        let duo = try bar(over: NoChatPlaceholder(listOver: false), isDuo: true)
+        #expect(duo.buttons > 0, "Duo placeholder should keep its toolbar button")
+        let phone = try bar(over: NoChatPlaceholder(listOver: false), isDuo: false)
+        #expect(phone.buttons == 0, "non-Duo placeholder must not duplicate chats.new: \(phone)")
+    }
+
+    @Test func voiceSettingsCopyReflectsStockBarsMenu() {
+        let onText = VoiceSettingsView.voiceModeWhere(isDuo: false, stockBars: true)
+        #expect(onText.contains("New Chat's press-and-hold menu"))
+        #expect(!onText.contains("mic beside the compose button"))
+        let offText = VoiceSettingsView.voiceModeWhere(isDuo: false, stockBars: false)
+        #expect(!offText.contains("New Chat's press-and-hold menu"))
+    }
     #endif
 }

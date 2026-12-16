@@ -767,7 +767,7 @@ struct AppearanceView: View {
             } header: { Text("Composer") } footer: {
                 Text("Return key sends: off, the on-screen keyboard's Return adds a line, as in Messages, and the arrow sends; on, Return sends. A hardware keyboard keeps its own rules either way: Return sends (or steers the reply in progress), Shift-Return queues the message behind it, Option-Return adds a line, and ⌘-Return sends too. Close keyboard after sending: on, the keyboard goes down when a message goes; off, it stays up for the next one; with a hardware keyboard attached the caret stays in the field either way. A tap in the chat closes it either way.")
             }
-            if !model.isDuo {
+            if !StockBars.usesMore(isDuo: model.isDuo) {
                 Section {
                     Toggle("Voice button", isOn: $showVoiceButton)
                 } footer: {
@@ -798,7 +798,9 @@ struct AppearanceView: View {
                     ))
                     .accessibilityIdentifier("settings.duoComposeMenu")
                 } header: { Text("New Chat button") } footer: {
-                    Text("Tap runs your Tap Default (Start a chat, Voice mode, or Show options). Turn Compose menu on so pressing and holding New Chat opens the menu (including Voice mode and New chat with options); turn it off, or pick Tap Default › Skip menu (tap only), to tap straight through. With no separate mic button on Duo, Voice mode stays reachable through the Compose menu or as your Tap default.")
+                    Text(model.isDuo
+                         ? "Tap runs your Tap Default (Start a chat, Voice mode, or Show options). Turn Compose menu on so pressing and holding New Chat opens the menu (including Voice mode and New chat with options); turn it off, or pick Tap Default › Skip menu (tap only), to tap straight through. With no separate mic button on Duo, Voice mode stays reachable through the Compose menu or as your Tap default."
+                         : "Tap runs your Tap Default (Start a chat, Voice mode, or Show options). Turn Compose menu on so pressing and holding New Chat opens the menu (including Voice mode and New chat with options); turn it off, or pick Tap Default › Skip menu (tap only), to tap straight through. With no separate mic button, Voice mode stays reachable through the Compose menu or as your Tap default.")
                 }
             }
             #endif
