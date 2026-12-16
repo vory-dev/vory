@@ -78,7 +78,8 @@ final class DuoChatsSplitUITests: XCTestCase {
             "-launchTab", "chats",
             "-restore.openChat", "none",
             "-colorSchemePreference", look,
-            "-tabLayout", "dashboard,chats,bots,settings",
+            "-tabLayout", "",
+            "-tabLayout.duo", "",
             "-tabLayout.homeFirstApplied", "YES",
             "-vory-strip-finder",
         ]
@@ -165,7 +166,7 @@ final class DuoChatsSplitUITests: XCTestCase {
     }
 
     private func hittableTabTitles() -> [String] {
-        ["Home", "Chats", "Bots", "Settings"].filter { title in
+        ["Bots", "Chats", "Tasks", "Home", "More", "Settings"].filter { title in
             let tab = app.tabBars.buttons[title].firstMatch
             return tab.exists && tab.isHittable
         }

@@ -265,7 +265,7 @@ import UIKit
         #expect(DuoTabLabel.botsSymbolName == "vory.bot")
         #expect(tabView.tabLabel(for: .dashboard).iconSource == .systemSymbol(AppModel.AppTab.dashboard.symbol))
         #expect(tabView.tabLabel(for: .chats).iconSource == .systemSymbol(AppModel.AppTab.chats.symbol))
-        #expect(tabView.tabLabel(for: .settings).iconSource == .systemSymbol(AppModel.AppTab.settings.symbol))
+        #expect(tabView.tabLabel(for: .settings).iconSource == .systemSymbol(AppModel.AppTab.settings.symbol(isDuo: true)))
 
         // Confirm "vory.bot" is our custom asset symbol, not a built-in SF Symbol.
         #expect(UIImage(systemName: "vory.bot") == nil)
@@ -441,12 +441,13 @@ import UIKit
                     #expect(symbolName == "vory.bot")
                     #expect(UIImage(systemName: "vory.bot") == nil)
                 } else {
-                    #expect(DuoTabLabel.iconSource(for: tab) == .systemSymbol(tab.symbol))
+                    let duoSymbol = tab.symbol(isDuo: true)
+                    #expect(DuoTabLabel.iconSource(for: tab) == .systemSymbol(duoSymbol))
                     let expectedName: String
-                    if !tab.symbol.hasSuffix(".fill"), UIImage(systemName: "\(tab.symbol).fill") != nil {
-                        expectedName = "\(tab.symbol).fill"
+                    if !duoSymbol.hasSuffix(".fill"), UIImage(systemName: "\(duoSymbol).fill") != nil {
+                        expectedName = "\(duoSymbol).fill"
                     } else {
-                        expectedName = tab.symbol
+                        expectedName = duoSymbol
                     }
                     #expect(symbolName == expectedName,
                             "Tab '\(tab.rawValue)' must use stock tab-bar variant '\(expectedName)', got '\(symbolName)'")

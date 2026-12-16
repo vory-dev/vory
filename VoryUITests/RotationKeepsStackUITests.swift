@@ -70,6 +70,7 @@ final class RotationKeepsStackUITests: XCTestCase {
         if shown("layout.window") { return ("Screen layout", 2) }
         if shown("troubleshooting.replayTour") || shown("troubleshooting.screenLayout") || shown("troubleshooting.buildCheck") { return ("Troubleshooting", 1) }
         if shown("settings.row.troubleshooting") || app.navigationBars["Settings"].isHittable { return ("Settings", 0) }
+        if shown("more.row.settings") || app.navigationBars["More"].isHittable { return ("More", 0) }
         return ("-", -1)
     }
 
@@ -189,6 +190,11 @@ final class RotationKeepsStackUITests: XCTestCase {
         for _ in 0..<3 where settingsPage().1 > 0 {
             let back = app.navigationBars.buttons.matching(NSPredicate(format: "label == 'Back' OR identifier == 'BackButton'")).allElementsBoundByIndex.first { $0.isHittable }
             back?.tap(); pause(1)
+        }
+        if settingsPage().0 == "More" {
+            let moreRow = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'more.row.'")).firstMatch
+            XCTAssertTrue(reach(element("more.row.settings"), column: moreRow), "Settings not reached from More")
+            element("more.row.settings").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); pause(1.5)
         }
         let settingsRow = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'settings.row.'")).firstMatch
         XCTAssertTrue(reach(element("settings.row.troubleshooting"), column: settingsRow), "Troubleshooting not reached")

@@ -7,10 +7,13 @@ enum TabTitles {
         "cron": "Tasks", "kanban": "Board", "approvals": "Approvals", "system": "System",
         "projects": "Projects", "status": "Status", "settings": "Settings",
     ]
-    static let all: [String] = Array(byID.values)
+    static let all: [String] = Array(byID.values) + ["More"]
     /// The id whose title a label begins with (a system tab bar's label can carry its badge). No title begins
     /// with another.
-    static func id(forLabel label: String) -> String? { byID.first { label.hasPrefix($0.value) }?.key }
+    static func id(forLabel label: String) -> String? {
+        if label.hasPrefix("More") { return "settings" }
+        return byID.first { label.hasPrefix($0.value) }?.key
+    }
 }
 
 /// The iPhone Duo's side strip, confirmed: the system's tab buttons in one column along one edge.
@@ -63,8 +66,8 @@ extension XCUIApplication {
               Set(side.map { Int($0.frame.minY.rounded()) }).count == side.count,
               side.allSatisfy(\.isHittable) else { return nil }
         let labels = side.map(\.label)
-        guard (2...4).contains(labels.count), Set(labels).count == labels.count,
-              labels.contains("Chats"), labels.contains("Settings") else { return nil }
+        guard (2...5).contains(labels.count), Set(labels).count == labels.count,
+              labels.contains("Chats"), labels.contains("Settings") || labels.contains("More") else { return nil }
         return SideStrip(edge: lead.isEmpty ? "trailing" : "leading", buttons: side, labels: labels)
     }
 
@@ -80,12 +83,13 @@ extension XCUIApplication {
     /// side strip's button labeled `title`. Never a single button found by its title alone.
     func appTab(_ id: String, title: String, timeout: TimeInterval = 10) -> XCUIElement? {
         let own = buttons.matching(identifier: "tab.\(id)").firstMatch
-        let stock = tabBars.buttons.matching(Self.stockTab(title)).firstMatch
+        let titles = id == "settings" ? Array(Set([title, "More", "Settings"])) : [title]
+        let stocks = titles.map { tabBars.buttons.matching(Self.stockTab($0)).firstMatch }
         let end = Date().addingTimeInterval(timeout)
         repeat {
             if own.exists { return own }
-            if stock.exists { return stock }
-            if let s = sideStrip(), let i = s.labels.firstIndex(of: title) { return s.buttons[i] }
+            if let stock = stocks.first(where: \.exists) { return stock }
+            if let s = sideStrip(), let i = s.labels.firstIndex(where: { titles.contains($0) }) { return s.buttons[i] }
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         } while Date() < end
         return nil
@@ -102,7 +106,7 @@ extension XCUIApplication {
         }
         if let s = sideStrip() {
             return ("strip " + s.edge, zip(s.labels, s.buttons).compactMap { l, e in
-                TabTitles.byID.first { $0.value == l }.map { (id: $0.key, button: e) }
+                TabTitles.id(forLabel: l).map { (id: $0, button: e) }
             })
         }
         return ("none", [])
@@ -184,11 +188,27 @@ extension XCUIApplication {
     /// finger lifts.
     @discardableResult func goToPage(with row: String, timeout: TimeInterval = 20) -> Bool {
         let page = row.hasPrefix("settings.row.") ? String(row.dropFirst("settings.row.".count)) : row
-        guard Self.pagesOnMore.contains(page) else { return true }
-        let more = element("settings.row.more"), top = element("settings.row.gateways")
-        _ = more.waitForExistence(timeout: timeout)
+        let onMoreRoot = element("more.row.settings").exists || (element("more.row.gateways").exists && !element("settings.row.gateways").exists)
+        let needPush: Bool
+        let triggerID: String
+        let topID: String
+        let arrivalID: String
+        if onMoreRoot {
+            needPush = !Self.pagesOnMore.contains(page) && page != "gateways"
+            triggerID = "more.row.settings"
+            topID = "more.row.gateways"
+            arrivalID = "settings.row.gateways"
+        } else {
+            needPush = Self.pagesOnMore.contains(page)
+            triggerID = "settings.row.more"
+            topID = "settings.row.gateways"
+            arrivalID = "more.row.gateways"
+        }
+        guard needPush else { return true }
+        let target = element(triggerID), top = element(topID)
+        _ = target.waitForExistence(timeout: timeout)
         let limit = windows.firstMatch.frame.maxY - 150
-        func isClear() -> Bool { more.exists && more.isHittable && more.frame.maxY < limit }
+        func isClear() -> Bool { target.exists && target.isHittable && target.frame.maxY < limit }
         func drag(_ points: CGFloat) {
             let from = coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: points > 0 ? 0.4 : 0.6))
             from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: points)), withVelocity: .slow, thenHoldForDuration: 0.3)
@@ -197,8 +217,8 @@ extension XCUIApplication {
         for _ in 0..<30 where !isClear() && !(top.exists && top.isHittable) { drag(140) }
         for _ in 0..<10 where !isClear() { drag(-140) }
         guard isClear() else { return false }
-        more.tap()
-        let there = element("more.row.gateways").waitForExistence(timeout: 10)
+        target.tap()
+        let there = element(arrivalID).waitForExistence(timeout: 10)
         RunLoop.current.run(until: Date().addingTimeInterval(1))
         return there
     }

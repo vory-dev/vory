@@ -51,10 +51,11 @@ final class DuoStockTabsUITests: XCTestCase {
     private var composedMidPush = (landed: 0, steps: 0)
 
     private let tabTitles: [(id: String, title: String)] = [
-        ("dashboard", "Home"),
-        ("chats", "Chats"),
         ("bots", "Bots"),
-        ("settings", "Settings"),
+        ("chats", "Chats"),
+        ("cron", "Tasks"),
+        ("dashboard", "Home"),
+        ("settings", "More"),
     ]
 
     private func pause(_ seconds: Double) {
@@ -215,7 +216,7 @@ final class DuoStockTabsUITests: XCTestCase {
         throw XCTSkip("VOID: \(reason)")
     }
 
-    private func launchDemo(look: String, launchTab: String = "chats", tabLayout: String = "dashboard,chats,bots,settings", geometryProbe: Bool = true, stripImageProbe: Bool = false, popProbe: Bool = false, motionProbe: Bool = false, usageMidPushDelay: String? = nil) {
+    private func launchDemo(look: String, launchTab: String = "chats", tabLayout: String? = nil, geometryProbe: Bool = true, stripImageProbe: Bool = false, popProbe: Bool = false, motionProbe: Bool = false, usageMidPushDelay: String? = nil) {
         let env = ProcessInfo.processInfo.environment
         let bundle = (env["HERMES_E2E_BUNDLE"] ?? env["VORY_E2E_BUNDLE"]).flatMap { $0.isEmpty ? nil : $0 }
         app = bundle.map { XCUIApplication(bundleIdentifier: $0) } ?? XCUIApplication()
@@ -225,7 +226,8 @@ final class DuoStockTabsUITests: XCTestCase {
             "-launchTab", launchTab,
             "-restore.openChat", "none",
             "-colorSchemePreference", look,
-            "-tabLayout", tabLayout,
+            "-tabLayout", tabLayout ?? "",
+            "-tabLayout.duo", tabLayout ?? "",
             "-tabLayout.homeFirstApplied", "YES",
             "-vory-strip-finder",
             "-vory-ax-oracle",
@@ -470,11 +472,16 @@ final class DuoStockTabsUITests: XCTestCase {
         return (out, raw)
     }
 
-    private func isOverflowButton(id: String, label: String) -> Bool {
+    private func isOverflowButton(id: String, label: String, frame: CGRect? = nil) -> Bool {
         if id == "chat.more" { return false }
         let lowLabel = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let lowID = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if lowLabel == "chat options" { return false }
+        if lowID == "bottomoverflowbarbuttonitem" { return true }
+        // On the Duo, the fifth stock tab is titled "More" (no identifier, taller than UIKit's 38x38 overflow button).
+        if lowLabel == "more", lowID.isEmpty, let frame, frame.height >= 48 {
+            return false
+        }
         if lowLabel == "more" || lowLabel == "..." || lowLabel == "…" || lowLabel == "⋯" || lowLabel == "ellipsis" || lowLabel == "ellipsis.circle" {
             return true
         }
@@ -651,11 +658,12 @@ final class DuoStockTabsUITests: XCTestCase {
         XCTAssertTrue(compose.waitForExistence(timeout: 10), "Strip Compose (chats.new) missing")
         XCTAssertTrue(filter.waitForExistence(timeout: 10), "Chats top-right Filter (chats.view) missing")
 
-        let homeTab = stockTabButton("Home")
-        let chatsTab = stockTabButton("Chats")
         let botsTab = stockTabButton("Bots")
-        let settingsTab = stockTabButton("Settings")
-        for (name, tabEl) in [("Home", homeTab), ("Chats", chatsTab), ("Bots", botsTab), ("Settings", settingsTab)] {
+        let chatsTab = stockTabButton("Chats")
+        let tasksTab = stockTabButton("Tasks")
+        let homeTab = stockTabButton("Home")
+        let moreTab = stockTabButton("More")
+        for (name, tabEl) in [("Bots", botsTab), ("Chats", chatsTab), ("Tasks", tasksTab), ("Home", homeTab), ("More", moreTab)] {
             XCTAssertTrue(tabEl.exists && tabEl.isHittable, "Stock tab '\(name)' must exist and be hittable")
             XCTAssertGreaterThanOrEqual(tabEl.frame.midX, strip.minX - 2, "Stock tab '\(name)' \(formatRect(tabEl.frame)) must stand in the strip")
         }
@@ -664,23 +672,24 @@ final class DuoStockTabsUITests: XCTestCase {
         attachTabBarCropStill(
             "duo-stocktabs-tabbar-crop-\(look)",
             strip: strip,
-            tabFrames: [homeTab.frame, chatsTab.frame, botsTab.frame, settingsTab.frame],
+            tabFrames: [botsTab.frame, chatsTab.frame, tasksTab.frame, homeTab.frame, moreTab.frame],
             windowFrame: winFrame
         )
-        print("STOCKTABS_CODE TABSET \(look) dashboard,chats,bots,settings")
+        print("STOCKTABS_CODE TABSET \(look) bots,chats,cron,dashboard,settings")
 
-        print("STOCKTABS_CODE CHATS-\(look) | search=\(formatRect(search.frame)) bot=\(formatRect(bot.frame))('\(bot.label)') compose=\(formatRect(compose.frame)) filter=\(formatRect(filter.frame)) tabs=\(formatRect(homeTab.frame))..\(formatRect(settingsTab.frame))")
+        print("STOCKTABS_CODE CHATS-\(look) | search=\(formatRect(search.frame)) bot=\(formatRect(bot.frame))('\(bot.label)') compose=\(formatRect(compose.frame)) filter=\(formatRect(filter.frame)) tabs=\(formatRect(botsTab.frame))..\(formatRect(moreTab.frame))")
 
-        // Strip x-containment & top-to-bottom order: Search < Bot < Compose < Home tab < Chats < Bots < Settings.
+        // Strip x-containment & top-to-bottom order: Search < Bot < Compose < Bots < Chats < Tasks < Home < More.
         XCTAssertGreaterThanOrEqual(search.frame.midX, strip.minX - 2, "Search must stand in vertical strip")
         XCTAssertGreaterThanOrEqual(bot.frame.midX, strip.minX - 2, "Bot must stand in vertical strip")
         XCTAssertGreaterThanOrEqual(compose.frame.midX, strip.minX - 2, "Compose must stand in vertical strip")
         XCTAssertLessThan(search.frame.midY, bot.frame.midY, "Strip order: Search must stand above Bot")
         XCTAssertLessThan(bot.frame.midY, compose.frame.midY, "Strip order: Bot must stand above Compose")
-        XCTAssertLessThan(compose.frame.midY, homeTab.frame.midY, "Strip order: Compose must stand above Apple's stock TabView")
-        XCTAssertLessThan(homeTab.frame.midY, chatsTab.frame.midY, "Stock tab order: Home above Chats")
-        XCTAssertLessThan(chatsTab.frame.midY, botsTab.frame.midY, "Stock tab order: Chats above Bots")
-        XCTAssertLessThan(botsTab.frame.midY, settingsTab.frame.midY, "Stock tab order: Bots above Settings")
+        XCTAssertLessThan(compose.frame.midY, botsTab.frame.midY, "Strip order: Compose must stand above Apple's stock TabView")
+        XCTAssertLessThan(botsTab.frame.midY, chatsTab.frame.midY, "Stock tab order: Bots above Chats")
+        XCTAssertLessThan(chatsTab.frame.midY, tasksTab.frame.midY, "Stock tab order: Chats above Tasks")
+        XCTAssertLessThan(tasksTab.frame.midY, homeTab.frame.midY, "Stock tab order: Tasks above Home")
+        XCTAssertLessThan(homeTab.frame.midY, moreTab.frame.midY, "Stock tab order: Home above More")
 
         // Strip bot picker announces "Bot: <name>" and renders the bot's avatar image (not a system symbol).
         XCTAssertTrue(bot.label.hasPrefix("Bot: "), "Bot picker must announce 'Bot: <name>', got '\(bot.label)'")
@@ -725,7 +734,7 @@ final class DuoStockTabsUITests: XCTestCase {
         XCTAssertEqual(botStops.count, 1, "Bot picker must be reachable once by VoiceOver")
         XCTAssertEqual(composeStops.count, 1, "Compose must be reachable once by VoiceOver")
         XCTAssertEqual(filterStops.count, 1, "Filter must be reachable once by VoiceOver")
-        for title in ["Home", "Chats", "Bots", "Settings"] {
+        for title in ["Bots", "Chats", "Tasks", "Home", "More"] {
             let matching = stops.filter { $0.label == title && $0.frame.midX >= strip.minX - 2 }
             XCTAssertEqual(matching.count, 1, "Stock tab '\(title)' must be reachable once in strip by VoiceOver, got \(matching.count)")
         }
@@ -786,8 +795,8 @@ final class DuoStockTabsUITests: XCTestCase {
         XCTAssertTrue(dismissActiveSearch(timeout: 8), "Active search and keyboard must dismiss before switching tabs")
         pause(0.6)
 
-        // Switch through Home, Bots, Settings, and back to Chats.
-        for title in ["Home", "Bots", "Settings", "Chats"] {
+        // Switch through Bots, Tasks, Home, More, and back to Chats.
+        for title in ["Bots", "Tasks", "Home", "More", "Chats"] {
             let tab = stockTabButton(title)
             XCTAssertTrue(tab.waitForExistence(timeout: 5) && tab.isHittable, "Could not reach \(title) tab after search dismissal")
             tab.tap()
@@ -833,8 +842,8 @@ final class DuoStockTabsUITests: XCTestCase {
             frame: \.frame
         )
         let overflow = dedupFrames(
-            snapButtons.filter { isOverflowButton(id: $0.id, label: $0.label) }
-                + uikitItems.filter { isOverflowButton(id: $0.id, label: $0.label) }.map { (id: $0.id, label: $0.label, frame: $0.frame) },
+            snapButtons.filter { isOverflowButton(id: $0.id, label: $0.label, frame: $0.frame) }
+                + uikitItems.filter { isOverflowButton(id: $0.id, label: $0.label, frame: $0.frame) }.map { (id: $0.id, label: $0.label, frame: $0.frame) },
             frame: \.frame
         )
         print("STOCKTABS_CODE CHAT-KBUP \(kbStage) | back=\(back.exists ? 1 : 0) more=\(directMore.count) overflow=\(overflow.count) kb=\(String(format: "%.1f", app.keyboards.firstMatch.frame.height)) ov=\(keyboardOverlap() ?? -1)")
@@ -855,10 +864,10 @@ final class DuoStockTabsUITests: XCTestCase {
 
     private func captureAdditionalTabSets(look: String) throws {
         let extraSets: [(slug: String, tabs: [(id: String, title: String)])] = [
-            ("files-sessions", [("files", "Files"), ("chats", "Chats"), ("sessions", "Sessions"), ("settings", "Settings")]),
-            ("cron-kanban", [("cron", "Tasks"), ("chats", "Chats"), ("kanban", "Board"), ("settings", "Settings")]),
-            ("approvals-system", [("approvals", "Approvals"), ("chats", "Chats"), ("system", "System"), ("settings", "Settings")]),
-            ("projects-status", [("projects", "Projects"), ("chats", "Chats"), ("status", "Status"), ("settings", "Settings")]),
+            ("files-sessions", [("files", "Files"), ("chats", "Chats"), ("sessions", "Sessions"), ("settings", "More")]),
+            ("cron-kanban", [("cron", "Tasks"), ("chats", "Chats"), ("kanban", "Board"), ("settings", "More")]),
+            ("approvals-system", [("approvals", "Approvals"), ("chats", "Chats"), ("system", "System"), ("settings", "More")]),
+            ("projects-status", [("projects", "Projects"), ("chats", "Chats"), ("status", "Status"), ("settings", "More")]),
         ]
 
         for set in extraSets {
@@ -1316,8 +1325,8 @@ final class DuoStockTabsUITests: XCTestCase {
         case "Bots":
             let botCard = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'bots.card.'")).firstMatch
             XCTAssertTrue(botCard.waitForExistence(timeout: 8), "\(stage): Back/swipe did not return to Bots root")
-        case "Settings":
-            XCTAssertTrue(byID("settings.row.gateways").waitForExistence(timeout: 8), "\(stage): Back/swipe did not return to Settings root")
+        case "More":
+            XCTAssertTrue(byID("more.row.gateways").waitForExistence(timeout: 8), "\(stage): Back/swipe did not return to More root")
         default:
             break
         }
@@ -1570,7 +1579,7 @@ final class DuoStockTabsUITests: XCTestCase {
         let composeTabs: [(title: String, rawID: String)] = [
             ("Home", "dashboard"),
             ("Bots", "bots"),
-            ("Settings", "settings"),
+            ("More", "settings"),
             ("Chats", "chats"),
         ]
         for entry in composeTabs {
@@ -1949,7 +1958,8 @@ final class DuoStockTabsUITests: XCTestCase {
             "-launchTab", "chats",
             "-restore.openChat", "none",
             "-colorSchemePreference", look,
-            "-tabLayout", "dashboard,chats,bots,settings",
+            "-tabLayout", "",
+            "-tabLayout.duo", "",
             "-tabLayout.homeFirstApplied", "YES",
             "-vory-geometry-probe",
             "-vory-strip-finder",
@@ -2066,9 +2076,15 @@ final class DuoStockTabsUITests: XCTestCase {
                 + uikitItems.filter { $0.id == "chats.new" || $0.label == "New Chat" }.map { (id: $0.id, label: $0.label, frame: $0.frame) },
             frame: \.frame
         )
+        let tabBarMoreFrames = app.tabBars.buttons.matching(NSPredicate(format: "label == 'More'")).allElementsBoundByIndex
+            .filter { $0.exists && inStrip($0.frame) }
+            .map(\.frame)
+        let isTabBarMore: (String, String, CGRect) -> Bool = { id, label, frame in
+            id.isEmpty && label == "More" && tabBarMoreFrames.contains(where: { self.nearFrame($0, frame) })
+        }
         let overflowButtons = dedupFrames(
-            snapButtons.filter { isOverflowButton(id: $0.id, label: $0.label) }
-                + uikitItems.filter { isOverflowButton(id: $0.id, label: $0.label) }.map { (id: $0.id, label: $0.label, frame: $0.frame) },
+            snapButtons.filter { !isTabBarMore($0.id, $0.label, $0.frame) && isOverflowButton(id: $0.id, label: $0.label, frame: $0.frame) }
+                + uikitItems.filter { !isTabBarMore($0.id, $0.label, $0.frame) && isOverflowButton(id: $0.id, label: $0.label, frame: $0.frame) }.map { (id: $0.id, label: $0.label, frame: $0.frame) },
             frame: \.frame
         )
 
@@ -2126,7 +2142,7 @@ final class DuoStockTabsUITests: XCTestCase {
         if !missingFromDirect.isEmpty {
             XCTAssertEqual(overflowButtons.count, 1, "\(stage): items \(missingFromDirect) missing from strip require 1 UIKit overflow button, got \(overflowButtons)")
             let ov = try XCTUnwrap(overflowButtons.first, "\(stage): UIKit overflow button missing for \(missingFromDirect)")
-            let ovStops = stops.filter { inStrip($0.frame) && (isOverflowButton(id: "", label: $0.label) || nearFrame($0.frame, ov.frame)) }
+            let ovStops = stops.filter { inStrip($0.frame) && ((!isTabBarMore("", $0.label, $0.frame) && isOverflowButton(id: "", label: $0.label, frame: $0.frame)) || nearFrame($0.frame, ov.frame)) }
             XCTAssertEqual(ovStops.count, 1, "\(stage): UIKit overflow button must be reachable once in VoiceOver, got \(ovStops)")
 
             let win = app.windows.firstMatch
@@ -2279,7 +2295,7 @@ final class DuoStockTabsUITests: XCTestCase {
             "settings.duoComposeTap", "settings.duoComposeMenu",
             "debug.liveactivity.count",
         ]).union(isDuo ? ["chat.titlePill"] : [])
-        let tabNames: Set<String> = ["Home", "Chats", "Bots", "Settings"]
+        let tabNames: Set<String> = isDuo ? ["Bots", "Chats", "Tasks", "Home", "More"] : ["Home", "Chats", "Bots", "Settings"]
         let sidebarToggleLabels: Set<String> = ["Show Sidebar", "Hide Sidebar"]
         let buttonTypes: Set<XCUIElement.ElementType> = [.button, .menuButton, .popUpButton]
 
@@ -2347,7 +2363,7 @@ final class DuoStockTabsUITests: XCTestCase {
                     || inUIKitItem
                     || inColumnListChrome
                     || inScheduledRow
-                    || (isDuo && isButtonLike && (inStrip || tabNames.contains(label) || self.isOverflowButton(id: id, label: label)))
+                    || (isDuo && isButtonLike && (inStrip || tabNames.contains(label) || self.isOverflowButton(id: id, label: label, frame: f)))
                 print("STOCKTABS_CODE AUDIT \(stage)-\(tag)-\(look) [\(touched ? "TOUCHED" : "OTHER")] | \(line)")
                 if touched {
                     flagged.append(line)
@@ -2577,14 +2593,12 @@ final class DuoStockTabsUITests: XCTestCase {
     // MARK: - 5. Deep Link vory://home (Duo upright)
 
     /// Verifies vory://home switches from an open upright chat (bar hidden) to Home
-    /// and back to Chats with the open chat and closed list preserved. Launched with
-    /// -tabLayout dashboard,chats,bots,settings and -tabLayout.homeFirstApplied YES.
+    /// and back to Chats with the open chat and closed list preserved.
     func testDuoHomeDeepLink() throws {
         let look = ProcessInfo.processInfo.environment["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"
         launchDemo(
             look: look,
             launchTab: "chats",
-            tabLayout: "dashboard,chats,bots,settings",
             geometryProbe: true
         )
         defer { app.terminate() }
@@ -2681,7 +2695,7 @@ final class DuoStockTabsUITests: XCTestCase {
             "vory://home did not land on Home (home.heading missing or off-screen)"
         )
         XCTAssertEqual(afterSelected, ["Home"], "vory://home did not select Home tab, got \(afterSelected)")
-        XCTAssertEqual(afterTabs, expectedTabs, "vory://home on Home must show all four tabs hittable, got \(afterTabs)")
+        XCTAssertEqual(afterTabs, expectedTabs, "vory://home on Home must show all five tabs hittable, got \(afterTabs)")
 
         // Back on Chats through the tab bar: the chat still open with the list closed, and no tab hittable.
         let chatsTab = app.tabBars.buttons["Chats"].firstMatch

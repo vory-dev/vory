@@ -28,10 +28,16 @@ final class HiddenPageUITests: XCTestCase {
     private func tabButton(_ id: String) -> XCUIElement {
         let custom = app.buttons.matching(identifier: "tab.\(id)").firstMatch
         if custom.exists { return custom }
-        let title = tabTitleByID[id] ?? id
-        let stock = app.tabBars.buttons[title].firstMatch
-        if stock.exists { return stock }
-        return app.buttons.matching(NSPredicate(format: "label == %@", title)).firstMatch
+        let titles = id == "settings" ? ["More", "Settings"] : [tabTitleByID[id] ?? id]
+        for title in titles {
+            let stock = app.tabBars.buttons[title].firstMatch
+            if stock.exists { return stock }
+        }
+        for title in titles {
+            let button = app.buttons.matching(NSPredicate(format: "label == %@", title)).firstMatch
+            if button.exists { return button }
+        }
+        return app.tabBars.buttons[titles[0]].firstMatch
     }
 
     private var usesStockDuoStrip: Bool {
@@ -58,16 +64,17 @@ final class HiddenPageUITests: XCTestCase {
     /// On the Duo vertical strip, `chats.profile` and `chats.search` are shared strip controls on every root tab.
     private func otherTabIDs(duoStrip: Bool) -> [String] {
         var ids = ["chats.view", "chats.filters", "chats.sort", "chats.compose",
-                   "chats.noChat", "bots.newBot", "settings.row.gateways", "settings.row.about"]
+                   "chats.noChat", "bots.newBot", "settings.row.gateways", "settings.row.about",
+                   "more.row.gateways", "more.row.settings"]
         if !duoStrip {
             ids.append("chats.profile")
         }
         return ids
     }
 
-    /// Labels VoiceOver would speak only on Chats, Bots or Settings.
-    private static let otherTabSpoken = ["Search chats", "Search bots", "Search settings", "No chat selected",
-                                         "API Keys & Environment"]
+    /// Labels VoiceOver would speak only on Chats, Bots or Settings/More.
+    private static let otherTabSpoken = ["Search chats", "Search bots", "Search settings", "Search More and Settings",
+                                         "No chat selected", "API Keys & Environment"]
 
     private func visit(_ tabs: [String]) {
         for id in tabs {
@@ -164,7 +171,8 @@ final class HiddenPageUITests: XCTestCase {
                 ("chats", duo ? ["chats.view", "chats.filters", "chats.sort", "chats.compose", "chats.noChat"]
                               : ["chats.view", "chats.filters", "chats.sort", "chats.compose", "chats.profile", "chats.noChat"]),
                 ("bots", ["bots.newBot"]),
-                ("settings", ["settings.row.gateways", "settings.row.about"])
+                ("settings", duo ? ["more.row.gateways", "more.row.settings", "settings.row.gateways", "settings.row.about"]
+                                 : ["settings.row.gateways", "settings.row.about"])
             ]
             let allOwn = tabs.reduce(into: Set<String>()) { $0.formUnion($1.own) }
             visit(tabs.map(\.tab))

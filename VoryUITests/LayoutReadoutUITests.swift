@@ -67,8 +67,11 @@ final class LayoutReadoutUITests: XCTestCase {
     static func firstScreen(_ app: XCUIApplication) -> String {
         let heading = app.descendants(matching: .any).matching(identifier: "morph.title").firstMatch
         if heading.exists { return heading.label }
-        let bar = app.navigationBars["Settings"]
-        return bar.exists && bar.isHittable ? "Settings" : "-"
+        for title in ["Settings", "More"] {
+            let bar = app.navigationBars[title]
+            if bar.exists && bar.isHittable { return title }
+        }
+        return "-"
     }
 
     private func near(_ a: [Double], _ b: [Double]) -> Bool { a.count == b.count && zip(a, b).allSatisfy { abs($0 - $1) <= 0.5 + 1e-6 } }
@@ -84,15 +87,18 @@ final class LayoutReadoutUITests: XCTestCase {
         app.launch()
         XCTAssertNotNil(app.appTab("settings", title: "Settings", timeout: 40), "no Settings tab")
         pause(2)
-        // The first screen must be Settings (a relaunch can restore the last open chat): anything else is VOID, not a pass.
+        // The first screen must be Settings (or More on the Duo; a relaunch can restore the last open chat): anything else is VOID, not a pass.
         let first = Self.firstScreen(app)
         print("READOUT first screen '\(first)'")
-        guard first == "Settings" else { throw XCTSkip("VOID: the first screen is '\(first)', not Settings") }
+        guard first == "Settings" || first == "More" else { throw XCTSkip("VOID: the first screen is '\(first)', not Settings or More") }
         let probeWindow = element("geometry.window"), probeRegions = element("geometry.regions")
         XCTAssertTrue(probeWindow.waitForExistence(timeout: 10), "no geometry probe")
         // Fail closed: with the regions probe missing and the readout empty, the areas' comparison would compare nothing.
         XCTAssertTrue(probeRegions.waitForExistence(timeout: 10), "no regions probe")
 
+        if first == "More" {
+            reachAndTap(element("more.row.settings"), "More › Settings")
+        }
         reachAndTap(element("settings.row.troubleshooting"), "Settings › Troubleshooting")
         reachAndTap(element("troubleshooting.screenLayout"), "Screen layout")
         XCTAssertTrue(element("layout.window").waitForExistence(timeout: 10), "Screen layout didn't open")

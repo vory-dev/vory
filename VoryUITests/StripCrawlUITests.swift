@@ -15,7 +15,7 @@ final class StripCrawlUITests: XCTestCase {
     private var inPage: [String] = []
 
     private let tabTitleByID: [String: String] = [
-        "chats": "Chats", "dashboard": "Home", "bots": "Bots", "settings": "Settings",
+        "chats": "Chats", "dashboard": "Home", "bots": "Bots", "settings": "More",
         "files": "Files", "sessions": "Sessions", "cron": "Tasks", "kanban": "Board",
         "approvals": "Approvals", "system": "System", "projects": "Projects", "status": "Status",
     ]
@@ -33,9 +33,10 @@ final class StripCrawlUITests: XCTestCase {
         let e = ProcessInfo.processInfo.environment
         let look = e["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"
         app = XCUIApplication(bundleIdentifier: e["HERMES_E2E_BUNDLE"].flatMap { $0.isEmpty ? nil : $0 } ?? "com.vorantx.vory.demo")
+        let joined = tabs.joined(separator: ",")
         app.launchArguments = ["-vory-demo", "-companionPromptShown", "YES", "-launchTab", "settings", "-colorSchemePreference", look,
                                "-restore.openChat", "none", "-vory-geometry-probe",
-                               "-tabLayout", tabs.joined(separator: ","), "-tabLayout.homeFirstApplied", "YES"]
+                               "-tabLayout", joined, "-tabLayout.duo", joined, "-tabLayout.homeFirstApplied", "YES"]
         app.launch()
         let probe = any("geometry.window")
         XCTAssertTrue(probe.waitForExistence(timeout: 30), "no geometry probe")
@@ -100,12 +101,14 @@ final class StripCrawlUITests: XCTestCase {
 
     private func toTop() { for _ in 0..<4 { app.swipeDown(velocity: .fast) } }
 
-    /// Settings' rows by their identifiers, top to bottom.
+    /// Settings / More rows by their identifiers, top to bottom.
     private func settingsRows() -> [String] {
         var seen: [String] = []
         for _ in 0..<12 {
             let before = seen.count
-            let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'settings.row.'")).allElementsBoundByIndex
+            let rows = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier BEGINSWITH 'settings.row.' OR identifier BEGINSWITH 'more.row.'"))
+                .allElementsBoundByIndex
             for r in rows where r.exists && !seen.contains(r.identifier) { seen.append(r.identifier) }
             if seen.count == before { break }
             app.swipeUp(velocity: .slow)
@@ -160,16 +163,19 @@ final class StripCrawlUITests: XCTestCase {
 
     func testEveryPageAgainstTheStrip() throws {
         continueAfterFailure = true
-        let first = ["chats", "dashboard", "bots", "settings"]
+        let first = ["bots", "chats", "cron", "dashboard", "settings"]
 
-        // Settings: every row one level down, judged, with a still of each page.
+        // More (and its rows, including Settings): every row one level down, judged, with a still of each page.
         try launch(tabs: first)
         tabControl("settings").tap()
         pause(1)
         let rows = settingsRows()
-        XCTAssertFalse(rows.isEmpty, "no Settings rows")
+        XCTAssertFalse(rows.isEmpty, "no More/Settings rows")
         for id in rows {
-            let name = "settings." + String(id.dropFirst("settings.row.".count))
+            let suffix = id.hasPrefix("settings.row.")
+                ? String(id.dropFirst("settings.row.".count))
+                : String(id.dropFirst("more.row.".count))
+            let name = "settings." + suffix
             guard open(id) else { lines.append("STRIP \(name) VOID the row takes no tap"); toTop(); continue }
             record(name, judged: true)
             still("still-\(name)")

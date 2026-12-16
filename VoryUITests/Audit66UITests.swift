@@ -56,11 +56,11 @@ final class Audit66UITests: XCTestCase {
             try launch(["-companionPromptShown", "YES", "-launchTab", "chats", "-restore.openChat", "none", "-colorSchemePreference", look], mock: false)
             let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND NOT (identifier BEGINSWITH 'chat.')", "Packing list for the lake weekend")).firstMatch
             XCTAssertTrue(row.waitForExistence(timeout: 30), "no demo chat row")
-            // The closed Duo upright: the system's side strip with the launch layout's four tabs (no `-tabLayout` here, so
-            // the default four on an install with none stored). Any other read skips by name with what it read.
-            let w = app.windows.firstMatch.frame, fixed = ["Home", "Chats", "Bots", "Settings"]
+            // The closed Duo upright: the system's side strip with the launch layout's five tabs (no `-tabLayout` here, so
+            // the default five on an install with none stored). Any other read skips by name with what it read.
+            let w = app.windows.firstMatch.frame, fixed = ["Bots", "Chats", "Tasks", "Home", "More"]
             let read = app.sideStrip()
-            guard w.height > w.width, let strip = read, strip.labels.count == 4, strip.labels.sorted() == fixed.sorted() else {
+            guard w.height > w.width, let strip = read, strip.labels.count == 5, strip.labels.sorted() == fixed.sorted() else {
                 throw XCTSkip("NOT TESTED: not the closed Duo's strip: \(read?.readout ?? "no strip read")")
             }
             row.tap()

@@ -199,8 +199,10 @@ final class DemoLeftoversUITests: XCTestCase {
                     mark("settings by its part on screen")
                 }
             }
-            let leave = app.buttons["settings.leaveDemo"].firstMatch
-            XCTAssertTrue(leave.waitForExistence(timeout: 10), "no Leave demo")
+            let settingsLeave = app.buttons["settings.leaveDemo"].firstMatch
+            let moreLeave = app.buttons["more.leaveDemo"].firstMatch
+            let leave = settingsLeave.waitForExistence(timeout: 5) ? settingsLeave : moreLeave
+            XCTAssertTrue(leave.waitForExistence(timeout: 5), "no Leave demo")
             mark("leave")
             leave.tap()
             for t in [1.0, 4.0, 10.0] {

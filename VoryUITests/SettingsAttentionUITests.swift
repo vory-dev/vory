@@ -66,7 +66,7 @@ final class SettingsAttentionUITests: XCTestCase {
     private func settingsTabButton() -> (button: XCUIElement?, bar: String, bars: Int, matches: Int) {
         let bars = app.tabBars.count
         if bars > 0 {
-            let found = app.tabBars.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Settings' AND NOT (identifier BEGINSWITH 'keys.')"))
+            let found = app.tabBars.buttons.matching(NSPredicate(format: "(label BEGINSWITH 'Settings' OR label BEGINSWITH 'More') AND NOT (identifier BEGINSWITH 'keys.')"))
                 .allElementsBoundByIndex.filter { $0.isHittable }
             return (found.count == 1 ? found[0] : nil, "system", bars, found.count)
         }
@@ -76,7 +76,7 @@ final class SettingsAttentionUITests: XCTestCase {
             return (own.count == 1 ? own[0] : nil, "app", bars, own.count)
         }
         let edge = app.windows.firstMatch.frame.maxX - 120
-        let strip = app.buttons.matching(NSPredicate(format: "label == 'Settings' AND identifier == ''"))
+        let strip = app.buttons.matching(NSPredicate(format: "(label == 'Settings' OR label == 'More') AND identifier == ''"))
             .allElementsBoundByIndex.filter { $0.isHittable && $0.frame.midX >= edge }
         return (strip.count == 1 ? strip[0] : nil, "strip", bars, strip.count)
     }
@@ -173,6 +173,14 @@ final class SettingsAttentionUITests: XCTestCase {
 
         // The Companion page checks the gateway's Companion and sets the app's flag when its check lands; it must stay
         // open until then, since leaving it cancels the check. Its Software Update row then carries a "1 waiting" badge.
+        // On the Duo, the fifth tab opens on More; step into Settings to reach the Companion row.
+        var pushedSettings = false
+        if hittable(app.buttons.matching(identifier: "settings.row.companion"), timeout: 2) == nil,
+           let moreSettings = scrolledTo(app.buttons.matching(identifier: "more.row.settings"), swipes: 4) {
+            moreSettings.tap()
+            pause(1.0)
+            pushedSettings = true
+        }
         guard let companion = scrolledTo(app.buttons.matching(identifier: "settings.row.companion")) else { return XCTFail("no Companion row in Settings") }
         companion.tap()
         let waiting = app.descendants(matching: .any).matching(NSPredicate(
@@ -182,8 +190,13 @@ final class SettingsAttentionUITests: XCTestCase {
         }
         Self.note("SETTINGS the Companion page found the update")
 
-        // Back to Settings. On a wide window the list may still be beside the page, with the row already showing.
-        if hittable(attentionRow, timeout: 3) == nil {
+        // Back to the tab's root (Settings, or More on the Duo). On a wide window the list may still be beside the page.
+        if pushedSettings {
+            guard back() else { throw XCTSkip("NOT TESTED: no Back on the Companion page") }
+            pause(1.0)
+            guard back() else { throw XCTSkip("NOT TESTED: no Back on the Settings page") }
+            pause(1.5)
+        } else if hittable(attentionRow, timeout: 3) == nil {
             guard back() else { throw XCTSkip("NOT TESTED: no Back on the Companion page") }
             pause(1.5)
         }
@@ -244,6 +257,14 @@ final class SettingsAttentionUITests: XCTestCase {
         assertCount(try readBadge(look, "restart"), 1, "\(look) restart row")
 
         // The Companion's reason: its page's check finds the update (it must stay open until the check lands).
+        // On the Duo, the fifth tab opens on More; step into Settings to reach the Companion row.
+        var pushedSettings = false
+        if hittable(app.buttons.matching(identifier: "settings.row.companion"), timeout: 2) == nil,
+           let moreSettings = scrolledTo(app.buttons.matching(identifier: "more.row.settings"), swipes: 4) {
+            moreSettings.tap()
+            pause(1.0)
+            pushedSettings = true
+        }
         guard let companion = scrolledTo(app.buttons.matching(identifier: "settings.row.companion")) else {
             throw XCTSkip("NOT TESTED (\(look)): no Companion row in Settings")
         }
@@ -253,7 +274,12 @@ final class SettingsAttentionUITests: XCTestCase {
         guard scrolledTo(waiting, swipes: 4) != nil else {
             throw XCTSkip("NOT TESTED (\(look)): no update waiting on the Companion page")
         }
-        if hittable(attentionRow, timeout: 3) == nil {
+        if pushedSettings {
+            guard back() else { throw XCTSkip("NOT TESTED (\(look)): no Back on the Companion page") }
+            pause(1.0)
+            guard back() else { throw XCTSkip("NOT TESTED (\(look)): no Back on the Settings page") }
+            pause(1.5)
+        } else if hittable(attentionRow, timeout: 3) == nil {
             guard back() else { throw XCTSkip("NOT TESTED (\(look)): no Back on the Companion page") }
             pause(1.5)
         }
@@ -262,12 +288,12 @@ final class SettingsAttentionUITests: XCTestCase {
         }
         assertCount(try readBadge(look, "both"), 2, "\(look) both rows")
 
-        // The audit, with both rows and the tab's badge showing: a finding on the rows or the Settings tab fails.
+        // The audit, with both rows and the tab's badge showing: a finding on the rows or the Settings/More tab fails.
         var issues = 0
         try app.performAccessibilityAudit(for: [.sufficientElementDescription, .hitRegion, .elementDetection]) { issue in
             issues += 1
             let id = issue.element?.identifier ?? "", label = issue.element?.label ?? "", frame = issue.element?.frame ?? .zero
-            let tabButton = id == "tab.settings" || (issue.element?.elementType == .button && label.hasPrefix("Settings"))
+            let tabButton = id == "tab.settings" || (issue.element?.elementType == .button && (label.hasPrefix("Settings") || label.hasPrefix("More")))
             let ours = id.hasPrefix("settings.attention.") || tabButton
                 || ["Hermes needs a restart", "Update Hermes", "Companion update available", "Open Software Update"].contains { label.contains($0) }
             Self.note("AUDIT settings \(look) \(ours ? "FAIL" : "noted") \(issue.auditType) '\(id)' '\(label)' \(frame) \(issue.compactDescription)")

@@ -73,7 +73,7 @@ final class FormSwipeUITests: XCTestCase {
         XCTAssertTrue(app.waitForAppBackGone(ids: ["page.back", "BackButton"]), "Gateways did not go back on an edge swipe")
         // Settings' own rows (this test launches on Settings and never scrolls it), and Gateways' own control gone: the
         // second read is what shows Gateways went where Settings' rows stand beside the pushed page (the iPad).
-        XCTAssertTrue(any("settings.row.more").waitForExistence(timeout: 5), "not back on Settings")
+        XCTAssertTrue(any("settings.row.more").waitForExistence(timeout: 5) || any("more.row.settings").exists, "not back on Settings or More")
         XCTAssertFalse(any("settings.addGateway").exists, "Gateways is still in front")
     }
 
@@ -82,8 +82,10 @@ final class FormSwipeUITests: XCTestCase {
     func testStatusSignInIsNotSwipedAway() throws {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "settings")
-        let status = any("settings.row.gateways")
-        XCTAssertTrue(status.waitForExistence(timeout: 20), "no Settings rows")
+        let settingsGateways = any("settings.row.gateways")
+        let moreGateways = any("more.row.gateways")
+        let status = settingsGateways.waitForExistence(timeout: 10) ? settingsGateways : moreGateways
+        XCTAssertTrue(status.waitForExistence(timeout: 10), "no Settings or More rows")
         pause(2)
         status.tap(); pause(1.5); shot("status")
         XCTAssertNotNil(app.appBack(ids: ["page.back", "BackButton"], timeout: 5), "Gateways and Status did not open")
