@@ -20,12 +20,14 @@ struct MacBoardView: View {
 
     /// The gateway's board, else one handed in (previews and tests draw a board without a gateway).
     private let ownStore: KanbanStore?
-    private var store: KanbanStore? { ownStore ?? model.runtime?.kanban }
+    private let rt: GatewayRuntime?
+    private var store: KanbanStore? { ownStore ?? rt?.kanban }
     private var active: Bool { ownStore != nil || model.selectedTab == .kanban }
     private var selectedTask: KanbanTask? { selectedID.flatMap { store?.board?.task(id: $0) } }
 
     /// `initialSelection`: a card whose inspector is open from the start (previews and tests).
-    init(store: KanbanStore? = nil, initialSelection: String? = nil) {
+    init(rt: GatewayRuntime? = nil, store: KanbanStore? = nil, initialSelection: String? = nil) {
+        self.rt = rt
         ownStore = store
         _selectedID = State(initialValue: initialSelection)
     }
@@ -42,14 +44,16 @@ struct MacBoardView: View {
         }
         .navigationTitle(store?.selectedBoardMeta?.displayName ?? "Board")
         .pageToolbar { toolbar }
-        .task(id: active) { await follow() }
-        .onChange(of: selectedID) { _, id in commands.selectedID = id }
+        // Again once the gateway has said that it has a board: until then there is nothing to read, and no live socket.
+        .task(id: [active, store?.isPresent == true]) { await follow() }
+        // From the start too: the menu would keep the card picked on the last gateway's board.
+        .onChange(of: selectedID, initial: true) { _, id in commands.selectedID = id }
         .onChange(of: commands.newTaskRequest) { _, _ in if active, store?.isPresent == true { showNew = true } }
         .onChange(of: commands.moveRequest) { _, r in if let r, active { Task { await moveSelected(by: r.direction) } } }
         .onChange(of: commands.openRequest) { _, _ in if active, let id = selectedID { openTaskID = id } }
-        .sheet(isPresented: $showNew) { KanbanNewTaskSheet { warning in if let warning { notice = warning } }.sheetFrame().withAppModel() }
+        .sheet(isPresented: $showNew) { KanbanNewTaskSheet(rt: rt) { warning in if let warning { notice = warning } }.sheetFrame().withAppModel() }
         .sheet(item: Binding(get: { openTaskID.map { OpenTask(id: $0) } }, set: { openTaskID = $0?.id })) { t in
-            KanbanTaskSheet(taskID: t.id, onOpenChat: { sid, profile in openTaskID = nil; openChat(sid, profile: profile) }).sheetFrame(.wide).withAppModel()
+            KanbanTaskSheet(store: store, taskID: t.id, onOpenChat: { sid, profile in openTaskID = nil; openChat(sid, profile: profile) }).sheetFrame(.wide).withAppModel()
         }
         .kanbanAsks(ask: $ask, answer: $answer, notice: $notice) { a in await answerAsk(a) }
     }
@@ -327,7 +331,7 @@ struct MacBoardView: View {
     }
 
     private func openChat(_ storedID: String, profile: String?) {
-        model.pendingRoute = PendingRoute(connectionID: model.runtime?.connection.id, storedSessionID: storedID, profile: profile?.isEmpty == false ? profile : nil)
+        model.pendingRoute = PendingRoute(connectionID: rt?.connection.id, storedSessionID: storedID, profile: profile?.isEmpty == false ? profile : nil)
         model.selectedTab = .chats
     }
 
@@ -718,7 +722,7 @@ struct MacTaskInspector: View {
                     }
                 }
                 DisclosureGroup("Worker log", isExpanded: $showLog) {
-                    if showLog { KanbanLogView(taskID: t.id, live: t.isWorking).frame(minHeight: 160, maxHeight: 320) }
+                    if showLog { KanbanLogView(store: store, taskID: t.id, live: t.isWorking).frame(minHeight: 160, maxHeight: 320) }
                 }
             }
             Section("Comments") {

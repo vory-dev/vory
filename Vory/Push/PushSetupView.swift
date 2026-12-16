@@ -1070,10 +1070,19 @@ struct CompanionView: View {
 
 extension View {
     /// For the Companion's pages: they read the gateway when they open, and again when a new connection to it knows its folder.
-    func reads(_ setup: PushSetupModel, from runtime: GatewayRuntime?) -> some View {
-        // Whether the folder is known, and not which one it is: picking another bot changes that, and isn't a reason to read again.
-        task(id: runtime.map { $0.profileHome != nil }) { if let runtime { await setup.opened(runtime: runtime) } }
+    /// `onlyChecks` is for a page without a setup to fill in.
+    func reads(_ setup: PushSetupModel, from runtime: GatewayRuntime?, onlyChecks: Bool = false) -> some View {
+        task(id: CompanionRead(setup: ObjectIdentifier(setup), folderKnown: runtime.map { $0.profileHome != nil })) {
+            if let runtime { await setup.opened(runtime: runtime, onlyChecks: onlyChecks) }
+        }
     }
+}
+
+/// When one of those pages reads again. It goes by whether the folder is known, and not by which one it is: picking another bot
+/// changes that, and isn't a reason to.
+private struct CompanionRead: Equatable {
+    let setup: ObjectIdentifier
+    let folderKnown: Bool?
 }
 
 private struct CompanionPage: View {
@@ -2055,14 +2064,14 @@ final class PushSetupModel {
     /// What a page of the Companion's does when it opens, and each time a connection to its gateway learns the gateway's folder,
     /// where everything it reads is. All of it is read once. After that only the check runs: signing in to the gateway again makes
     /// a new connection, and what was typed in the setup by then has to stay.
-    func opened(runtime rt: GatewayRuntime, patience: Duration = .seconds(6)) async {
+    func opened(runtime rt: GatewayRuntime, onlyChecks: Bool = false, patience: Duration = .seconds(6)) async {
         guard rt.profileHome != nil else {
             // It comes a moment after the connection, and brings the page back here. Where it doesn't, the check says why.
             try? await Task.sleep(for: patience)
             if !Task.isCancelled { await checkCompanion(runtime: rt) }
             return
         }
-        guard prepared else { await prepare(runtime: rt); return }
+        guard prepared || onlyChecks else { await prepare(runtime: rt); return }
         // "Checking…" until this visit's read-back lands, but never in place of a restart that's still to come.
         if !restartPending { companionCheckedAt = nil }
         await checkCompanion(runtime: rt)

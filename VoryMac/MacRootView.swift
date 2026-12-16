@@ -257,12 +257,12 @@ private struct MainSplitView: View {
         case .chats: EmptyView()   // the three-column layout above
         case .dashboard: NavigationStack { DashboardView() }
         case .bots: BotsView()
-        case .files: FilesView()
-        case .projects: NavigationStack { ProjectsView() }
+        case .files: GatewayPage { FilesView(rt: $0) }
+        case .projects: NavigationStack { GatewayPage { ProjectsView(rt: $0) } }
         case .status: NavigationStack { StatusView() }
         case .sessions: NavigationStack { GatewayPage { SessionsView(rt: $0) } }
         case .cron: NavigationStack { GatewayPage { CronView(rt: $0) } }
-        case .kanban: NavigationStack { MacBoardView() }
+        case .kanban: NavigationStack { GatewayPage { MacBoardView(rt: $0) } }
         case .approvals: NavigationStack { ApprovalsView() }
         case .system: NavigationStack { GatewayPage { SystemView(rt: $0) } }
         // Settings pages are Forms; grouped is the Mac's System Settings look.

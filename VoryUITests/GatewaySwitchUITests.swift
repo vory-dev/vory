@@ -69,7 +69,7 @@ final class GatewaySwitchUITests: XCTestCase {
     // MARK: The app
 
     /// The app on the first mock, at Settings, with the made-up keys and settings in place on both mocks.
-    private func launch(_ more: [String] = [], look: String = "light") throws {
+    private func launch(_ more: [String] = [], tabs: String = "chats,bots,settings", look: String = "light") throws {
         let e = ProcessInfo.processInfo.environment
         guard let a = e["HERMES_E2E_URL"], let b = e["HERMES_E2E_URL2"], let token = e["HERMES_E2E_TOKEN"], let bundle = e["HERMES_E2E_BUNDLE"],
               !a.isEmpty, !b.isEmpty, a != b, !token.isEmpty, !bundle.isEmpty else {
@@ -87,7 +87,7 @@ final class GatewaySwitchUITests: XCTestCase {
         addTeardownBlock { @MainActor in for base in [a, b] { self.ask(base, "POST", "/api/_mock/bot-faults", [:]) } }
         app = XCUIApplication(bundleIdentifier: bundle)
         app.launchArguments = ["-vory-demo-gateway", one, token, Self.first, "-vory-demo-bot", "default", "-companionPromptShown", "YES",
-                               "-launchTab", "settings", "-tabLayout", "chats,bots,settings", "-tabLayout.homeFirstApplied", "YES",
+                               "-launchTab", "settings", "-tabLayout", tabs, "-tabLayout.homeFirstApplied", "YES",
                                "-colorSchemePreference", look] + more
         app.launch()
         guard any("settings.row.gateways").waitForExistence(timeout: 30) else { throw XCTSkip("NOT TESTED: no Gateways row in Settings") }
@@ -422,6 +422,78 @@ final class GatewaySwitchUITests: XCTestCase {
         }
         print("GATEWAY \(Self.second) is in use, picked from outside")
         pause(5)
+    }
+
+    // MARK: Files
+
+    private static let folder = "/home/hermes/shared", upload = "made-up-note.txt"
+    /// What a mock holds at `path`; nil when it holds no such file or didn't say.
+    private func held(_ base: String, _ path: String) -> String? {
+        ((ask(base, "GET", "/api/_mock/files") as? [String: Any])?["files"] as? [String: String])?[path]
+    }
+
+    /// Both gateways have the same folder with a file of the same name, and the second can't list its own. So a page left open
+    /// on the first one's folder is the case in which a file of the second would be written over.
+    func testAnUploadGoesToTheGatewayOnThePage() throws {
+        let file = Self.folder + "/" + Self.upload
+        try launch(["-vory-demo-upload", Self.upload], tabs: "chats,files,settings")
+        // An empty list gives the mocks their own files back, for the tests after this one.
+        addTeardownBlock { @MainActor [one, two] in for base in [one, two] { self.ask(base, "POST", "/api/_mock/files", [:]) } }
+        let ready = ask(one, "POST", "/api/_mock/files", ["files": [file: "the first one's", Self.folder + "/workshop-only.md": "made up"]]) != nil
+            && ask(two, "POST", "/api/_mock/files", ["files": [file: "the second one's", "/home/hermes/cabin-only.md": "made up"], "unlistable": [Self.folder]]) != nil
+        guard ready, held(one, file) == "the first one's", held(two, file) == "the second one's" else { throw XCTSkip("NOT TESTED: a mock didn't take its files") }
+        try addTheSecond()
+        any("tab.files").tap()
+        let shared = app.buttons["shared"].firstMatch
+        guard shared.waitForExistence(timeout: 15), bringClear(shared, "shared") else { throw XCTSkip("NOT TESTED: Files doesn't list the shared folder") }
+        shared.tap()
+        let firsts = keyRow("workshop-only.md"), seconds = keyRow("cabin-only.md")
+        guard firsts.waitForExistence(timeout: 10) else { throw XCTSkip("NOT TESTED: the first gateway's folder didn't open") }
+        try pick(Self.second)
+        any("tab.files").tap(); pause(4)
+        let shows = (first: firsts.exists, second: seconds.exists)
+        let button = any("files.upload")
+        guard button.waitForExistence(timeout: 5), button.isHittable else { throw XCTSkip("NOT TESTED: no Upload to tap") }
+        button.tap()
+        let sent = "made up for a test", home = "/home/hermes/" + Self.upload
+        guard wait(15, for: { [self.held(self.one, file), self.held(self.two, file), self.held(self.one, home), self.held(self.two, home)].contains(sent) }) else {
+            throw XCTSkip("NOT TESTED: no mock got the upload")
+        }
+        print("GATEWAY Files, with \(Self.second) in use, shows the first one's folder \(shows.first), the second one's \(shows.second); in the shared folder "
+            + "the first holds '\(held(one, file) ?? "")', the second '\(held(two, file) ?? "")'; in its home the second holds '\(held(two, home) ?? "")'")
+        XCTAssertEqual(held(two, file), "the second one's", "the upload wrote over a file of a gateway the page wasn't showing")
+        XCTAssertEqual(held(one, file), "the first one's", "the upload went to the gateway left behind")
+        XCTAssertTrue(shows.second && !shows.first, "Files doesn't show the gateway in use")
+        XCTAssertEqual(held(two, home), sent, "the upload didn't go to the folder on the page")
+    }
+
+    // MARK: Profile
+
+    private func bots(_ base: String) -> [String] {
+        (((ask(base, "GET", "/api/profiles") as? [String: Any])?["profiles"] as? [[String: Any]]) ?? []).compactMap { $0["name"] as? String }
+    }
+
+    /// The question before a bot is deleted names a bot of the first gateway. The second has one of that name too.
+    func testAQuestionToDeleteABotLeavesWithItsGateway() throws {
+        try launch(["-vory-demo-switch-on-return", Self.second])
+        guard bots(one).contains("work"), bots(two).contains("work") else { throw XCTSkip("NOT TESTED: the mocks don't both have the work bot") }
+        try addTheSecond()
+        try open("settings.row.profile")
+        let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'profile.row' AND label CONTAINS[c] 'work'")).firstMatch
+        guard row.waitForExistence(timeout: 15), bringClear(row, "the work bot") else { throw XCTSkip("NOT TESTED: the work bot can't be reached") }
+        row.swipeLeft(); pause(1)
+        let delete = app.buttons["Delete"].firstMatch
+        guard delete.waitForExistence(timeout: 5), delete.isHittable else { throw XCTSkip("NOT TESTED: no Delete on the bot's row") }
+        delete.tap()
+        let question = app.alerts.matching(NSPredicate(format: "label BEGINSWITH 'Delete ' AND label CONTAINS[c] 'work'")).firstMatch
+        guard question.waitForExistence(timeout: 5) else { throw XCTSkip("NOT TESTED: Delete didn't ask about the work bot") }
+        try switchFromOutside()
+        let still = question.exists
+        if still { question.buttons["Delete"].firstMatch.tap(); pause(5) }
+        let left = [(one, Self.first), (two, Self.second)].filter { bots($0.0).contains("work") }.map(\.1)
+        print("GATEWAY after the switch the question \(still ? "is still there, and was answered with Delete" : "is gone"); the work bot is on \(left)")
+        XCTAssertEqual(left, [Self.first, Self.second], "a bot was deleted on a gateway the question wasn't about")
+        XCTAssertFalse(still, "the question about the first gateway's bot is still there")
     }
 
     // MARK: The Companion

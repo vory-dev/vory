@@ -489,15 +489,15 @@ struct MainTabView: View {
         // on a narrow one. One view for both, so a fold or a resize keeps the open chat.
         case .chats: ChatsSplitPage()
         case .bots: BotsView()
-        case .files: FilesView()
+        case .files: GatewayPage { FilesView(rt: $0) }
         case .settings: SettingsView()
         case .sessions: DuoTabNavigationStack(tab: .sessions) { GatewayPage { SessionsView(rt: $0) }.navigationTitle("Sessions").tabRoot(.sessions) }
         case .cron: DuoTabNavigationStack(tab: .cron) { GatewayPage { CronView(rt: $0) }.navigationTitle("Scheduled Tasks").tabRoot(.cron) }
-        case .kanban: DuoTabNavigationStack(tab: .kanban) { KanbanView().tabRoot(.kanban) }
+        case .kanban: DuoTabNavigationStack(tab: .kanban) { GatewayPage { KanbanView(rt: $0) }.tabRoot(.kanban) }
         case .approvals: DuoTabNavigationStack(tab: .approvals) { ApprovalsView().navigationTitle("Approvals").tabRoot(.approvals) }
         case .system: DuoTabNavigationStack(tab: .system) { GatewayPage { SystemView(rt: $0) }.navigationTitle("System").tabRoot(.system) }
         case .dashboard: DuoTabNavigationStack(tab: .dashboard) { DashboardView().tabRoot(.dashboard) }
-        case .projects: DuoTabNavigationStack(tab: .projects) { ProjectsView().tabRoot(.projects) }
+        case .projects: DuoTabNavigationStack(tab: .projects) { GatewayPage { ProjectsView(rt: $0) }.tabRoot(.projects) }
         case .status: DuoTabNavigationStack(tab: .status) { StatusView().tabRoot(.status) }
         }
     }

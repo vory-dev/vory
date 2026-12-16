@@ -80,8 +80,15 @@ struct StatusView: View {
             } header: { Text("Versions") }
         }
         .untitledPage()
-        .task { if let rt = model.runtime { await setup.checkCompanion(runtime: rt) }; await model.push.refreshAuthorization(); activitiesAllowed = activitiesEnabled }
+        .task { await model.push.refreshAuthorization(); activitiesAllowed = activitiesEnabled }
+        // Read anew for each connection, while the page and what is open on top of it stay. A check still on its way for the last
+        // one answers into the setup that is gone.
+        .onChange(of: InUse(runtime: model.runtime)) { _, _ in setup = PushSetupModel() }
+        .reads(setup, from: model.runtime, onlyChecks: true)
         .reloadable { if let rt = model.runtime { await setup.checkCompanion(runtime: rt) }; await model.push.refreshAuthorization() }
+        #if os(macOS)
+        .onChange(of: model.store.activeConnectionID) { _, _ in signingIn = false }
+        #endif
     }
 
     private func row<D: View>(_ title: String, light: Light, detail: String, @ViewBuilder destination: () -> D) -> some View {
@@ -139,13 +146,16 @@ struct StatusView: View {
 
     // MARK: Gateway side
 
+    /// Nothing is known yet, which isn't "not installed".
+    private var checkingCompanion: Bool { setup.companionCheckedAt == nil }
     private var companionLight: Light {
+        if checkingCompanion { return .off }
         if setup.companionCheckError != nil { return .warn }
         guard setup.installedVersion != nil else { return .bad }
         if setup.companionHealthy { return .good }
         return .warn
     }
-    private var companionDetail: String { CompanionStatusLine.of(setup) }
+    private var companionDetail: String { checkingCompanion ? "Checking…" : CompanionStatusLine.of(setup) }
     private var approvalsLight: Light {
         guard let rt = model.runtime else { return .off }
         if rt.serverRequestsAdvertised.isEmpty { return .warn }

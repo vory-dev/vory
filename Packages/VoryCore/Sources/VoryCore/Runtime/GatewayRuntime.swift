@@ -263,7 +263,7 @@ public final class GatewayRuntime {
         guard refused else { return }
         // Its ticket is asked for with the new session, not the one the gateway turned down.
         await api.updateSigner(signer)
-        await socket.connect()
+        await openSocket()
     }
 
     /// Renews the session the way a 401 mid-request does, for a caller that got "session
@@ -278,7 +278,7 @@ public final class GatewayRuntime {
         secrets = s
         store.saveSecrets(s, for: connection.id)
         await api.updateSigner(RequestSigner(authMode: connection.authMode, secrets: s))
-        if socketEnabled { await socket.connect() }
+        await openSocket()
     }
 
     private nonisolated func websocketURL() async throws -> (URL, [String: String]) {
@@ -380,7 +380,18 @@ public final class GatewayRuntime {
 
     // MARK: Lifecycle
 
+    /// Another gateway is in use now, or none: a reconnect or a sign-in still on its way doesn't open this one's socket again.
+    private var stopped = false
+
+    /// Opens the socket for a runtime that is running already. Asked right before it opens, since the runtime can be stopped
+    /// during any wait before that.
+    private func openSocket() async {
+        guard socketEnabled, !stopped else { return }
+        await socket.connect()
+    }
+
     public func start() async {
+        stopped = false
         projects.attach(self)
         kanban.attach(self)
         voice.attach(self)
@@ -395,6 +406,7 @@ public final class GatewayRuntime {
     }
 
     public func stop() async {
+        stopped = true
         pathWatch?.cancel(); pathWatch = nil
         probeSession?.invalidateAndCancel(); probeSession = nil
         globalEventTask?.cancel()
@@ -406,10 +418,11 @@ public final class GatewayRuntime {
     }
 
     public func reconnectNow() async {
+        guard !stopped else { return }
         // Everything made afresh, the REST session's connections too: a Reconnect is what quitting the app did (#423).
         await api.resetSession()
         await socket.disconnect()
-        if socketEnabled { await socket.connect() }
+        await openSocket()
     }
 
     /// Tells the gateway this socket answers server → client requests (approval, clarify…).

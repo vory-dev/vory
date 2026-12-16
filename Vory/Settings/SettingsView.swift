@@ -13,8 +13,8 @@ struct SettingsView: View {
 
     private var hermesRows: [Row] {
         [
-            Row(id: "profile", title: "Profile", symbol: "person.crop.circle", color: .indigo, destination: AnyView(ProfileView())),
-            Row(id: "projects", title: "Projects", symbol: "folder.fill", color: .indigo, destination: AnyView(ProjectsView())),
+            Row(id: "profile", title: "Profile", symbol: "person.crop.circle", color: .indigo, destination: AnyView(GatewayPage { ProfileView(rt: $0) })),
+            Row(id: "projects", title: "Projects", symbol: "folder.fill", color: .indigo, destination: AnyView(GatewayPage { ProjectsView(rt: $0) })),
             Row(id: "plugins", title: "Plugins", symbol: "puzzlepiece.extension.fill", color: .orange, destination: AnyView(PluginsView())),
             Row(id: "model", title: "Model", symbol: "cpu", color: .blue, destination: AnyView(GatewayPage { ModelSettingsView(rt: $0) })),
             Row(id: "config", title: "Config", symbol: "slider.horizontal.3", color: .gray, destination: AnyView(GatewayPage { ConfigFormView(rt: $0) })),
@@ -24,7 +24,7 @@ struct SettingsView: View {
             Row(id: "mcp", title: "MCP Servers", symbol: "point.3.connected.trianglepath.dotted", color: .mint, destination: AnyView(GatewayPage { MCPView(rt: $0) })),
             Row(id: "approvals", title: "Approvals", symbol: "checkmark.shield", color: .green, destination: AnyView(ApprovalsView())),
             Row(id: "cron", title: "Scheduled Tasks", symbol: "timer", color: .pink, destination: AnyView(GatewayPage { CronView(rt: $0) })),
-            Row(id: "kanban", title: "Board", symbol: "rectangle.split.3x1", color: .orange, destination: AnyView(KanbanView(embedded: true))),
+            Row(id: "kanban", title: "Board", symbol: "rectangle.split.3x1", color: .orange, destination: AnyView(GatewayPage { KanbanView(rt: $0, embedded: true) })),
             Row(id: "sessions", title: "Sessions", symbol: "list.bullet.rectangle", color: .cyan, destination: AnyView(GatewayPage { SessionsView(rt: $0) })),
             Row(id: "channels", title: "Channels", symbol: "antenna.radiowaves.left.and.right", color: .brown, destination: AnyView(GatewayPage { ChannelsView(rt: $0) })),
             Row(id: "system", title: "System", symbol: "server.rack", color: .secondary, destination: AnyView(GatewayPage { SystemView(rt: $0) })),
@@ -312,6 +312,7 @@ struct GatewaysView: View {
 
 struct ProfileView: View {
     @Environment(AppModel.self) private var model
+    let rt: GatewayRuntime?
     @State private var showCreate = false
     @State private var newName = ""
     @State private var cloneFrom = ""
@@ -325,7 +326,7 @@ struct ProfileView: View {
             // In the demo no bot is made or removed here (#392): the demo keeps neither, and the list read the old one
             // back. Choosing which bot the Settings screens show stays: that is the app's own.
             DemoReadOnlyNote()
-            if let rt = model.runtime {
+            if let rt {
                 Section("Active profile in this app") {
                     ForEach(rt.profiles) { p in
                         Button { rt.selectedProfile = p.name } label: {
@@ -360,12 +361,12 @@ struct ProfileView: View {
                 } footer: { Text("Profiles are separate Hermes homes on the gateway machine (config, skills, sessions). Settings screens read and write the profile selected here.") }
             }
         }
-        .reloadable { await model.runtime?.loadProfiles() }
+        .reloadable { await rt?.loadProfiles() }
         // Add profile at the top as on every page that can make something (#428), with a gateway to make it on: the bar
         // draws it beside its Back where the morph bar is up; the page's own toolbar has it elsewhere. The row stays.
-        .pageToolbar { ToolbarItem(placement: .primaryAction) { if !MorphTopBar.active(model), model.runtime != nil, !model.isInDemo { Button { showCreate = true } label: { Label("Add profile", systemImage: "plus") }.accessibilityIdentifier("profile.add") } } }
+        .pageToolbar { ToolbarItem(placement: .primaryAction) { if !MorphTopBar.active(model), rt != nil, !model.isInDemo { Button { showCreate = true } label: { Label("Add profile", systemImage: "plus") }.accessibilityIdentifier("profile.add") } } }
         .morphPageActions(model.isInDemo ? [] : [MorphPageAction(id: "profile.add", symbol: "plus", label: "Add profile") { showCreate = true }],
-                          on: MorphTopBar.active(model) && model.runtime != nil)
+                          on: MorphTopBar.active(model) && rt != nil)
         .alert("Delete \(pendingDelete?.label ?? "profile")?", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } })) {
             Button(deleting ? "Deleting…" : "Delete", role: .destructive) { if let p = pendingDelete { Task { await delete(p) } } }.disabled(deleting)
             Button("Cancel", role: .cancel) { pendingDelete = nil }
@@ -381,7 +382,7 @@ struct ProfileView: View {
     }
 
     private func delete(_ p: ProfileInfo) async {
-        guard let rt = model.runtime else { return }
+        guard let rt else { return }
         deleting = true; defer { deleting = false; pendingDelete = nil }
         do {
             // Stopping the profile's gateway and backends can take ten seconds or more.
@@ -395,7 +396,7 @@ struct ProfileView: View {
     }
 
     private func create() async {
-        guard let rt = model.runtime else { return }
+        guard let rt else { return }
         var body: [String: JSONValue] = ["name": .string(newName)]
         if !cloneFrom.isEmpty { body["clone_from"] = .string(cloneFrom) }
         do {

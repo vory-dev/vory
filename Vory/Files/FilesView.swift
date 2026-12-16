@@ -9,6 +9,7 @@ import VoryCore
 /// Browse the gateway's managed files (`/api/files`), preview with Quick Look, upload from Files.
 struct FilesView: View {
     @Environment(AppModel.self) private var model
+    let rt: GatewayRuntime?
     @State private var path: String? = nil
     @State private var listing: FilesListing?
     @State private var error: String?
@@ -133,7 +134,7 @@ struct FilesView: View {
                         .accessibilityValue(showHidden ? "Hidden files shown" : "Hidden files not shown")
                     }
                 }
-                ToolbarItem(placement: .primaryAction) { if !MorphTopBar.active(model) { Button { pickFiles() } label: { Label("Upload", systemImage: "square.and.arrow.up") } } }
+                ToolbarItem(placement: .primaryAction) { if !MorphTopBar.active(model) { Button { pickFiles() } label: { Label("Upload", systemImage: "square.and.arrow.up") }.accessibilityIdentifier("files.upload") } }
             }
             .reloadable { await load() }
             #if os(macOS)
@@ -145,7 +146,6 @@ struct FilesView: View {
             }
             #endif
             .task(id: path) { shownCount = 300; await load() }
-            .task(id: model.runtime?.connection.id) { await load() }
             .quickLookPreview($previewURL)
             .fileImporter(isPresented: $showImporter, allowedContentTypes: [.item], allowsMultipleSelection: true) { r in
                 if case .success(let urls) = r { Task { await upload(urls) } }
@@ -164,7 +164,7 @@ struct FilesView: View {
     }
 
     private func load() async {
-        guard let rt = model.runtime else { return }
+        guard let rt else { return }
         loadTask?.cancel()
         loading = true; slow = false
         defer { loading = false; slow = false }
@@ -210,7 +210,7 @@ struct FilesView: View {
     }
 
     private func open(_ e: FileEntry) async {
-        guard let rt = model.runtime else { return }
+        guard let rt else { return }
         downloading = e.path; defer { downloading = nil }
         do { previewURL = try await rt.api.download("/api/files/download", query: [URLQueryItem(name: "path", value: e.path)]) }
         catch { self.error = error.localizedDescription }
@@ -219,7 +219,7 @@ struct FilesView: View {
     #if os(macOS)
     /// Fetches the file and asks where to keep it.
     private func saveAs(_ e: FileEntry) async {
-        guard let rt = model.runtime else { return }
+        guard let rt else { return }
         downloading = e.path; defer { downloading = nil }
         do {
             let tmp = try await rt.api.download("/api/files/download", query: [URLQueryItem(name: "path", value: e.path)])
@@ -237,7 +237,7 @@ struct FilesView: View {
         let provider = NSItemProvider()
         provider.suggestedName = e.name
         let type = UTType(filenameExtension: (e.name as NSString).pathExtension) ?? .data
-        let api = model.runtime?.api
+        let api = rt?.api
         let path = e.path
         provider.registerFileRepresentation(forTypeIdentifier: type.identifier, visibility: .all) { completion in
             let progress = Progress(totalUnitCount: 1)
@@ -264,7 +264,7 @@ struct FilesView: View {
     }
 
     private func upload(_ urls: [URL]) async {
-        guard let rt = model.runtime, let dir = listing?.path else { return }
+        guard let rt, let dir = listing?.path else { return }
         for u in urls {
             let scoped = u.startAccessingSecurityScopedResource()
             defer { if scoped { u.stopAccessingSecurityScopedResource() } }

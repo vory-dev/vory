@@ -13,7 +13,7 @@ struct GatewayPage<Page: View>: View {
 
 /// By the runtime and not the saved gateway: one whose address was edited keeps its id and gets a new runtime, while a
 /// reconnect keeps the runtime it has.
-private struct InUse: Hashable {
+struct InUse: Hashable {
     let runtime: GatewayRuntime?
     static func == (a: InUse, b: InUse) -> Bool { a.runtime === b.runtime }
     func hash(into hasher: inout Hasher) { hasher.combine(runtime.map(ObjectIdentifier.init)) }
