@@ -26,7 +26,7 @@ final class BarHitAreaUITests: XCTestCase {
 
     func testTheChatsCapsulesControlsAreTheBarsHeightToHit() throws {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
-        let args = ["-companionPromptShown", "YES", "-launchTab", "chats", "-colorSchemePreference", "light"]
+        let args = ["-vory-custom-bars", "-companionPromptShown", "YES", "-launchTab", "chats", "-colorSchemePreference", "light"]
         if let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"], !bundle.isEmpty {
             app = XCUIApplication(bundleIdentifier: bundle)
             app.launchArguments = ["-vory-demo-gateway", url, token, "Workshop"] + args

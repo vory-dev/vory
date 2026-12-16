@@ -22,7 +22,7 @@ final class OwnBarPagesUITests: XCTestCase {
     private func launch(url: String, token: String, tab: String) {
         // As the smoothness tests launch: with all bots listed, a bot card's "Chats" opens the bot's
         // page (without, it switched to the Chats tab).
-        let args = ["-companionPromptShown", "YES", "-launchTab", tab, "-colorSchemePreference", "light", "-vory-geometry-probe",
+        let args = ["-vory-custom-bars", "-companionPromptShown", "YES", "-launchTab", tab, "-colorSchemePreference", "light", "-vory-geometry-probe",
                     "-chat.showBots", "YES", "-chats.allBots", "YES"]
             + (ProcessInfo.processInfo.environment["HERMES_E2E_ARGS"] ?? "").split(separator: " ").map(String.init)
         if let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"], !bundle.isEmpty {

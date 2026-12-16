@@ -21,10 +21,10 @@ final class TabBarDragUITests: XCTestCase {
         continueAfterFailure = false
         if let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty {
             app = XCUIApplication(bundleIdentifier: bundle)
-            app.launchArguments = ["-vory-demo-gateway", url, token, "Workshop", "-companionPromptShown", "YES", "-launchTab", "chats"] + extra
+            app.launchArguments = ["-vory-custom-bars", "-vory-demo-gateway", url, token, "Workshop", "-companionPromptShown", "YES", "-launchTab", "chats"] + extra
         } else {
             app = XCUIApplication()
-            app.launchArguments = ["-launchTab", "chats"] + extra
+            app.launchArguments = ["-vory-custom-bars", "-launchTab", "chats"] + extra
         }
         app.launch()
         // The page in front is read off the morph bar's title (state()): NOT TESTED by name where the system draws the bars.

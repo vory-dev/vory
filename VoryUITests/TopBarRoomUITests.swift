@@ -11,7 +11,7 @@ final class TopBarRoomUITests: XCTestCase {
     private var app: XCUIApplication!
 
     private func launch(url: String, token: String, tab: String) {
-        let args = ["-companionPromptShown", "YES", "-launchTab", tab, "-colorSchemePreference", "light"]
+        let args = ["-vory-custom-bars", "-companionPromptShown", "YES", "-launchTab", tab, "-colorSchemePreference", "light"]
         if let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"], !bundle.isEmpty {
             app = XCUIApplication(bundleIdentifier: bundle)
             app.launchArguments = ["-vory-demo-gateway", url, token, "Workshop"] + args

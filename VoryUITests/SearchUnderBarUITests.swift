@@ -30,7 +30,7 @@ final class SearchUnderBarUITests: XCTestCase {
             throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
         }
         app = XCUIApplication(bundleIdentifier: e["HERMES_E2E_BUNDLE"].flatMap { $0.isEmpty ? nil : $0 } ?? "com.vorantx.vory.demo")
-        app.launchArguments = ["-vory-demo-gateway", url, token, "Workshop", "-companionPromptShown", "YES", "-launchTab", "dashboard",
+        app.launchArguments = ["-vory-custom-bars", "-vory-demo-gateway", url, token, "Workshop", "-companionPromptShown", "YES", "-launchTab", "dashboard",
                                "-colorSchemePreference", e["HERMES_E2E_APPEARANCE"] ?? "light", "-vory-morph-frames"]
         app.launch()
         XCTAssertNotNil(app.appTab("dashboard", title: "Home", timeout: 40), "no Home tab")

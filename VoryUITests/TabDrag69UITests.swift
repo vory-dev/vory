@@ -13,7 +13,7 @@ final class TabDrag69UITests: XCTestCase {
         let env = ProcessInfo.processInfo.environment
         guard let bundle = env["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("HERMES_E2E_BUNDLE not set") }
         let app = XCUIApplication(bundleIdentifier: bundle)
-        app.launchArguments = ["-vory-demo", "-companionPromptShown", "YES", "-launchTab", "chats", "-restore.openChat", "none"]
+        app.launchArguments = ["-vory-custom-bars", "-vory-demo", "-companionPromptShown", "YES", "-launchTab", "chats", "-restore.openChat", "none"]
         app.launch()
         let from = app.descendants(matching: .any).matching(identifier: "tab.chats").firstMatch
         let to = app.descendants(matching: .any).matching(identifier: "tab.settings").firstMatch

@@ -56,7 +56,7 @@ final class TabBarFoot774UITests: XCTestCase {
         continueAfterFailure = false
         let env = ProcessInfo.processInfo.environment
         if let b = env["HERMES_E2E_BUNDLE"], !b.isEmpty { app = XCUIApplication(bundleIdentifier: b) } else { app = XCUIApplication() }
-        app.launchArguments = ["-vory-demo", "-companionPromptShown", "YES", "-launchTab", "settings", "-restore.openChat", "none",
+        app.launchArguments = ["-vory-custom-bars", "-vory-demo", "-companionPromptShown", "YES", "-launchTab", "settings", "-restore.openChat", "none",
                                "-colorSchemePreference", "dark"]
         app.launch()
         let tab = any("tab.settings")

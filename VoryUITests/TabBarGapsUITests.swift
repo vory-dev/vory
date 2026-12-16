@@ -22,7 +22,7 @@ final class TabBarGapsUITests: XCTestCase {
     }
 
     private func launch(url: String, token: String, tab: String) {
-        let args = ["-companionPromptShown", "YES", "-launchTab", tab, "-colorSchemePreference", "light",
+        let args = ["-vory-custom-bars", "-companionPromptShown", "YES", "-launchTab", tab, "-colorSchemePreference", "light",
                     "-tabLayout", "dashboard,chats,bots,settings", "-tabLayout.homeFirstApplied", "YES"]
         if let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"], !bundle.isEmpty {
             app = XCUIApplication(bundleIdentifier: bundle)
