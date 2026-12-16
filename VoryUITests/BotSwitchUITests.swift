@@ -48,10 +48,11 @@ final class BotSwitchUITests: XCTestCase {
         if let fault { body["bots"] = ["work": fault] }
         guard ask("/api/_mock/bot-faults", body) != nil else { throw XCTSkip("NOT TESTED: the mock didn't take its settings") }
     }
-    /// How often the work bot has been asked for `route` since then, and how many answers have gone out.
-    private func count(_ route: String) -> (asked: Int, sent: Int) {
+    /// How often the work bot has been asked for `route` since then, and how many answers have gone out. nil when the mock doesn't say.
+    private func count(_ route: String) -> (asked: Int, sent: Int)? {
         let work = (ask("/api/_mock/bot-faults")?["seen"] as? [String: Any])?["work"] as? [String: Any], seen = work?[route] as? [String: Any]
-        return ((seen?["asked"] as? NSNumber)?.intValue ?? 0, (seen?["sent"] as? [Any])?.count ?? 0)
+        guard let asked = seen?["asked"] as? NSNumber, let sent = seen?["sent"] as? [Any] else { return nil }
+        return (asked.intValue, sent.count)
     }
     /// The saves since then, as "bot number".
     private func saves() throws -> [String] {
@@ -125,6 +126,7 @@ final class BotSwitchUITests: XCTestCase {
     /// Types `new` over the number on the page, and Return. The tap is at the number's end, so that deleting empties the field, and
     /// lower first, as a field can stand under its name.
     private func save(_ new: String) throws {
+        guard bringClear(field(Self.number)) else { throw XCTSkip("NOT TESTED: the number is on the page and can't be tapped") }
         let typing = app.textFields.matching(NSPredicate(format: "label == %@ AND hasKeyboardFocus == true", Self.number)).firstMatch
         for height in [0.75, 0.5] where !typing.exists {
             field(Self.number).coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: height)).tap()
@@ -159,9 +161,10 @@ final class BotSwitchUITests: XCTestCase {
         continueAfterFailure = true
         try openConfig()
         try switchToWork(["seconds": 9, "routes": ["config"]])
-        guard wait(8, for: { self.count("config").asked > 0 }) else { throw XCTSkip("NOT TESTED: the work bot's config wasn't asked for") }
+        guard wait(8, for: { (self.count("config")?.asked ?? 0) > 0 }) else { throw XCTSkip("NOT TESTED: the work bot's config wasn't asked for") }
         pause(0.5)
-        let model = shown(Self.text), number = shown(Self.number), there = any("page.back").exists, answers = count("config").sent
+        let model = shown(Self.text), number = shown(Self.number), there = any("page.back").exists
+        guard let answers = count("config")?.sent else { throw XCTSkip("NOT TESTED: the mock didn't say what it sent") }
         print("BOTS before the work bot's config is there the page shows \(model) and \(number), \(answers) answer(s) sent")
         guard there, answers == 0 else { throw XCTSkip("NOT TESTED: Config wasn't on screen while the work bot's values were on their way") }
         XCTAssertEqual(model, "no field", "Config shows the first bot's model while the next one's is on its way")
@@ -223,13 +226,14 @@ final class BotSwitchUITests: XCTestCase {
         try openConfig()
         try give(["seconds": 9, "routes": ["config"]])
         try pick("work")
-        guard wait(5, for: { self.count("config").asked > 0 }) else { throw XCTSkip("NOT TESTED: the work bot's config wasn't asked for") }
+        guard wait(5, for: { (self.count("config")?.asked ?? 0) > 0 }) else { throw XCTSkip("NOT TESTED: the work bot's config wasn't asked for") }
         XCTAssertEqual(shown(Self.text), "no field", "Config shows a value before the picked bot's has come")
         try pick("default")
         XCTAssertTrue(wait(6) { self.shows("first-model", "4242") }, "after the pick back Config shows \(shown(Self.text)) and \(shown(Self.number))")
-        guard count("config").sent == 0 else { throw XCTSkip("NOT TESTED: the late answer came before the pick back") }
+        guard let before = count("config")?.sent else { throw XCTSkip("NOT TESTED: the mock didn't say what it sent") }
+        guard before == 0 else { throw XCTSkip("NOT TESTED: the late answer came before the pick back") }
         var seen = Set<String>()
-        let sent = wait(15) { seen.insert(self.shown(Self.text)); return self.count("config").sent > 0 }
+        let sent = wait(15) { seen.insert(self.shown(Self.text)); return (self.count("config")?.sent ?? 0) > 0 }
         for _ in 0..<6 { pause(0.5); seen.insert(shown(Self.text)) }
         print("BOTS around the late answer Config showed \(seen.sorted()); the mock \(sent ? "sent it" : "DIDN'T send it")")
         guard sent else { throw XCTSkip("NOT TESTED: the late answer never left the mock") }
@@ -276,9 +280,10 @@ final class BotSwitchUITests: XCTestCase {
         let title = "Disk cleanup on the log host", chat = "20260921_154212_a1b2c3", theirs = "20260930_221000_work01"
         try openSessions(with: title, chat)
         try switchToWork(["seconds": 9, "routes": ["sessions"]])
-        guard wait(8, for: { self.count("sessions").asked > 0 }) else { throw XCTSkip("NOT TESTED: the work bot's chats weren't asked for") }
+        guard wait(8, for: { (self.count("sessions")?.asked ?? 0) > 0 }) else { throw XCTSkip("NOT TESTED: the work bot's chats weren't asked for") }
         pause(0.5)
-        let left = row(title).exists, there = any("page.back").exists, answers = count("sessions").sent
+        let left = row(title).exists, there = any("page.back").exists
+        guard let answers = count("sessions")?.sent else { throw XCTSkip("NOT TESTED: the mock didn't say what it sent") }
         guard there, answers == 0 else { throw XCTSkip("NOT TESTED: Sessions wasn't on screen while the work bot's chats were on their way") }
         try theFirstBotsChatStays(title, chat, left: left)
         guard !left else { return }
