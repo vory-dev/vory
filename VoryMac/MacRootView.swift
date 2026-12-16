@@ -226,7 +226,14 @@ private struct MainSplitView: View {
                 Task { @MainActor in focus.back(now, in: w) }
             }
         }
-        .onChange(of: chatPath) { _, _ in Smooth.animate("chatOpen") }
+        .onChange(of: chatPath) { was, now in
+            // The path is this window's own, so it says what `AppModel.chatPath` does on the phone: a chat taken off it isn't
+            // on its way any more. Only a shorter path: this runs after the list has opened a chat, and said so.
+            if now.count < was.count { model.comingChat = nil }
+            Smooth.animate("chatOpen")
+        }
+        // The window closed while a chat was opening: its path goes with it, and the next window may be asked for the same.
+        .onDisappear { model.comingChat = nil }
         .onChange(of: tabs) { _, now in
             kept.removeAll { !now.contains($0) }
             openOnLaunchTab(now)

@@ -135,7 +135,6 @@ struct ChatListView: View {
         nonmutating set { model.chatSelectionID = newValue }
     }
     @State private var pendingDelete: StoredSession?
-    @State private var lastRouted: PendingRoute?
     /// Every profile's chats in one list, newest first, with the bot's avatar on each row.
     @State private var showNewChat = false
     /// The New Message sheet started a chat (as against being cancelled).
@@ -207,8 +206,8 @@ struct ChatListView: View {
     /// detail column (the Mac; the iPad and the open Duo in 1.5) it replaces whatever the column
     /// shows, the way selecting a conversation does in Messages (`ChatNavigation`). `back` is the
     /// tab to return to when this chat closes (the compose circle tapped elsewhere); any other
-    /// way in forgets a pending one.
-    private func open(_ route: some Hashable, returningTo back: AppModel.AppTab? = nil) {
+    /// way in forgets a pending one. `coming` is the chat asked for from outside, when this is one.
+    private func open(_ route: some Hashable, returningTo back: AppModel.AppTab? = nil, coming: AppModel.ComingChat? = nil) {
         model.composeReturnTab = back
         if detailPath != nil {
             ChatNavigation.select(route, in: &path.wrappedValue)
@@ -216,6 +215,8 @@ struct ChatListView: View {
         } else {
             ChatNavigation.push(route, onto: &path.wrappedValue)
         }
+        // After the path: changing it ends what was coming before (`AppModel.chatPath`).
+        model.comingChat = coming
     }
 
     var body: some View {
@@ -284,7 +285,8 @@ struct ChatListView: View {
             // path here made every path change re-run the whole list.
             .onChange(of: model.chatsPathOpen, initial: true) { was, open in
                 // Collapsed to one column, the list is back in front with nothing open beside it.
-                if !open, selectedID != nil { selectedID = nil }
+                // The path is asked too: a chat opened as the list first appears is on it before `chatsPathOpen` says so.
+                if !open, path.wrappedValue.isEmpty, selectedID != nil { selectedID = nil }
                 // A chat composed from another tab closes back onto that tab, not onto this list.
                 if was, !open { returnFromCompose() }
             }
@@ -409,17 +411,15 @@ struct ChatListView: View {
             // The socket coming up is when the gateway becomes reachable; do not wait for a pull.
             .onChange(of: runtime?.socketState) { _, s in if case .open? = s { listLoads.request() } }
             .onReceive(NotificationCenter.default.publisher(for: .hermesSessionsChanged)) { _ in listLoads.request() }
-            .onChange(of: model.pendingRoute) { _, r in
-                // A route is pushed once while it waits; once a chat has taken it (back to nil) it is forgotten, so the
-                // same one again opens its chat again: the same "Messaged X" notice after Back did nothing (#448).
-                guard let r else { lastRouted = nil; return }
-                guard r != lastRouted else { return }
-                lastRouted = r
-                // Already looking at that chat: nothing to push (a second copy of the same chat
-                // used to land on top, and a confirmation asked there could go to the covered one).
-                guard model.visibleChatID != r.storedSessionID else { return }
-                open(ChatRoute(storedID: r.storedSessionID, title: r.title ?? (r.kind == "readonly" ? "Bot Chat" : nil), profile: r.profile, readOnly: r.kind == "readonly"),
-                     returningTo: r.returnTab)
+            // A chat asked for from outside, or a new one asked for by Siri: taken as soon as the list is here and a
+            // gateway is up, and once. The same one asked for again opens its chat again: the same "Messaged X" notice
+            // after Back did nothing (#448).
+            .onChange(of: AskedFor(route: model.pendingRoute, newChat: model.newChatAsk, gatewayUp: runtime != nil), initial: true) { _, asked in
+                if let r = model.takeRoute(gatewayUp: asked.gatewayUp) {
+                    open(ChatRoute(storedID: r.storedSessionID, title: r.title ?? (r.kind == "readonly" ? "Bot Chat" : nil), profile: r.profile, readOnly: r.kind == "readonly"),
+                         returningTo: r.returnTab, coming: .stored(r.storedSessionID))
+                }
+                if model.takeNewChat(gatewayUp: asked.gatewayUp) != nil { openFreshChat() }
             }
             .alert("Delete group chat?", isPresented: Binding(get: { pendingRoomDelete != nil }, set: { if !$0 { pendingRoomDelete = nil } })) {
                 Button("Delete", role: .destructive) { if let r = pendingRoomDelete { Task { await deleteRoom(r) } } }
@@ -568,7 +568,7 @@ struct ChatListView: View {
     private func openFreshChat() {
         guard model.selectedTab == .chats, let runtime else { returnFromCompose(); return }
         open(Self.composeRoute(model.composeProfile, selectedProfile: runtime.selectedProfile, filter: prefs.projectFilter, projects: runtime.projects),
-             returningTo: model.composeReturnTab)
+             returningTo: model.composeReturnTab, coming: .new)
     }
 
     /// The chat the compose circle opens: a fresh one with the bot whose page is open, else the bot the list shows.
@@ -2273,6 +2273,13 @@ struct ListedRooms: Equatable {
     }
 }
 #endif
+
+/// What the chat list watches for chats asked for from outside it: the requests, and whether a gateway is up.
+private struct AskedFor: Equatable {
+    let route: PendingRoute?
+    let newChat: AppModel.NewChatAsk?
+    let gatewayUp: Bool
+}
 
 /// The list's readout under `-vory-list-probe` (#858): the list reads applied and the rows' ids in order, as
 /// `debug.chatlist`, for the delete checks. A view of its own, laid over the list with `.overlay(alignment: .leading)`:

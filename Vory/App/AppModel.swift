@@ -75,7 +75,29 @@ final class AppModel {
     let lock = AppLock()
     let push = PushRegistrar()
     private(set) var runtime: GatewayRuntime?
+    /// A chat asked for from outside the chat list (a link, a notification, Siri, the reopening at launch), waiting for
+    /// the list to take it (`takeRoute`).
     var pendingRoute: PendingRoute?
+    /// A chat asked for from outside that the list has opened and that isn't on screen yet: a stored one by its id (a link
+    /// and the reopening at launch ask for the same chat with different words), or a new one. The list sets it as it opens
+    /// one, and clears it as it opens anything else.
+    enum ComingChat: Equatable { case stored(String), new }
+    @ObservationIgnored var comingChat: ComingChat?
+    /// A chat was asked for and isn't on screen yet, waiting for the list or opened by it.
+    var chatIsComing: Bool { pendingRoute != nil || newChatAsk != nil || comingChat != nil }
+
+    /// The waiting request, for the chat list to open now; nil when there is none, or its chat is on screen or on its way.
+    /// Whoever takes it clears it, so a list made anew (a fold, a turn) finds nothing left. The list asks when it appears
+    /// too: the Duo's tab view makes the Chats page when it's first shown, after the request was made. With no gateway up
+    /// the request waits: there is nothing to open the chat on yet.
+    func takeRoute(gatewayUp: Bool) -> PendingRoute? {
+        guard gatewayUp, let r = pendingRoute else { return nil }
+        pendingRoute = nil
+        // Already looking at that chat, or the same one asked for twice while it opens: a second copy used to land on top,
+        // and a confirmation asked there could go to the covered one.
+        guard r.storedSessionID != visibleChatID, comingChat != .stored(r.storedSessionID) else { return nil }
+        return r
+    }
     /// The chat on screen right now (stored id), so a route to it (a Live Activity tap, a
     /// notification) does not push a second copy of the same chat on top of it.
     var visibleChatID: String?
@@ -91,6 +113,7 @@ final class AppModel {
         shownPages.append(ShownPage(page: page, chat: chat))
         visibleChatID = chat.storedID
         visibleChat = chat
+        comingChat = nil
     }
     /// A chat page going. Across a fold the page going and the page coming can show the same chat, in either order: while
     /// another page still shows it, it stays the chat on screen and this returns true. Cleared by the page going, the side
@@ -133,7 +156,12 @@ final class AppModel {
     /// window, pushed over the list on a narrow one. Held here, not in a view, so folding the
     /// Duo or resizing an iPad window (the split view collapsing or expanding) keeps the open
     /// chat; the routes are Codable for the same reason.
-    var chatPath = NavigationPath()
+    var chatPath = NavigationPath() {
+        // Something else is open, or nothing: a chat that never came on screen (it couldn't be opened) isn't on its way any
+        // more, so the same one asked for again opens again. Back to a group chat counts too: its page never says it's on
+        // screen. Here, not in a view: a page made anew as the path changes would miss it.
+        didSet { if chatPath != oldValue { comingChat = nil } }
+    }
     /// The chat list's highlighted row (the open chat's selection id): in the model, not the
     /// list's own state, so a layout switch that rebuilds the list (the open Duo turned upright
     /// and back) keeps the highlight.
@@ -223,22 +251,32 @@ final class AppModel {
     func requestVoiceMode(profile: String? = nil) {
         voiceModeRequested = true
         voiceModeRequestedAt = Date()
-        composeProfile = profile
-        selectedTab = .chats
-        // Launched for the intent, the chat list may still be mounting: a moment before it is asked.
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(500))
-            newChatRequest = UUID()
-        }
+        askForNewChat(profile: profile)
     }
     /// A new chat from Siri or a Shortcut, with the bot named or the default one (#310).
-    func requestNewChat(profile: String?) {
+    func requestNewChat(profile: String?) { askForNewChat(profile: profile) }
+
+    /// A new chat asked for before the chat list may be there to start it, and when.
+    struct NewChatAsk: Equatable { let at: Date }
+    private(set) var newChatAsk: NewChatAsk?
+    private func askForNewChat(profile: String?) {
         composeProfile = profile
         selectedTab = .chats
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(500))
-            newChatRequest = UUID()
+        newChatAsk = NewChatAsk(at: Date())
+    }
+    /// The new chat asked for, for the chat list to start now; nil when there is none. Whoever takes it clears it. It waits
+    /// for the list to be made and for a gateway, 20 seconds at most, and is dropped when another page is in front by
+    /// then, with the voice mode asked for beside it: no blank chat and no voice mode starts by itself later.
+    func takeNewChat(gatewayUp: Bool, now: Date = Date()) -> NewChatAsk? {
+        guard let ask = newChatAsk else { return nil }
+        guard selectedTab == .chats, now.timeIntervalSince(ask.at) < 20 else {
+            newChatAsk = nil
+            voiceModeRequested = false
+            return nil
         }
+        guard gatewayUp else { return nil }
+        newChatAsk = nil
+        return ask
     }
 
     /// One of the recent chats, from Siri, a Shortcut or Spotlight (#310), or from Home's Pick up
@@ -799,6 +837,8 @@ final class AppModel {
         lock.isEnabled = false
         selectedTab = .chats
         pendingRoute = nil
+        comingChat = nil
+        newChatAsk = nil
         shownPages.removeAll()
         visibleChat = nil
         visibleChatID = nil

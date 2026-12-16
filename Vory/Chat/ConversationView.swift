@@ -544,8 +544,9 @@ struct ConversationView: View {
             }
             #endif
             // Opened for "Start voice mode" (the intent, or the Mac's ⇧⌘V with no chat open):
-            // hands-free begins as soon as the chat exists.
-            if let chat, model.voiceModeRequested {
+            // hands-free begins as soon as the chat exists. Only in the new chat it was asked for, never in a stored one
+            // that finishes opening first.
+            if let chat, route.storedID == nil, model.voiceModeRequested {
                 let wanted = model.voiceModeWanted
                 model.voiceModeRequested = false
                 if wanted { HandsFreeSession.shared.start(chat: chat) }
