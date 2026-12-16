@@ -30,6 +30,8 @@ final class AppLock {
     private(set) var lastError: String?
     /// When this trip began, on the device's own clock, which goes on in sleep. Nil while the app is here.
     private var backgroundedAt: ContinuousClock.Instant?
+    /// Goes up with every trip that locks, also when it was locked already.
+    @ObservationIgnored private var timesLocked = 0
 
     /// Whether the pages are out of sight behind the lock's cover: while it's locked, and with the lock on from the moment
     /// the app is in the background, so the app switcher shows none of them. Back within `grace` the cover goes by itself.
@@ -59,12 +61,23 @@ final class AppLock {
 
     /// Every return ends the trip, with the lock off too.
     func willEnterForeground(at now: ContinuousClock.Instant = .now) {
-        if isEnabled, let left = backgroundedAt, now - left > Self.grace { isLocked = true }
+        if isEnabled, let left = backgroundedAt, now - left > Self.grace { isLocked = true; timesLocked += 1 }
         backgroundedAt = nil
     }
 
+    /// The system's question can stay up while the app locks again, and an answer counts only for the lock it was asked at. An
+    /// older yes puts the question once more, so whoever gave it isn't left at a lock that does nothing, and an older no is
+    /// dropped. Out of sight nothing is asked: the lock's button does that after the return.
     func unlock() async {
-        switch await ask() {
+        let asked = timesLocked, answer = await ask()
+        // Another question opened it meanwhile.
+        guard isLocked else { return }
+        guard asked == timesLocked else {
+            if case .no = answer { return }
+            if backgroundedAt == nil { await unlock() }
+            return
+        }
+        switch answer {
         case .yes: isLocked = false; lastError = nil
         case .no(let why): lastError = why
         case .unavailable(let why): lastError = why; isLocked = false
