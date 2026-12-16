@@ -238,14 +238,16 @@ final class AppModel {
     /// The chat on screen itself (a fresh one has no stored id yet), for the Mac's Chat menu:
     /// Stop, Approve, Deny.
     var visibleChat: ChatSession?
-    /// Each chat page on show, by the page's own id, in the order they appeared (`chatAppeared`, `chatGone`).
+    /// Each chat page on show, by the page's own id, in the order they appeared (`chatAppeared`, `chatGone`), with the tab it's
+    /// on: everywhere but on the Duo a page stays on show while another tab is in front.
     @ObservationIgnored private var shownPages: [ShownPage] = []
-    private struct ShownPage { let page: UUID; weak var chat: ChatSession? }
-    /// A chat page appearing: its chat is the one on screen. `chatsRoute`: the page's route, when it stands in the Chats path.
+    private struct ShownPage { let page: UUID; let tab: AppTab; weak var chat: ChatSession? }
+    /// A chat page appearing: its chat is the one on screen. `tab`: the page's own, not the one in front: a chat that takes a
+    /// while to open can appear behind another tab. `chatsRoute`: the page's route, when it stands in the Chats path.
     /// Only there does it end what is coming: a chat shown on Home's stack or a bot's isn't the one the list opened.
-    func chatAppeared(_ chat: ChatSession, page: UUID, chatsRoute: ChatRoute? = nil) {
+    func chatAppeared(_ chat: ChatSession, page: UUID, tab: AppTab, chatsRoute: ChatRoute? = nil) {
         shownPages.removeAll { $0.page == page || $0.chat == nil }
-        shownPages.append(ShownPage(page: page, chat: chat))
+        shownPages.append(ShownPage(page: page, tab: tab, chat: chat))
         visibleChatID = chat.storedID
         visibleChat = chat
         guard let chatsRoute else { return }
@@ -257,12 +259,17 @@ final class AppModel {
     /// A chat page going. Across a fold the page going and the page coming can show the same chat, in either order: while
     /// another page still shows it, it stays the chat on screen and this returns true. Cleared by the page going, the side
     /// strip's catchers went with it and More did nothing until another chat was opened (#615).
+    /// With another chat's page still up on the same tab, that chat is the one on screen: as one column turns to two, the page
+    /// under the open one comes up after it and goes again, and the open chat was no longer known to be there (#945). A chat
+    /// left open on another tab isn't on screen.
     @discardableResult
     func chatGone(_ chat: ChatSession, page: UUID) -> Bool {
+        let tab = shownPages.first { $0.page == page }?.tab
         shownPages.removeAll { $0.page == page || $0.chat == nil }
         if shownPages.contains(where: { $0.chat === chat }) { return true }
-        if visibleChatID == chat.storedID { visibleChatID = nil }
-        if visibleChat === chat { visibleChat = nil }
+        let stillUp = shownPages.last { $0.tab == tab }?.chat
+        if visibleChatID == chat.storedID { visibleChatID = stillUp?.storedID }
+        if visibleChat === chat { visibleChat = stillUp }
         return false
     }
     /// ⌘F on the Mac: put the cursor in the chat list's search field.

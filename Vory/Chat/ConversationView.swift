@@ -171,6 +171,13 @@ struct ConversationView: View {
     /// This page's own id, for the chat on screen (`AppModel.chatAppeared`, `chatGone`): across a fold two pages can
     /// show the same chat, and each speaks only for itself.
     @State private var pageID = UUID()
+    @Environment(\.pageTab) private var pageTab
+    /// The tab this page is on. The Duo gives its pages none. There the tab in front is the page's own: a page reports itself
+    /// only as it comes up or while it's on screen (`ConversationChatSwap`), and the Duo takes it down with its tab.
+    private var ownTab: AppModel.AppTab {
+        if pageTab == nil, !model.isDuo { Perf.note("chat page: no pageTab, and this isn't a Duo") }
+        return pageTab ?? model.selectedTab
+    }
     /// Non-observed reference holding screen presence between `onAppear` and `onDisappear` so
     /// lifecycle callbacks never mutate `@State` or invalidate the view and toolbar mid-push.
     @State private var pageLifecycle = ConversationPageLifecycle()
@@ -268,7 +275,7 @@ struct ConversationView: View {
                         pageLifecycle.isOnScreen = true
                         // On screen while one of its views is up: its re-attach gets the schedule and the line (#641).
                         chat.cameOnScreen()
-                        model.chatAppeared(chat, page: pageID, chatsRoute: inChats ? route : nil); LocalNotifier.clearDelivered(for: chat.storedID)
+                        model.chatAppeared(chat, page: pageID, tab: ownTab, chatsRoute: inChats ? route : nil); LocalNotifier.clearDelivered(for: chat.storedID)
                         Perf.stamp("notifications: cleared for \(chat.storedID) (chat shown)")
                     }
                     // What arrived for this chat while it was away is read now: its notifications
@@ -870,7 +877,7 @@ struct ConversationView: View {
             }
             chat = fresh
             fresh.cameOnScreen()
-            model.chatAppeared(fresh, page: pageID, chatsRoute: inChats ? route : nil)
+            model.chatAppeared(fresh, page: pageID, tab: ownTab, chatsRoute: inChats ? route : nil)
         } catch { loadError = error.localizedDescription }
     }
 

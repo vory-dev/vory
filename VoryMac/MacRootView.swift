@@ -181,7 +181,7 @@ private struct MainSplitView: View {
                 // open Duo in 1.5; no back chevron, the list is the way between chats.
                 ChatDetailStack(path: $chatPath) { NoChatView() }
             }
-            .modifier(MacPage(shown: chats, windowLive: windowLive))
+            .modifier(MacPage(tab: .chats, shown: chats, windowLive: windowLive))
             // Every other page the same way (2026-10-12, follow-up 1): mounted on its first visit
             // and kept, so a switch is an opacity change, not a split view, a rail and a page
             // built afresh (69 % of the 300 ms leaving Chats). One split per page, keyed by its
@@ -194,7 +194,7 @@ private struct MainSplitView: View {
                 }
                 // The whole split: what is pushed lives in the split's detail column, not in the page.
                 .id(resets[tab, default: 0])
-                .modifier(MacPage(shown: model.selectedTab == tab, windowLive: windowLive))
+                .modifier(MacPage(tab: tab, shown: model.selectedTab == tab, windowLive: windowLive))
             }
         }
         // Room for the rail, the list and a reading column with a table in it: narrower than this
@@ -282,8 +282,10 @@ private struct MainSplitView: View {
 /// A page of the window's ZStack, on show or kept behind the one that is: hidden, it is not
 /// drawn, not hit-testable, not read by accessibility, and its faces hold still (`botsLive`),
 /// the four rules the iPhone's RootView applies to its tabs. The Mac's window toolbar items are
-/// declared by the pages, so a hidden page drops its own (they read `macPageShown`).
+/// declared by the pages, so a hidden page drops its own (they read `macPageShown`). What's pushed on it
+/// knows its tab (`pageTab`), as on the iPhone.
 private struct MacPage: ViewModifier {
+    var tab: AppModel.AppTab
     var shown: Bool
     var windowLive: Bool
     func body(content: Content) -> some View {
@@ -293,6 +295,7 @@ private struct MacPage: ViewModifier {
             .accessibilityHidden(!shown)
             .environment(\.botsLive, windowLive && shown)
             .environment(\.macPageShown, shown)
+            .environment(\.pageTab, tab)
     }
 }
 
