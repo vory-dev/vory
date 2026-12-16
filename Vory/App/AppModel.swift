@@ -156,8 +156,13 @@ final class AppModel {
         guard let rt = runtime, push.registeredAt != nil else { companionUpdateAvailable = false; return }
         let probe = PushSetupModel()
         await probe.checkCompanion(runtime: rt)
-        companionUpdateAvailable = probe.updateAvailable
-        companionInstalledVersion = probe.installedVersion
+        guard runtime === rt else { return }   // another gateway was picked meanwhile
+        (companionUpdateAvailable, companionInstalledVersion) = Self.companionKnown((companionUpdateAvailable, companionInstalledVersion), after: probe)
+    }
+    /// What is known of the gateway's companion after a check: what it found, or what was known before if it couldn't read the
+    /// gateway. Taken for "not installed", one failed check ended the badges and had this app notify beside the Companion (#901).
+    static func companionKnown(_ known: (update: Bool, version: String?), after check: PushSetupModel) -> (update: Bool, version: String?) {
+        check.companionRead ? (check.updateAvailable, check.installedVersion) : known
     }
 
     enum AppTab: String, Hashable, CaseIterable, Sendable, Identifiable {
@@ -652,6 +657,8 @@ final class AppModel {
             await rt.stop()
         }
         store.activeConnectionID = connection.id
+        // What was known of the last gateway's Companion isn't this one's: a check that fails here would keep it.
+        companionUpdateAvailable = false; companionInstalledVersion = nil
         // The demo's bots wear its looks while it runs, in memory only.
         DemoLooks.set(on: connection.isDemo)
         // Bots' looks are this gateway's own from here, else the ones from before (#573).
@@ -763,6 +770,8 @@ final class AppModel {
     func deactivate() async {
         await runtime?.stop()
         runtime = nil
+        // What was known of its Companion goes with it.
+        companionUpdateAvailable = false; companionInstalledVersion = nil
         DemoLooks.set(on: false)
         BotLookGateway.current = nil
         ChatListPrefs.shared.inDemo = false

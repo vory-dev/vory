@@ -113,7 +113,11 @@ extension MacRootView {
             }
             let probe = PushSetupModel()
             await probe.checkCompanion(runtime: rt)
-            guard probe.companionCheckError == nil else { companionPromptShown = false; return }
+            // Not known, or something came up meanwhile: not asked now, and asked again next time (#901).
+            guard probe.companionRead, model.runtime === rt, model.signInPrompt.isEmpty, model.needsSignIn == nil, !model.lock.isLocked else {
+                companionPromptShown = false
+                return
+            }
             companionFound = probe.installedVersion
             showCompanionPrompt = true
         }

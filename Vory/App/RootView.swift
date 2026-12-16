@@ -279,7 +279,17 @@ extension RootView {
         Task {
             try? await Task.sleep(for: .milliseconds(700))
             // A gateway set up from another device already has the Companion: no install to offer.
-            if let rt = model.runtime { companionFound = await CompanionPromptSheet.installedVersion(on: rt) }
+            var found: String?, read = false
+            if let rt = await CompanionPromptSheet.gatewayToAsk({ model.runtime }) {
+                do { found = try await CompanionPromptSheet.installedVersion(on: rt); read = model.runtime === rt } catch {}
+            }
+            // Not known, or the gateway went or something came up meanwhile: no prompt now, and it stays owed (#901).
+            guard read, model.hasOwnGateway, !model.isInDemo, !showInstaller,
+                  model.signInPrompt.isEmpty, model.needsSignIn == nil, !model.lock.isLocked else {
+                companionDue = true; companionPromptShown = false
+                return
+            }
+            companionFound = found
             showCompanionPrompt = true
         }
     }

@@ -3,7 +3,8 @@ import XCTest
 /// #900: a settings page left open while another gateway is picked went on showing the first one's values, and saved to the
 /// second. Over two mock gateways, each its own process (HERMES_E2E_URL and HERMES_E2E_URL2), with the second added through
 /// the form as a person adds it. Each has keys and settings of its own, made up here, and what was saved is read back from
-/// both. A check whose starting point isn't there is skipped with "NOT TESTED".
+/// both. The Companion's update is here as well (#901), since its restart has to reach the gateway on the page: those tests
+/// need an older Companion on the mocks. A check whose starting point isn't there is skipped with "NOT TESTED".
 @MainActor
 final class GatewaySwitchUITests: XCTestCase {
     private static let first = "Workshop", second = "Cabin"
@@ -68,7 +69,7 @@ final class GatewaySwitchUITests: XCTestCase {
     // MARK: The app
 
     /// The app on the first mock, at Settings, with the made-up keys and settings in place on both mocks.
-    private func launch() throws {
+    private func launch(look: String = "light") throws {
         let e = ProcessInfo.processInfo.environment
         guard let a = e["HERMES_E2E_URL"], let b = e["HERMES_E2E_URL2"], let token = e["HERMES_E2E_TOKEN"], let bundle = e["HERMES_E2E_BUNDLE"],
               !a.isEmpty, !b.isEmpty, a != b, !token.isEmpty, !bundle.isEmpty else {
@@ -87,7 +88,7 @@ final class GatewaySwitchUITests: XCTestCase {
         app = XCUIApplication(bundleIdentifier: bundle)
         app.launchArguments = ["-vory-demo-gateway", one, token, Self.first, "-vory-demo-bot", "default", "-companionPromptShown", "YES",
                                "-launchTab", "settings", "-tabLayout", "chats,bots,settings", "-tabLayout.homeFirstApplied", "YES",
-                               "-colorSchemePreference", "light"]
+                               "-colorSchemePreference", look]
         app.launch()
         guard any("settings.row.gateways").waitForExistence(timeout: 30) else { throw XCTSkip("NOT TESTED: no Gateways row in Settings") }
     }
@@ -376,5 +377,188 @@ final class GatewaySwitchUITests: XCTestCase {
         print("GATEWAY with \(Self.second) in use the first gateway's task is \(still ? "still open" : "gone"), the second's list \(list ? "shows" : "doesn't show")")
         XCTAssertFalse(still, "the first gateway's task is still open")
         XCTAssertTrue(list, "the second gateway's tasks don't show")
+    }
+
+    // MARK: The Companion
+
+    /// The Companion's page, once it has read the gateway.
+    private func openTheCompanion() throws {
+        try open("settings.row.companion")
+        try companionRead()
+    }
+    private func companionRead() throws {
+        let read = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Running' OR label == 'Not running'")).firstMatch
+        let checking = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Checking'")).firstMatch
+        guard wait(30, for: { read.exists && !checking.exists }) else { throw XCTSkip("NOT TESTED: the Companion's page didn't read its gateway") }
+    }
+
+    /// Gives a mock an older Companion to update, whatever an earlier test installed on it: a mock keeps its files for good.
+    /// Whether it did is read back, from the files and from what the mock says it runs.
+    private func makeItsCompanionOld(_ base: String) -> Bool {
+        let home = "/home/hermes/.hermes/", manifest = home + "plugins/vory-push/plugin.yaml"
+        for (path, text) in [(manifest, "name: vory-push\nversion: \"1.0.11\"\n"), (home + "plugins/vory-push/hermes_push.py", "# an older build, made up for a test\n")] {
+            ask(base, "POST", "/api/files/upload", ["path": path, "overwrite": true, "data_url": "data:text/plain;base64," + Data(text.utf8).base64EncodedString()])
+        }
+        let installed = fileText(base, manifest).contains("1.0.11"), runs = fileText(base, home + "push/status.json").contains("\"version\": \"1.0.11\"")
+        print("GATEWAY an older Companion on the mock: its files \(installed), what it runs \(runs)")
+        return installed && runs
+    }
+    private func fileText(_ base: String, _ path: String) -> String {
+        let url = (ask(base, "GET", "/api/files/read?path=" + path) as? [String: Any])?["data_url"] as? String ?? ""
+        return url.split(separator: ",").last.flatMap { Data(base64Encoded: String($0)) }.map { String(decoding: $0, as: UTF8.self) } ?? ""
+    }
+    /// Installs the Companion's update on the first gateway, up to the 90-second countdown to its restart, and gives its start.
+    private func startTheCountdown() throws -> Date {
+        guard makeItsCompanionOld(one) else { throw XCTSkip("NOT TESTED: the mock didn't take an older Companion") }
+        try openTheCompanion()
+        try openSoftwareUpdate()
+        let install = app.buttons["Install Now"].firstMatch
+        guard install.waitForExistence(timeout: 20), bringClear(install, "Install Now") else { throw XCTSkip("NOT TESTED: no update to install") }
+        install.tap()
+        guard wait(60, for: { self.app.buttons["Restart now"].firstMatch.exists }) else { throw XCTSkip("NOT TESTED: no countdown after the install") }
+        guard !restarting(one), !restarting(two) else { throw XCTSkip("NOT TESTED: a mock was restarting before the countdown's end") }
+        return Date()
+    }
+    /// Puts the countdown's restart off with Later, which leaves "Restart Gateway now" and "Check now" on the card.
+    private func putTheRestartOff() throws {
+        let later = app.buttons["Later"].firstMatch
+        guard bringClear(later, "Later") else { throw XCTSkip("NOT TESTED: Later can't be tapped") }
+        later.tap()
+        guard wait(10, for: { self.app.buttons["Restart Gateway now"].firstMatch.exists && self.app.buttons["Check now"].firstMatch.exists }) else {
+            throw XCTSkip("NOT TESTED: Later didn't put the restart off")
+        }
+    }
+    private func openSoftwareUpdate() throws {
+        let update = keyRow("Software Update")
+        guard bringClear(update, "Software Update") else { throw XCTSkip("NOT TESTED: no Software Update to tap") }
+        update.tap()
+    }
+    /// Whether a mock was asked to restart in the last 4 seconds, as its action's status says.
+    private func restarting(_ base: String) -> Bool {
+        (ask(base, "GET", "/api/actions/gateway-restart/status") as? [String: Any])?["running"] as? Bool == true
+    }
+    /// The gateways asked to restart over the next `seconds`, both mocks read twice a second.
+    private func restarted(over seconds: Double) -> [String] {
+        var asked: Set<String> = []
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            for (base, name) in [(one, Self.first), (two, Self.second)] where restarting(base) { asked.insert(name) }
+            pause(0.5)
+        }
+        return asked.sorted()
+    }
+
+    // MARK: An update that still needs its restart (#901)
+
+    private var upToDate: XCUIElement { app.staticTexts["Your gateway is up to date."].firstMatch }
+    private var restartNow: XCUIElement { app.buttons["Restart now"].firstMatch }
+    /// The words for it on the Companion's page.
+    private var companionWords: XCUIElement { any("companion.restart") }
+    private var olderCode: XCUIElement { app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Running older code'")).firstMatch }
+
+    /// Leaves Software Update for the Companion's page and opens it again, then reads what both say.
+    private func comeBack() throws -> (words: Bool, older: Bool, upToDate: Bool, offered: Bool) {
+        try back()
+        pause(2)
+        try companionRead()
+        let words = companionWords.exists, older = olderCode.exists
+        try openSoftwareUpdate()
+        guard wait(45, for: { self.upToDate.exists || self.restartNow.exists }) else { throw XCTSkip("NOT TESTED: Software Update said nothing about the gateway") }
+        // A countdown still running would offer "Restart now" too, with "Later" beside it.
+        let offered = restartNow.exists && !app.buttons["Later"].firstMatch.exists
+        print("GATEWAY back after an update without its restart: the Companion's page \(words ? "says" : "doesn't say") so and \(older ? "shows" : "doesn't show") older code; "
+            + "Software Update says up to date \(upToDate.exists), offers the restart \(offered)")
+        return (words, older, upToDate.exists, offered)
+    }
+
+    func testARestartLeftInItsCountdownIsStillOffered() throws {
+        try launch()
+        try addTheSecond()
+        _ = try startTheCountdown()
+        let shown = try comeBack()
+        XCTAssertFalse(shown.upToDate, "Software Update says up to date while a restart is due")
+        XCTAssertTrue(shown.words && shown.older, "the Companion's page doesn't say that a restart is due")
+        guard shown.offered else { return XCTFail("the restart that's due isn't offered") }
+        guard !restarting(one), !restarting(two), bringClear(restartNow, "Restart now") else { throw XCTSkip("NOT TESTED: Restart now can't be tapped") }
+        restartNow.tap()
+        let asked = restarted(over: 8)
+        print("GATEWAY asked to restart: \(asked)")
+        XCTAssertEqual(asked, [Self.first], "the restart didn't go to the gateway on the page, and to it alone")
+        XCTAssertTrue(wait(90, for: { self.upToDate.exists }), "the update didn't finish after its restart")
+        try back()
+        pause(2)
+        try companionRead()
+        XCTAssertFalse(companionWords.exists || olderCode.exists, "the Companion's page still asks for a restart after it")
+    }
+
+    func testARestartPutOffIsStillOffered() throws {
+        try launch()
+        _ = try startTheCountdown()
+        try putTheRestartOff()
+        let shown = try comeBack()
+        XCTAssertFalse(shown.upToDate, "Software Update says up to date while a restart is due")
+        XCTAssertTrue(shown.offered, "the restart that's due isn't offered")
+        XCTAssertEqual(restarted(over: 4), [], "a gateway was restarted without a tap")
+    }
+
+    /// After Later, "Restart Gateway now" and "Check now" share the update card: a tap on the second only looks.
+    func testCheckNowRestartsNothing() throws {
+        try launch()
+        _ = try startTheCountdown()
+        try putTheRestartOff()
+        let check = app.buttons["Check now"].firstMatch
+        guard bringClear(check, "Check now") else { throw XCTSkip("NOT TESTED: Check now can't be tapped") }
+        check.tap()
+        let asked = restarted(over: 8)
+        // Its answer on the page shows that the tap reached it.
+        let answered = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Not back yet'")).firstMatch.exists
+        print("GATEWAY after Check now: asked to restart \(asked), Check now answered \(answered)")
+        XCTAssertEqual(asked, [], "Check now restarted a gateway")
+        guard asked.isEmpty else { return }
+        guard answered else { throw XCTSkip("NOT TESTED: Check now gave no answer, so the tap may have missed it") }
+    }
+
+    /// The gate's three audit types on the card after Later, and on both pages with a restart due, each in light and in dark.
+    /// An issue fails the test when its element is one of those this adds or changes, or lies inside one; every other one is
+    /// printed.
+    func testThePagesOfARestartThatsDueAudit() throws {
+        continueAfterFailure = true
+        for look in ["light", "dark"] {
+            try launch(look: look)
+            _ = try startTheCountdown()
+            try putTheRestartOff()
+            let restart = app.buttons["Restart Gateway now"].firstMatch, check = app.buttons["Check now"].firstMatch
+            guard bringClear(check, "Check now") else { throw XCTSkip("NOT TESTED: \(look): Check now can't be reached after Later") }
+            try audit("the card after Later, \(look)", [restart, check])
+            app.terminate()
+            try launch(look: look)
+            try openTheCompanion()
+            try audit("the Companion's page, \(look)", [companionWords, olderCode, keyRow("Software Update")])
+            try openSoftwareUpdate()
+            guard wait(45, for: { self.restartNow.exists }), bringClear(restartNow, "Restart now") else { throw XCTSkip("NOT TESTED: \(look): no Restart now on Software Update") }
+            let advice = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'The gateway is running an older companion'")).firstMatch
+            try audit("Software Update, \(look)", [restartNow, advice, app.staticTexts["Running turns pause for a few seconds."].firstMatch])
+            app.terminate()
+        }
+    }
+    private func audit(_ page: String, _ added: [XCUIElement]) throws {
+        for element in added { guard element.waitForExistence(timeout: 5) else { throw XCTSkip("NOT TESTED: \(page): \(element) isn't there to audit") } }
+        let names = added.map { ($0.elementType, $0.label) }, frames = added.map(\.frame)
+        print("GATEWAY AUDIT \(page): \(names.map { "\($0.0.rawValue) '\($0.1)'" }.joined(separator: "; "))")
+        let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = page; shot.lifetime = .keepAlways; add(shot)
+        var flagged: [String] = [], others = 0
+        try app.performAccessibilityAudit(for: [.sufficientElementDescription, .hitRegion, .elementDetection]) { issue in
+            let element = issue.element, line = "\(issue.auditType) '\(element?.label ?? "")' \(issue.compactDescription)"
+            var isOurs = false
+            if let element {
+                let name = (element.elementType, element.label), frame = element.frame
+                isOurs = names.contains { $0 == name } || (!frame.isEmpty && frames.contains { $0.contains(frame) })
+            }
+            print("GATEWAY AUDIT \(page) \(isOurs ? "ADDED" : "other") \(line)")
+            if isOurs { flagged.append(line) } else { others += 1 }
+            return true
+        }
+        print("GATEWAY AUDIT \(page) done: \(flagged.count) on what is added, \(others) elsewhere")
+        XCTAssertEqual(flagged, [], "\(page): the audit flags what is added")
     }
 }

@@ -1195,8 +1195,10 @@ struct SoftwareUpdateView: View {
             SettingsHeaderSection(title: "Software Update", symbol: "arrow.down.circle", color: .gray, description: "The Companion version on the gateway, updated in place.")
             if let rt = model.runtime {
                 Section {
-                    if setup.companionCheckedAt == nil {
+                    if setup.stillChecking {
                         Label { Text("Checking for updates…") } icon: { ProgressView() }.foregroundStyle(.secondary)
+                    } else if !setup.companionRead {
+                        CompanionNotReadRow(setup: setup)
                     } else if setup.installedVersion == nil {
                         NavigationLink { SetupWizardHost().pushedPage() } label: {
                             HStack(spacing: 12) {
@@ -1208,11 +1210,15 @@ struct SoftwareUpdateView: View {
                             }
                         }
                     } else if CompanionUpdatePhase.of(available: setup.updateAvailable, updating: setup.updating,
-                                                      console: setup.showUpdateConsole, outcome: setup.updateOutcome) == .upToDate {
+                                                      console: setup.showUpdateConsole, outcome: setup.updateOutcome,
+                                                      restartDue: setup.restartDue) == .upToDate {
                         // "Up to date" and the update card are two rows (#635), swapped inside the closing transaction:
                         // the List animates a row deleted and one inserted, where a row's change of height jumps.
-                        CompanionUpToDateRow(setup: setup)
-                            .updateProbe("card")
+                        // Not beside "Couldn't check the gateway", except while the next check is on its way.
+                        if !setup.recheckFailed || setup.checkingCompanion {
+                            CompanionUpToDateRow(setup: setup)
+                                .updateProbe("card")
+                        }
                     } else {
                         CompanionUpdateRows(setup: setup, runtime: rt)
                             .updateProbe("card")
@@ -1222,6 +1228,7 @@ struct SoftwareUpdateView: View {
                             CompanionInstalledRow().listRowSeparator(.hidden, edges: .top)
                         }
                     }
+                    if setup.recheckFailed { CompanionNotReadRow(setup: setup) }
                 } header: { sectionHeader("Vory Companion") } footer: {
                     Text("A small plugin on your gateway. It sends replies as notifications, \(DeviceWords.keepsActivity)and gets approval cards to \(DeviceWords.your) the moment a bot needs a yes. Installs in place; no restart unless it says so.")
                 }
@@ -1231,7 +1238,7 @@ struct SoftwareUpdateView: View {
                     if let hb = setup.heartbeat { LabeledContent("Running", value: "v\(hb.version)") }
                     LabeledContent("This build ships", value: "v\(PushSetupModel.bundledPluginVersion)")
                     Button { Task { await setup.checkCompanion(runtime: rt) } } label: {
-                        Label("Check again\(setup.companionCheckedAt.map { " (last \($0.formatted(date: .omitted, time: .shortened)))" } ?? "")", systemImage: "arrow.triangle.2.circlepath")
+                        Label("Check again\(setup.companionReadAt.map { " (last \($0.formatted(date: .omitted, time: .shortened)))" } ?? "")", systemImage: "arrow.triangle.2.circlepath")
                     }
                     .disabled(setup.checkingCompanion)
                 }
@@ -1245,10 +1252,13 @@ struct SoftwareUpdateView: View {
         .overlay(alignment: .topLeading) { if UpdateMotionProbe.isOn { UpdateMotionProbe.Readout().frame(width: 1, height: 1) } }
         #endif
         .task { if let rt = model.runtime { await setup.prepare(runtime: rt) } }
+        // As on the Companion's page: one loop while a companion is loading its new files by itself.
+        .task(id: setup.reloadingItself) { if let rt = model.runtime { await setup.letItReload(runtime: rt) } }
         .reloadable { if let rt = model.runtime { await setup.checkCompanion(runtime: rt) } }
         // The cloud squints while it checks and turns once the answer is in.
         .onChange(of: setup.checkingCompanion) { was, now in if was, !now { BotAmbient.shared.turnFinished(profile: "vory-update") } }
         .onChange(of: setup.companionCheckedAt) { _, _ in
+            guard setup.companionRead else { return }   // a check that failed says nothing about the gateway
             model.companionUpdateAvailable = setup.updateAvailable
             model.companionInstalledVersion = setup.installedVersion
         }
