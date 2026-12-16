@@ -121,7 +121,7 @@ struct ChatsSplitPage: View {
                         model.chatsPathOpen = !empty; model.tabAtRoot[.chats] = empty
                     }
                     .navigationDestination(for: ChatRoute.self) { route in
-                        ConversationView(route: route).countsChatOnScreen()
+                        ConversationView(route: route, inChats: true).countsChatOnScreen()
                             #if DEBUG
                             .onAppear { ChatPathProbe.shared.note("shown stack \(route.title ?? "-")") }
                             #endif

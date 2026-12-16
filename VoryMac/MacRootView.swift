@@ -233,7 +233,8 @@ private struct MainSplitView: View {
             Smooth.animate("chatOpen")
         }
         // The window closed while a chat was opening: its path goes with it, and the next window may be asked for the same.
-        .onDisappear { model.comingChat = nil }
+        // That one opens on the chosen first page again, unless a chat is asked for before it's there.
+        .onDisappear { model.comingChat = nil; model.chatAsked = false }
         .onChange(of: tabs) { _, now in
             kept.removeAll { !now.contains($0) }
             openOnLaunchTab(now)
@@ -256,7 +257,7 @@ private struct MainSplitView: View {
         guard Date().timeIntervalSince(appearedAt) < Self.launchTabGrace, model.selectedTab == .chats else { openedOnLaunchTab = true; return }
         guard now.contains(tab) else { return }
         openedOnLaunchTab = true
-        model.selectedTab = tab
+        model.openOnLaunchTab(tab)
     }
 
     @ViewBuilder private func page(_ tab: AppModel.AppTab) -> some View {

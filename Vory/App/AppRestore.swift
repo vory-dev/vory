@@ -121,7 +121,7 @@ enum AppRestore {
         // test names the chat, and it opens at this moment by the same route a restore takes. Nothing else changes.
         let args = ProcessInfo.processInfo.arguments
         if let i = args.firstIndex(of: "-vory-test-open-chat"), i + 1 < args.count, !args[i + 1].isEmpty, !model.chatIsComing, model.visibleChatID == nil {
-            model.openStoredChat(id: args[i + 1], profile: nil)
+            model.openStoredChat(id: args[i + 1], profile: nil, reopening: true)
             return
         }
         #endif
@@ -132,7 +132,7 @@ enum AppRestore {
               let chat = reopening(saved, now: Date(), connection: model.runtime?.connection.id, gateway: model.runtime?.connection.gateway.description,
                                    shortLaunches: defaults.integer(forKey: shortLaunchesKey)),
               sceneAgrees(chat, sceneChat: sceneChatAtLaunch) else { return }
-        model.openStoredChat(id: chat.storedID, profile: chat.profile, title: chat.title)
+        model.openStoredChat(id: chat.storedID, profile: chat.profile, title: chat.title, reopening: true)
     }
 }
 

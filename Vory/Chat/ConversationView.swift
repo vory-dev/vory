@@ -4,6 +4,8 @@ import VoryCore
 struct ConversationView: View {
     @Environment(AppModel.self) private var model
     var route: ChatRoute
+    /// This page stands in the Chats path, where a chat asked for from outside opens; not on Home's stack or a bot's.
+    var inChats = false
 
     @State private var chat: ChatSession?
     @State private var loadError: String?
@@ -224,12 +226,14 @@ struct ConversationView: View {
                     // Approve/Deny from the Live Activity or a notification, with "Confirm
                     // approvals" on: asked once more here, on the card it concerns.
                     .alert(confirmTitle, isPresented: confirmShown) { confirmButtons(chat: chat) } message: { confirmMessage(chat: chat) }
-                    .onChange(of: model.approvalConfirm, initial: true) { _, c in if let c, c.storedID == chat.storedID { confirming = c } }
+                    // By the page in the Chats path, where the chat opens for it: the same chat may be open on Home's stack
+                    // or a bot's too, and would ask a second time.
+                    .onChange(of: model.approvalConfirm, initial: true) { _, c in if inChats, let c, c.storedID == chat.storedID { confirming = c } }
                     .onAppear {
                         pageLifecycle.isOnScreen = true
                         // On screen while one of its views is up: its re-attach gets the schedule and the line (#641).
                         chat.cameOnScreen()
-                        model.chatAppeared(chat, page: pageID); LocalNotifier.clearDelivered(for: chat.storedID)
+                        model.chatAppeared(chat, page: pageID, chatsRoute: inChats ? route : nil); LocalNotifier.clearDelivered(for: chat.storedID)
                         Perf.stamp("notifications: cleared for \(chat.storedID) (chat shown)")
                     }
                     // What arrived for this chat while it was away is read now: its notifications
@@ -281,7 +285,6 @@ struct ConversationView: View {
                     .sheet(isPresented: Binding(get: { mentionedBot != nil }, set: { if !$0 { mentionedBot = nil } })) {
                         if let b = mentionedBot { ProfileInfoSheet(chat: nil, profileName: b).sheetFrame().withAppModel() }
                     }
-                    .onChange(of: model.pendingRoute) { _, r in handle(route: r, chat: chat) }
                     // The morph prototype's Back, drawn outside the stack (MorphTopBar).
                     // The morph prototype's bar, drawn outside the stack, asks for the chat's actions
                     // here; only the chat the bar shows answers.
@@ -297,7 +300,6 @@ struct ConversationView: View {
                         case .close: model.runtime?.closeChat(chat); dismiss()
                         }
                     }
-                    .onAppear { handle(route: model.pendingRoute, chat: chat) }
                     // Whatever was typed survives leaving the chat: saved per session as it changes,
                     // restored when the chat opens, cleared by a send (the composer empties the text).
                     .onChange(of: composerText) { _, t in ComposerDrafts.save(t, for: chat) }
@@ -385,7 +387,7 @@ struct ConversationView: View {
         .hidesTabBar()
         // The navigation bar is hidden, which switches off UIKit's edge-swipe back; put it back.
         .background(InteractivePopEnabler())
-        .task { await open() }
+        .task(id: openTry) { await open() }
     }
 
     /// The thread with its dock and header. On the phone both float over the thread (the text
@@ -498,8 +500,15 @@ struct ConversationView: View {
         dismiss()
     }
 
+    /// Moves on when the chat is asked for again and this page couldn't open it (`AppModel.openAgain`).
+    private var openTry: Int {
+        guard inChats, let id = route.storedID else { return 0 }
+        return model.openTries[id] ?? 0
+    }
+
     private func open() async {
-        guard let runtime = model.runtime else { loadError = "No gateway connected."; return }
+        if loadError != nil { loadError = nil }
+        guard let runtime = model.runtime else { couldNotOpen("No gateway connected."); return }
         do {
             // A read-only look at another bot's chat carries its bot on its own calls and leaves
             // the selected bot alone; a chat of ours selects its bot first.
@@ -572,8 +581,14 @@ struct ConversationView: View {
                 if !HandsFreeSession.shared.isActive(for: chat) { HandsFreeSession.shared.start(chat: chat) }
             }
         } catch {
-            loadError = error.localizedDescription
+            // Cancelled: the page went, or it tries again. The next run says how it ends.
+            if !Task.isCancelled { couldNotOpen(error.localizedDescription) }
         }
+    }
+
+    private func couldNotOpen(_ why: String) {
+        loadError = why
+        model.chatFailed(route, inChats: inChats)
     }
 
     // The thread, the dock, the header and the keyboard watcher live apart from the body: inside
@@ -775,7 +790,7 @@ struct ConversationView: View {
             }
             chat = fresh
             fresh.cameOnScreen()
-            model.chatAppeared(fresh, page: pageID)
+            model.chatAppeared(fresh, page: pageID, chatsRoute: inChats ? route : nil)
         } catch { loadError = error.localizedDescription }
     }
 
@@ -791,11 +806,6 @@ struct ConversationView: View {
         return parts.joined(separator: " · ")
     }
     #endif
-
-    private func handle(route r: PendingRoute?, chat: ChatSession) {
-        guard let r, r.storedSessionID == chat.storedID else { return }
-        model.pendingRoute = nil
-    }
 }
 
 /// Non-observed reference box tracking screen presence for a `ConversationView` instance without

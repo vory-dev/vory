@@ -144,10 +144,8 @@ struct MacVoiceHUD: View {
     private func showChat() {
         openWindow(id: MacWindow.main)
         NSApp.activate()
-        if let chat = session.chat {
-            model.pendingRoute = PendingRoute(connectionID: model.runtime?.connection.id, storedSessionID: chat.storedID, profile: chat.profileName)
-            model.selectedTab = .chats
-        }
+        // A chat asked for: a window made anew for it doesn't open on the chosen first page instead.
+        if let chat = session.chat { model.openStoredChat(id: chat.storedID, profile: chat.profileName) }
     }
 }
 

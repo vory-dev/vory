@@ -90,16 +90,87 @@ final class AppModel {
     /// Whoever takes it clears it, so a list made anew (a fold, a turn) finds nothing left. The list asks when it appears
     /// too: the Duo's tab view makes the Chats page when it's first shown, after the request was made. With no gateway up
     /// the request waits: there is nothing to open the chat on yet.
-    func takeRoute(gatewayUp: Bool) -> PendingRoute? {
+    /// `path`: the Chats page's own, for the Mac, where its window holds it.
+    func takeRoute(gatewayUp: Bool, path: NavigationPath? = nil) -> PendingRoute? {
         guard gatewayUp, let r = pendingRoute else { return nil }
         pendingRoute = nil
-        // Already looking at that chat, or the same one asked for twice while it opens: a second copy used to land on top,
-        // and a confirmation asked there could go to the covered one.
-        guard r.storedSessionID != visibleChatID, comingChat != .stored(r.storedSessionID) else { return nil }
-        return r
+        // The Chats page has that chat open, or the same one was asked for twice while it opens: a second copy used to land
+        // on top, and a confirmation asked there could go to the covered one. A chat that couldn't be opened is asked for
+        // again. One open on another tab's stack (Home's, a bot's) doesn't count: Chats comes to the front.
+        if let page = chatsPage(at: path ?? chatPath), page.id == r.storedSessionID { return page.failed ? r : nil }
+        return comingChat == .stored(r.storedSessionID) ? nil : r
     }
-    /// The chat on screen right now (stored id), so a route to it (a Live Activity tap, a
-    /// notification) does not push a second copy of the same chat on top of it.
+
+    /// The page in the Chats path that last showed a chat or said it couldn't open one. It outlives the page's time on show:
+    /// the Duo takes the page down while another tab is in front, and the path keeps its chat.
+    @ObservationIgnored private var lastChatsPage: ChatsPage?
+    @MainActor private struct ChatsPage {
+        let route: ChatRoute
+        /// The chat's id as its page came up, for when the chat itself is gone.
+        let shownID: String
+        weak var chat: ChatSession?
+        var openFailed = false
+        var id: String { chat?.storedID ?? shownID }
+        /// It shows "Could not open chat": there is no chat, or its attach failed and this device has none of its messages.
+        var failed: Bool { openFailed || (chat?.resumeError != nil && chat?.items.isEmpty == true) }
+    }
+    /// The page `path` ends with, once it has shown its chat or failed to; nil when the path ends with something else.
+    private func chatsPage(at path: NavigationPath) -> ChatsPage? {
+        guard let page = lastChatsPage, ChatNavigation.ends(path, with: page.route) else { return nil }
+        return page
+    }
+    /// Something was opened on `path`. With the same words as the page before it (closed, and opened again), it's a page anew:
+    /// what that one showed, or that it failed, says nothing about this one, whose chat is on its way.
+    private func openedOnChats(_ path: NavigationPath) {
+        guard let route = chatsPage(at: path)?.route else { return }
+        lastChatsPage = ChatsPage(route: route, shownID: route.storedID ?? "", chat: nil)
+    }
+
+    /// How often each stored chat was asked for again where it couldn't be opened: its page tries again at each change.
+    private(set) var openTries: [String: Int] = [:]
+    /// A chat page that couldn't open its chat. Only one in the Chats path (`inChats`) can be asked to try again.
+    func chatFailed(_ route: ChatRoute, inChats: Bool) {
+        guard inChats, let id = route.storedID else { return }
+        lastChatsPage = ChatsPage(route: route, shownID: id, chat: nil, openFailed: true)
+        // It isn't on its way any more.
+        if comingChat == .stored(id) { comingChat = nil }
+    }
+    /// The page the Chats path ends with couldn't open this chat, and tries again; false when it's no such page, or when the
+    /// chat is asked for with another bot than the page has.
+    func openAgain(_ route: ChatRoute?, path: NavigationPath? = nil) -> Bool {
+        guard let route, let id = route.storedID, let page = chatsPage(at: path ?? chatPath), page.failed,
+              page.id == id, page.route.storedID == id, page.route.readOnly == route.readOnly,
+              route.profile == nil || route.profile == page.route.profile else { return false }
+        lastChatsPage?.openFailed = false
+        openTries[id, default: 0] += 1
+        return true
+    }
+    /// Opens a chat or a group chat on the Chats page's `path`: pushed over the list, or `beside` it in place of what is there.
+    /// A chat whose page is open already and couldn't open it isn't opened over that page: the page tries again. Beside the
+    /// list that is when the path stays the same; asked for in other words (its bot named, say) it gets a page anew.
+    func openInChats(_ route: some Hashable, path: Binding<NavigationPath>, beside: Bool, coming: ComingChat? = nil) {
+        let was = path.wrappedValue
+        var next = was
+        if beside { ChatNavigation.select(route, in: &next) } else { ChatNavigation.push(route, onto: &next) }
+        if !beside || next == was, openAgain(route as? ChatRoute, path: was) { return }
+        // The path as it was: the page is there already, and nothing more is on its way.
+        guard next != was else { return }
+        path.wrappedValue = next
+        openedOnChats(next)
+        // After the path: changing it ends what was coming before (`chatPath`).
+        comingChat = coming
+    }
+
+    /// A chat was asked for from outside since the launch (on the Mac, since the window before this one closed), a new one
+    /// or voice mode included: the chosen first screen stays behind it, also once the chat is on screen. The reopening at
+    /// launch doesn't count, nor an answer given on a notification without opening the app.
+    @ObservationIgnored var chatAsked = false
+    /// The chosen first screen (Open Vory on) comes to the front, unless a chat was asked for.
+    func openOnLaunchTab(_ tab: AppTab) {
+        if !chatAsked, selectedTab != tab { selectedTab = tab }
+    }
+    /// The chat on screen right now (stored id), on any tab's stack. A chat asked for goes by the Chats path instead
+    /// (`takeRoute`).
     var visibleChatID: String?
     /// The chat on screen itself (a fresh one has no stored id yet), for the Mac's Chat menu:
     /// Stop, Approve, Deny.
@@ -107,13 +178,16 @@ final class AppModel {
     /// Each chat page on show, by the page's own id, in the order they appeared (`chatAppeared`, `chatGone`).
     @ObservationIgnored private var shownPages: [ShownPage] = []
     private struct ShownPage { let page: UUID; weak var chat: ChatSession? }
-    /// A chat page appearing: its chat is the one on screen.
-    func chatAppeared(_ chat: ChatSession, page: UUID) {
+    /// A chat page appearing: its chat is the one on screen. `chatsRoute`: the page's route, when it stands in the Chats path.
+    /// Only there does it end what is coming: a chat shown on Home's stack or a bot's isn't the one the list opened.
+    func chatAppeared(_ chat: ChatSession, page: UUID, chatsRoute: ChatRoute? = nil) {
         shownPages.removeAll { $0.page == page || $0.chat == nil }
         shownPages.append(ShownPage(page: page, chat: chat))
         visibleChatID = chat.storedID
         visibleChat = chat
+        guard let chatsRoute else { return }
         comingChat = nil
+        lastChatsPage = ChatsPage(route: chatsRoute, shownID: chat.storedID, chat: chat)
     }
     /// A chat page going. Across a fold the page going and the page coming can show the same chat, in either order: while
     /// another page still shows it, it stays the chat on screen and this returns true. Cleared by the page going, the side
@@ -160,7 +234,12 @@ final class AppModel {
         // Something else is open, or nothing: a chat that never came on screen (it couldn't be opened) isn't on its way any
         // more, so the same one asked for again opens again. Back to a group chat counts too: its page never says it's on
         // screen. Here, not in a view: a page made anew as the path changes would miss it.
-        didSet { if chatPath != oldValue { comingChat = nil } }
+        didSet {
+            guard chatPath != oldValue else { return }
+            comingChat = nil
+            // A row's link and the compose sheet put their chat here themselves. Shorter is Back, to a page that is still there.
+            if chatPath.count >= oldValue.count { openedOnChats(chatPath) }
+        }
     }
     /// The chat list's highlighted row (the open chat's selection id): in the model, not the
     /// list's own state, so a layout switch that rebuilds the list (the open Duo turned upright
@@ -262,6 +341,7 @@ final class AppModel {
     private func askForNewChat(profile: String?) {
         composeProfile = profile
         selectedTab = .chats
+        chatAsked = true
         newChatAsk = NewChatAsk(at: Date())
     }
     /// The new chat asked for, for the chat list to start now; nil when there is none. Whoever takes it clears it. It waits
@@ -280,9 +360,10 @@ final class AppModel {
     }
 
     /// One of the recent chats, from Siri, a Shortcut or Spotlight (#310), or from Home's Pick up
-    /// (#378), which comes back to Home when the chat closes.
-    func openStoredChat(id: String, profile: String?, title: String? = nil, returningTo back: AppTab? = nil) {
+    /// (#378), which comes back to Home when the chat closes. `reopening`: the chat left open, opened again at launch.
+    func openStoredChat(id: String, profile: String?, title: String? = nil, returningTo back: AppTab? = nil, reopening: Bool = false) {
         selectedTab = .chats
+        if !reopening { chatAsked = true }
         pendingRoute = PendingRoute(connectionID: runtime?.connection.id, storedSessionID: id, profile: profile?.isEmpty == false ? profile : nil,
                                     title: title, returnTab: back)
     }
@@ -758,11 +839,13 @@ final class AppModel {
             // A link without its bot stays without one: the chat's owner is then asked of the
             // gateway when it opens, rather than taken from whichever bot is selected.
             pendingRoute = PendingRoute(connectionID: runtime?.connection.id, storedSessionID: id, profile: profile?.isEmpty == false ? profile : nil)
+            chatAsked = true
         }
         // From the Live Activity's Approve / Deny: open the chat on its card and apply the choice.
         if url.host == "approval", var r = PendingRoute(approvalURL: url) {
             r.connectionID = runtime?.connection.id
             pendingRoute = r
+            chatAsked = true
             Task { await ensureConnection(for: r) }
         }
     }
@@ -839,6 +922,9 @@ final class AppModel {
         pendingRoute = nil
         comingChat = nil
         newChatAsk = nil
+        openTries = [:]
+        lastChatsPage = nil
+        chatAsked = false
         shownPages.removeAll()
         visibleChat = nil
         visibleChatID = nil
@@ -881,7 +967,14 @@ final class AppModel {
         r.replyText = replyText
         pendingRoute = r
         selectedTab = .chats
+        if Self.opensApp(action: action, confirms: ApprovalConfirm.isOn) { chatAsked = true }
         Task { await ensureConnection(for: r) }
+    }
+
+    /// Whether a notification answered this way opens the app: tapped, it does. A reply goes out without it, and so does
+    /// an Approve or a Deny unless it's confirmed in the chat (`LocalNotifier.registerCategories`).
+    nonisolated static func opensApp(action: String?, confirms: Bool) -> Bool {
+        action == nil || (confirms && action != LocalNotifier.replyAction)
     }
 
     private func ensureConnection(for r: PendingRoute) async {

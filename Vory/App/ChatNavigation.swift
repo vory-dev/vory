@@ -32,6 +32,18 @@ enum ChatNavigation {
         path.append(route)
     }
 
+    /// Whether `path` ends with `route`. A row's link and the list's own push may put a route on a path in two forms, so it's
+    /// compared in both.
+    static func ends(_ path: NavigationPath, with route: ChatRoute) -> Bool {
+        guard !path.isEmpty else { return false }
+        var pushed = path
+        pushed.removeLast()
+        var linked = pushed
+        push(route, onto: &pushed)
+        linked.append(route)
+        return path == pushed || path == linked
+    }
+
     /// The row to highlight for `route`: a stored chat's id, or a group chat's room.
     static func selectionID(of route: some Hashable) -> String? {
         if let chat = route as? ChatRoute { return chat.storedID }
@@ -104,7 +116,7 @@ struct ChatDetailStack<Placeholder: View>: View {
         NavigationStack(path: settledPath) {
             placeholder()
                 .navigationDestination(for: ChatRoute.self) { route in
-                    ConversationView(route: route).id(route).navigationBarBackButtonHidden(true)
+                    ConversationView(route: route, inChats: true).id(route).navigationBarBackButtonHidden(true)
                         .onAppear { settling.wrappedValue = false }
                         #if DEBUG
                         .onAppear { ChatPathProbe.shared.note("shown split \(route.title ?? "-")") }
@@ -128,7 +140,7 @@ struct ChatDetailStack<Placeholder: View>: View {
 /// (some come from inside a view update) and published to the readout after it. Not in Release.
 @MainActor @Observable final class ChatPathProbe {
     static let shared = ChatPathProbe()
-    static let isOn = ProcessInfo.processInfo.arguments.contains("-vory-path-probe")
+    static let isOn = DemoMode.given.contains("-vory-path-probe")
     private(set) var lines: [String] = []
     @ObservationIgnored private var buffer: [String] = []
     @ObservationIgnored private var publishing = false

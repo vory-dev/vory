@@ -181,11 +181,11 @@ struct RootView: View {
         // shape (the Duo's turn from one column to two).
         .task(id: wide) { model.wideLayout = wide }
         // The probe answered and the chosen page is on the bar now: open on it, unless the
-        // person has already gone somewhere else.
+        // person has already gone somewhere else or a chat was asked for meanwhile.
         .onChange(of: model.hiddenTabs) { was, hidden in
             guard let tab = launchTabPending, was.contains(tab), !hidden.contains(tab) else { return }
             launchTabPending = nil
-            if model.selectedTab == TabLayout.parse(rootLayoutRaw).visible(hiding: hidden).first || model.selectedTab == .chats { model.selectedTab = tab }
+            if model.selectedTab == TabLayout.parse(rootLayoutRaw).visible(hiding: hidden).first || model.selectedTab == .chats { model.openOnLaunchTab(tab) }
         }
         // The bar steps aside for the keyboard (a name field in Settings had it floating on top).
         // A keyboard is up when its frame overlaps the window now (`WindowGeometry`), not when a
@@ -204,7 +204,7 @@ struct RootView: View {
             // `UITabBarController` lands on the right tab from frame 0 with no post-layout flip.
             if let tab = AppModel.AppTab(rawValue: launchTab), TabLayout.parse(rootLayoutRaw).visible().contains(tab) {
                 if !model.hiddenTabs.contains(tab) {
-                    if model.selectedTab != tab { model.selectedTab = tab }
+                    model.openOnLaunchTab(tab)
                 } else {
                     launchTabPending = tab
                     Task { @MainActor in

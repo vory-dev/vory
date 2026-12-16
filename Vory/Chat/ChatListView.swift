@@ -209,14 +209,8 @@ struct ChatListView: View {
     /// way in forgets a pending one. `coming` is the chat asked for from outside, when this is one.
     private func open(_ route: some Hashable, returningTo back: AppModel.AppTab? = nil, coming: AppModel.ComingChat? = nil) {
         model.composeReturnTab = back
-        if detailPath != nil {
-            ChatNavigation.select(route, in: &path.wrappedValue)
-            selectedID = ChatNavigation.selectionID(of: route)
-        } else {
-            ChatNavigation.push(route, onto: &path.wrappedValue)
-        }
-        // After the path: changing it ends what was coming before (`AppModel.chatPath`).
-        model.comingChat = coming
+        if detailPath != nil { selectedID = ChatNavigation.selectionID(of: route) }
+        model.openInChats(route, path: path, beside: detailPath != nil, coming: coming)
     }
 
     var body: some View {
@@ -227,7 +221,7 @@ struct ChatListView: View {
         } else {
             NavigationStack(path: path) {
                 content
-                    .navigationDestination(for: ChatRoute.self) { route in ConversationView(route: route).countsChatOnScreen() }
+                    .navigationDestination(for: ChatRoute.self) { route in ConversationView(route: route, inChats: true).countsChatOnScreen() }
                     .navigationDestination(for: RoomRoute.self) { r in RoomView(room: r.room, initialText: r.initialText).countsChatOnScreen(room: true) }
             }
         }
@@ -415,7 +409,7 @@ struct ChatListView: View {
             // gateway is up, and once. The same one asked for again opens its chat again: the same "Messaged X" notice
             // after Back did nothing (#448).
             .onChange(of: AskedFor(route: model.pendingRoute, newChat: model.newChatAsk, gatewayUp: runtime != nil), initial: true) { _, asked in
-                if let r = model.takeRoute(gatewayUp: asked.gatewayUp) {
+                if let r = model.takeRoute(gatewayUp: asked.gatewayUp, path: path.wrappedValue) {
                     open(ChatRoute(storedID: r.storedSessionID, title: r.title ?? (r.kind == "readonly" ? "Bot Chat" : nil), profile: r.profile, readOnly: r.kind == "readonly"),
                          returningTo: r.returnTab, coming: .stored(r.storedSessionID))
                 }

@@ -2770,7 +2770,7 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
 ///    Exposed on a 1 pt accessibility readout (`debug.kbexpand`).
 /// Completely excluded from Release builds (`relgrep` verifies zero hits).
 @MainActor enum DuoMotionProbe {
-    nonisolated static let isOn = ProcessInfo.processInfo.arguments.contains("-vory-motion-probe")
+    nonisolated static let isOn = DemoMode.given.contains("-vory-motion-probe")
 
     enum Direction: Sendable {
         case push
