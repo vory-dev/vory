@@ -212,7 +212,7 @@ struct RootView: View {
             if phase != .background { shownWide = liveWide }
             // Back in front: a chat's push or pop the app left in the middle of ends where the Chats stack stands, so
             // the bar draws where it is heading (#780).
-            if phase == .active, MorphTopBar.on { MorphState.shared.cameToFront() }
+            if phase == .active, !StockBars.enabled, MorphTopBar.on { MorphState.shared.cameToFront() }
         }
         .onChange(of: wide, initial: true) { _, w in model.wideLayout = w }
         // Belt and braces: the same value again once the layout has settled after a change of
@@ -222,7 +222,8 @@ struct RootView: View {
         // A keyboard is up when its frame overlaps the window now (`WindowGeometry`), not when a
         // will-show was seen: a turn of the open Duo took the keyboard away without a will-hide
         // and the bar stayed hidden behind it; the iPad's hardware-keyboard bar counts the same way.
-        .onChange(of: windowGeometry.keyboardOverlap > 0, initial: true) { _, up in model.keyboardUp = up }
+        // With Apple's stock TabView enabled, the system bar stays behind the keyboard natively.
+        .onChange(of: windowGeometry.keyboardOverlap > 0, initial: true) { _, up in model.keyboardUp = !StockBars.enabled && up }
         .onAppear {
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("-vory-show-companion-prompt") { showCompanionPrompt = true }
@@ -463,8 +464,11 @@ struct MainTabView: View {
                     // navigation bars. Never swapped back across pose transitions, and isolated from non-Duo
                     // `tabBarHidden` / `popProgress` state so push and pop animations run uninterrupted.
                     DuoTabView(tabs: tabs, content: content(for:))
+                } else if StockBars.enabled {
+                    // Non-Duo iPhones and iPads with Apple's stock TabView and navigation bars.
+                    StandardTabView(tabs: tabs, content: content(for:))
                 } else {
-                    // Every non-Duo iPhone and iPad: Vory's own bottom tab bar and MorphTopBar, unchanged.
+                    // Every non-Duo iPhone and iPad with the switch off: Vory's own bottom tab bar and MorphTopBar.
                     NonDuoTabHost(
                         tabs: tabs,
                         compose: { compose() },
@@ -527,7 +531,7 @@ struct MainTabView: View {
         // so we skip mutating `model.popProgress` inside a `disablesAnimations` transaction.
         .onAppear {
             FullScreenPop.onProgress = { fraction, ended, duration in
-                guard !model.isDuo else { return }
+                guard !model.isDuo, !StockBars.enabled else { return }
                 if ended {
                     Perf.stamp("pop: progress ended fraction=\(fraction) over \(duration)")
                     withAnimation(.easeOut(duration: duration)) { model.popProgress = fraction }

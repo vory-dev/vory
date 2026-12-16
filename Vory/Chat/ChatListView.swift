@@ -902,8 +902,8 @@ struct ChatListView: View {
         // root's drops to 0 while a chat is up, and a list scrolled to its end had its offset
         // clamped to the shorter content then, so after Back it sat that much lower, 59 pt, its
         // last row under the bar (feedback on 1.5 (11): the list "drops" after a swipe back).
-        // On the Duo, Apple's stock TabView insets scroll content natively.
-        .contentMargins(.bottom, model.tabBarVertical || model.isDuo ? 0 : VoryTabBar.reservedHeight(in: windowGeometry) + 16, for: .scrollContent)
+        // On the Duo and with stock bars enabled, Apple's stock TabView insets scroll content natively.
+        .contentMargins(.bottom, model.tabBarVertical || model.isDuo || StockBars.enabled ? 0 : VoryTabBar.reservedHeight(in: windowGeometry) + 16, for: .scrollContent)
         #endif
         #if os(macOS)
         // The list runs a little way under the column's edge, which cut the scroll bar in half
@@ -2339,7 +2339,7 @@ private struct SummaryStripAboveBar: View {
     @Environment(AppModel.self) private var model
     @Environment(\.windowGeometry) private var windowGeometry
     var body: some View {
-        SummaryProgressStrip().padding(.bottom, model.tabBarHidden || model.tabBarVertical || model.isDuo ? 0 : VoryTabBar.reservedHeight(in: windowGeometry) + 6)
+        SummaryProgressStrip().padding(.bottom, model.tabBarHidden || model.tabBarVertical || model.isDuo || StockBars.enabled ? 0 : VoryTabBar.reservedHeight(in: windowGeometry) + 6)
     }
 }
 #endif

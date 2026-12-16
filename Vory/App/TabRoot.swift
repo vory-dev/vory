@@ -14,7 +14,7 @@ struct TabRoot: ViewModifier {
     @Environment(PullRefreshState.self) private var pullAround: PullRefreshState?
     @State private var pullBelow: PullRefreshState?
     var tab: AppModel.AppTab
-    private func publishPull() { guard !model.isDuo else { return }; model.pullStates[tab] = pullBelow ?? pullAround }
+    private func publishPull() { guard !model.isDuo, !StockBars.enabled else { return }; model.pullStates[tab] = pullBelow ?? pullAround }
     func body(content: Content) -> some View {
         content
             // The bar draws this page's actions (`barTab`); the page leaves its own out.

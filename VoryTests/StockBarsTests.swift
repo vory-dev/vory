@@ -239,5 +239,37 @@ import UIKit
         #expect(model.popToRoot[.settings] == nil)
         #expect(model.tabReselected[.settings] == nil)
     }
+
+    /// `StandardTabView` mounts UIKit's stock `UITabBarController` with all five tabs and More in place of Settings.
+    @MainActor @Test func standardTabViewMountsAStockTabBarController() throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        defer {
+            window.rootViewController = nil
+            window.isHidden = true
+        }
+        let model = AppModel()
+        model.wideLayout = false
+        let tabs: [AppModel.AppTab] = [.bots, .chats, .cron, .dashboard, .settings]
+        let host = UIHostingController(rootView: StandardTabView(tabs: tabs) { _ in Color.clear }.environment(model))
+        window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
+        window.rootViewController = host
+        window.isHidden = false
+        host.view.frame = window.bounds
+        for _ in 0..<5 {
+            host.view.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+        var queue: [UIViewController] = [host]
+        var found: UITabBarController?
+        while found == nil, !queue.isEmpty {
+            let controller = queue.removeFirst()
+            found = controller as? UITabBarController
+            queue.append(contentsOf: controller.children)
+        }
+        let tbc = try #require(found, "StandardTabView did not mount a UITabBarController")
+        #expect(tbc.tabBar.items?.count == 5)
+        #expect(tbc.tabBar.items?.map { $0.title ?? "" } == ["Bots", "Chats", "Tasks", "Home", "More"])
+    }
     #endif
 }

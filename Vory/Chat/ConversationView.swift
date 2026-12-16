@@ -71,8 +71,8 @@ struct ConversationView: View {
     /// The tab bar's height under the chat, when it is there at rest and runs along the bottom. At rest, not as it is now:
     /// the bar steps aside for the keyboard, and a reserve that went with it moved the dock ahead of the keyboard (#777).
     /// The dock rides the keyboard's inset up from this rest place instead (`ReplyBarRules.dockDistance`).
-    /// On the Duo, Apple's stock TabView handles its own bottom inset, so custom reserve is 0.
-    private var barReserve: CGFloat { !model.isDuo && !model.tabBarVertical && model.tabBarReservedAtRest ? VoryTabBar.reservedHeight(in: windowGeometry) : 0 }
+    /// On the Duo and with stock bars enabled, Apple's stock TabView handles its own bottom inset, so custom reserve is 0.
+    private var barReserve: CGFloat { !model.isDuo && !StockBars.enabled && !model.tabBarVertical && model.tabBarReservedAtRest ? VoryTabBar.reservedHeight(in: windowGeometry) : 0 }
     /// Open Duo held upright (`669×951`): Apple's stock horizontal navigation bar carries Back, compact bot identity,
     /// and More, and hides the stock bottom tab bar.
     private var duoUpright: Bool { model.isDuo && !model.tabBarVertical }

@@ -123,7 +123,7 @@ struct DashboardView: View {
     /// The tab bar's height under Home, when it is there and runs along the bottom. The page's scroll runs on under the
     /// bar (its content margin keeps the last card clear), so `pageFrame` reaches the window's safe bottom; the desk's
     /// bottom half ends at the bar's top, as the chat's dock does.
-    private var barReserve: CGFloat { model.tabBarReserved && !model.tabBarVertical ? VoryTabBar.reservedHeight(in: windowGeometry) : 0 }
+    private var barReserve: CGFloat { !StockBars.enabled && model.tabBarReserved && !model.tabBarVertical ? VoryTabBar.reservedHeight(in: windowGeometry) : 0 }
     /// The window's shape, for the fold Home keeps from one launch to the next (`HomeLaunchFold`).
     private var shape: String {
         DuoPoseRules.shapeKey(size: windowGeometry.bounds.size, safeTop: windowGeometry.safeArea.top, safeTrailing: windowGeometry.safeArea.trailing)
