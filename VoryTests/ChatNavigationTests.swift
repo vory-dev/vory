@@ -67,4 +67,21 @@ import VoryCore
         #expect(!ChatNavigation.settlesAtMount(pathCount: 0))
         #endif
     }
+
+    /// #897: a stack made with nothing open asks for one more run at its first chat, and only then.
+    @Test @MainActor func aStackMadeEmptyAsksOnceAtItsFirstChat() {
+        let read = FirstChatRead(madeWithChat: false)
+        #expect(!read.take(pathCount: 0))
+        #expect(read.take(pathCount: 1))
+        #expect(!read.take(pathCount: 1))
+        #expect(!read.take(pathCount: 0))
+        #expect(!read.take(pathCount: 1))
+    }
+
+    @Test @MainActor func aStackMadeWithAChatNeverAsks() {
+        let read = FirstChatRead(madeWithChat: true)
+        #expect(!read.take(pathCount: 1))
+        #expect(!read.take(pathCount: 0))
+        #expect(!read.take(pathCount: 1))
+    }
 }

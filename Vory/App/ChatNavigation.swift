@@ -120,6 +120,12 @@ enum ChatNavigation {
 /// chat, a write that empties a path holding a chat is let go, and the stack is made again, once, on the next turn, from
 /// the path the model still holds. A person closes a chat only once it's shown, so a close is always taken; an emptying
 /// write after the stack was made again is taken too, as before.
+///
+/// Made with nothing open and then given its first chat as the app starts, the stack sometimes read the path and went on
+/// showing the placeholder, with the chat's row selected in the list (#897). So on iOS its body runs once more after that
+/// first read, on the main thread's next turn: once the update that read the path is over. Why the stack needs it isn't
+/// known. A stack made with a chat open is still left out: it settles too, and an extra run there could show the chat
+/// before a mount-time emptying write comes, turning the guard off early so that write would be taken.
 struct ChatDetailStack<Placeholder: View>: View {
     @Binding var path: NavigationPath
     @ViewBuilder var placeholder: () -> Placeholder
@@ -128,18 +134,36 @@ struct ChatDetailStack<Placeholder: View>: View {
     @State private var settling: Bool
     /// Bumped to make the stack again after a let-go write (#831).
     @State private var made = 0
+    /// Whether the stack has read its first chat (#897).
+    @State private var firstChat: FirstChatRead
+    /// Set once, after that read. The body reads it, so it runs again (#897).
+    @State private var ranAgain = false
 
     init(path: Binding<NavigationPath>, @ViewBuilder placeholder: @escaping () -> Placeholder) {
         _path = path
         self.placeholder = placeholder
-        _settling = State(initialValue: ChatNavigation.settlesAtMount(pathCount: path.wrappedValue.count))
+        let count = path.wrappedValue.count
+        _settling = State(initialValue: ChatNavigation.settlesAtMount(pathCount: count))
+        #if os(iOS)
+        _firstChat = State(initialValue: FirstChatRead(madeWithChat: count > 0))
+        #else
+        // Left out here: the fault hasn't been seen on the Mac.
+        _firstChat = State(initialValue: FirstChatRead(madeWithChat: true))
+        #endif
     }
 
-    /// The holder's binding, with the settle's let-go; a taken write keeps its own transaction (#831). Its closures
-    /// capture the three wrappers, never `self`, which holds the placeholder's non-Sendable closure.
+    /// The holder's binding, with the settle's let-go; a taken write keeps its own transaction (#831). The read of the
+    /// first chat asks for the body's one more run (#897). Its closures capture the wrappers, never `self`, which holds
+    /// the placeholder's non-Sendable closure.
     private var settledPath: Binding<NavigationPath> {
-        let path = _path, settling = _settling, made = $made
-        return Binding(get: { path.wrappedValue }, set: { new, transaction in
+        let path = _path, settling = _settling, made = $made, firstChat = _firstChat, ranAgain = $ranAgain
+        return Binding(get: {
+            let now = path.wrappedValue
+            if firstChat.wrappedValue.take(pathCount: now.count) {
+                Task { @MainActor [ranAgain] in ranAgain.wrappedValue = true }
+            }
+            return now
+        }, set: { new, transaction in
             guard ChatNavigation.takesDetailWrite(from: path.wrappedValue.count, to: new.count, settling: settling.wrappedValue) else {
                 #if DEBUG
                 ChatPathProbe.shared.note("detail drop \(path.wrappedValue.count)->\(new.count)")
@@ -160,6 +184,8 @@ struct ChatDetailStack<Placeholder: View>: View {
 
     var body: some View {
         let settling = _settling
+        // Read for the run it brings (#897).
+        let _ = ranAgain
         NavigationStack(path: settledPath) {
             placeholder()
                 .navigationDestination(for: ChatRoute.self) { route in
@@ -176,6 +202,21 @@ struct ChatDetailStack<Placeholder: View>: View {
         }
         .id(made)
         .environment(\.inChatsDetailColumn, true)
+    }
+}
+
+/// Whether a detail stack has read its first chat (#897). A plain class the stack keeps: the read comes while SwiftUI
+/// draws, when a view's state can't be written, and no view follows what is noted here.
+@MainActor final class FirstChatRead {
+    private var taken: Bool
+
+    init(madeWithChat: Bool) { taken = madeWithChat }
+
+    /// True once: at the first read of a path with a chat, in a stack made without one.
+    func take(pathCount: Int) -> Bool {
+        guard !taken, pathCount > 0 else { return false }
+        taken = true
+        return true
     }
 }
 
