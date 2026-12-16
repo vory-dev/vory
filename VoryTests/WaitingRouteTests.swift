@@ -385,6 +385,56 @@ import Testing
         }
     }
 
+    /// #946: the page under the open chat comes up after it and goes again, as one column turns to two (the open chat's old
+    /// page goes before that, or last but one) and as a swipe back is let go halfway. The open chat is still known to be open,
+    /// also with its page taken down for another tab, and a page that couldn't attach is the one to try again.
+    @Test(arguments: ["old page first", "old page later", "swipe let go"])
+    func aPageUnderneathComingAndGoingLeavesTheOpenChatKnown(order: String) throws {
+        let m = AppModel(), under = try someChat(other), open = try someChat(chat)
+        let covered = UUID(), old = UUID(), new = order == "swipe let go" ? old : UUID()
+        m.chatPath.append(row(other))
+        m.chatAppeared(under, page: covered, chatsRoute: row(other))
+        m.chatPath.append(row(chat))
+        m.chatAppeared(open, page: old, chatsRoute: row(chat))
+        m.chatGone(under, page: covered)
+        if order == "old page first" { m.chatGone(open, page: old) }
+        if new != old { m.chatAppeared(open, page: new, chatsRoute: row(chat)) }
+        m.chatAppeared(under, page: covered, chatsRoute: row(other))
+        if order == "old page later" { m.chatGone(open, page: old) }
+        m.chatGone(under, page: covered)
+        for anotherTab in [false, true] {
+            if anotherTab { m.chatGone(open, page: new) }
+            m.openStoredChat(id: chat, profile: nil)
+            #expect(m.takeRoute(gatewayUp: true) == nil, "the open chat would get a second copy on top, another tab in front: \(anotherTab)")
+            m.openStoredChat(id: other, profile: nil)
+            #expect(m.takeRoute(gatewayUp: true)?.storedSessionID == other, "the covered chat isn't opened")
+        }
+        open.resumeError = "refused"
+        m.openStoredChat(id: chat, profile: nil)
+        #expect(self.open(chat, in: m))
+        #expect(m.openTries[chat] == 1 && m.chatPath.count == 2, "a second page over the one that couldn't attach")
+    }
+
+    /// Back to the chat underneath: that one is the open one, whichever page goes or comes first.
+    @Test(arguments: ["swipe", "button, the page comes first", "button, the page goes first"])
+    func backLeavesTheChatUnderneathKnown(order: String) throws {
+        let m = AppModel(), under = try someChat(other), above = try someChat(chat), below = UUID(), top = UUID()
+        m.chatPath.append(row(other))
+        m.chatAppeared(under, page: below, chatsRoute: row(other))
+        m.chatPath.append(row(chat))
+        m.chatAppeared(above, page: top, chatsRoute: row(chat))
+        m.chatGone(under, page: below)
+        if order != "swipe" { m.chatPath.removeLast() }
+        if order == "button, the page goes first" { m.chatGone(above, page: top) }
+        m.chatAppeared(under, page: below, chatsRoute: row(other))
+        if order == "swipe" { m.chatPath.removeLast() }
+        if order != "button, the page goes first" { m.chatGone(above, page: top) }
+        m.openStoredChat(id: other, profile: nil)
+        #expect(m.takeRoute(gatewayUp: true) == nil, "the chat Back leads to would get a second copy on top")
+        m.openStoredChat(id: chat, profile: nil)
+        #expect(m.takeRoute(gatewayUp: true)?.storedSessionID == chat, "the chat left by Back isn't opened again")
+    }
+
     /// Beside the list, the open chat's row or its link changes nothing, so nothing is on its way either: said to be, it would
     /// stay so, and every later link to that chat would be dropped.
     @Test func aChatOpenBesideTheListIsNotComingAgain() throws {

@@ -241,20 +241,26 @@ final class AppModel {
     /// Each chat page on show, by the page's own id, in the order they appeared (`chatAppeared`, `chatGone`), with the tab it's
     /// on: everywhere but on the Duo a page stays on show while another tab is in front.
     @ObservationIgnored private var shownPages: [ShownPage] = []
-    private struct ShownPage { let page: UUID; let tab: AppTab; weak var chat: ChatSession? }
+    private struct ShownPage { let page: UUID; let tab: AppTab; weak var chat: ChatSession?; let chatsRoute: ChatRoute? }
+    /// The page in the Chats path that shows its chat, from now on.
+    private func shownOnChats(_ page: ShownPage) {
+        guard let route = page.chatsRoute, let chat = page.chat else { return }
+        lastChatsPage = ChatsPage(route: route, shownID: chat.storedID, chat: chat)
+        // Back in view after a switch, still with the chat of the gateway before.
+        if let runtime, chat.runtime !== runtime { lastChatsPage?.gatewayLeft = true }
+    }
     /// A chat page appearing: its chat is the one on screen. `tab`: the page's own, not the one in front: a chat that takes a
     /// while to open can appear behind another tab. `chatsRoute`: the page's route, when it stands in the Chats path.
     /// Only there does it end what is coming: a chat shown on Home's stack or a bot's isn't the one the list opened.
     func chatAppeared(_ chat: ChatSession, page: UUID, tab: AppTab, chatsRoute: ChatRoute? = nil) {
         shownPages.removeAll { $0.page == page || $0.chat == nil }
-        shownPages.append(ShownPage(page: page, tab: tab, chat: chat))
+        let shown = ShownPage(page: page, tab: tab, chat: chat, chatsRoute: chatsRoute)
+        shownPages.append(shown)
         visibleChatID = chat.storedID
         visibleChat = chat
-        guard let chatsRoute else { return }
+        guard chatsRoute != nil else { return }
         comingChat = nil
-        lastChatsPage = ChatsPage(route: chatsRoute, shownID: chat.storedID, chat: chat)
-        // Back in view after a switch, still with the chat of the gateway before.
-        if let runtime, chat.runtime !== runtime { lastChatsPage?.gatewayLeft = true }
+        shownOnChats(shown)
     }
     /// A chat page going. Across a fold the page going and the page coming can show the same chat, in either order: while
     /// another page still shows it, it stays the chat on screen and this returns true. Cleared by the page going, the side
@@ -264,8 +270,12 @@ final class AppModel {
     /// left open on another tab isn't on screen.
     @discardableResult
     func chatGone(_ chat: ChatSession, page: UUID) -> Bool {
-        let tab = shownPages.first { $0.page == page }?.tab
+        let gone = shownPages.first { $0.page == page }, tab = gone?.tab
         shownPages.removeAll { $0.page == page || $0.chat == nil }
+        // The same for the page noted as the Chats path's last: with the covered one noted, the open chat got a second copy
+        // on top when it was asked for (#946). With no page left there the one going stays noted: the path keeps its chat.
+        if let route = gone?.chatsRoute, lastChatsPage?.route == route, lastChatsPage?.chat === chat,
+           let up = shownPages.last(where: { $0.chatsRoute != nil }) { shownOnChats(up) }
         if shownPages.contains(where: { $0.chat === chat }) { return true }
         let stillUp = shownPages.last { $0.tab == tab }?.chat
         if visibleChatID == chat.storedID { visibleChatID = stillUp?.storedID }
