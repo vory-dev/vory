@@ -476,4 +476,119 @@ final class StockBarsAuditUITests: XCTestCase {
         shot("stock-wide-ipad-2-chat-open")
         XCTAssertTrue(row.exists && row.isHittable, "Chat list did not remain visible beside open chat on wide iPad")
     }
+
+    // MARK: 8. Normal iPhone: chat on Home -> link opens chat in Chats -> Back -> Home tab -> Back
+
+    private func assertFiveBottomTabsVisibleAndHittable(stop: String) {
+        let win = app.windows.firstMatch.frame
+        let expected = ["bots", "chats", "cron", "dashboard", "settings"]
+        let deadline = Date().addingTimeInterval(10)
+        var visibleIDs: [String] = []
+        while Date() < deadline {
+            let tabs = app.tabList().tabs.filter {
+                $0.button.exists && $0.button.isHittable && !$0.button.frame.isEmpty && $0.button.frame.intersects(win)
+            }
+            visibleIDs = tabs.map(\.id)
+            if expected.allSatisfy({ visibleIDs.contains($0) }) && visibleIDs.count == 5 {
+                break
+            }
+            pause(0.25)
+        }
+        XCTAssertNotNil(bottomStockTabBarFrame(), "\(stop): bottom stock tab bar is not on screen")
+        XCTAssertEqual(visibleIDs.count, 5, "\(stop): expected 5 hittable tabs, saw \(visibleIDs)")
+        for id in expected {
+            XCTAssertTrue(visibleIDs.contains(id), "\(stop): tab '\(id)' missing or not hittable (saw \(visibleIDs))")
+        }
+    }
+
+    private func assertNoTabsVisible(stop: String) {
+        let win = app.windows.firstMatch.frame
+        let hittable = app.tabList().tabs.filter {
+            $0.button.exists && $0.button.isHittable && !$0.button.frame.isEmpty && $0.button.frame.intersects(win)
+        }
+        XCTAssertTrue(hittable.isEmpty, "\(stop): tabs remained visible and hittable: \(hittable.map(\.id))")
+        let bar = app.tabBars.firstMatch
+        if bar.exists, !bar.frame.isEmpty, bar.frame.intersects(win) {
+            XCTAssertFalse(bar.isHittable, "\(stop): bottom tab bar remained hittable at \(bar.frame)")
+        }
+    }
+
+    func testCrossTabOpenChatBackRestoresFiveTabs() throws {
+        launch(tab: "dashboard", extra: ["-tabLayout", "", "-tabLayout.homeFirstApplied", "YES"])
+        defer { app.terminate() }
+
+        guard any("home.heading").waitForExistence(timeout: 30) else {
+            XCTFail("NOT TESTED: Home did not come up within 30 s")
+            return
+        }
+        pause(1.2)
+        guard isNarrowNonDuo(), bottomStockTabBarFrame() != nil else {
+            throw XCTSkip("NOT TESTED: normal iPhone with bottom stock tab bar required (window \(app.windows.firstMatch.frame))")
+        }
+        assertFiveBottomTabsVisibleAndHittable(stop: "home-root")
+        shot("stock-crosstab-1-home-root")
+
+        // Open a chat on Home from "Pick up where you left off".
+        let soilPredicate = NSPredicate(format: "label CONTAINS[c] 'Soil for the raised beds'")
+        let windowEl = app.windows.firstMatch
+        var homeRow = app.buttons.matching(soilPredicate).allElementsBoundByIndex.first(where: { $0.exists && $0.isHittable })
+        for _ in 0..<6 where homeRow == nil {
+            windowEl.swipeUp(velocity: .slow)
+            pause(0.4)
+            homeRow = app.buttons.matching(soilPredicate).allElementsBoundByIndex.first(where: { $0.exists && $0.isHittable })
+        }
+        guard let rowToTap = homeRow else {
+            XCTFail("NOT TESTED: 'Soil for the raised beds' row did not appear on Home")
+            return
+        }
+        rowToTap.tap()
+
+        let soilPill = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'chat.titlePill' AND label CONTAINS[c] 'Soil for the raised beds'"))
+            .firstMatch
+        guard soilPill.waitForExistence(timeout: 15), any("chat.dock").waitForExistence(timeout: 10) else {
+            XCTFail("NOT TESTED: Home chat did not open")
+            return
+        }
+        pause(1.0)
+        assertNoTabsVisible(stop: "home-chat")
+        shot("stock-crosstab-2-home-chat")
+
+        // A deep link opens a different chat in Chats while Home's chat stays open.
+        app.open(URL(string: "vory://chat/20261014_081500_sprout?profile=default")!)
+        let packingPill = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'chat.titlePill' AND label CONTAINS[c] 'Packing list'"))
+            .firstMatch
+        guard packingPill.waitForExistence(timeout: 20), any("chat.dock").waitForExistence(timeout: 10) else {
+            XCTFail("NOT TESTED: deep link did not open Packing list in Chats")
+            return
+        }
+        pause(1.0)
+        assertNoTabsVisible(stop: "chats-linked-chat")
+        shot("stock-crosstab-3-chats-linked-chat")
+
+        // Back from Chats' chat: five tabs must be in sight and hittable.
+        let chatsBack = try XCTUnwrap(app.appBack(ids: ["BackButton"], timeout: 10), "BackButton missing on linked Chats conversation")
+        chatsBack.tap()
+        pause(1.2)
+        assertFiveBottomTabsVisibleAndHittable(stop: "chats-after-back")
+        shot("stock-crosstab-4-chats-after-back")
+
+        // Tap the Home tab: Home's chat must still be open with no tabs in sight.
+        let homeTab = try XCTUnwrap(app.appTab("dashboard", title: "Home", timeout: 10), "Home tab missing after Chats Back")
+        homeTab.tap()
+        XCTAssertTrue(soilPill.waitForExistence(timeout: 15), "Home's open chat did not stay open after switching to Home tab")
+        XCTAssertTrue(any("chat.dock").waitForExistence(timeout: 10), "Home's open chat composer missing after switching to Home tab")
+        pause(1.0)
+        assertNoTabsVisible(stop: "home-chat-returned")
+        shot("stock-crosstab-5-home-chat-returned")
+
+        // Back from Home's chat: five tabs in sight and hittable again.
+        let homeBack = try XCTUnwrap(app.appBack(ids: ["BackButton"], timeout: 10), "BackButton missing on Home's still-open chat")
+        homeBack.tap()
+        XCTAssertTrue(any("home.heading").waitForExistence(timeout: 15), "Back from Home's chat did not return to Home")
+        pause(1.2)
+        assertFiveBottomTabsVisibleAndHittable(stop: "home-after-back")
+        shot("stock-crosstab-6-home-after-back")
+    }
 }
