@@ -227,6 +227,145 @@ final class DuoChatsSplitUITests: XCTestCase {
         print("DUO_SPLIT LINK DONE upright-\(look)")
     }
 
+    // MARK: - 3b. A Link From an Open Home Chat Into Upright Chats
+
+    /// Open Duo upright with a chat already open on Home (hiding the tab bar via `DuoTabBarHider`),
+    /// then a link opens a chat in Chats' detail column (where `DuoTabBarHider` is off): the tabs must
+    /// stay away at once and still be away 3 s later, printing readings every 50 ms.
+    func testUprightLinkFromOpenHomeChatKeepsTabsAway() throws {
+        let look = ProcessInfo.processInfo.environment["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"
+        launchDemo(look: look, probes: true, tab: "dashboard")
+        defer { app.terminate() }
+
+        guard byID("home.heading").waitForExistence(timeout: 30) else {
+            XCTFail("NOT TESTED: Home did not come up within 30 s")
+            return
+        }
+        let win = app.windows.firstMatch.frame
+        let startLayout = readStripLayoutReadout(stage: "home-link-start-\(look)")
+        guard startLayout.device == "duo", win.width >= 600, win.width < 700, win.height > win.width else {
+            throw XCTSkip("NOT TESTED: requires the open Duo upright (got \(Int(win.width))x\(Int(win.height)), device '\(startLayout.device ?? "missing")')")
+        }
+        pause(1.5)
+
+        // Open a chat on Home from "Pick up where you left off", scrolling via the window if needed.
+        let soilPredicate = NSPredicate(format: "label CONTAINS[c] 'Soil for the raised beds'")
+        let windowEl = app.windows.firstMatch
+        var homeChatRow = app.buttons.matching(soilPredicate).allElementsBoundByIndex.first(where: { $0.exists && $0.isHittable })
+        for _ in 0..<6 where homeChatRow == nil {
+            let from = windowEl.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+            let to = windowEl.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+            from.press(forDuration: 0.05, thenDragTo: to)
+            pause(0.5)
+            homeChatRow = app.buttons.matching(soilPredicate).allElementsBoundByIndex.first(where: { $0.exists && $0.isHittable })
+        }
+        guard let rowToTap = homeChatRow else {
+            XCTFail("NOT TESTED: 'Soil for the raised beds' row did not appear on Home")
+            return
+        }
+        rowToTap.tap()
+
+        let soilPill = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'chat.titlePill' AND label CONTAINS[c] 'Soil for the raised beds'"))
+            .firstMatch
+        guard soilPill.waitForExistence(timeout: 15), byID("chat.dock").waitForExistence(timeout: 10) else {
+            XCTFail("NOT TESTED: chat did not open on Home before link")
+            return
+        }
+        pause(1.0)
+        DuoTestHelpers.capturePicture(self, name: "duo-split-home-link-before-\(look)", app: app)
+        let beforeTabs = hittableTabTitles()
+        guard beforeTabs.isEmpty else {
+            XCTFail("NOT TESTED: tab bar was not hidden over Home's open chat before link (saw \(beforeTabs))")
+            return
+        }
+
+        // Open a different chat in Chats via deep link and sample every 50 ms for 3 s.
+        let packingPredicate = NSPredicate(format: "label CONTAINS[c] 'Packing list'")
+        let packingPill = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'chat.titlePill' AND label CONTAINS[c] 'Packing list'"))
+            .firstMatch
+        app.open(URL(string: "vory://chat/20261014_081500_sprout?profile=default")!)
+
+        struct Tick {
+            let t: TimeInterval
+            let packingShown: Bool
+            let columns: String
+            let tabBarFrame: CGRect
+            let tabShown: Bool
+            let tabs: [String]
+        }
+        var ticks: [Tick] = []
+        let start = Date()
+        let duration: TimeInterval = 3.0
+        let step: TimeInterval = 0.05
+        var nextAt = start
+        let end = start.addingTimeInterval(duration)
+
+        while true {
+            let now = Date()
+            let elapsed = now.timeIntervalSince(start)
+            if elapsed > duration + 0.005 { break }
+
+            let liveWin = app.windows.firstMatch.frame
+            let tabBar = app.tabBars.firstMatch
+            let tabBarExists = tabBar.exists
+            let tabBarFrame = tabBarExists ? tabBar.frame : .zero
+            let tabBarVisible = tabBarExists && !liveWin.isEmpty && !tabBarFrame.isEmpty && tabBarFrame.intersects(liveWin) && tabBar.isHittable
+            let tabs = hittableTabTitles()
+            let tabShown = tabBarVisible || !tabs.isEmpty
+            let geo = readGeometrySplitState()
+            let packingShown = packingPill.exists
+            let tick = Tick(
+                t: elapsed,
+                packingShown: packingShown,
+                columns: geo.columns ?? "-",
+                tabBarFrame: tabBarFrame,
+                tabShown: tabShown,
+                tabs: tabs
+            )
+            ticks.append(tick)
+            print(String(
+                format: "DUO_SPLIT HOME_LINK_SAMPLE upright-%@ t=%.3fs packing=%@ columns=%@ tabBar=(%.0f,%.0f,%.0f,%.0f) tabShown=%@ tabs=%@",
+                look,
+                elapsed,
+                packingShown ? "yes" : "no",
+                tick.columns,
+                Double(tabBarFrame.minX), Double(tabBarFrame.minY), Double(tabBarFrame.width), Double(tabBarFrame.height),
+                tabShown ? "yes" : "no",
+                tabs.joined(separator: ",")
+            ))
+
+            nextAt = nextAt.addingTimeInterval(step)
+            let after = Date()
+            if after >= end { break }
+            if nextAt > after {
+                pause(min(nextAt.timeIntervalSince(after), end.timeIntervalSince(after)))
+            } else {
+                nextAt = after
+            }
+        }
+
+        DuoTestHelpers.capturePicture(self, name: "duo-split-home-link-after-\(look)", app: app)
+        guard let first = ticks.first, let last = ticks.last else {
+            XCTFail("NOT TESTED: no 50 ms readings collected")
+            return
+        }
+        guard packingPill.exists || byID("chat.dock").exists else {
+            XCTFail("NOT TESTED: link did not open Packing list in Chats within 3 s")
+            return
+        }
+        let shownTicks = ticks.filter(\.tabShown)
+        let geo = readGeometrySplitState()
+        print("DUO_SPLIT HOME_LINK_SUMMARY upright-\(look) samples=\(ticks.count) tabShownCount=\(shownTicks.count) firstShown=\(first.tabShown) lastShown=\(last.tabShown) columns=\(geo.columns ?? "?") path=\(pathCount() ?? "?")")
+
+        XCTAssertFalse(first.tabShown, "upright-\(look): tabs appeared at once after link from Home's open chat (tabs=\(first.tabs) frame=\(first.tabBarFrame))")
+        XCTAssertFalse(last.tabShown, "upright-\(look): tabs were visible 3 s after link from Home's open chat (tabs=\(last.tabs) frame=\(last.tabBarFrame))")
+        XCTAssertEqual(shownTicks.count, 0, "upright-\(look): tabs appeared on \(shownTicks.count) of \(ticks.count) 50 ms readings")
+        XCTAssertEqual(geo.columns, "detailOnly", "upright-\(look): list must stay away over linked chat")
+        XCTAssertFalse(anyRowHittable(packingPredicate), "upright-\(look): list row stands over linked chat")
+    }
+
     // MARK: - 4. Turn From Side to Upright With a Chat Open
 
     /// Open Duo on its side with a chat open, turned upright: the chat stays at count 1, the list stays away,
