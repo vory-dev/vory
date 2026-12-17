@@ -175,23 +175,19 @@ extension XCUIApplication {
         return .none
     }
 
-    /// The front Back button: prefers a hittable match across `ids` (stock `BackButton`, `chat.back`, `page.back`)
-    /// so another tab's hidden Back in the hierarchy is not mistaken for the front page's Back.
+    /// The front Back button: returns the first hittable match across `ids` (stock `BackButton`, `chat.back`,
+    /// `page.back`), or nil when `timeout` expires so another tab's off-screen Back is never returned.
     func appBack(ids: [String] = ["BackButton", "chat.back", "page.back"], timeout: TimeInterval = 5) -> XCUIElement? {
         let end = Date().addingTimeInterval(timeout)
-        repeat {
+        while true {
             for id in ids {
                 if let b = buttons.matching(identifier: id).allElementsBoundByIndex.first(where: { $0.exists && $0.isHittable }) {
                     return b
                 }
             }
+            if Date() >= end { return nil }
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
-        } while Date() < end
-        for id in ids {
-            let b = buttons.matching(identifier: id).firstMatch
-            if b.exists, !b.frame.isEmpty { return b }
         }
-        return nil
     }
 
     /// True once none of `ids` stands hittable in the front hierarchy, polled every 0.25 s up to `timeout`.
