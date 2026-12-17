@@ -811,5 +811,27 @@ import UIKit
         #expect(!DuoTabBarHider.tabBarStandsAtTop(stage.tabs, isDuo: false))
         #expect(!DuoTabBarHider.tabBarVisiblyOnScreen(stage.tabs))
     }
+
+    /// Upright open Duo's split-view tab-bar handoff helper is strictly Duo-only and only true for Chats with a chat alone or pending.
+    @Test func duoSplitChatsKeepsBarHiddenOnlyOnUprightOpenDuoChats() {
+        #expect(!DuoTabBarHider.duoSplitChatsKeepsBarHidden(
+            isDuo: false, selectedTab: .chats, chatHasChatsAlone: true, chatsListOverlays: true, hasPendingChatRoute: true
+        ))
+        #expect(!DuoTabBarHider.duoSplitChatsKeepsBarHidden(
+            isDuo: true, selectedTab: .dashboard, chatHasChatsAlone: true, chatsListOverlays: true, hasPendingChatRoute: true
+        ))
+        #expect(!DuoTabBarHider.duoSplitChatsKeepsBarHidden(
+            isDuo: true, selectedTab: .chats, chatHasChatsAlone: false, chatsListOverlays: true, hasPendingChatRoute: false
+        ))
+        #expect(!DuoTabBarHider.duoSplitChatsKeepsBarHidden(
+            isDuo: true, selectedTab: .chats, chatHasChatsAlone: false, chatsListOverlays: false, hasPendingChatRoute: true
+        ))
+        #expect(DuoTabBarHider.duoSplitChatsKeepsBarHidden(
+            isDuo: true, selectedTab: .chats, chatHasChatsAlone: true, chatsListOverlays: true, hasPendingChatRoute: false
+        ))
+        #expect(DuoTabBarHider.duoSplitChatsKeepsBarHidden(
+            isDuo: true, selectedTab: .chats, chatHasChatsAlone: false, chatsListOverlays: true, hasPendingChatRoute: true
+        ))
+    }
 }
 #endif

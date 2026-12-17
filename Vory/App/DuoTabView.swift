@@ -1386,6 +1386,20 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
         return false
     }
 
+    /// True only on the upright open Duo when the Chats split view owns hiding the tab bar via SwiftUI
+    /// (`ChatsSplitPage`), either because a chat stands alone in the detail column or a pending route is
+    /// opening one on an active gateway. Always false off the Duo.
+    static func duoSplitChatsKeepsBarHidden(
+        isDuo: Bool = DuoState.shared.isDuo,
+        selectedTab: AppModel.AppTab = AppModel.shared.selectedTab,
+        chatHasChatsAlone: Bool = AppModel.shared.chatHasChatsAlone,
+        chatsListOverlays: Bool = AppModel.shared.chatsListOverlays,
+        hasPendingChatRoute: Bool = AppModel.shared.pendingRoute != nil && AppModel.shared.runtime != nil && !AppModel.shared.routeWaits
+    ) -> Bool {
+        guard isDuo, selectedTab == .chats else { return false }
+        return chatHasChatsAlone || (chatsListOverlays && hasPendingChatRoute)
+    }
+
     /// True when the destination view controller in `nav` (other than `leaving`, and not the stack's first page)
     /// hides the bottom bar. Checks `topViewController` once `leaving` is out, falling back to `tc`'s `.to` VC.
     static func destinationHidesBarInStack(
@@ -1499,7 +1513,7 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
         ) -> Bool {
             if let nav, let selected = tbc?.selectedViewController,
                !DuoTabBarHider.isDescendant(nav, of: selected) {
-                return DuoTabBarHider.selectedTabTopHidesBar(selected)
+                return DuoTabBarHider.selectedTabTopHidesBar(selected) || DuoTabBarHider.duoSplitChatsKeepsBarHidden()
             }
             if let nav {
                 return DuoTabBarHider.destinationHidesBarInStack(nav, excluding: stackVC, tc: tc)
