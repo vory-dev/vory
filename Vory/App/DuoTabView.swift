@@ -1343,8 +1343,19 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
         return nil
     }
 
+    /// True only where iPadOS places Apple's stock tabs in the floating top bar: an iPad with a regular
+    /// horizontal size class, never on iPhones, compact iPad windows, or the Duo.
+    static func tabBarStandsAtTop(_ tbc: UITabBarController, isDuo: Bool = DuoState.shared.isDuo) -> Bool {
+        guard !isDuo else { return false }
+        let traits = tbc.traitCollection
+        return traits.userInterfaceIdiom == .pad && traits.horizontalSizeClass == .regular
+    }
+
     static func tabBarVisiblyOnScreen(_ tbc: UITabBarController) -> Bool {
         if #available(iOS 18.0, *), tbc.isTabBarHidden { return false }
+        if #available(iOS 18.0, *), tabBarStandsAtTop(tbc) {
+            return tbc.viewIfLoaded?.window != nil
+        }
         let bar = tbc.tabBar
         guard let window = bar.window, !bar.isHidden, bar.alpha > 0.01, bar.layer.opacity > 0.01 else { return false }
         let frame = bar.convert(bar.bounds, to: window)

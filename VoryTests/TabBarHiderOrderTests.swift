@@ -713,5 +713,103 @@ import UIKit
     @Test(arguments: [false, true]) func crossTabChatSwitchAndReturnToHomeChatRestoresBarOnBack(_ overPushedPage: Bool) async throws {
         try await runCrossTabChatSwitch(newPageAppearsFirst: true, overPushedPage: overPushedPage, returnToHomeTabBeforeBack: true)
     }
+
+    /// Regular-width iPad (including 678x1024 half screen) renders tabs at the top with the bottom `tabBar` hidden:
+    /// `tabBarVisiblyOnScreen` must treat the bar as in sight while `!isTabBarHidden`, hide on push, and restore on Back.
+    @Test func topTabsOnRegularWidthHalfScreenIPadHideAndRestoreOnBack() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 678, height: 1024)
+        let tabs = Tabs()
+        tabs.traitOverrides.userInterfaceIdiom = .pad
+        tabs.traitOverrides.horizontalSizeClass = .regular
+        let first = FirstPage()
+        let nav = UINavigationController(rootViewController: first)
+        nav.tabBarItem = UITabBarItem(title: "Chats", image: UIImage(systemName: "bubble"), tag: 0)
+        let other = UIViewController()
+        other.tabBarItem = UITabBarItem(title: "More", image: UIImage(systemName: "ellipsis"), tag: 1)
+        tabs.viewControllers = [nav, other]
+        window.rootViewController = tabs
+        window.makeKeyAndVisible()
+        window.frame = CGRect(x: 0, y: 0, width: 678, height: 1024)
+        window.layoutIfNeeded()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+
+        let gotSize = "\(Int(window.bounds.width.rounded()))x\(Int(window.bounds.height.rounded()))"
+        try #require(
+            !DuoState.shared.isDuo,
+            "NOT TESTED: host is Duo; top-tab iPad placement does not apply on Duo"
+        )
+        try #require(
+            Int(window.bounds.width.rounded()) == 678
+                && Int(window.bounds.height.rounded()) == 1024
+                && tabs.traitCollection.userInterfaceIdiom == .pad
+                && tabs.traitCollection.horizontalSizeClass == .regular,
+            "NOT TESTED: host could not make a 678x1024 regular-width iPad window (got \(gotSize), idiom=\(tabs.traitCollection.userInterfaceIdiom.rawValue), hClass=\(tabs.traitCollection.horizontalSizeClass.rawValue))"
+        )
+
+        // Simulate iPadOS hiding the legacy bottom tabBar while floating top tabs are shown.
+        tabs.tabBar.isHidden = true
+        #expect(DuoTabBarHider.tabBarStandsAtTop(tabs))
+        #expect(DuoTabBarHider.tabBarVisiblyOnScreen(tabs), "regular-width iPad top tabs must count as in sight while !isTabBarHidden")
+
+        let page = HidingPage()
+        nav.pushViewController(page, animated: false)
+        attachHider(to: page)
+        window.layoutIfNeeded()
+        let deadline = Date().addingTimeInterval(3)
+        while !tabs.isTabBarHidden, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(tabs.isTabBarHidden, "hiding page did not hide top tabs on 678x1024 regular-width iPad")
+        #expect(!DuoTabBarHider.tabBarVisiblyOnScreen(tabs), "hidden top tabs must not count as in sight")
+
+        nav.popViewController(animated: false)
+        window.layoutIfNeeded()
+        let popDeadline = Date().addingTimeInterval(3)
+        while tabs.isTabBarHidden, Date() < popDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(!tabs.isTabBarHidden, "Back did not restore top tabs on 678x1024 regular-width iPad")
+        #expect(DuoTabBarHider.tabBarVisiblyOnScreen(tabs), "restored top tabs must count as in sight again")
+    }
+
+    /// Only non-Duo regular-width iPad uses the top-tab rule; compact iPad, every iPhone, and Duo keep bottom-bar visibility checks.
+    @Test func tabBarVisiblyOnScreenRespectsTopVsBottomPlacement() async throws {
+        let stage = try Stage()
+        defer { stage.close() }
+        try #require(!DuoState.shared.isDuo, "NOT TESTED: host is Duo")
+
+        stage.tabs.tabBar.isHidden = true
+        stage.tabs.traitOverrides.userInterfaceIdiom = .pad
+        stage.tabs.traitOverrides.horizontalSizeClass = .regular
+        stage.window.layoutIfNeeded()
+        try #require(
+            stage.tabs.traitCollection.userInterfaceIdiom == .pad && stage.tabs.traitCollection.horizontalSizeClass == .regular,
+            "NOT TESTED: traitOverrides did not apply pad/regular traits"
+        )
+        #expect(DuoTabBarHider.tabBarStandsAtTop(stage.tabs, isDuo: false))
+        #expect(!DuoTabBarHider.tabBarStandsAtTop(stage.tabs, isDuo: true))
+        #expect(DuoTabBarHider.tabBarVisiblyOnScreen(stage.tabs))
+        stage.tabs.setTabBarHidden(true, animated: false)
+        #expect(!DuoTabBarHider.tabBarVisiblyOnScreen(stage.tabs))
+        stage.tabs.setTabBarHidden(false, animated: false)
+
+        stage.tabs.traitOverrides.horizontalSizeClass = .compact
+        stage.window.layoutIfNeeded()
+        #expect(!DuoTabBarHider.tabBarStandsAtTop(stage.tabs, isDuo: false))
+        #expect(!DuoTabBarHider.tabBarVisiblyOnScreen(stage.tabs))
+
+        stage.tabs.traitOverrides.userInterfaceIdiom = .phone
+        stage.tabs.traitOverrides.horizontalSizeClass = .regular
+        stage.window.layoutIfNeeded()
+        #expect(!DuoTabBarHider.tabBarStandsAtTop(stage.tabs, isDuo: false))
+        #expect(!DuoTabBarHider.tabBarVisiblyOnScreen(stage.tabs))
+    }
 }
 #endif
