@@ -1371,19 +1371,79 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
         return false
     }
 
+    /// Follows only what is currently in front under `selected`: the selected tab, the top of each
+    /// navigation stack, visible page-view controllers, and only the visible column(s) of a split view.
     static func selectedTabTopHidesBar(_ selected: UIViewController) -> Bool {
         var queue: [UIViewController] = [selected]
+        var visited: Set<ObjectIdentifier> = []
         while !queue.isEmpty {
             let current = queue.removeFirst()
-            if let nav = current as? UINavigationController,
-               let top = nav.topViewController,
-               top !== nav.viewControllers.first,
-               top.hidesBottomBarWhenPushed {
-                return true
+            guard visited.insert(ObjectIdentifier(current)).inserted else { continue }
+            if let nav = current as? UINavigationController {
+                if let top = nav.topViewController {
+                    if top !== nav.viewControllers.first, top.hidesBottomBarWhenPushed {
+                        return true
+                    }
+                    queue.append(top)
+                }
+            } else if let tbc = current as? UITabBarController {
+                if let front = tbc.selectedViewController {
+                    queue.append(front)
+                }
+            } else if let split = current as? UISplitViewController {
+                queue.append(contentsOf: visibleSplitColumns(in: split))
+            } else if let page = current as? UIPageViewController {
+                if let shown = page.viewControllers {
+                    queue.append(contentsOf: shown)
+                }
+            } else {
+                queue.append(contentsOf: current.children)
             }
-            queue.append(contentsOf: current.children)
         }
         return false
+    }
+
+    /// Returns only the columns of `split` that are currently in front on screen: compact when collapsed,
+    /// `.secondary` alone when the list is away (`.secondaryOnly`), the overlay column(s) when the list
+    /// stands over the detail (`.oneOverSecondary`/`.twoOverSecondary`), and side-by-side columns otherwise.
+    static func visibleSplitColumns(in split: UISplitViewController) -> [UIViewController] {
+        if split.style == .unspecified {
+            if split.isCollapsed {
+                return split.viewControllers.first.map { [$0] } ?? []
+            }
+            switch split.displayMode {
+            case .secondaryOnly:
+                return split.viewControllers.last.map { [$0] } ?? []
+            case .oneOverSecondary:
+                return split.viewControllers.first.map { [$0] } ?? []
+            default:
+                return split.viewControllers
+            }
+        }
+        if split.isCollapsed {
+            if let compact = split.viewController(for: .compact) { return [compact] }
+            return split.viewControllers.first.map { [$0] } ?? []
+        }
+        switch split.displayMode {
+        case .secondaryOnly:
+            return split.viewController(for: .secondary).map { [$0] } ?? []
+        case .oneOverSecondary:
+            return split.viewController(for: .primary).map { [$0] } ?? []
+        case .twoOverSecondary:
+            return [split.viewController(for: .primary), split.viewController(for: .supplementary)].compactMap { $0 }
+        case .oneBesideSecondary:
+            return [split.viewController(for: .primary), split.viewController(for: .secondary)].compactMap { $0 }
+        case .twoBesideSecondary, .twoDisplaceSecondary:
+            return [
+                split.viewController(for: .primary),
+                split.viewController(for: .supplementary),
+                split.viewController(for: .secondary),
+            ].compactMap { $0 }
+        case .automatic:
+            return split.viewControllers
+        @unknown default:
+            return split.viewControllers
+        }
     }
 
     /// True only on the upright open Duo when the Chats split view owns hiding the tab bar via SwiftUI

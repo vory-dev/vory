@@ -833,5 +833,74 @@ import UIKit
             isDuo: true, selectedTab: .chats, chatHasChatsAlone: false, chatsListOverlays: true, hasPendingChatRoute: true
         ))
     }
+
+    /// `selectedTabTopHidesBar` follows only what is in front: never buried stack pages, never unselected tabs,
+    /// and in a split view only the visible column(s) (detail alone when `.secondaryOnly`).
+    @Test func selectedTabTopHidesBarFollowsOnlyFrontChildrenAndVisibleSplitColumns() throws {
+        // 1. Buried hiding page inside a nested stack underneath a non-hiding top page must be ignored.
+        let nestedRoot = UIViewController()
+        let nestedHiding = UIViewController()
+        nestedHiding.hidesBottomBarWhenPushed = true
+        let nestedNav = UINavigationController(rootViewController: nestedRoot)
+        nestedNav.pushViewController(nestedHiding, animated: false)
+
+        let buriedHost = UIViewController()
+        buriedHost.addChild(nestedNav)
+        nestedNav.didMove(toParent: buriedHost)
+        let frontPlain = UIViewController()
+        let outerNav = UINavigationController(rootViewController: UIViewController())
+        outerNav.pushViewController(buriedHost, animated: false)
+        outerNav.pushViewController(frontPlain, animated: false)
+        #expect(!DuoTabBarHider.selectedTabTopHidesBar(outerNav), "buried page below topViewController must not count")
+
+        // 2. Unselected child of a nested tab bar controller must be ignored.
+        let selectedNav = UINavigationController(rootViewController: UIViewController())
+        let hiddenTabNav = UINavigationController(rootViewController: UIViewController())
+        let hiddenTabPage = UIViewController()
+        hiddenTabPage.hidesBottomBarWhenPushed = true
+        hiddenTabNav.pushViewController(hiddenTabPage, animated: false)
+        let nestedTBC = UITabBarController()
+        nestedTBC.viewControllers = [selectedNav, hiddenTabNav]
+        nestedTBC.selectedIndex = 0
+        #expect(!DuoTabBarHider.selectedTabTopHidesBar(nestedTBC), "unselected tab child must not count")
+        nestedTBC.selectedIndex = 1
+        #expect(DuoTabBarHider.selectedTabTopHidesBar(nestedTBC), "selected tab child with hiding top must count")
+
+        // 3. Expanded split view in `.secondaryOnly`: hidden primary column's pushed hiding page is ignored;
+        //    detail column's pushed hiding page counts.
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 800, height: 800)
+        let split = UISplitViewController(style: .doubleColumn)
+        split.traitOverrides.horizontalSizeClass = .regular
+        let primaryNav = UINavigationController(rootViewController: UIViewController())
+        let primaryHiding = UIViewController()
+        primaryHiding.hidesBottomBarWhenPushed = true
+        primaryNav.pushViewController(primaryHiding, animated: false)
+        let detailNav = UINavigationController(rootViewController: UIViewController())
+        split.setViewController(primaryNav, for: .primary)
+        split.setViewController(detailNav, for: .secondary)
+        split.preferredDisplayMode = .secondaryOnly
+        window.rootViewController = split
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+
+        try #require(
+            !split.isCollapsed && split.displayMode == .secondaryOnly,
+            "NOT TESTED: host split view did not enter expanded secondaryOnly mode (collapsed=\(split.isCollapsed), mode=\(split.displayMode.rawValue))"
+        )
+        #expect(!DuoTabBarHider.selectedTabTopHidesBar(split), "hidden primary column must be ignored in secondaryOnly mode")
+
+        let detailHiding = UIViewController()
+        detailHiding.hidesBottomBarWhenPushed = true
+        detailNav.pushViewController(detailHiding, animated: false)
+        #expect(DuoTabBarHider.selectedTabTopHidesBar(split), "visible detail column hiding page must count in secondaryOnly mode")
+    }
 }
 #endif
