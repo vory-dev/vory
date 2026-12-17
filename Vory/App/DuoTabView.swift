@@ -1375,7 +1375,34 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
         return false
     }
 
+    /// True when the destination view controller in `nav` (other than `leaving`, and not the stack's first page)
+    /// hides the bottom bar. Checks `topViewController` once `leaving` is out, falling back to `tc`'s `.to` VC.
+    static func destinationHidesBarInStack(
+        _ nav: UINavigationController,
+        excluding leaving: UIViewController?,
+        tc: (any UIViewControllerTransitionCoordinator)? = nil
+    ) -> Bool {
+        let incoming: UIViewController? = {
+            if let top = nav.topViewController, top !== leaving {
+                return top
+            }
+            if let toVC = tc?.viewController(forKey: .to),
+               toVC !== leaving,
+               nav.viewControllers.contains(where: { $0 === toVC }) {
+                return toVC
+            }
+            return nil
+        }()
+        guard let incoming, incoming !== nav.viewControllers.first else { return false }
+        return incoming.hidesBottomBarWhenPushed
+    }
+
     final class Controller: UIViewController {
+        private struct WeakController {
+            weak var controller: Controller?
+        }
+        private static var owners: [ObjectIdentifier: WeakController] = [:]
+
         private var active: Bool
         private var didCoordinateHide = false
         /// Between `viewDidAppear` and `viewWillDisappear`.
@@ -1384,6 +1411,7 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
         private var restoreScheduledForCoordinatorID: ObjectIdentifier?
         private weak var coordinatedTBC: UITabBarController?
         private weak var coordinatedNav: UINavigationController?
+        private weak var coordinatedStackVC: UIViewController?
         private var trackSettlement: Bool
         private var onStripSettledChanged: ((Bool) -> Void)?
         private var stripTransition = DuoStripTrailingGate.TransitionState()
@@ -1427,12 +1455,61 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
             view = v
         }
 
+        private func claimOwnership(of tbc: UITabBarController) {
+            let key = ObjectIdentifier(tbc)
+            Self.owners = Self.owners.filter { $0.value.controller != nil }
+            if let previous = Self.owners[key]?.controller, previous !== self {
+                previous.didCoordinateHide = false
+                previous.restoreScheduledForCoordinatorID = nil
+            }
+            Self.owners[key] = WeakController(controller: self)
+            coordinatedTBC = tbc
+            didCoordinateHide = true
+        }
+
+        private func releaseOwnership() {
+            didCoordinateHide = false
+            restoreScheduledForCoordinatorID = nil
+            if let tbc = coordinatedTBC, Self.owners[ObjectIdentifier(tbc)]?.controller === self {
+                Self.owners.removeValue(forKey: ObjectIdentifier(tbc))
+            }
+        }
+
+        private func isInSelectedTab(_ nav: UINavigationController, of tbc: UITabBarController) -> Bool {
+            guard let selected = tbc.selectedViewController else { return true }
+            return DuoTabBarHider.isDescendant(nav, of: selected)
+        }
+
+        private func anotherHidingPageInFront(
+            in tbc: UITabBarController?,
+            nav: UINavigationController?,
+            stackVC: UIViewController?,
+            tc: (any UIViewControllerTransitionCoordinator)? = nil
+        ) -> Bool {
+            if let nav, let selected = tbc?.selectedViewController,
+               !DuoTabBarHider.isDescendant(nav, of: selected) {
+                return DuoTabBarHider.selectedTabTopHidesBar(selected)
+            }
+            if let nav {
+                return DuoTabBarHider.destinationHidesBarInStack(nav, excluding: stackVC, tc: tc)
+            }
+            return false
+        }
+
         func setActive(_ active: Bool) {
             let wasActive = self.active
             self.active = active
             applyHidesBottomBar()
             if wasActive, !active, didCoordinateHide {
-                restoreTabBarImmediately()
+                let pair = DuoTabBarHider.nearestNavStackChild(from: self)
+                let nav = pair?.nav ?? navigationController ?? coordinatedNav
+                let stackVC = pair?.stackVC ?? coordinatedStackVC
+                let tbc = nav?.tabBarController ?? coordinatedTBC
+                if anotherHidingPageInFront(in: tbc, nav: nav, stackVC: stackVC) {
+                    releaseOwnership()
+                } else {
+                    restoreTabBarImmediately()
+                }
             }
         }
 
@@ -1488,29 +1565,32 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
                   let tbc = pair.nav.tabBarController else { return }
             coordinatedTBC = tbc
             coordinatedNav = pair.nav
+            coordinatedStackVC = pair.stackVC
             restoreScheduledForCoordinatorID = nil
             if #available(iOS 18.0, *) {
                 let tc = pair.stackVC.transitionCoordinator ?? pair.nav.transitionCoordinator
+                var hidInThisTransition = false
                 _ = tc?.animate(alongsideTransition: { [weak self, weak tbc] _ in
                     guard let self, self.active, let tbc else { return }
                     if DuoTabBarHider.tabBarVisiblyOnScreen(tbc),
                        (tbc.tabBar.layer.animationKeys()?.isEmpty ?? true) {
                         tbc.setTabBarHidden(true, animated: false)
-                        self.didCoordinateHide = true
+                        self.claimOwnership(of: tbc)
+                        hidInThisTransition = true
                     }
                 }, completion: { [weak self, weak tbc] ctx in
-                    if ctx.isCancelled, let self, self.didCoordinateHide {
+                    if ctx.isCancelled, hidInThisTransition, let self, self.didCoordinateHide {
                         if let tbc, tbc.isTabBarHidden {
                             tbc.setTabBarHidden(false, animated: false)
                         }
-                        self.didCoordinateHide = false
+                        self.releaseOwnership()
                     }
                 }) ?? false
                 // A bar not hidden along with a transition goes a turn after `viewDidAppear` (`hideATurnLater`): hiding it lays out
                 // all the tabs hold at once, and this here can run in the very layout that puts the page in. With no transition at
                 // all, a bar in sight now was brought back by another tab while this chat stayed open, so it isn't hidden any more.
                 // With one, it can be a swipe back being let go, whose own end hides the bar again.
-                if tc == nil, DuoTabBarHider.tabBarVisiblyOnScreen(tbc) { didCoordinateHide = false }
+                if tc == nil, DuoTabBarHider.tabBarVisiblyOnScreen(tbc) { releaseOwnership() }
             }
         }
 
@@ -1525,8 +1605,50 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
                   let tbc = pair.nav.tabBarController else { return }
             coordinatedTBC = tbc
             coordinatedNav = pair.nav
-            if #available(iOS 18.0, *), DuoTabBarHider.tabBarVisiblyOnScreen(tbc) {
-                hideATurnLater()
+            coordinatedStackVC = pair.stackVC
+            if #available(iOS 18.0, *) {
+                if DuoTabBarHider.tabBarVisiblyOnScreen(tbc) {
+                    hideATurnLater()
+                } else if tbc.isTabBarHidden,
+                          pair.stackVC === pair.nav.topViewController,
+                          isInSelectedTab(pair.nav, of: tbc) {
+                    // Only the page in front owns a hidden bar: take over once settled with no transition running.
+                    if let tc = activeTransitionCoordinator(for: pair) {
+                        takeOverAfterTransition(tc: tc)
+                    } else {
+                        claimOwnership(of: tbc)
+                    }
+                }
+            }
+        }
+
+        /// Claims ownership of an already-hidden tab bar once `tc` completes and this page still stands in front.
+        private func takeOverAfterTransition(tc: any UIViewControllerTransitionCoordinator) {
+            let scheduled = tc.animate(alongsideTransition: nil, completion: { [weak self] _ in
+                DispatchQueue.main.async { [weak self] in
+                    self?.takeOverIfReady()
+                }
+            })
+            if !scheduled {
+                DispatchQueue.main.async { [weak self] in
+                    self?.takeOverIfReady()
+                }
+            }
+        }
+
+        private func takeOverIfReady() {
+            guard active, stands, !didCoordinateHide,
+                  let pair = DuoTabBarHider.nearestNavStackChild(from: self),
+                  pair.stackVC !== pair.nav.viewControllers.first,
+                  pair.stackVC === pair.nav.topViewController,
+                  activeTransitionCoordinator(for: pair) == nil,
+                  let tbc = pair.nav.tabBarController,
+                  isInSelectedTab(pair.nav, of: tbc) else { return }
+            coordinatedTBC = tbc
+            coordinatedNav = pair.nav
+            coordinatedStackVC = pair.stackVC
+            if #available(iOS 18.0, *), tbc.isTabBarHidden {
+                claimOwnership(of: tbc)
             }
         }
 
@@ -1541,10 +1663,18 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
                 guard self.active, self.stands, !self.didCoordinateHide,
                       let pair = DuoTabBarHider.nearestNavStackChild(from: self),
                       pair.stackVC !== pair.nav.viewControllers.first, pair.stackVC === pair.nav.topViewController,
-                      let tbc = pair.nav.tabBarController else { return }
-                if #available(iOS 18.0, *), DuoTabBarHider.tabBarVisiblyOnScreen(tbc) {
-                    tbc.setTabBarHidden(true, animated: false)
-                    self.didCoordinateHide = true
+                      let tbc = pair.nav.tabBarController,
+                      self.isInSelectedTab(pair.nav, of: tbc) else { return }
+                self.coordinatedTBC = tbc
+                self.coordinatedNav = pair.nav
+                self.coordinatedStackVC = pair.stackVC
+                if #available(iOS 18.0, *) {
+                    if DuoTabBarHider.tabBarVisiblyOnScreen(tbc) {
+                        tbc.setTabBarHidden(true, animated: false)
+                        self.claimOwnership(of: tbc)
+                    } else if tbc.isTabBarHidden, self.activeTransitionCoordinator(for: pair) == nil {
+                        self.claimOwnership(of: tbc)
+                    }
                 }
             }
         }
@@ -1559,6 +1689,7 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
             guard didCoordinateHide else { return }
             let pair = DuoTabBarHider.nearestNavStackChild(from: self)
             let nav = pair?.nav ?? navigationController ?? coordinatedNav
+            let stackVC = pair?.stackVC ?? coordinatedStackVC
             let tbc = nav?.tabBarController ?? coordinatedTBC
             let popping: Bool = {
                 if let pair {
@@ -1569,24 +1700,30 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
                 return isMovingFromParent || parent == nil
             }()
             guard popping, let tbc else { return }
-            restoreTabBar(using: tbc, tc: pair?.stackVC.transitionCoordinator ?? nav?.transitionCoordinator)
+            let tc = pair?.stackVC.transitionCoordinator ?? nav?.transitionCoordinator
+            // Another hiding page is coming in front: keep the flag in case an interactive swipe is cancelled.
+            if anotherHidingPageInFront(in: tbc, nav: nav, stackVC: stackVC, tc: tc) {
+                return
+            }
+            restoreTabBar(using: tbc, tc: tc)
         }
 
         override func viewDidDisappear(_ animated: Bool) {
             super.viewDidDisappear(animated)
             scheduleDisappearResetCheck()
             let pair = DuoTabBarHider.nearestNavStackChild(from: self)
+            let nav = pair?.nav ?? navigationController ?? coordinatedNav
+            let stackVC = pair?.stackVC ?? coordinatedStackVC
             let stillInStack = pair.map { p in p.nav.viewControllers.contains(where: { $0 === p.stackVC }) } ?? false
-            let tbc = pair?.nav.tabBarController ?? coordinatedTBC ?? navigationController?.tabBarController ?? coordinatedNav?.tabBarController
+            let tbc = nav?.tabBarController ?? coordinatedTBC
             let leftSelectedTab: Bool = {
-                guard let pair, let selected = tbc?.selectedViewController else { return false }
-                return !DuoTabBarHider.isDescendant(pair.nav, of: selected)
+                guard let nav, let selected = tbc?.selectedViewController else { return false }
+                return !DuoTabBarHider.isDescendant(nav, of: selected)
             }()
-            // If the newly selected tab's top page also hides the tab bar, clear our flag and leave the bar alone.
-            if leftSelectedTab, let selected = tbc?.selectedViewController,
-               DuoTabBarHider.selectedTabTopHidesBar(selected) {
-                didCoordinateHide = false
-                restoreScheduledForCoordinatorID = nil
+            // If another hiding page is now in front (on another tab, below after pop, or pushed on top),
+            // clear our flag and leave the bar hidden.
+            if anotherHidingPageInFront(in: tbc, nav: nav, stackVC: stackVC) {
+                releaseOwnership()
                 return
             }
             // Restore when popped or when another tab was selected (the target tab may have a pushed page open
@@ -1612,13 +1749,17 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
                 return
             }
             let nav = pair?.nav ?? navigationController ?? coordinatedNav
+            let stackVC = pair?.stackVC ?? coordinatedStackVC
             let tbc = nav?.tabBarController ?? coordinatedTBC
             guard let tbc else {
-                didCoordinateHide = false
-                restoreScheduledForCoordinatorID = nil
+                releaseOwnership()
                 return
             }
             let tc = pair?.stackVC.transitionCoordinator ?? nav?.transitionCoordinator
+            if anotherHidingPageInFront(in: tbc, nav: nav, stackVC: stackVC, tc: tc) {
+                releaseOwnership()
+                return
+            }
             if tc == nil, restoreScheduledForCoordinatorID != nil {
                 return
             }
@@ -1631,20 +1772,30 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
                     let cid = ObjectIdentifier(tc)
                     if restoreScheduledForCoordinatorID == cid { return }
                     restoreScheduledForCoordinatorID = cid
-                    let scheduled = tc.animate(alongsideTransition: { [weak tbc] _ in
+                    var restoredInThisTransition = false
+                    let scheduled = tc.animate(alongsideTransition: { [weak self, weak tbc] _ in
+                        if let self {
+                            let pair = DuoTabBarHider.nearestNavStackChild(from: self)
+                            let nav = pair?.nav ?? self.navigationController ?? self.coordinatedNav
+                            let stackVC = pair?.stackVC ?? self.coordinatedStackVC
+                            if self.anotherHidingPageInFront(in: tbc, nav: nav, stackVC: stackVC) {
+                                return
+                            }
+                        }
                         if let tbc, tbc.isTabBarHidden {
                             tbc.setTabBarHidden(false, animated: false)
+                            restoredInThisTransition = true
                         }
                     }, completion: { [weak self, weak tbc] ctx in
                         if self?.restoreScheduledForCoordinatorID == cid {
                             self?.restoreScheduledForCoordinatorID = nil
                         }
                         if ctx.isCancelled {
-                            if let tbc, !tbc.isTabBarHidden {
+                            if restoredInThisTransition, let tbc, !tbc.isTabBarHidden {
                                 tbc.setTabBarHidden(true, animated: false)
                             }
                         } else {
-                            self?.didCoordinateHide = false
+                            self?.releaseOwnership()
                         }
                     })
                     if scheduled { return }
@@ -1652,11 +1803,9 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
                 if tbc.isTabBarHidden {
                     tbc.setTabBarHidden(false, animated: false)
                 }
-                didCoordinateHide = false
-                restoreScheduledForCoordinatorID = nil
+                releaseOwnership()
             } else {
-                didCoordinateHide = false
-                restoreScheduledForCoordinatorID = nil
+                releaseOwnership()
             }
         }
 
@@ -1667,13 +1816,14 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
                     tbc.setTabBarHidden(false, animated: false)
                 }
             }
-            didCoordinateHide = false
-            restoreScheduledForCoordinatorID = nil
+            releaseOwnership()
         }
 
         private func applyHidesBottomBar(startingFrom vc: UIViewController? = nil) {
             guard let pair = DuoTabBarHider.nearestNavStackChild(from: vc ?? self),
                   pair.stackVC !== pair.nav.viewControllers.first else { return }
+            coordinatedNav = pair.nav
+            coordinatedStackVC = pair.stackVC
             if pair.stackVC.hidesBottomBarWhenPushed != active {
                 pair.stackVC.hidesBottomBarWhenPushed = active
             }

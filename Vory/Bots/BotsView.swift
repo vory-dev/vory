@@ -699,6 +699,7 @@ struct BotDetailView: View {
 struct RoomView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(AppModel.self) private var model
+    @Environment(\.wideLayout) private var wide
     var room: Room
     /// The first message, when the chat was started from the compose sheet.
     var initialText: String? = nil
@@ -838,7 +839,13 @@ struct RoomView: View {
             }
             // A chat: the tab bar steps aside so the composer sits at the bottom, as in a single chat.
             .hidesTabBar()
-            .hidesStockTabBar()
+            #if os(iOS)
+            .background {
+                if model.isDuo || StockBars.enabled {
+                    DuoTabBarHider(active: (model.isDuo && !wide && !inDetailColumn) || StockBars.pageHidesTabBar(isDuo: model.isDuo, wide: wide, alsoWide: false))
+                }
+            }
+            #endif
             .safeAreaInset(edge: .bottom) {
                 HStack {
                     TextField("Message the group", text: $text, axis: .vertical).lineLimit(1...4).padding(.vertical, 6)
