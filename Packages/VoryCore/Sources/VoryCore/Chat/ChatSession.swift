@@ -575,12 +575,48 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
 
     // MARK: Lifecycle
 
+    /// A create's identity, kept per chat: the LEGACY wire's `idempotency_key`
+    /// (`tui_gateway/contracts/sessions.py`, #65410). Minted on the first `session.create` of
+    /// this chat and reused verbatim on every retry of that same create — a reply lost in
+    /// transit must not mint a second draft. Cleared once the create has answered (the chat has
+    /// an id, so a NEW create starts a NEW key), and never sent on the canonical wire, which
+    /// refuses a key it does not declare (#665).
+    @ObservationIgnored private var createIdempotencyKey: String?
+
+    /// The refusal a backend predating #65410 gives for a create key its contract doesn't declare
+    /// (`tui_gateway/contracts/registry.py::validate_params`: "invalid params for session.create:
+    /// idempotency_key: …"). Matched on the field the refusal names, so a refusal of some other
+    /// create field is rethrown, not answered by dropping a key the backend never complained about.
+    static func isCreateKeyRefusal(_ e: RPCError) -> Bool {
+        e.message.contains("invalid params for session.create: idempotency_key")
+    }
+
     public func create(cwd: String? = nil) async throws {
         // No "cols": Hermes's canonical create (v0.23.0's session authority) refuses a key it doesn't declare, and the
         // legacy create takes the 80 it would have said by default (#665). session.resume still sends it.
         var params: [String: JSONValue] = [:]
         if let cwd, !cwd.isEmpty { params["cwd"] = .string(cwd); params["cwd_explicit"] = .bool(true) }
-        let r = try await rpc("session.create", params)
+        // A create whose reply never lands is re-sent as the SAME logical create: the legacy
+        // `idempotency_key` makes the owner answer the original draft instead of minting a
+        // second one (t_d9e40a18). Canonical refuses an undeclared key, so it rides legacy only.
+        if !runtime.sessionAuthority {
+            let key = createIdempotencyKey ?? UUID().uuidString
+            createIdempotencyKey = key
+            params["idempotency_key"] = .string(key)
+        }
+        let r: JSONValue
+        do {
+            r = try await rpc("session.create", params)
+        } catch let e as RPCError {
+            // A backend predating #65410 refuses the key it does not declare: drop it and send
+            // the create once more, bare. A working create beats a duplicate-proof one.
+            guard !runtime.sessionAuthority, Self.isCreateKeyRefusal(e) else { throw e }
+            createIdempotencyKey = nil
+            params.removeValue(forKey: "idempotency_key")
+            r = try await rpc("session.create", params)
+        }
+        // Definitive: this chat has an id, so the next create starts a new key.
+        createIdempotencyKey = nil
         runtimeID = r["session_id"]?.stringValue ?? ""
         storedID = r["stored_session_id"]?.stringValue ?? runtimeID
         noteAttach(r)
