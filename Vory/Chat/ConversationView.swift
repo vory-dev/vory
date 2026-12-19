@@ -128,6 +128,9 @@ struct ConversationView: View {
     /// the dock (the command list) instead of lifting the dock, which left the composer under
     /// the keyboard.
     @State private var sentInitial = false
+    /// The "Ask in a New Chat" words (#875) are seeded once: after the person edits or clears
+    /// the composer it is theirs, even when `open()` runs again as the page comes back (#450).
+    @State private var seededPrefill = false
     @State private var voiceStarted = false
     @State private var confirming: ApprovalConfirm?
     private var confirmTitle: String { confirming?.choice == "deny" ? "Deny this action?" : "Allow this action?" }
@@ -448,6 +451,12 @@ struct ConversationView: View {
                     do { try await fresh.setReasoning(r) } catch { fresh.banner = error.localizedDescription }
                 }
                 chat = fresh
+            }
+            // The "Ask in a New Chat" words (#875): they sit in the composer, unsent, ahead of
+            // any draft (the route's words are the fresher ones), and they seed once.
+            if let chat, !seededPrefill, let prefill = route.prefillText, !prefill.isEmpty {
+                seededPrefill = true
+                composerText = prefill
             }
             if let chat, composerText.isEmpty, let draft = ComposerDrafts.load(for: chat) { composerText = draft }
             // The compose sheet's model, when the gateway asks before it applies: the chat shows with the question, and

@@ -45,4 +45,14 @@ import VoryCore
         let roomBack = try JSONDecoder().decode(RoomRoute.self, from: JSONEncoder().encode(room))
         #expect(roomBack == room)
     }
+
+    @Test func theNewChatPrefillRidesTheRouteButIsNotSaved() throws {
+        // #875: the "Ask in a New Chat" words wait in the composer, and the composer draft
+        // already keeps them — a route saved and restored does not carry them a second time.
+        let route = ChatRoute(storedID: nil, profile: "work", initialText: "sent now", prefillText: "kept waiting")
+        let back = try JSONDecoder().decode(ChatRoute.self, from: JSONEncoder().encode(route))
+        #expect(back.prefillText == nil)
+        #expect(back.initialText == "sent now")
+        #expect(back.profile == "work")
+    }
 }

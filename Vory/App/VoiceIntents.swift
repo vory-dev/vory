@@ -77,6 +77,48 @@ struct NewChatIntent: AppIntent {
     }
 }
 
+/// A new chat carrying words: opens Vory on a brand-new chat with the text waiting in the
+/// composer, or sent right away with "Send immediately" (#875). The New Chat lane with a
+/// message on it; the "Siri" chat belongs to "Ask Vory" alone, and this never files into it.
+struct AskInNewChatIntent: AppIntent {
+    static let title: LocalizedStringResource = "Ask in a New Chat"
+    static let description = IntentDescription("Opens a new chat in Vory with your text in it, sent right away if you choose.")
+    static let openAppWhenRun = true
+
+    @Parameter(title: "Message", requestValueDialog: "What do you want to ask?")
+    var message: String
+    /// Which bot: the default one when none is named (#310).
+    @Parameter(title: "Bot")
+    var bot: BotEntity?
+    /// Yes: the text goes out as the new chat's first message. No (the default): it waits in
+    /// the composer, for a look before it sends.
+    @Parameter(title: "Send immediately", default: false)
+    var sendImmediately: Bool
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Ask \(\.$message) in a new chat") {
+            \.$bot
+            \.$sendImmediately
+        }
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        #if os(macOS)
+        MacWindow.bringMainForward()
+        #endif
+        // A value that is only whitespace (piped in, or typed into the dialog) opens the plain
+        // New Chat lane — an empty, focused composer — not a chat full of blanks (#875).
+        let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty {
+            AppModel.shared.requestNewChat(profile: bot?.id)
+        } else {
+            AppModel.shared.requestNewChat(profile: bot?.id, message: text, sendImmediately: sendImmediately)
+        }
+        return .result()
+    }
+}
+
 /// "What's my bot doing?": what is running and how many approvals wait, in a sentence or two.
 struct BotStatusIntent: AppIntent {
     static let title: LocalizedStringResource = "Bot Status"
@@ -165,6 +207,9 @@ struct VoryShortcuts: AppShortcutsProvider {
         AppShortcut(intent: NewChatIntent(),
                     phrases: ["New chat in \(.applicationName)", "Start a new chat in \(.applicationName)", "New chat with \(\.$bot) in \(.applicationName)"],
                     shortTitle: "New Chat", systemImageName: "square.and.pencil")
+        AppShortcut(intent: AskInNewChatIntent(),
+                    phrases: ["Ask in a new chat in \(.applicationName)", "Ask \(.applicationName) in a new chat", "Ask \(\.$bot) in a new chat in \(.applicationName)"],
+                    shortTitle: "Ask in a New Chat", systemImageName: "text.append")
         AppShortcut(intent: BotStatusIntent(),
                     phrases: ["What is my bot doing in \(.applicationName)", "\(.applicationName) status", "What is \(\.$bot) doing in \(.applicationName)"],
                     shortTitle: "Bot Status", systemImageName: "waveform.path.ecg")

@@ -8,6 +8,9 @@ struct ChatRoute: Hashable, Codable {
     var profile: String?
     /// Sent as soon as the chat opens: the first message typed in the compose sheet.
     var initialText: String? = nil
+    /// Waits in the composer, unsent, when the chat opens (the "Ask in a New Chat" Shortcut,
+    /// #875). Not restored with a saved route: the composer draft already keeps these words.
+    var prefillText: String? = nil
     /// Files picked in the compose sheet; staged into the chat and sent with the first message.
     var initialAttachments: [AttachmentPreview] = []
     /// Another bot's chat opened from a "Messaged X" notice: the transcript, no composer, no cards.
@@ -523,13 +526,20 @@ struct ChatListView: View {
     #endif
 
     /// The compose circle's tap: a fresh chat with the current bot, in the project the list is
-    /// narrowed to, with nothing to fill in first.
+    /// narrowed to, with nothing to fill in first. The "Ask in a New Chat" Shortcut rides the
+    /// same request (#875), carrying words for this chat alone.
     private func openFreshChat() {
+        // Taken before the guard: a request answered elsewhere, or dropped, must not leave its
+        // words for the next plain New Chat.
+        let handoff = model.takeNewChatHandoff()
         guard model.selectedTab == .chats, let runtime else { returnFromCompose(); return }
         let profile = model.composeProfile ?? runtime.selectedProfile
         var cwd: String? = nil
         if !prefs.projectFilter.isEmpty, prefs.projectFilter != "__none__" { cwd = runtime.projects.project(id: prefs.projectFilter)?.startPath }
-        open(ChatRoute(storedID: nil, title: nil, profile: profile, cwd: cwd), returningTo: model.composeReturnTab)
+        open(ChatRoute(storedID: nil, title: nil, profile: profile,
+                       initialText: handoff?.sendImmediately == true ? handoff?.text : nil,
+                       prefillText: handoff?.sendImmediately == true ? nil : handoff?.text,
+                       cwd: cwd), returningTo: model.composeReturnTab)
     }
 
     /// A fresh chat with the bot asked for (else the selected one), in the filter's project,
