@@ -33,14 +33,18 @@ from __future__ import annotations
 import asyncio
 import glob
 import hashlib
+import http.client
+import io
 import json
 import logging
 import os
+import socket
 import ssl
 import subprocess
 import sys
 import time
 import re
+import urllib.error
 import urllib.parse
 import uuid
 from pathlib import Path
@@ -54,7 +58,7 @@ except ImportError as exc:  # pragma: no cover
 log = logging.getLogger("hermes-push")
 
 # Keep in step with plugin/vory-push/plugin.yaml; the app compares the two.
-VERSION = "1.0.41"
+VERSION = "1.0.43"
 USER_AGENT = f"Vory-Push/{VERSION} (Hermes companion)"
 try:
     # Fingerprint of the code actually running: the app compares it with the copy it ships, so a
@@ -62,6 +66,12 @@ try:
     SCRIPT_SHA256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 except Exception:  # noqa: BLE001
     SCRIPT_SHA256 = ""
+
+# How many refused ids are remembered. A sweep every store answered 404 to is a permanent refusal
+# (no store creates a row for a run after the fact), so the id is never asked about again; this is
+# only the ceiling on that memory, oldest shield first out. Runs that no store ever keeps
+# (`local-` runs, kanban workers — see _never_kept) are skipped outright and never need a shield.
+PROBE_MISS_LIMIT = 4096
 
 
 _CONF_PATH: Path | None = None
@@ -299,6 +309,61 @@ _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 #: What the app shows when the configured session token was refused and this machine's Webapp token can't stand in.
 #: ("rejected", not "refused": describe_error reads "refused" as nothing listening.)
 REFUSED_SESSION_TOKEN = "the gateway rejected the companion's session token: set the companion up again from the app's Companion screen"
+
+
+def _local_dial_url(url: str, _addrs=None, _resolve=None) -> str:
+    """The URL to dial for `url`: loopback when the address it names belongs to this machine.
+
+    A companion configured with the machine's own tailnet or LAN address would otherwise make the
+    box dial itself through Tailscale's encryption — every request a socket whose two ends sit in
+    one process. Only a plain http URL is rewritten: an https one may terminate at a proxy or
+    tunnel that only the real name reaches, and an unresolvable or foreign host is dialed exactly
+    as configured. The app-facing URL (public_url, pushes, status) stays the configured one."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host, port = parts.hostname or "", parts.port
+    except ValueError:
+        return url
+    if not host or host in _LOOPBACK_HOSTS or (parts.scheme or "http") != "http":
+        return url
+    if _addrs is None:
+        _addrs = _machine_addresses
+    if _resolve is None:
+        _resolve = _resolved_addresses
+    try:
+        mine, answers = _addrs(), _resolve(host)
+    except OSError:
+        return url
+    if not (mine & answers):
+        return url
+    netloc = "127.0.0.1" + (f":{port}" if port else "")
+    return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path, parts.query, ""))
+
+
+def _machine_addresses() -> set:
+    """Every IPv4 address owned by an interface of this machine (loopback, LAN, tailscale).
+    Raises where the platform has no interface list (Windows: no socket.if_addrs) — the caller
+    then dials the URL exactly as configured, which is what it does today."""
+    if_addrs = getattr(socket, "if_addrs", None)
+    if if_addrs is None:
+        raise OSError("this platform has no interface address list")
+    return {str(a[4][0]) for lst in if_addrs().values() for a in lst if a[0] == socket.AF_INET}
+
+
+def _resolved_addresses(host: str) -> set:
+    return {ai[4][0] for ai in socket.getaddrinfo(host, None, socket.AF_INET)}
+
+
+#: Live runs that no store ever keeps: the kanban board's worker sessions ride the live list with
+#: `source: kanban`, and a worker's own session and one-off runs carry a `local-` stored key. Every
+#: store answers such an id with a permanent 404 — asking was measured at one sweep of every
+#: profile's store per untracked id per discovery pass (278 sweeps of 11 stores in 100 minutes on a
+#: busy board), and mirroring one could never attach.
+_NEVER_KEPT_SOURCES = frozenset({"kanban"})
+
+
+def _never_kept(row: dict, stored: str) -> bool:
+    return stored.startswith("local-") or str(row.get("source") or "") in _NEVER_KEPT_SOURCES
 
 _CREDENTIAL_IN_URL = re.compile(r"([?&](?:token|ticket)=)[^&\s'\"<>]*")
 
@@ -569,12 +634,16 @@ UNKNOWN_CAPABILITIES_HINT = ("vory-push: this Hermes does not know client.capabi
 
 class Gateway:
     def __init__(self) -> None:
-        #: Exactly the URL the user typed in the app; nothing else is tried.
-        self.url = env("HERMES_PUSH_GATEWAY_URL").rstrip("/")
-        if not self.url:
+        #: Exactly the URL the user typed in the app; nothing else is tried, except a URL naming
+        #: this very machine, which is dialed over loopback (see _local_dial_url).
+        configured = env("HERMES_PUSH_GATEWAY_URL").rstrip("/")
+        if not configured:
             sys.exit("set HERMES_PUSH_GATEWAY_URL")
         #: The URL the phone uses: pushes carry it so the app can route to the right connection.
-        self.public_url = env("HERMES_PUSH_PUBLIC_URL").rstrip("/") or self.url
+        self.public_url = env("HERMES_PUSH_PUBLIC_URL").rstrip("/") or configured
+        self.url = _local_dial_url(configured)
+        if self.url != configured:
+            log.info("the gateway URL names this machine; dialing it as %s", self.url)
         #: How the last connection was made, for the status heartbeat.
         self.transport = ""
         self.token = env("HERMES_PUSH_GATEWAY_TOKEN")
@@ -594,6 +663,8 @@ class Gateway:
         self.token_refused = False
         self._said_webapp = False
         self.ws = None
+        #: The one kept-alive REST connection (see _connection). None until the first request.
+        self._conn: http.client.HTTPConnection | None = None
         #: Whether the gateway took client.capabilities (None until connected): an older Hermes
         #: does not know it, and runs on without it (#400).
         self.server_requests: bool | None = None
@@ -632,17 +703,72 @@ class Gateway:
             self._said_webapp = True
         return webapp
 
+    def _connection(self) -> http.client.HTTPConnection:
+        """The one keep-alive connection to the gateway: opened on first use, kept for the next
+        request. The companion's REST asks come in bursts a second apart; a fresh connection per
+        ask made the dashboard accept and tear down hundreds of sockets an hour for it alone."""
+        if self._conn is None:
+            parts = urllib.parse.urlsplit(self.url)
+            host = parts.hostname or "127.0.0.1"
+            if (parts.scheme or "http") == "https":
+                self._conn = http.client.HTTPSConnection(host, parts.port or 443, timeout=20)
+            else:
+                self._conn = http.client.HTTPConnection(host, parts.port or 80, timeout=20)
+        return self._conn
+
+    def _drop_connection(self) -> None:
+        conn, self._conn = self._conn, None
+        if conn is not None:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def _send(self, method: str, path: str, headers: dict, body: bytes | None, _hops: int = 0) -> dict:
+        """One request over the kept-alive connection, answering with the parsed JSON exactly as
+        urlopen did — a redirect is followed, an error status raised as urllib's HTTPError.
+        A connection the gateway closed while it sat idle answers nothing to the first try; that one
+        is retried on a fresh connection, which is the price of keep-alive and paid only when the
+        request got no answer at all (so nothing is ever sent twice)."""
+        url = self.url + path
+        reused = self._conn is not None
+        for attempt in (1, 2):
+            try:
+                conn = self._connection()
+                conn.request(method, path, body=body, headers=headers)
+                resp = conn.getresponse()
+                raw = resp.read()
+                break
+            except (http.client.HTTPException, OSError) as exc:
+                self._drop_connection()
+                if attempt == 1 and reused:
+                    continue
+                raise urllib.error.URLError(exc) from exc
+        if resp.status in (301, 302, 303, 307, 308) and _hops < 5:
+            loc = resp.getheader("Location")
+            if loc:
+                nxt = urllib.parse.urljoin(url, loc)
+                parts, here = urllib.parse.urlsplit(nxt), urllib.parse.urlsplit(self.url)
+                if (parts.scheme, parts.netloc) != (here.scheme, here.netloc):
+                    raise urllib.error.URLError(f"redirected off {here.netloc}")
+                # As urlopen did: a 301/302/303 is asked again as a GET without the body.
+                if resp.status in (301, 302, 303):
+                    method, body = "GET", None
+                return self._send(method, parts.path + (f"?{parts.query}" if parts.query else ""),
+                                  headers, body, _hops + 1)
+        if 200 <= resp.status < 300:
+            return json.loads(raw.decode())
+        raise urllib.error.HTTPError(url, resp.status, resp.reason or "", resp.headers, io.BytesIO(raw))
+
     def _http(self, method: str, path: str, body: dict | None = None, *, _retry: bool = True) -> dict:
         import urllib.error
-        import urllib.request
-        headers = {**self.headers, "Accept": "application/json", "Content-Type": "application/json"}
+        headers = {**self.headers, "Accept": "application/json", "Content-Type": "application/json",
+                   "Connection": "keep-alive"}
         if self.token_refused:
             headers["X-Hermes-Session-Token"] = self._session_token()
-        req = urllib.request.Request(self.url + path, method=method, headers=headers,
-                                     data=json.dumps(body).encode() if body is not None else None)
+        data = json.dumps(body).encode() if body is not None else None
         try:
-            with urllib.request.urlopen(req, timeout=20) as r:
-                return json.loads(r.read().decode())
+            return self._send(method, path, headers, data)
         except urllib.error.HTTPError as exc:
             if exc.code == 401 and _retry and self.refresh_token and self.refresh():
                 return self._http(method, path, body, _retry=False)
@@ -757,6 +883,9 @@ class Gateway:
                 await ws.close()
             except Exception:  # noqa: BLE001
                 pass
+        # The kept-alive REST connection goes with the socket it serves: a reconnect means the
+        # way to the gateway moved, and a dead kept connection only costs one fresh try.
+        self._drop_connection()
 
     async def _reader(self, ws) -> None:
         try:
@@ -824,6 +953,18 @@ class Relay:
         self._last_running_at = time.time()
         self.last_test: dict = {}                # last_test_nonce / last_test_devices / last_test_at, for the heartbeat
         self.last_la: dict = {}                  # what the last Live Activity push was and what the relay said
+        #: Session discovery rides the gateway's own word: a `sessions.changed` says its session
+        #: list moved, and a pass runs then (floored to the poll beat, so a streaming turn's burst
+        #: is one pass, not a chase). This is the backstop for an event that never arrived — the
+        #: cadence used to be the poll itself: three seconds, all day, and no new chat waits a
+        #: minute to be mirrored that the phone is not already watching.
+        self.discover_every = float(env("HERMES_PUSH_DISCOVERY_SECONDS", "60"))
+        self._discover_due = False
+        #: Last-resort probe answers, per stored id: the profile a probe found it in (an old chat
+        #: past the full list's recent limit, a chat its profile stopped listing), and ids no
+        #: store lists, which no profile is asked about again until the shield ages out.
+        self._probed_hits: dict[str, str] = {}
+        self._probe_miss: dict[str, float] = {}
 
     def _status(self, **fields) -> None:
         # Whether the gateway takes client.capabilities, for the app's Companion settings (#400).
@@ -1204,18 +1345,43 @@ class Relay:
             self.session_profile = found
         self._session_profile_at = time.time()
 
-    def _profile_by_probe(self, stored: str, profiles: list) -> str | None:
-        """Last resort for an id no list carries: ask each profile's store for it."""
+    def _profile_by_probe(self, stored: str, profiles: list) -> tuple[str | None, bool]:
+        """``(profile that has it, refused)`` for an id no list carries: ask each profile's store.
+        `refused` is True only when every store that was asked answered 404 — no store keeps this
+        id, and none will later: a store creates no row for a run after the fact. A store that
+        failed to answer at all (down, unreachable, a server error) withholds that verdict: the id
+        may be kept and merely unreadable right now, and a companion cut off from its gateway must
+        not mark its sessions gone. The caller shields the refusals (_probe_shielded) and
+        remembers the answers; this asks once."""
+        refused, asked = True, 0
         for name in profiles:
             if not name:
                 continue
+            asked += 1
             try:
                 r = self.gw._http("GET", f"/api/sessions/{urllib.parse.quote(stored)}?profile={urllib.parse.quote(name)}")
                 if isinstance(r, dict) and (r.get("id") or r.get("session")):
-                    return name
+                    return name, False
+                refused = False  # an answer that is neither a hit nor a refusal: no verdict
+            except urllib.error.HTTPError as exc:
+                if exc.code != 404:
+                    refused = False
             except Exception:  # noqa: BLE001
-                continue
-        return None
+                refused = False
+        return None, refused and asked > 0
+
+    def _probe_shielded(self, stored: str) -> bool:
+        """True once a full sweep of the stores has refused the id with a 404 everywhere. That
+        refusal is permanent — the id is never asked about again. It used to be re-asked every
+        ten minutes, which on a busy board was a fresh sweep of every profile's store each
+        time: the same nothing, answered over and over, at up to a dozen requests a second."""
+        return stored in self._probe_miss
+
+    def _remember_probe_miss(self, stored: str) -> None:
+        """Shield the refused id for good, with a ceiling: past the limit the oldest shield goes."""
+        self._probe_miss[stored] = time.time()
+        while len(self._probe_miss) > PROBE_MISS_LIMIT:
+            self._probe_miss.pop(next(iter(self._probe_miss)))
 
     def _note_bot_chats(self, listed: list) -> None:
         """Each profile's Bot Chat from profiles.list (`canonical_session`)."""
@@ -1251,6 +1417,7 @@ class Relay:
                 self._live_running |= {i for i in (s.get("id"), s.get("session_key"), s.get("stored_session_id")) if i}
         for _once in (True,):
             seen_live = {s.get("id") for s in live}
+            probed_this_pass = False
             for s in live:
                 sid = s.get("id")
                 if sid in self.attached:
@@ -1265,11 +1432,35 @@ class Relay:
                 # approval.pending, none of which attach.
                 # The phone files its Live Activity token under the STORED id (the gateway's session_key).
                 stored = s.get("session_key") or s.get("stored_session_id") or sid
-                # Which bot: the tagged all-profiles list, then a probe of each store. Never a
-                # guess: resuming with the wrong profile moves the chat into that store.
-                if stored not in self.session_profile:
+                # Which bot: the tagged all-profiles list, and only when it misses — an old chat past
+                # the list's recent limit, a chat its profile stopped listing — a probe of the stores
+                # (see _profile_by_probe). Never a guess: resuming with the wrong profile moves the
+                # chat into that store. A run no store ever keeps (a kanban worker's session, a
+                # `local-` run — _never_kept) is never asked about at all: every store answers such
+                # an id with a permanent 404 and its mirror could never attach, while asking was
+                # measured at one sweep of every profile's store per id per pass on a busy board.
+                # Otherwise one id per pass, and the asking is remembered either way — an id every
+                # store answered 404 is never asked about again, a store that had it is not.
+                pname = self.session_profile.get(stored)
+                if pname is None:
+                    pname = self._probed_hits.get(stored)
+                elif stored in self._probed_hits:
+                    del self._probed_hits[stored]  # the list's word outranks a past probe
+                if pname is None and _never_kept(s, stored):
+                    log.debug("not mirroring %s: no store keeps this kind of run", stored[:12])
+                    continue
+                if pname is None and not probed_this_pass and not self._probe_shielded(stored):
+                    probed_this_pass = True
                     self._refresh_session_profiles(profiles, force=True)
-                pname = self.session_profile.get(stored) or self._profile_by_probe(stored, profiles)
+                    found, refused = self._profile_by_probe(stored, profiles)
+                    pname = self.session_profile.get(stored) or found
+                    if pname is None:
+                        if refused:
+                            self._remember_probe_miss(stored)
+                    elif found:
+                        if len(self._probed_hits) > 256:
+                            self._probed_hits.clear()
+                        self._probed_hits[stored] = found
                 if pname is None:
                     if len([p for p in profiles if p]) <= 1:
                         pname = next((p for p in profiles if p), None) or "default"
@@ -1502,13 +1693,22 @@ class Relay:
                 backoff = 1
                 self.attached.clear()
                 last_poll = 0.0
+                last_discovery = 0.0
                 while True:
-                    if time.time() - last_poll > self.poll:
+                    # Discovery rides the gateway's own notice that a session store moved
+                    # (on_event sets the flag; the server floors that notice at two seconds).
+                    # discover_every only backstops a dropped notice — the attach path needs no
+                    # more urgency than that, and the gateway used to eat a discovery every few
+                    # seconds regardless of whether anything had moved.
+                    if self._discover_due or time.time() - last_discovery > self.discover_every:
                         if code_changed():
                             raise CodeChanged()
                         if conf_mtime() != self._conf_loaded:
                             raise ConfigChanged()
+                        self._discover_due = False
                         await self.discover()
+                        last_discovery = time.time()
+                    if time.time() - last_poll > self.poll:
                         try:
                             self.reap_live_activities()
                         except Exception as exc:  # noqa: BLE001
@@ -1525,7 +1725,11 @@ class Relay:
                         last_poll = time.time()
                         self._status(connected=True, gateway=self.gw.public_url, transport=self.gw.transport, attached=len(self.attached), devices=len(load_devices(self.gw.url)))
                     try:
-                        ev = await asyncio.wait_for(self.gw.events.get(), timeout=self.poll)
+                        wait = self.poll
+                        if not self._discover_due:
+                            # Wake for the discovery backstop too, when it comes first.
+                            wait = min(wait, max(0.0, self.discover_every - (time.time() - last_discovery)))
+                        ev = await asyncio.wait_for(self.gw.events.get(), timeout=wait)
                     except asyncio.TimeoutError:
                         continue
                     if ev.get("type") == "__closed__":
@@ -1713,6 +1917,7 @@ class Relay:
             self._la_usage_event(sid, a, p.get("usage") if isinstance(p.get("usage"), dict) else p)
             return
         if kind == "sessions.changed":
+            self._discover_due = True  # discover on the next pass, not on the backstop's clock
             asyncio.create_task(self.check_bot_chats())
             return
         if kind == "message.complete" and not a and sid:

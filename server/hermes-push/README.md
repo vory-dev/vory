@@ -107,4 +107,5 @@ App Store builds; the registration file records which environment each device us
 | `HERMES_PUSH_APNS_KEY_FILE` / `KEY_ID` / `TEAM_ID` / `TOPIC` | Your APNs credentials and bundle id |
 | `HERMES_PUSH_APNS_SANDBOX` | Force the sandbox host (otherwise per-device) |
 | `HERMES_PUSH_DEVICES_DIR` | Override `<HERMES_HOME>/push/devices` |
-| `HERMES_PUSH_POLL_SECONDS` | Session discovery interval (default 10) |
+| `HERMES_PUSH_POLL_SECONDS` | Beat for the time-based checks — Live Activities, answered approvals, bot chats (default 3) |
+| `HERMES_PUSH_DISCOVERY_SECONDS` | Backstop for session discovery, which normally rides the gateway's `sessions.changed` event (default 60) |
