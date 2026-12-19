@@ -410,7 +410,12 @@ struct ConversationView: View {
                 if stockHorizontalChatBar {
                     ToolbarItem(placement: .principal) {
                         if let activeChat = resolvedChat {
-                            DuoChatPrincipalHeader(chat: activeChat, onProfile: { showProfile = true }, onRename: { renaming = true })
+                            DuoChatPrincipalHeader(
+                                chat: activeChat,
+                                onProfile: { showProfile = true },
+                                onRename: { renaming = true },
+                                showsLargeContentViewer: nonDuoStockChatBar
+                            )
                         } else {
                             Text(route.title ?? "Chat")
                                 .font(.subheadline.weight(.semibold))

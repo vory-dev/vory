@@ -1171,6 +1171,8 @@ struct DuoChatPrincipalHeader: View {
     @Bindable var chat: ChatSession
     var onProfile: () -> Void
     var onRename: () -> Void
+    /// True only when Apple's stock chat header is shown via `StockBars.chatHasBar` (off-Duo narrow windows).
+    var showsLargeContentViewer: Bool = false
     @AppStorage(ChatStyle.headerShowsTitle) private var headerShowsTitle = false
     @AppStorage(BotNames.storageKey) private var namesRaw = ""
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -1194,7 +1196,7 @@ struct DuoChatPrincipalHeader: View {
             BotAmbient.shared.markArrival(profile: chat.profileName)
             onProfile()
         }
-        Button(action: open) {
+        let pill = Button(action: open) {
             HStack(spacing: 8) {
                 BotAvatar(
                     profile: chat.profileName,
@@ -1234,8 +1236,14 @@ struct DuoChatPrincipalHeader: View {
         .accessibilityAction { open() }
         .accessibilityAction(named: "Rename chat", onRename)
         .accessibilityAction(named: "Bot info", onProfile)
-        .accessibilityShowsLargeContentViewer { Label(chat.title, systemImage: "person.text.rectangle") }
-        .accessibilityIdentifier("chat.titlePill")
+        if showsLargeContentViewer {
+            pill
+                .accessibilityShowsLargeContentViewer { Label(chat.title, systemImage: "person.text.rectangle") }
+                .accessibilityIdentifier("chat.titlePill")
+        } else {
+            pill
+                .accessibilityIdentifier("chat.titlePill")
+        }
     }
 }
 
