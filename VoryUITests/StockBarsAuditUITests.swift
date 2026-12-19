@@ -138,10 +138,12 @@ final class StockBarsAuditUITests: XCTestCase {
         for _ in 0..<4 { app.windows.firstMatch.swipeUp(velocity: .fast) }
         pause(0.8)
         shot("stock-clear-chats")
+        var hadFailure = false
         let chatCells = app.collectionViews.cells.allElementsBoundByIndex.filter { $0.exists && $0.isHittable && !$0.frame.isEmpty }
-        if let lastCell = chatCells.max(by: { $0.frame.maxY < $1.frame.maxY }) {
-            print("STOCK_CLEAR chats lastCell=\(lastCell.frame) tabBar=\(tabBar)")
-        }
+        let lastCell = try XCTUnwrap(chatCells.max(by: { $0.frame.maxY < $1.frame.maxY }), "NOT TESTED: no visible chat cell to check clearance above stock tab bar")
+        print("STOCK_CLEAR chats lastCell=\(lastCell.frame) tabBar=\(tabBar)")
+        if lastCell.frame.maxY > tabBar.minY + 1 { hadFailure = true }
+        XCTAssertLessThanOrEqual(lastCell.frame.maxY, tabBar.minY + 1, "Chats last cell overlaps stock tab bar (\(lastCell.frame) vs \(tabBar))")
 
         // Home scrolled to bottom.
         let homeTab = try XCTUnwrap(app.appTab("dashboard", title: "Home", timeout: 10), "Home tab missing")
@@ -150,8 +152,20 @@ final class StockBarsAuditUITests: XCTestCase {
         for _ in 0..<6 { app.windows.firstMatch.swipeUp(velocity: .fast) }
         pause(0.8)
         shot("stock-clear-home")
+        let win = app.windows.firstMatch.frame
+        let homeScroll = app.scrollViews.allElementsBoundByIndex.first { $0.exists && $0.isHittable && !$0.frame.isEmpty }
+        let homeItems = (homeScroll?.descendants(matching: .any).allElementsBoundByIndex ?? []).filter {
+            $0.exists && $0.isHittable && !$0.frame.isEmpty
+                && ($0.elementType == .button || $0.elementType == .staticText)
+                && $0.frame.minY >= win.minY + 60 && $0.frame.maxY <= win.maxY
+        }
+        let lastHome = try XCTUnwrap(homeItems.max(by: { $0.frame.maxY < $1.frame.maxY }), "NOT TESTED: no visible Home scroll content to check clearance above stock tab bar")
+        print("STOCK_CLEAR home lastItem=\(lastHome.frame) tabBar=\(tabBar)")
+        if lastHome.frame.maxY > tabBar.minY + 1 { hadFailure = true }
+        XCTAssertLessThanOrEqual(lastHome.frame.maxY, tabBar.minY + 1, "Home bottom content overlaps stock tab bar (\(lastHome.frame) vs \(tabBar))")
 
         // More -> Board (if available) for Live updates capsule clearance.
+        var notTested: [String] = []
         let moreTab = try XCTUnwrap(app.appTab("settings", title: "More", timeout: 10), "More tab missing")
         moreTab.tap()
         pause(1.0)
@@ -166,13 +180,22 @@ final class StockBarsAuditUITests: XCTestCase {
                 pause(1.5)
                 shot("stock-clear-board")
                 let live = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Live updates on'")).firstMatch
-                if live.exists, !live.frame.isEmpty, let bar = bottomStockTabBarFrame() {
+                let liveShown = live.exists || (mockEnv != nil && live.waitForExistence(timeout: 6))
+                if liveShown, !live.frame.isEmpty {
+                    let bar = try XCTUnwrap(bottomStockTabBarFrame(), "NOT TESTED: bottom stock tab bar missing on Board")
                     print("STOCK_CLEAR board live=\(live.frame) tabBar=\(bar)")
+                    if live.frame.maxY > bar.minY + 1 { hadFailure = true }
                     XCTAssertLessThanOrEqual(live.frame.maxY, bar.minY + 1, "Board Live capsule overlaps stock tab bar (\(live.frame) vs \(bar))")
+                } else {
+                    notTested.append("Board Live updates capsule not shown")
                 }
                 app.backToSettings()
                 pause(0.8)
+            } else {
+                notTested.append("Board row (settings.row.kanban) not reachable in More")
             }
+        } else {
+            notTested.append("Could not navigate to Board from More")
         }
 
         // More -> Settings -> iCloud Sync footer clearance.
@@ -190,9 +213,18 @@ final class StockBarsAuditUITests: XCTestCase {
         shot("stock-clear-icloud")
         let footer = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Stays on each device'")).firstMatch
         XCTAssertTrue(footer.waitForExistence(timeout: 5), "iCloud Sync footer missing")
-        if let bar = bottomStockTabBarFrame() {
-            print("STOCK_CLEAR icloud footer=\(footer.frame) tabBar=\(bar)")
-            XCTAssertLessThanOrEqual(footer.frame.maxY, bar.minY + 1, "iCloud Sync footer ends under stock tab bar (\(footer.frame) vs \(bar))")
+        let icloudBar = try XCTUnwrap(bottomStockTabBarFrame(), "NOT TESTED: bottom stock tab bar missing on iCloud Sync")
+        print("STOCK_CLEAR icloud footer=\(footer.frame) tabBar=\(icloudBar)")
+        if footer.frame.maxY > icloudBar.minY + 1 { hadFailure = true }
+        XCTAssertLessThanOrEqual(footer.frame.maxY, icloudBar.minY + 1, "iCloud Sync footer ends under stock tab bar (\(footer.frame) vs \(icloudBar))")
+
+        if !notTested.isEmpty {
+            let reason = "NOT TESTED: \(notTested.joined(separator: "; "))"
+            if mockEnv != nil {
+                XCTFail(reason)
+            } else if !hadFailure {
+                throw XCTSkip(reason + " (run with mock gateway for live Board overlay)")
+            }
         }
     }
 
@@ -240,21 +272,24 @@ final class StockBarsAuditUITests: XCTestCase {
         XCTAssertFalse(any("chats.voice").exists, "Chats bar must not show standalone chats.voice under stock bars")
         let filter = try XCTUnwrap(app.chatsFilterButton(timeout: 10), "Chats filter button missing")
         verifyBar(tag: "chats", expectSingleCompose: true)
-        if !isWide, let compose = app.buttons.matching(identifier: "chats.new").allElementsBoundByIndex.first(where: { $0.exists && $0.isHittable }) {
+        if !isWide {
+            let compose = try XCTUnwrap(
+                app.buttons.matching(identifier: "chats.new").allElementsBoundByIndex.first(where: { $0.exists && $0.isHittable }),
+                "NOT TESTED: chats.new missing on Chats for filter-order check"
+            )
             XCTAssertLessThanOrEqual(filter.frame.maxX, compose.frame.minX + 2, "Chats Filter must sit left of New Chat")
         }
 
         // Bots & Tasks on default 5-tab bar.
-        if let bots = app.appTab("bots", title: "Bots", timeout: 10) {
-            bots.tap()
-            pause(1.0)
-            verifyBar(tag: "bots", expectSingleCompose: !isWide)
-        }
-        if let tasks = app.appTab("cron", title: "Tasks", timeout: 10) {
-            tasks.tap()
-            pause(1.0)
-            verifyBar(tag: "tasks", expectSingleCompose: !isWide)
-        }
+        let bots = try XCTUnwrap(app.appTab("bots", title: "Bots", timeout: 10), "NOT TESTED: Bots tab missing on 5-tab bar")
+        bots.tap()
+        pause(1.0)
+        verifyBar(tag: "bots", expectSingleCompose: !isWide)
+
+        let tasks = try XCTUnwrap(app.appTab("cron", title: "Tasks", timeout: 10), "NOT TESTED: Tasks tab missing on 5-tab bar")
+        tasks.tap()
+        pause(1.0)
+        verifyBar(tag: "tasks", expectSingleCompose: !isWide)
         app.terminate()
 
         // Second pass: Files & Board as root tabs to test crowded bars (4 and 3 buttons).
@@ -264,11 +299,10 @@ final class StockBarsAuditUITests: XCTestCase {
         pause(1.2)
         verifyBar(tag: "files", expectSingleCompose: !isWide)
 
-        if let board = app.appTab("kanban", title: "Board", timeout: 10) {
-            board.tap()
-            pause(1.2)
-            verifyBar(tag: "board", expectSingleCompose: !isWide)
-        }
+        let board = try XCTUnwrap(app.appTab("kanban", title: "Board", timeout: 10), "NOT TESTED: Board tab missing in crowded-bar pass")
+        board.tap()
+        pause(1.2)
+        verifyBar(tag: "board", expectSingleCompose: !isWide)
     }
 
     // MARK: 4. Stock chat header, 5 stock tabs, and tab-bar hide/restore
@@ -293,6 +327,8 @@ final class StockBarsAuditUITests: XCTestCase {
         XCTAssertFalse(any("chats.voice").exists, "chats.voice must be absent")
         XCTAssertFalse(any("chats.newBot").exists, "chats.newBot must be absent")
 
+        let hadTopTabs = !topFloatingTabs().isEmpty
+        let hadBottomBar = bottomStockTabBarFrame() != nil
         let row = try XCTUnwrap(waitForChatRow(timeout: 20), "No demo chat row found")
         row.tap()
         let titlePill = any("chat.titlePill")
@@ -306,9 +342,14 @@ final class StockBarsAuditUITests: XCTestCase {
         XCTAssertFalse(any("chat.back").exists, "Custom chat.back must be absent under stock bars")
         XCTAssertFalse(any("morph.bar").exists, "Custom morph.bar must be absent in open chat")
 
-        if bottomStockTabBarFrame() != nil {
+        if hadTopTabs {
+            let overChat = topFloatingTabs()
+            XCTAssertTrue(overChat.isEmpty, "Floating top tabs remained visible over open chat: \(overChat.map(\.id))")
+        } else if hadBottomBar {
             let hittableTabs = app.tabBars.buttons.allElementsBoundByIndex.filter { $0.exists && $0.isHittable }
             XCTAssertTrue(hittableTabs.isEmpty, "Bottom stock tab bar remained visible over open chat: \(hittableTabs.map(\.label))")
+        } else {
+            XCTFail("NOT TESTED: neither bottom stock tab bar nor floating top tabs were read before opening chat (source=\(list.source))")
         }
 
         back.tap()

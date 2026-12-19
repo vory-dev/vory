@@ -63,20 +63,30 @@ final class PageOwnButtonsUITests: XCTestCase {
 
     /// Under the morph bar or stock nav bar: the control is in the bar's band, after Back, and passes the audit.
     private func checkBar(_ id: String, _ label: String, page: String) throws {
-        guard let back = app.appBack(ids: ["page.back", "BackButton"], timeout: 2) else {
+        if app.sideStrip() != nil {
+            throw XCTSkip("NOT TESTED: \(page): side strip layout puts pushed controls in the vertical strip")
+        }
+        let winMidX = app.windows.firstMatch.frame.midX
+        let navLeadingBack: XCUIElement? = app.hasStockBars
+            ? app.navigationBars.buttons.allElementsBoundByIndex.first(where: {
+                $0.exists && $0.isHittable && !$0.frame.isEmpty && $0.frame.minY < 120 && $0.frame.midX < winMidX
+            })
+            : nil
+        guard let back = app.appBack(ids: ["page.back", "BackButton"], timeout: 5) ?? navLeadingBack else {
             print("NOT TESTED \(page): no Back button in bar")
-            if !wide && !app.tabBars.firstMatch.exists && app.sideStrip() == nil {
-                XCTFail("\(page): no top bar Back on a phone window")
-            }
+            XCTFail("NOT TESTED: \(page): no top bar Back button found (wide=\(wide), stockBars=\(app.hasStockBars))")
             return
         }
         let isMorph = back.identifier == "page.back"
         let c = any(id)
         let target = c.exists ? c : barButton(label)
-        XCTAssertTrue(target.exists && target.frame.minY < 120, "\(page): \(label) is not in the bar: \(target.frame)")
+        XCTAssertTrue(target.exists && target.isHittable && target.frame.minY < 120, "\(page): \(label) is not hittable in the top bar: \(target.frame)")
         XCTAssertLessThan(back.frame.midX, target.frame.midX, "\(page): \(label) comes before Back")
         if isMorph {
             XCTAssertFalse(barButton(label).exists && barButton(label).isHittable, "\(page): \(label) is in the page's own bar as well")
+        } else {
+            XCTAssertLessThan(back.frame.minY, 120, "\(page): stock Back is not in the top bar: \(back.frame)")
+            XCTAssertFalse(any("page.back").exists, "\(page): custom page.back must not appear under stock bars")
         }
         try app.performAccessibilityAudit(for: [.sufficientElementDescription, .hitRegion, .elementDetection]) { issue in
             print("PAGE-AUDIT \(page) '\(issue.compactDescription)' label '\(issue.element?.label ?? "")' id '\(issue.element?.identifier ?? "")'")
@@ -119,7 +129,7 @@ final class PageOwnButtonsUITests: XCTestCase {
 
     /// The four pages opened from Settings and from More each have their own control, and it does what it says.
     func testPagesOpenedFromSettingsKeepTheirOwnButtons() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = true
         launch(url: url, token: token, tab: "settings")
         let device = wide ? "ipad" : "iphone"
@@ -181,7 +191,7 @@ final class PageOwnButtonsUITests: XCTestCase {
     /// The Projects tab's + (the bar's) opens one New Project, on that tab, with Settings › More ›
     /// Projects open on the Settings tab; and the Scheduled Tasks tab's + opens its form (#428).
     func testTheProjectsTabsPlusOpensOneSheetAndScheduledTasksHasItsOwn() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "settings")
         try app.requireMorphBar(allowStock: true)
         openSettingsRow("projects")
@@ -217,8 +227,8 @@ final class PageOwnButtonsUITests: XCTestCase {
     /// #428: Gateways and Scheduled Tasks, opened from Settings and from More, each have their + at the top, read "Add …",
     /// pass the audit in the bar's band, and open their form; Scheduled Tasks' makes a task that the list then shows.
     func testSettingsPagesThatMakeSomethingHaveTheirPlus() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
-        if (ProcessInfo.processInfo.environment["HERMES_E2E_ARGS"] ?? "").contains("no-cron-create") { throw XCTSkip("the refusing mock") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        if (ProcessInfo.processInfo.environment["HERMES_E2E_ARGS"] ?? "").contains("no-cron-create") { throw XCTSkip("NOT TESTED: the refusing mock") }
         launch(url: url, token: token, tab: "settings")
         let device = wide ? "ipad" : "iphone"
 
@@ -267,8 +277,8 @@ final class PageOwnButtonsUITests: XCTestCase {
     /// #428: a gateway that answers a create as a route it doesn't know (an older Hermes; the mock with
     /// MOCK_NO_CRON_CREATE=404) says so once, in plain words, and has no + from then on.
     func testAGatewayThatCantMakeTasksLosesItsPlus() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
-        guard (ProcessInfo.processInfo.environment["HERMES_E2E_ARGS"] ?? "").contains("no-cron-create") else { throw XCTSkip("needs the refusing mock") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard (ProcessInfo.processInfo.environment["HERMES_E2E_ARGS"] ?? "").contains("no-cron-create") else { throw XCTSkip("NOT TESTED: needs the refusing mock") }
         launch(url: url, token: token, tab: "settings")
         openSettingsRow("cron")
         let addTask = control("cron.add", "Add scheduled task")
@@ -294,7 +304,7 @@ final class PageOwnButtonsUITests: XCTestCase {
 
     /// Chats › Filters › Manage projects…: the sheet's page has its own +.
     func testManageProjectsSheetHasItsPlus() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "chats")
         // Read the bar first, so a slow system tab bar isn't taken for the phone's.
         let bar = app.barRead(timeout: 15)
@@ -330,8 +340,8 @@ final class PageOwnButtonsUITests: XCTestCase {
     /// #435 with one board (the mock's MOCK_ONE_BOARD=1, named "one-board" in HERMES_E2E_ARGS): the Board pushed from
     /// Settings has no picker and no bar of its own, so the morph bar draws its options and New Task beside its Back.
     func testTheBoardWithOneBoardHasItsControlsInTheBar() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
-        guard (ProcessInfo.processInfo.environment["HERMES_E2E_ARGS"] ?? "").contains("one-board") else { throw XCTSkip("the mock is not in its one-board mode") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard (ProcessInfo.processInfo.environment["HERMES_E2E_ARGS"] ?? "").contains("one-board") else { throw XCTSkip("NOT TESTED: the mock is not in its one-board mode") }
         launch(url: url, token: token, tab: "settings")
         try app.requireMorphBar(allowStock: true)
         openSettingsRow("kanban")

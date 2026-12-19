@@ -23,8 +23,11 @@ final class DuoUprightListFlashUITests: XCTestCase {
         let tabBarFrame: CGRect
         let tabBarVisible: Bool
         let columns: String
+        let hasProbe: Bool
+        let chatVisible: Bool
         var shown: Bool { !onHome && (colVisible || rowHittable || rowVisible) }
         var tabBarShown: Bool { !onHome && tabBarVisible }
+        var observedOffHome: Bool { !onHome && (hasProbe || chatVisible) }
     }
 
     private struct FlashSpan {
@@ -147,6 +150,8 @@ final class DuoUprightListFlashUITests: XCTestCase {
             let tabBarFrame = tabBarExists ? tabBar.frame : .zero
             let tabBarVisible = tabBarExists && !win.isEmpty && !tabBarFrame.isEmpty && tabBarFrame.intersects(win) && tabBar.isHittable
             let columns = readColumnsState()
+            let chatVisible = !onHome && chatIsShown()
+            let hasProbe = columns != "-" || !colFrame.isEmpty || rowExists || tabBarExists
 
             let sample = Sample(
                 time: elapsed,
@@ -158,7 +163,9 @@ final class DuoUprightListFlashUITests: XCTestCase {
                 rowVisible: rowVisible,
                 tabBarFrame: tabBarFrame,
                 tabBarVisible: tabBarVisible,
-                columns: columns
+                columns: columns,
+                hasProbe: hasProbe,
+                chatVisible: chatVisible
             )
             samples.append(sample)
             print(String(
@@ -248,6 +255,10 @@ final class DuoUprightListFlashUITests: XCTestCase {
         guard !samples.isEmpty else {
             throw XCTSkip("NOT TESTED: no list samples recorded after launch")
         }
+        guard samples.contains(where: \.observedOffHome) else {
+            DuoTestHelpers.captureFailureDiagnostics(self, tag: "flash-cold-unobserved", app: app)
+            throw XCTSkip("NOT TESTED: app probes and chat did not appear during the 3 s sample window")
+        }
 
         let pose = isUprightOpenDuo()
         guard pose.ok else {
@@ -298,6 +309,10 @@ final class DuoUprightListFlashUITests: XCTestCase {
         let samples = sampleList(tag: "link", duration: 3.0)
         guard !samples.isEmpty else {
             throw XCTSkip("NOT TESTED: no list samples recorded after opening link")
+        }
+        guard samples.contains(where: \.observedOffHome) else {
+            DuoTestHelpers.captureFailureDiagnostics(self, tag: "flash-link-unobserved", app: app)
+            throw XCTSkip("NOT TESTED: app stayed on Home or probes stayed unread for the entire 3 s sample window")
         }
 
         let deadline = Date().addingTimeInterval(15)

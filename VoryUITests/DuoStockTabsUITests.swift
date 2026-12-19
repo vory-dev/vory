@@ -214,7 +214,7 @@ final class DuoStockTabsUITests: XCTestCase {
 
     private func voidAndSkip(_ reason: String) throws -> Never {
         print("STOCKTABS_CODE VOID: \(reason)")
-        throw XCTSkip("VOID: \(reason)")
+        throw XCTSkip("NOT TESTED: VOID: \(reason)")
     }
 
     private func launchDemo(look: String, launchTab: String = "chats", tabLayout: String? = nil, geometryProbe: Bool = true, stripImageProbe: Bool = false, popProbe: Bool = false, motionProbe: Bool = false, usageMidPushDelay: String? = nil) {
@@ -2292,15 +2292,16 @@ final class DuoStockTabsUITests: XCTestCase {
         print("STOCKTABS_CODE AUDIT-POSE \(tag)-\(look) window \(Int(winFrame.width))x\(Int(winFrame.height)) uikitItems=\(uikitChats.count) geometryProbe=off pose=\(pose.rawValue)")
         attachStill("duo-stocktabs-audit-chats-\(tag)-\(look)")
 
-        // Include Duo split bar controls, placeholder, and Duo title pill (standard iPhone's morph bar title and the Chats list's Scheduled section header are [OTHER]).
+        // Include Duo split bar controls, placeholder, and stock chat title pill (custom morph bar title and the Chats list's Scheduled section header are [OTHER]).
+        let usesStockPhoneBars = !isDuo && app.hasStockBars
         let touchedIDs: Set<String> = Set([
             "chats.search", "chats.profile", "chats.new", "chats.view",
             "chats.noChat",
             "BackButton", "chat.back", "chat.context", "chat.more", "bots.newBot",
             "settings.duoComposeTap", "settings.duoComposeMenu",
             "debug.liveactivity.count",
-        ]).union(isDuo ? ["chat.titlePill"] : [])
-        let tabNames: Set<String> = isDuo ? ["Bots", "Chats", "Tasks", "Home", "More"] : ["Home", "Chats", "Bots", "Settings"]
+        ]).union((isDuo || usesStockPhoneBars) ? ["chat.titlePill"] : [])
+        let tabNames: Set<String> = (isDuo || usesStockPhoneBars) ? ["Bots", "Chats", "Tasks", "Home", "More"] : ["Home", "Chats", "Bots", "Settings"]
         let sidebarToggleLabels: Set<String> = ["Show Sidebar", "Hide Sidebar"]
         let buttonTypes: Set<XCUIElement.ElementType> = [.button, .menuButton, .popUpButton]
 
@@ -2324,6 +2325,8 @@ final class DuoStockTabsUITests: XCTestCase {
             let uikitFrames = uikitItems.map(\.frame)
             let uikitIDs = Set(uikitItems.map(\.id).filter { !$0.isEmpty })
             let stripBand = computeStripBand(from: uikitItems)
+            let stockTabBar = app.tabBars.firstMatch
+            let stockTabBarFrame: CGRect? = (usesStockPhoneBars && stockTabBar.exists && !stockTabBar.frame.isEmpty) ? stockTabBar.frame : nil
             let toggleFrame: CGRect? = sidebarToggle.exists ? sidebarToggle.frame : nil
             let scheduledEl = byID("chats.scheduled")
             let scheduledFrame: CGRect? = (scheduledEl.exists && !scheduledEl.frame.isEmpty) ? scheduledEl.frame : nil
@@ -2363,11 +2366,13 @@ final class DuoStockTabsUITests: XCTestCase {
                 let inColumnListChrome = (!inScheduledRow && columnListFrame != nil && f != nil && !f!.isEmpty
                     && columnListFrame!.insetBy(dx: -2, dy: -2).contains(f!)
                     && (f!.maxY <= columnListFrame!.minY + 160 || (isButtonLike && !inChatCell)))
+                let inStockTabBar = (stockTabBarFrame != nil && f != nil && !f!.isEmpty && stockTabBarFrame!.insetBy(dx: -2, dy: -2).contains(f!))
                 let touched = touchedIDs.contains(id)
                     || uikitIDs.contains(id)
                     || inUIKitItem
                     || inColumnListChrome
                     || (isDuo && isButtonLike && (inStrip || tabNames.contains(label) || self.isOverflowButton(id: id, label: label, frame: f)))
+                    || (usesStockPhoneBars && isButtonLike && (inStockTabBar || tabNames.contains(label)))
                 print("STOCKTABS_CODE AUDIT \(stage)-\(tag)-\(look) [\(touched ? "TOUCHED" : "OTHER")] | \(line)")
                 if touched {
                     flagged.append(line)

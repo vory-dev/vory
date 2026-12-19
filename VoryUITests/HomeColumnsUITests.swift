@@ -62,7 +62,7 @@ final class HomeColumnsUITests: XCTestCase {
     }
 
     func testHomeInTwoColumns() throws {
-        guard let bundle = env["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("HERMES_E2E_BUNDLE not set") }
+        guard let bundle = env["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("NOT TESTED: HERMES_E2E_BUNDLE not set") }
         continueAfterFailure = true
         let colsCase = env["HERMES_E2E_COLS_CASE"] ?? "fold"
         var args = ["-vory-demo", "-companionPromptShown", "YES", "-launchTab", "dashboard", "-restore.openChat", "none",
@@ -142,7 +142,10 @@ final class HomeColumnsUITests: XCTestCase {
                 guard n.count == 4 else { return nil }
                 return (String(parts[0]), CGRect(x: n[0], y: n[1], width: n[2], height: n[3]))
             }.filter { $0.frame.intersects(page.frame) }
-            guard let band else { print("COLS oracle \(stops.count) stops on Home: NO BAND"); return }
+            guard let band else {
+                print("COLS oracle \(stops.count) stops on Home: NO BAND")
+                throw XCTSkip("NOT TESTED: window is not wide enough for two-column Home band")
+            }
             var seenRight = false, late: [String] = []
             for s in stops {
                 let side = s.frame.maxX <= band.minX ? "left" : s.frame.minX >= band.maxX ? "right" : "across"
@@ -150,6 +153,8 @@ final class HomeColumnsUITests: XCTestCase {
                 if side == "right" { seenRight = true } else if side == "left" && seenRight { late.append(s.label) }
             }
             print("COLS oracle \(stops.count) stops on Home: " + (late.isEmpty ? "ORDER PASS" : "ORDER FAIL (left after right: \(late.prefix(4)))"))
+            XCTAssertGreaterThan(stops.count, 0, "NOT TESTED: no VoiceOver stops read on Home")
+            XCTAssertTrue(late.isEmpty, "COLS oracle ORDER FAIL (left after right: \(late.prefix(4)))")
         case "frames":
             func masked(_ t: String) -> String { String(t.prefix(60).map { $0.isNumber ? "#" : $0 }) }
             var n = 0
@@ -193,14 +198,14 @@ final class HomeColumnsUITests: XCTestCase {
             let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
             settings.activate()
             guard settings.wait(for: .runningForeground, timeout: 15) else {
-                let why = "COLS background VOID: Settings did not come to the front (\(state(settings.state)))"
+                let why = "NOT TESTED: COLS background VOID: Settings did not come to the front (\(state(settings.state)))"
                 print(why); XCTFail(why); return
             }
             let left = app.wait(for: .runningBackground, timeout: 10) || app.state == .runningBackgroundSuspended
             print("COLS background away app=\(state(app.state)) left=\(left)")
             // A trip on which the app never left the front is no trip: nothing can come back out of place.
             guard left else {
-                let why = "COLS background VOID: the app did not leave the front (\(state(app.state)))"
+                let why = "NOT TESTED: COLS background VOID: the app did not leave the front (\(state(app.state)))"
                 print(why); XCTFail(why); return
             }
             pause(3)
@@ -219,6 +224,7 @@ final class HomeColumnsUITests: XCTestCase {
             }
             let same = builtBefore != nil && builtBefore == builtAfter
             print("COLS background \(before.count) elements, \(moved) moved, built \(same ? "unchanged" : "AGAIN"): " + (same && moved == 0 ? "BG PASS" : "BG FAIL"))
+            XCTAssertTrue(same && moved == 0, "COLS background BG FAIL: \(moved) moved, built \(same ? "unchanged" : "AGAIN")")
         case "launch":
             print("COLS launch done")
         case "audit":
@@ -232,7 +238,10 @@ final class HomeColumnsUITests: XCTestCase {
             print("COLS audit \(count) issues")
         default:
             let page = try XCTUnwrap(homePage, "no Home page")
-            guard let band else { print("COLS fold: NO BAND (the window is taller than wide)"); return }
+            guard let band else {
+                print("COLS fold: NO BAND (the window is taller than wide)")
+                throw XCTSkip("NOT TESTED: window is taller than wide; no two-column Home fold band")
+            }
             var all = 0, crossing = 0
             func walk(_ e: XCUIElementSnapshot) {
                 for child in e.children {
@@ -247,6 +256,8 @@ final class HomeColumnsUITests: XCTestCase {
             }
             walk(try page.snapshot())
             print("COLS fold \(band): \(all) elements on Home, \(crossing) on the band: " + (crossing == 0 ? "FOLD PASS" : "FOLD FAIL"))
+            XCTAssertGreaterThan(all, 0, "NOT TESTED: no elements read on Home page")
+            XCTAssertEqual(crossing, 0, "COLS fold FOLD FAIL: \(crossing) elements cross the middle band \(band)")
         }
     }
 }

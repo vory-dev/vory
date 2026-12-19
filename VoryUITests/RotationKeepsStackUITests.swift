@@ -292,7 +292,7 @@ final class RotationKeepsStackUITests: XCTestCase {
 
     /// A setup that didn't take: the run is void, not a reading.
     private func require(_ ok: Bool, _ why: String) throws {
-        guard ok else { print("ROTVOID \(why)"); throw XCTSkip("VOID: \(why)") }
+        guard ok else { print("ROTVOID \(why)"); throw XCTSkip("NOT TESTED: VOID: \(why)") }
     }
 
     // MARK: The test
@@ -373,13 +373,13 @@ final class RotationKeepsStackUITests: XCTestCase {
     func testATurnKeepsEveryTabWhereItWas() throws {
         let e = ProcessInfo.processInfo.environment
         guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty, !token.isEmpty else {
-            throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
+            throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
         }
-        let turn = e["ROT_TURN"] == "1", strict = e["ROT_STRICT"] == "1"
+        let turn = e["ROT_TURN"] == "1"
         let moves = turn ? ["landscape", "portrait"] : (e["ROT_MOVES"] ?? "").split(separator: ",").map(String.init)
-        guard !moves.isEmpty else { throw XCTSkip("no moves (ROT_MOVES, or ROT_TURN=1)") }
+        guard !moves.isEmpty else { throw XCTSkip("NOT TESTED: no moves (ROT_MOVES, or ROT_TURN=1)") }
         let dir = e["ROT_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
-        guard turn || dir != nil else { throw XCTSkip("ROT_DIR not set") }
+        guard turn || dir != nil else { throw XCTSkip("NOT TESTED: ROT_DIR not set") }
 
         app = XCUIApplication(bundleIdentifier: e["HERMES_E2E_BUNDLE"].flatMap { $0.isEmpty ? nil : $0 } ?? "com.vorantx.vory.demo")
         app.launchArguments = ["-vory-demo-gateway", url, token, "Workshop", "-companionPromptShown", "YES", "-launchTab", "chats",
@@ -426,7 +426,7 @@ final class RotationKeepsStackUITests: XCTestCase {
                 print("ROTREAD \(k) \(scene) \(move) window \(w0.size.width)x\(w0.size.height) -> \(app.windows.firstMatch.frame.size.width)x\(app.windows.firstMatch.frame.size.height): \(line("after", after))")
                 print("ROTVERDICT \(k) \(scene) \(move) \(parts.isEmpty ? "KEPT" : "LOST " + parts.joined(separator: ","))")
                 if !parts.isEmpty { lost += 1 }
-                if strict { XCTAssertTrue(parts.isEmpty, "move \(k) (\(scene), \(move)) lost \(parts.joined(separator: ", "))") }
+                XCTAssertTrue(parts.isEmpty, "move \(k) (\(scene), \(move)) lost \(parts.joined(separator: ", "))")
                 k += 1
                 // Back to the scene's start for the next move, each read on its own.
                 if scene == .cross { XCUIDevice.shared.orientation = .portrait; pause(2) } else { before = try setUp(scene) }
@@ -434,6 +434,7 @@ final class RotationKeepsStackUITests: XCTestCase {
         }
         print("ROTDONE \(k) moves, \(lost) lost")
         app.terminate()
+        if k == 0 { throw XCTSkip("NOT TESTED: no rotation scenes or moves ran") }
     }
 }
 

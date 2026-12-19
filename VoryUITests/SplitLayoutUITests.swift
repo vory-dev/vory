@@ -232,7 +232,7 @@ final class SplitLayoutUITests: XCTestCase {
         XCUIDevice.shared.orientation = .landscapeLeft
         connectIfNeeded(url: url, token: token)
         let wide = app.windows.firstMatch.frame.width >= 700
-        guard wide else { throw XCTSkip("a narrow window: this is the wide layout's test") }
+        guard wide else { throw XCTSkip("NOT TESTED: a narrow window: this is the wide layout's test") }
         let placeholder = app.staticTexts["No chat selected"].firstMatch
         XCTAssertTrue(placeholder.waitForExistence(timeout: 40), "the detail column shows no placeholder before a chat is chosen")
         let text = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup'")).firstMatch
@@ -273,12 +273,15 @@ final class SplitLayoutUITests: XCTestCase {
         shot("split-4-portrait")
         XCUIDevice.shared.orientation = .landscapeLeft
         // A chat short enough to fit the column: its first bubble sits clear of the header pill.
-        if let short = row("Bot Chat") { short.tap() }
+        let short = try XCTUnwrap(row("Bot Chat"), "NOT TESTED: 'Bot Chat' row missing for short-chat bubble clearance check")
+        short.tap()
         XCTAssertTrue(back.waitForExistence(timeout: 10))
         sleep(3)
         shot("split-5-short-chat")
         let first = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'export is paused'")).firstMatch
         let pillFrame = app.buttons["chat.titlePill"].firstMatch.frame
-        if first.waitForExistence(timeout: 10) { XCTAssertGreaterThan(first.frame.minY, pillFrame.maxY - 1, "the first bubble runs under the header pill: \(first.frame) vs \(pillFrame)") }
+        XCTAssertTrue(first.waitForExistence(timeout: 10), "NOT TESTED: 'export is paused' first bubble missing in short chat")
+        XCTAssertFalse(pillFrame.isEmpty, "NOT TESTED: chat.titlePill frame empty in short chat")
+        XCTAssertGreaterThan(first.frame.minY, pillFrame.maxY - 1, "the first bubble runs under the header pill: \(first.frame) vs \(pillFrame)")
     }
 }
