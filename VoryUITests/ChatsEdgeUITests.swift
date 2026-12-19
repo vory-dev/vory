@@ -91,6 +91,11 @@ final class ChatsEdgeUITests: XCTestCase {
     private func mid(_ r: CGRect) -> CGPoint { CGPoint(x: r.midX, y: r.midY) }
     private func say(_ rule: String, _ subject: String, _ verdict: String, _ detail: String) {
         print("S693 \(leg) pose=\(pose) \(rule) \(subject) \(verdict) | \(detail)")
+        if verdict == "RED" {
+            XCTFail("\(leg) \(rule) \(subject) RED: \(detail)")
+        } else if verdict == "VOID" {
+            XCTFail("NOT TESTED: \(leg) \(rule) \(subject) VOID: \(detail)")
+        }
     }
     private func note(_ s: String) { print("S693N \(leg) \(s)") }
 
@@ -358,7 +363,7 @@ final class ChatsEdgeUITests: XCTestCase {
     private func launch(_ leg: String, look: String, layout: [String], extra: [String] = [], wait: String = ChatsEdgeUITests.chatTitles[0], pinScheduled: Bool = true) throws -> Bool {
         let e = ProcessInfo.processInfo.environment
         guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty, !token.isEmpty else {
-            throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
+            throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
         }
         self.leg = leg
         continueAfterFailure = true

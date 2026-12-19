@@ -202,6 +202,17 @@ final class ThreadLayoutUITests: XCTestCase {
             app.keyboards.buttons["Hide keyboard"].firstMatch.tap()
             sleep(1)
             checkEndClearsTheDock("turn\(n)-keyboard-down")
+        } else if app.keyboards.count > 0 {
+            // On iPhone there is no Hide keyboard key: drag down on the thread to dismiss interactively.
+            let win = app.windows.firstMatch
+            win.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+                .press(forDuration: 0.05, thenDragTo: win.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)))
+            sleep(1)
+            if app.keyboards.count == 0 {
+                checkEndClearsTheDock("turn\(n)-keyboard-down")
+            } else {
+                print("THREAD-LAYOUT turn\(n)-keyboard-down NOT TESTED: keyboard did not dismiss on drag")
+            }
         }
     }
 
@@ -209,7 +220,7 @@ final class ThreadLayoutUITests: XCTestCase {
     /// calls per response and a gateway that passes the id through (#410): each call is still a
     /// row of its own, and no row lands on another.
     func testRowsNeverOverlapWhenToolCallsShareAnID() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = false
         launch(url: url, token: token)
         let newChat = app.buttons["chats.new"].firstMatch
@@ -228,7 +239,7 @@ final class ThreadLayoutUITests: XCTestCase {
     /// of times: a coding bot's long run), with the keyboard up as the tester had it (#410): the
     /// rows the lazy stack takes over mid-turn must not leave the newest ones drawn over a reply.
     func testRowsNeverOverlapThroughATurnLongerThanTheTail() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = false
         launch(url: url, token: token)
         let newChat = app.buttons["chats.new"].firstMatch
@@ -266,7 +277,7 @@ final class ThreadLayoutUITests: XCTestCase {
     }
 
     func testRowsNeverOverlapWhileATurnOfToolCardsStreams() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = false
         launch(url: url, token: token)
         let newChat = app.buttons["chats.new"].firstMatch

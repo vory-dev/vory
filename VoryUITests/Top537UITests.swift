@@ -350,7 +350,7 @@ final class Top537UITests: XCTestCase {
 
     private func launch() throws {
         guard let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"], !bundle.isEmpty else {
-            throw XCTSkip("HERMES_E2E_BUNDLE not set")
+            throw XCTSkip("NOT TESTED: HERMES_E2E_BUNDLE not set")
         }
         app = XCUIApplication(bundleIdentifier: bundle)
         app.launchArguments = ["-vory-demo", "-companionPromptShown", "YES", "-launchTab", "chats"] + launchExtras
@@ -742,7 +742,7 @@ final class Top537UITests: XCTestCase {
         if scheduledOpen { launchExtras += ["-chats.scheduled.open", "YES"] }
         try launch()
         say("LEG way=\(way) setup=\(setup.isEmpty ? "none" : setup) scheduled=\(scheduledOpen ? "open" : "as saved") columns=\(oneColumn ? "one" : "two") strict=\(strict) scroll=\(env["T537_SCROLL"] == "1") waits=\(waits.map { String(Int($0)) }.joined(separator: ",")) trips=\(trips) pose=\(env["HERMES_E2E_POSE"] ?? "unknown")")
-        guard var before = atRest("BEFORE", setup: setup) else { XCTFail("VOID: no BEFORE read"); return }
+        guard var before = atRest("BEFORE", setup: setup) else { XCTFail("NOT TESTED: VOID: no BEFORE read"); return }
         still("before")
 
         var total = 0, moved = 0, unsettled = 0, noField = 0, known = 0, extraLeading = 0
@@ -760,21 +760,21 @@ final class Top537UITests: XCTestCase {
                         app.terminate(); pause(2)
                         try launch()
                         say("BEFORE again for trip=\(trip): a new launch, since the trip before it pulled and left")
-                        guard let again = atRest("BEFORE", setup: setup) else { XCTFail("VOID: no BEFORE read for trip \(trip)"); return }
+                        guard let again = atRest("BEFORE", setup: setup) else { XCTFail("NOT TESTED: VOID: no BEFORE read for trip \(trip)"); return }
                         before = again; previous = again
                     }
                     // The pull, then PRE: one read at once, not waited to settle, which must show the refresh running.
-                    guard let p = pullToRefresh(trip: trip, before: before) else { XCTFail("VOID: trip \(trip) had no refresh in flight"); return }
+                    guard let p = pullToRefresh(trip: trip, before: before) else { XCTFail("NOT TESTED: VOID: trip \(trip) had no refresh in flight"); return }
                     pre = p
                 }
-                guard awayAndBack(trip: trip, wait: wait, dir: dir) else { XCTFail("VOID: trip \(trip) could not be made"); return }
+                guard awayAndBack(trip: trip, wait: wait, dir: dir) else { XCTFail("NOT TESTED: VOID: trip \(trip) could not be made"); return }
                 let back = Date()
                 let stateAtReturn = app.state
                 let front = app.wait(for: .runningForeground, timeout: 15)
                 say("BACK trip=\(trip) state at the return=\(stateName(stateAtReturn)) foreground=\(front) after \(String(format: "%.2f", Date().timeIntervalSince(back))) s")
-                guard front else { say("VOID trip=\(trip): the app did not come to the front in 15 s"); XCTFail("VOID: trip \(trip) did not return"); return }
+                guard front else { say("VOID trip=\(trip): the app did not come to the front in 15 s"); XCTFail("NOT TESTED: VOID: trip \(trip) did not return"); return }
                 let s = settledRead(since: back, limit: 5)
-                guard let first = s.first, let last = s.last else { say("VOID trip=\(trip): no snapshot after the return"); XCTFail("VOID: no AFTER read"); return }
+                guard let first = s.first, let last = s.last else { say("VOID trip=\(trip): no snapshot after the return"); XCTFail("NOT TESTED: VOID: no AFTER read"); return }
                 say("BACK trip=\(trip) first read \(String(format: "%.2f", s.firstAt)) s after the return, \(s.reads) reads, settled=\(s.settled)")
                 show("AFTER", trip, last)
                 if trip == 1 { showHits("AFTER", trip, last) }
@@ -831,24 +831,22 @@ final class Top537UITests: XCTestCase {
         var scroll = (read: false, away: false)
         if scrollAsked { scroll = scrollOnce() }
 
-        // The strict mode (T537_STRICT=1), in two columns: the field in every read and no judged MOVED but by the two
-        // known moves alone (the open Duo only), or the test fails. In one column and on the iPad any judged MOVED
-        // fails it (no trip is KNOWN there).
-        // Without the flag the test reads and fails on a VOID alone.
-        if strict {
-            var faults: [String] = []
-            if moved > known { faults.append(known == 0 ? "\(moved) of \(total) trips MOVED" : "\(moved - known) of \(total) trips MOVED by more than the two known moves (\(known) by those alone)") }
-            if !oneColumn {
-                if before.frame("search") == nil { faults.append("BEFORE has no search field") }
-                if noField > 0 { faults.append("\(noField) of \(total) reads after a return have no search field") }
-                if extraLeading > 0 { faults.append("\(extraLeading) of \(total) reads after a return have an extra leading item left of the face") }
-                if scrollAsked, !scroll.read { faults.append("the scroll gave no reading (the list did not scroll)") }
-                if scrollAsked, scroll.away { faults.append("the search field moved or scrolled away with the list") }
-            }
-            if faults.isEmpty, known > 0 { say("STRICT KNOWN: \(total) trips (\(known) with only known moves, \(total - known) SAME), the search field in every read, the list column unmoved, no extra leading item; only the two known moves (the other tabs' bars +54; the Chats title up to 1 pt in x)\(scrollAsked ? "; the list scrolled and the field stayed at its place" : ""), unsettled \(unsettled)") }
-            else if faults.isEmpty { say("STRICT PASS: \(total) trips\(total == 0 ? " (none made: a scroll read only, no proof about trips)" : " SAME")\(oneColumn ? " (one column)" : ", the search field in every read, no extra leading item")\(scrollAsked ? ", the list scrolled and the field stayed at its place" : ""), unsettled \(unsettled)") }
-            else { say("STRICT FAIL (unsettled \(unsettled)) | " + faults.joined(separator: "; ")); XCTFail("STRICT: " + faults.joined(separator: "; ")) }
+        // Always assert the stability verdict so MOVED or missing search field never passes silently.
+        if total == 0 && !scrollAsked {
+            throw XCTSkip("NOT TESTED: no trips made (T537_TRIPS=0) and T537_SCROLL not set")
         }
+        var faults: [String] = []
+        if moved > known { faults.append(known == 0 ? "\(moved) of \(total) trips MOVED" : "\(moved - known) of \(total) trips MOVED by more than the two known moves (\(known) by those alone)") }
+        if !oneColumn {
+            if before.frame("search") == nil { faults.append("BEFORE has no search field") }
+            if noField > 0 { faults.append("\(noField) of \(total) reads after a return have no search field") }
+            if extraLeading > 0 { faults.append("\(extraLeading) of \(total) reads after a return have an extra leading item left of the face") }
+            if scrollAsked, !scroll.read { faults.append("the scroll gave no reading (the list did not scroll)") }
+            if scrollAsked, scroll.away { faults.append("the search field moved or scrolled away with the list") }
+        }
+        if faults.isEmpty, known > 0 { say("STRICT KNOWN: \(total) trips (\(known) with only known moves, \(total - known) SAME), the search field in every read, the list column unmoved, no extra leading item; only the two known moves (the other tabs' bars +54; the Chats title up to 1 pt in x)\(scrollAsked ? "; the list scrolled and the field stayed at its place" : ""), unsettled \(unsettled)") }
+        else if faults.isEmpty { say("STRICT PASS: \(total) trips\(total == 0 ? " (none made: a scroll read only, no proof about trips)" : " SAME")\(oneColumn ? " (one column)" : ", the search field in every read, no extra leading item")\(scrollAsked ? ", the list scrolled and the field stayed at its place" : ""), unsettled \(unsettled)") }
+        else { say("STRICT FAIL (unsettled \(unsettled)) | " + faults.joined(separator: "; ")); XCTFail("STRICT: " + faults.joined(separator: "; ")) }
 
         // The fold leg and the plain app leg: one read under a refresh, after the verdict and before the relaunch.
         if refreshReadAsked { refreshRead() }
@@ -862,7 +860,7 @@ final class Top537UITests: XCTestCase {
             say(d.judged.isEmpty ? "RELAUNCH SAME" : "RELAUNCH MOVED | " + d.judged.joined(separator: "; "))
             if !setup.isEmpty { say("RELAUNCH NOTE setup=\(setup): a relaunch of the demo starts with no project filter and is read with no tap, so the filter's row or the open chat gone is the setup's, not a finding") }
         } else {
-            XCTFail("VOID: no RELAUNCH read")
+            XCTFail("NOT TESTED: VOID: no RELAUNCH read")
         }
         say(total == 0 ? "RESULT no trips made (a scroll read only)" : (moved > 0 ? "RESULT MOVED \(moved) of \(total) (unsettled \(unsettled))" : "RESULT SAME \(total) of \(total) (unsettled \(unsettled))"))
     }

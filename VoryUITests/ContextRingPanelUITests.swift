@@ -1171,7 +1171,10 @@ final class ContextRingPanelUITests: XCTestCase {
         }
 
         let narrowPhone = !isPad && winFrame.width < 550 && winFrame.height > winFrame.width
-        guard mock.mode == "none", narrowPhone else { return }
+        guard mock.mode == "none", narrowPhone else {
+            print("CONTEXT_MOCK \(stage)-panel NOT TESTED: panel audit runs only for mode=none on narrow phones")
+            return
+        }
         ring.tap()
         let panel = byID("context.panel")
         XCTAssertTrue(panel.waitForExistence(timeout: 10), "\(stage): context.panel did not open for audit")

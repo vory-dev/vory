@@ -193,7 +193,7 @@ final class DeskHomeUITests: XCTestCase {
 
     func testHomeAsADesk() throws {
         guard let url = env["HERMES_E2E_URL"], let token = env["HERMES_E2E_TOKEN"], !url.isEmpty, !token.isEmpty else {
-            throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
+            throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
         }
         continueAfterFailure = true
         let deskCase = env["HERMES_E2E_DESK_CASE"] ?? "frames"
@@ -242,7 +242,10 @@ final class DeskHomeUITests: XCTestCase {
             // Scrolled to the first card's choices: above our tab bar.
             if let deny = first.first(where: { $0.label == "Deny" }), !deny.isHittable, let b = bars() { dragPage(from: b.barTop - 30) }
             print("DESK state cards-scrolled at \(String(format: "%.1f", Date().timeIntervalSince1970))")
-            guard let (_, barTop, _) = bars() else { return }
+            guard let (_, barTop, _) = bars() else {
+                XCTFail("NOT TESTED: could not read tab bar frame on Home cards check")
+                return
+            }
             if let allow = choices().first(where: { $0.label == "Allow once" }) {
                 XCTAssertLessThanOrEqual(allow.frame.maxY, barTop + 0.5, "Allow once runs under our tab bar")
                 let before = app.buttons.matching(NSPredicate(format: "label == 'Allow once'")).count

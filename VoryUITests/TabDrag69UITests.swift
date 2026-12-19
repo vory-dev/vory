@@ -11,7 +11,7 @@ import XCTest
 final class TabDrag69UITests: XCTestCase {
     func testDraggingTheLensAcrossTheBar() throws {
         let env = ProcessInfo.processInfo.environment
-        guard let bundle = env["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("HERMES_E2E_BUNDLE not set") }
+        guard let bundle = env["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("NOT TESTED: HERMES_E2E_BUNDLE not set") }
         let app = XCUIApplication(bundleIdentifier: bundle)
         app.launchArguments = ["-vory-custom-bars", "-vory-demo", "-companionPromptShown", "YES", "-launchTab", "chats", "-restore.openChat", "none"]
         app.launch()
@@ -31,5 +31,6 @@ final class TabDrag69UITests: XCTestCase {
         let opened = app.descendants(matching: .any).matching(identifier: "settings.row.gateways").firstMatch.waitForExistence(timeout: 5)
         print("DRAG69 released; Settings opened: \(opened)")
         let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); a.name = "drag69-after"; a.lifetime = .keepAlways; add(a)
+        XCTAssertTrue(opened, "Settings root did not open after dragging the tab lens from Chats to Settings")
     }
 }
