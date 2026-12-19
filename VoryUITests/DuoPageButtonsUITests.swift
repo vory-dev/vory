@@ -133,7 +133,8 @@ final class DuoPageButtonsUITests: XCTestCase {
         buttonIDs: [String],
         strip: SideStrip,
         failures: inout [String],
-        failOnMissingGlyph: Bool
+        failOnMissingGlyph: Bool,
+        allowOverflow: Bool = false
     ) {
         pause(0.8)
         let stripRaw = readStripRaw()
@@ -144,7 +145,14 @@ final class DuoPageButtonsUITests: XCTestCase {
             let btn = byID(id)
             let exists = btn.waitForExistence(timeout: 6)
             if !exists, let name2 = Self.names[id], inOverflow(name2) {
-                print("PAGEBTN \(name) id=\(id) place=overflow overflow=yes label='\(name2)'")
+                let more = byID("BottomOverflowBarButtonItem")
+                let morePlace = more.exists ? buttonPlace(more.frame, strip: strip) : "missing"
+                print("PAGEBTN \(name) id=\(id) place=overflow overflow=yes overflowButton=\(morePlace) label='\(name2)'")
+                if failOnMissingGlyph && !allowOverflow {
+                    failures.append("\(name): button '\(id)' landed in overflow instead of strip")
+                } else if failOnMissingGlyph && morePlace != "strip" {
+                    failures.append("\(name): overflow button for '\(id)' stood in \(morePlace) instead of strip")
+                }
                 continue
             }
             guard exists else {
@@ -281,9 +289,17 @@ final class DuoPageButtonsUITests: XCTestCase {
         }
         let workAnchors = enteredMoreUnder80 ? ["settings.row.projects", "settings.row.cron"] : rootAnchors
 
+        var skippedRows: [String] = []
         for spec in workPages {
             if findAndTapRow(ids: spec.rowIDs, topAnchors: workAnchors, pageName: spec.name) {
-                inspectPage(name: spec.name, buttonIDs: spec.buttonIDs, strip: strip, failures: &failures, failOnMissingGlyph: spec.required)
+                inspectPage(
+                    name: spec.name,
+                    buttonIDs: spec.buttonIDs,
+                    strip: strip,
+                    failures: &failures,
+                    failOnMissingGlyph: spec.required,
+                    allowOverflow: spec.buttonIDs.count > 2
+                )
                 checked.append(spec.name)
                 if !tapBack(waitFor: spec.rowIDs + workAnchors, stage: spec.name) {
                     DuoTestHelpers.captureFailureDiagnostics(self, tag: "pagebtn-back-\(spec.name)", app: app)
@@ -291,6 +307,7 @@ final class DuoPageButtonsUITests: XCTestCase {
                 }
             } else {
                 print("PAGEBTN \(spec.name) skipped (row not present)")
+                skippedRows.append(spec.name)
             }
         }
         if enteredMoreUnder80 {
@@ -303,6 +320,9 @@ final class DuoPageButtonsUITests: XCTestCase {
         if isMoreRoot {
             if findAndTapRow(ids: ["more.row.settings"], topAnchors: rootAnchors, pageName: "settings") {
                 enteredSettings = true
+            } else {
+                print("PAGEBTN settings skipped (more.row.settings not present)")
+                skippedRows.append("settings")
             }
         }
         let settingsAnchors = ["settings.row.gateways", "settings.row.model", "settings.row.env"]
@@ -313,10 +333,14 @@ final class DuoPageButtonsUITests: XCTestCase {
                 _ = tapBack(waitFor: ["settings.row.env"] + settingsAnchors, stage: "env")
             } else {
                 print("PAGEBTN env skipped (settings.row.env not present)")
+                skippedRows.append("env")
             }
         }
 
-        print("PAGEBTN DONE checked=\(checked.joined(separator: ",")) failures=\(failures.count)")
+        print("PAGEBTN DONE checked=\(checked.joined(separator: ",")) skipped=\(skippedRows.joined(separator: ",")) failures=\(failures.count)")
         XCTAssertTrue(failures.isEmpty, "Closed Duo page toolbar buttons failed: \(failures.joined(separator: "; "))")
+        if failures.isEmpty && !skippedRows.isEmpty {
+            throw XCTSkip("NOT TESTED: skipped rows not present: \(skippedRows.joined(separator: ", "))")
+        }
     }
 }

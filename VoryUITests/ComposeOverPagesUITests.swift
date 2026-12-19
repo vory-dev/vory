@@ -105,10 +105,10 @@ final class ComposeOverPagesUITests: XCTestCase {
         let env = ProcessInfo.processInfo.environment
         guard let url = env["HERMES_E2E_URL"], let token = env["HERMES_E2E_TOKEN"],
               !url.isEmpty, !token.isEmpty else {
-            throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
+            throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
         }
         guard UIDevice.current.userInterfaceIdiom == .phone else {
-            throw XCTSkip("an iPhone's test")
+            throw XCTSkip("NOT TESTED: an iPhone's test")
         }
         continueAfterFailure = false
         app = XCUIApplication(bundleIdentifier: bundle)
