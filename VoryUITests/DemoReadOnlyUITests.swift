@@ -30,7 +30,7 @@ final class DemoReadOnlyUITests: XCTestCase {
     private func launchMock() throws {
         let e = ProcessInfo.processInfo.environment
         guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty, !token.isEmpty,
-              let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("needs the mock (HERMES_E2E_URL / TOKEN / BUNDLE)") }
+              let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("NOT TESTED: needs the mock (HERMES_E2E_URL / TOKEN / BUNDLE)") }
         app = XCUIApplication(bundleIdentifier: bundle)
         app.launchArguments = ["-vory-demo-gateway", url, token, "Workshop", "-companionPromptShown", "YES", "-launchTab", "settings",
                                "-colorSchemePreference", "light", "-tabLayout", "chats,bots,settings", "-tabLayout.homeFirstApplied", "YES"]

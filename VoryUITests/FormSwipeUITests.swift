@@ -51,7 +51,7 @@ final class FormSwipeUITests: XCTestCase {
 
     /// Settings › Gateways › Edit: the form stays; Gateways still swipes back.
     func testGatewayFormsAreNotSwipedAway() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "settings")
         let gateway = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Workshop'")).firstMatch
         XCTAssertTrue(gateway.waitForExistence(timeout: 20), "no gateway row on Settings")
@@ -80,7 +80,7 @@ final class FormSwipeUITests: XCTestCase {
     /// Settings › Gateways and Status › Sign-in, the same form from another way in: it stays; the page
     /// still swipes back from its Status rows.
     func testStatusSignInIsNotSwipedAway() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "settings")
         let settingsGateways = any("settings.row.gateways")
         let moreGateways = any("more.row.gateways")
@@ -108,7 +108,7 @@ final class FormSwipeUITests: XCTestCase {
 
     /// A chat still goes back to the list by an edge swipe.
     func testAChatStillSwipesBack() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "chats")
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 40), "no chat rows")
@@ -123,7 +123,7 @@ final class FormSwipeUITests: XCTestCase {
 
     /// Onboarding's gateway form: no swipe away either; its Cancel goes back.
     func testOnboardingFormIsNotSwipedAway() throws {
-        guard let (_, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (_, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: nil, token: token, tab: "chats")
         let start = app.buttons["Get Started"].firstMatch
         if start.waitForExistence(timeout: 15) { start.tap(); pause(1) }

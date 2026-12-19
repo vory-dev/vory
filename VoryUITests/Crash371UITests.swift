@@ -135,7 +135,7 @@ final class Crash371UITests: XCTestCase {
     /// A long tool-heavy turn left running: home, then the app's state each second for the time
     /// away (the host samples memory). Then back: still in the chat, or started over.
     func testBackgroundDuringALongTurn() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         let steps = setting("HERMES_E2E_STEPS", 400)
         let away = setting("HERMES_E2E_AWAY", 330)
         launch(url: url, token: token)
@@ -164,7 +164,7 @@ final class Crash371UITests: XCTestCase {
     /// The cold launch after the app was ended in the background (the host kills it while the
     /// test waits): what does it come back to?
     func testColdLaunchAfterABackgroundKill() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 40), "no chat rows")
@@ -193,7 +193,7 @@ final class Crash371UITests: XCTestCase {
     /// code block and a huge tool output's Show more. HERMES_E2E_HUGE: "reasoning 100",
     /// "code 2000" or "tool 60000".
     func testHugeTextOpenCloseScroll() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         let what = ProcessInfo.processInfo.environment["HERMES_E2E_HUGE"] ?? "reasoning 100"
         launch(url: url, token: token)
         send("huge \(what)", started: "every shard is checked", timeout: 60)
@@ -318,7 +318,7 @@ final class Crash371UITests: XCTestCase {
 
     /// 1. A chat opened mid-turn after the app was ended (closed first, so nothing reopens it).
     func testResume1OpenedMidTurnAfterTheAppWasEnded() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         let total = setting("HERMES_E2E_STEPS", 400)
         launch(url: url, token: token)
         marathonInListedChat(total)
@@ -332,7 +332,7 @@ final class Crash371UITests: XCTestCase {
 
     /// 2. A chat opened after its turn finished while another chat was in front.
     func testResume2OpenedAfterItsTurnFinishedInAnotherChat() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         let total = setting("HERMES_E2E_STEPS", 150)
         launch(url: url, token: token)
         marathonInListedChat(total)
@@ -347,7 +347,7 @@ final class Crash371UITests: XCTestCase {
 
     /// 3. A cold launch that reopens the chat (restore), its turn still running.
     func testResume3ColdLaunchReopensTheChatMidTurn() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         let total = setting("HERMES_E2E_STEPS", 400)
         launch(url: url, token: token)
         marathonInListedChat(total)

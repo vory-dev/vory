@@ -194,7 +194,7 @@ final class SettingsAttentionUITests: XCTestCase {
         let e = ProcessInfo.processInfo.environment
         guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty, !token.isEmpty,
               let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty else {
-            throw XCTSkip("needs the mock started with --companion 1.0.39 (HERMES_E2E_URL / TOKEN / BUNDLE)")
+            throw XCTSkip("NOT TESTED: needs the mock started with --companion 1.0.39 (HERMES_E2E_URL / TOKEN / BUNDLE)")
         }
         continueAfterFailure = false
         try DuoTestHelpers.countRequests(at: url)
@@ -290,7 +290,7 @@ final class SettingsAttentionUITests: XCTestCase {
         let e = ProcessInfo.processInfo.environment
         guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty, !token.isEmpty,
               let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty else {
-            throw XCTSkip("needs the mock started with --companion 1.0.39 --restart-required (HERMES_E2E_URL / TOKEN / BUNDLE)")
+            throw XCTSkip("NOT TESTED: needs the mock started with --companion 1.0.39 --restart-required (HERMES_E2E_URL / TOKEN / BUNDLE)")
         }
         continueAfterFailure = false
         try DuoTestHelpers.countRequests(at: url)
@@ -313,7 +313,7 @@ final class SettingsAttentionUITests: XCTestCase {
         // The gateway's reason: the mock answers the model list with "Restart required".
         guard scrolledTo(restartRow, swipes: 6, up: false, tag: "find-restart-\(look)").element != nil else {
             DuoTestHelpers.captureFailureDiagnostics(self, tag: "settings-no-restart-\(look)", app: app)
-            throw XCTSkip("NOT TESTED (\(look)): no \"Hermes needs a restart\" row at the top of Settings")
+            throw XCTSkip("NOT TESTED: (\(look)): no \"Hermes needs a restart\" row at the top of Settings")
         }
         // The gateway's reason alone: the Companion's flag lives in memory and each look is a fresh launch, so its row
         // is not there yet.
@@ -335,37 +335,37 @@ final class SettingsAttentionUITests: XCTestCase {
         let compRes = scrolledTo(app.buttons.matching(identifier: "settings.row.companion"), tag: "find-companion-\(look)")
         guard let companion = compRes.element else {
             DuoTestHelpers.captureFailureDiagnostics(self, tag: "settings-no-companion-\(look)", app: app)
-            throw XCTSkip("NOT TESTED (\(look)): no Companion row in Settings (moved=\(compRes.movedAny ? "yes" : "no"))")
+            throw XCTSkip("NOT TESTED: (\(look)): no Companion row in Settings (moved=\(compRes.movedAny ? "yes" : "no"))")
         }
         companion.tap()
         let waiting = app.descendants(matching: .any).matching(NSPredicate(
             format: "label BEGINSWITH 'Software Update' AND label CONTAINS 'waiting'"))
         guard scrolledTo(waiting, swipes: 4, tag: "find-waiting-\(look)").element != nil else {
             DuoTestHelpers.captureFailureDiagnostics(self, tag: "settings-no-waiting-\(look)", app: app)
-            throw XCTSkip("NOT TESTED (\(look)): no update waiting on the Companion page")
+            throw XCTSkip("NOT TESTED: (\(look)): no update waiting on the Companion page")
         }
         if pushedSettings {
             guard back() else {
                 DuoTestHelpers.captureFailureDiagnostics(self, tag: "settings-no-back-companion-\(look)", app: app)
-                throw XCTSkip("NOT TESTED (\(look)): no Back on the Companion page")
+                throw XCTSkip("NOT TESTED: (\(look)): no Back on the Companion page")
             }
             pause(1.0)
             guard back() else {
                 DuoTestHelpers.captureFailureDiagnostics(self, tag: "settings-no-back-settings-\(look)", app: app)
-                throw XCTSkip("NOT TESTED (\(look)): no Back on the Settings page")
+                throw XCTSkip("NOT TESTED: (\(look)): no Back on the Settings page")
             }
             pause(1.5)
         } else if hittable(attentionRow, timeout: 3) == nil {
             guard back() else {
                 DuoTestHelpers.captureFailureDiagnostics(self, tag: "settings-no-back-\(look)", app: app)
-                throw XCTSkip("NOT TESTED (\(look)): no Back on the Companion page")
+                throw XCTSkip("NOT TESTED: (\(look)): no Back on the Companion page")
             }
             pause(1.5)
         }
         guard scrolledTo(attentionRow, swipes: 6, up: false, tag: "find-attention-\(look)").element != nil,
               scrolledTo(restartRow, swipes: 6, up: false, tag: "find-restart2-\(look)").element != nil else {
             DuoTestHelpers.captureFailureDiagnostics(self, tag: "settings-missing-both-\(look)", app: app)
-            throw XCTSkip("NOT TESTED (\(look)): both rows did not show at the top of Settings")
+            throw XCTSkip("NOT TESTED: (\(look)): both rows did not show at the top of Settings")
         }
         assertCount(try readBadge(look, "both"), 2, "\(look) both rows")
 

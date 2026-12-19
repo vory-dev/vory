@@ -86,7 +86,7 @@ final class ChatShowcaseUITests: XCTestCase {
     }
 
     func testFullConversation() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
 
         connectIfNeeded(url: url, token: token)
 
@@ -158,7 +158,7 @@ final class ChatShowcaseUITests: XCTestCase {
     /// Round six: instant open of a seeded chat, the tab bar straight after Back, the long-press
     /// peek, the tall info sheet with editable title, and the avatar picker on the profile card.
     func testRoundSixTour() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         connectIfNeeded(url: url, token: token)
         let newChat = app.buttons["chats.new"].firstMatch
         XCTAssertTrue(newChat.waitForExistence(timeout: 30))
@@ -230,7 +230,7 @@ final class ChatShowcaseUITests: XCTestCase {
     /// System log with Show more, the maintenance section, the Bots empty state + room creation,
     /// and the tab bar editor. Assumes the gateway from testFullConversation is already saved.
     func testSettingsTour() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         connectIfNeeded(url: url, token: token)
         XCTAssertTrue(app.buttons["Settings"].firstMatch.waitForExistence(timeout: 40), "app should be past onboarding")
         app.buttons["Settings"].firstMatch.tap()

@@ -119,7 +119,7 @@ final class ContextRingPanelUITests: XCTestCase {
     private func openDemoChat() throws {
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Packing list' AND NOT (identifier BEGINSWITH 'chat.')")).firstMatch
         guard row.waitForExistence(timeout: 30) else {
-            throw XCTSkip("No demo chat row found")
+            throw XCTSkip("NOT TESTED: No demo chat row found")
         }
         row.tap()
         let titlePill = byID("chat.titlePill")
@@ -382,7 +382,7 @@ final class ContextRingPanelUITests: XCTestCase {
         defer { app.terminate() }
 
         guard byID("geometry.window").waitForExistence(timeout: 30) else {
-            throw XCTSkip("No geometry.window readout")
+            throw XCTSkip("NOT TESTED: No geometry.window readout")
         }
         XCTAssertFalse(byID("chat.context").exists, "Closed Duo Chats list must not show chat.context")
         try openDemoChat()
@@ -390,7 +390,7 @@ final class ContextRingPanelUITests: XCTestCase {
         let winFrame = app.windows.firstMatch.frame
         let geoText = elementText("geometry.window") ?? ""
         guard winFrame.width < 550, let strip = parseStripRange(geometry: geoText, windowFrame: winFrame) else {
-            throw XCTSkip("Not closed Duo pose (\(Int(winFrame.width))x\(Int(winFrame.height)), \(geoText))")
+            throw XCTSkip("NOT TESTED: Not closed Duo pose (\(Int(winFrame.width))x\(Int(winFrame.height)), \(geoText))")
         }
         let stripWidth = strip.maxX - strip.minX
 
@@ -461,22 +461,22 @@ final class ContextRingPanelUITests: XCTestCase {
     func testOpenAndSidewaysDuoRingAndPanel() throws {
         let currentLook = look
         guard UIDevice.current.userInterfaceIdiom == .phone else {
-            throw XCTSkip("Simulator is not an iPhone Duo in an open or sideways pose (non-phone idiom)")
+            throw XCTSkip("NOT TESTED: Simulator is not an iPhone Duo in an open or sideways pose (non-phone idiom)")
         }
         launchDemo(look: currentLook, geometryProbe: true)
         defer { app.terminate() }
 
         guard byID("geometry.window").waitForExistence(timeout: 30) else {
-            throw XCTSkip("No geometry.window readout; cannot verify open or sideways Duo pose")
+            throw XCTSkip("NOT TESTED: No geometry.window readout; cannot verify open or sideways Duo pose")
         }
         pause(0.5)
         let win = app.windows.firstMatch
         guard win.exists else {
-            throw XCTSkip("No application window available; cannot verify open or sideways Duo pose")
+            throw XCTSkip("NOT TESTED: No application window available; cannot verify open or sideways Duo pose")
         }
         let winFrame = win.frame
         guard winFrame.width > 0, winFrame.height > 0 else {
-            throw XCTSkip("Window frame did not settle (\(Int(winFrame.width))x\(Int(winFrame.height))); cannot verify open or sideways Duo pose")
+            throw XCTSkip("NOT TESTED: Window frame did not settle (\(Int(winFrame.width))x\(Int(winFrame.height))); cannot verify open or sideways Duo pose")
         }
         let geoText = elementText("geometry.window") ?? ""
         let strip = parseStripRange(geometry: geoText, windowFrame: winFrame)
@@ -486,9 +486,9 @@ final class ContextRingPanelUITests: XCTestCase {
         print("CONTEXT_RING POSE open-or-sideways-\(currentLook) | window=\(Int(winFrame.width))x\(Int(winFrame.height)) geometry='\(geoText)'")
         guard isSidewaysDuo || isOpenUprightDuo else {
             if isClosedDuo {
-                throw XCTSkip("Simulator is in closed Duo pose (\(Int(winFrame.width))x\(Int(winFrame.height))), not an open or sideways Duo pose")
+                throw XCTSkip("NOT TESTED: Simulator is in closed Duo pose (\(Int(winFrame.width))x\(Int(winFrame.height))), not an open or sideways Duo pose")
             }
-            throw XCTSkip("Simulator is not in an open or sideways Duo pose (got \(Int(winFrame.width))x\(Int(winFrame.height)), \(geoText))")
+            throw XCTSkip("NOT TESTED: Simulator is not in an open or sideways Duo pose (got \(Int(winFrame.width))x\(Int(winFrame.height)), \(geoText))")
         }
 
         try openDemoChat()
@@ -540,12 +540,12 @@ final class ContextRingPanelUITests: XCTestCase {
         defer { app.terminate() }
 
         guard byID("geometry.window").waitForExistence(timeout: 30) else {
-            throw XCTSkip("No geometry.window readout")
+            throw XCTSkip("NOT TESTED: No geometry.window readout")
         }
         let winFrame = app.windows.firstMatch.frame
         let geoText = elementText("geometry.window") ?? ""
         guard geoText.contains("bar bottom"), winFrame.width < 550 else {
-            throw XCTSkip("Not standard iPhone pose (\(Int(winFrame.width))x\(Int(winFrame.height)), \(geoText))")
+            throw XCTSkip("NOT TESTED: Not standard iPhone pose (\(Int(winFrame.width))x\(Int(winFrame.height)), \(geoText))")
         }
 
         XCTAssertFalse(byID("chat.context").exists, "17 Pro Chats list must not show chat.context")
@@ -617,7 +617,7 @@ final class ContextRingPanelUITests: XCTestCase {
     func testIPadComposerRingPopoverAndNoCollapse() throws {
         let currentLook = look
         guard UIDevice.current.userInterfaceIdiom == .pad else {
-            throw XCTSkip("iPad-only test")
+            throw XCTSkip("NOT TESTED: iPad-only test")
         }
         launchDemo(look: currentLook, geometryProbe: true)
         defer { app.terminate() }
@@ -1134,7 +1134,7 @@ final class ContextRingPanelUITests: XCTestCase {
     func testMockContextRingAudit() throws {
         let mock = try mockContext()
         guard mock.mode != "usage" else {
-            throw XCTSkip("NOT TESTED by design: the audit runs on the known and unknown states only")
+            throw XCTSkip("NOT TESTED: by design: the audit runs on the known and unknown states only")
         }
         let currentLook = look
         launchMock(mock, look: currentLook, geometryProbe: false)
@@ -1263,7 +1263,7 @@ final class ContextRingPanelUITests: XCTestCase {
     func testMockContextRingRemembered() throws {
         let mock = try mockContext()
         guard mock.mode == "usage" else {
-            throw XCTSkip("NOT TESTED by design: the remembered figure is first read in the mock's usage mode")
+            throw XCTSkip("NOT TESTED: by design: the remembered figure is first read in the mock's usage mode")
         }
         let currentLook = look
         // A new gateway id for this run, kept across the relaunch: the folder step 4 reads can hold only what this

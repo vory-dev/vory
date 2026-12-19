@@ -78,7 +78,7 @@ final class CronRunNowUITests: XCTestCase {
     }
 
     @MainActor func testRunNowPressedTwiceShowsRunningAndAsksForOneRun() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = false
         launch(url: url, token: token)
 

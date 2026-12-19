@@ -17,7 +17,7 @@ final class TableCodeHeadersShotUITests: XCTestCase {
     func testTheTableAndCodeHeadersSideBySide() throws {
         let e = ProcessInfo.processInfo.environment
         guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty, !token.isEmpty else {
-            throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
+            throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
         }
         let scheme = e["HERMES_E2E_SCHEME"] ?? "light"
         app = XCUIApplication(bundleIdentifier: e["HERMES_E2E_BUNDLE"].flatMap { $0.isEmpty ? nil : $0 } ?? "com.vorantx.vory.demo")

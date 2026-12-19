@@ -26,7 +26,7 @@ final class TourReplayUITests: XCTestCase {
     private func launch(_ scheme: String = "light", _ extra: [String] = []) throws {
         let e = ProcessInfo.processInfo.environment
         guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty, let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty else {
-            throw XCTSkip("needs the demo copy over the mock (HERMES_E2E_URL / TOKEN / BUNDLE)")
+            throw XCTSkip("NOT TESTED: needs the demo copy over the mock (HERMES_E2E_URL / TOKEN / BUNDLE)")
         }
         continueAfterFailure = true
         app = XCUIApplication(bundleIdentifier: bundle)

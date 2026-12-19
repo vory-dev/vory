@@ -56,7 +56,7 @@ final class VoiceEntryUITests: XCTestCase {
     }
 
     func testMicCircleStartsAVoiceChatWithATranscriptAndTheSheetOffersVoice() throws {
-        guard env != nil else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard env != nil else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         shot("voice-entry-bar")
         guard app.openVoiceFromComposeMenu(timeout: 30) else { return XCTFail("could not start Voice mode from Chats bar") }
 
@@ -105,7 +105,7 @@ final class VoiceEntryUITests: XCTestCase {
     /// written, the send arrow once there are words, the mic again when they are cleared; the mic
     /// starts voice mode with the bot chosen.
     func testNewMessageMicBecomesSendAndBack() throws {
-        guard env != nil else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard env != nil else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         let to = try XCTUnwrap(openNewMessageSheet(timeout: 30), "the New Message sheet did not open")
         // Return in the empty To: field takes the first bot listed.
         to.tap()

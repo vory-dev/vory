@@ -49,7 +49,7 @@ final class BarAfterRotationUITests: XCTestCase {
     }
 
     func testTheBarComesBackAfterEachTurn() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = true
         XCUIDevice.shared.orientation = .landscapeLeft
         launch(url: url, token: token)

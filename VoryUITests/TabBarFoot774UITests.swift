@@ -85,14 +85,14 @@ final class TabBarFoot774UITests: XCTestCase {
         // Along the bottom: the Settings tab stands in the window's lowest part.
         guard t.midY > win.height * 0.7 else {
             print("FOOT774 the bar isn't along the bottom (tab.settings \(rect(tab))): skipped")
-            throw XCTSkip("the bar stands on a side strip")
+            throw XCTSkip("NOT TESTED: the bar stands on a side strip")
         }
         guard let still = Still(shot.image) else { return XCTFail("the still's pixels couldn't be read") }
         // The page beside the bar, in each row: 4 pt in from the window's leading edge, outside the bar's margin.
         let refX = win.minX + 4
         guard let pageLum = still.lum(refX, t.maxY), pageLum < 0.2 else {
             print("FOOT774 the page beside the bar isn't dark (\(still.lum(refX, t.maxY) ?? -1)): skipped")
-            throw XCTSkip("not dark mode")
+            throw XCTSkip("NOT TESTED: not dark mode")
         }
         var columns: [(String, CGFloat)] = [("tab.settings", t.midX)]
         if voice.exists { columns.append(("chats.voice", voice.frame.midX)) }

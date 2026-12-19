@@ -27,7 +27,7 @@ final class SearchUnderBarUITests: XCTestCase {
     private func launch() throws {
         let e = ProcessInfo.processInfo.environment
         guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty, !token.isEmpty else {
-            throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
+            throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
         }
         app = XCUIApplication(bundleIdentifier: e["HERMES_E2E_BUNDLE"].flatMap { $0.isEmpty ? nil : $0 } ?? "com.vorantx.vory.demo")
         app.launchArguments = ["-vory-custom-bars", "-vory-demo-gateway", url, token, "Workshop", "-companionPromptShown", "YES", "-launchTab", "dashboard",
@@ -213,7 +213,7 @@ final class SearchUnderBarUITests: XCTestCase {
         for page in pages {
             try launch()
             try app.requireMorphBar()
-            guard element("debug.morphframes").exists, !caps().isEmpty else { throw XCTSkip("the floating top bar isn't up (a wide window)") }
+            guard element("debug.morphframes").exists, !caps().isEmpty else { throw XCTSkip("NOT TESTED: the floating top bar isn't up (a wide window)") }
             open(page.tab)
             guard let rest = atRest(page.tab) else { app.terminate(); continue }
             for n in 1...2 {

@@ -19,7 +19,7 @@ final class PinMoveUITests: XCTestCase {
 
     private func launch() throws {
         let e = ProcessInfo.processInfo.environment
-        guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = false
         if let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty {
             app = XCUIApplication(bundleIdentifier: bundle)
@@ -86,7 +86,7 @@ final class PinMoveUITests: XCTestCase {
     func testPinningTheChatOpenBesideTheListKeepsItOpen() throws {
         try launch()
         let window = app.windows.firstMatch.frame
-        guard window.width > 700 else { throw XCTSkip("needs a wide window (the iPad's two columns)") }
+        guard window.width > 700 else { throw XCTSkip("NOT TESTED: needs a wide window (the iPad's two columns)") }
         // The list's row, not the open chat's header beside it (which names the chat too).
         func listRow(_ title: String) -> XCUIElement {
             app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", title)).allElementsBoundByIndex

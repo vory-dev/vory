@@ -81,7 +81,7 @@ final class CompanionUpdateMotionUITests: XCTestCase {
     func testAnUpdateMovesNothingInOneStep() throws {
         let e = ProcessInfo.processInfo.environment
         guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty, !token.isEmpty else {
-            throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set (the mock with --companion 1.0.39)")
+            throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set (the mock with --companion 1.0.39)")
         }
         continueAfterFailure = true
         let args = ["-companionPromptShown", "YES", "-launchTab", "settings", "-vory-update-probe"]
@@ -126,13 +126,13 @@ final class CompanionUpdateMotionUITests: XCTestCase {
         let checkSteps = zip(check, check.dropFirst()).map { abs($1 - $0) }
         let eased = check.count >= 10 && (checkSteps.max() ?? 100) <= 25 && abs((check.last ?? 0) - (check.first ?? 0) - 100) <= 2
         print("UPDATE-CONTROL \(eased ? "ok" : "VOID"): selfcheck-p \(check.count) samples, \(String(format: "%.1f", check.first ?? 0)) to \(String(format: "%.1f", check.last ?? 0)), largest step \(String(format: "%.1f", checkSteps.max() ?? 0)) pt")
-        guard eased else { throw XCTSkip("VOID: the presentation sampler didn't see the self-check's eased move (\(check.count) samples)") }
+        guard eased else { throw XCTSkip("NOT TESTED: VOID: the presentation sampler didn't see the self-check's eased move (\(check.count) samples)") }
         // Step 1c: a judged series holding more than one instance is two views under one key, never judged.
         for key in ["card-p", "row-p", "log-p"] {
             let insts = Set((p[key] ?? []).map(\.inst)).sorted()
             if insts.count > 1 {
                 print("UPDATE-SERIES VOID: \(key) holds \(insts.count) instances (\(insts.map(String.init).joined(separator: ",")))")
-                throw XCTSkip("VOID: \(key) holds more than one instance (two views under one key)")
+                throw XCTSkip("NOT TESTED: VOID: \(key) holds more than one instance (two views under one key)")
             }
         }
         XCTAssertNotNil(p["card-p"], "the probe drew no card")

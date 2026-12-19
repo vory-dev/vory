@@ -84,7 +84,7 @@ final class Thread729UITests: XCTestCase {
 
     func testThread729() throws {
         guard let url = env["HERMES_E2E_URL"], let token = env["HERMES_E2E_TOKEN"], !url.isEmpty, !token.isEmpty else {
-            throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
+            throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
         }
         guard let bundle = env["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { XCTFail("T729 VOID: HERMES_E2E_BUNDLE not set"); return }
         app = XCUIApplication(bundleIdentifier: bundle)

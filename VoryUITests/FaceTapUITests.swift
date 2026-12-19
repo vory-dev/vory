@@ -38,7 +38,7 @@ final class FaceTapUITests: XCTestCase {
 
     /// Bots: a tap on a card's face opens the bot, as a tap on its name does.
     func testACardsFaceOpensTheBot() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "bots")
         // The card; the face is the 78 pt square at its top, centred.
         let card = any("bots.card.work")
@@ -66,7 +66,7 @@ final class FaceTapUITests: XCTestCase {
     /// A chat: tapping the face and the title opens Bot info. Under stock bars the face sits inline at the
     /// leading edge of `chat.titlePill`; under custom bars it floats above the pill.
     func testTheChatsFaceOpensBotInfo() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         let customTargets: [(String, CGFloat, CGFloat)] = [("face-top", 0.5, -28.0), ("face-middle", 0.5, -14.0), ("pill", 0.5, 0.0)]
         let stockTargets: [(String, CGFloat, CGFloat)] = [("face-inline", 0.12, 0.0), ("pill", 0.5, 0.0)]
         var targets: [(String, CGFloat, CGFloat)] = []

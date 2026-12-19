@@ -197,7 +197,7 @@ final class ReconnectFaultUITests: XCTestCase {
     // MARK: Cloudflare's pages, named and recovered from without a quit
 
     func testCloudflarePagesAreNamedAndTheAppRecoversWithoutAQuit() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = true
         fault("none")
         launch(url: url, token: token)
@@ -231,7 +231,7 @@ final class ReconnectFaultUITests: XCTestCase {
     /// The Chats menu open while Cloudflare's 523 is named (the new line, its symbol and Reconnect): nothing in the menu
     /// is flagged by the accessibility audit.
     func testTheMenuWithAProblemNamedPassesTheAudit() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = true
         fault("none")
         launch(url: url, token: token)
@@ -260,7 +260,7 @@ final class ReconnectFaultUITests: XCTestCase {
     // MARK: A gateway gone quiet
 
     func testAGatewayThatGoesQuietIsFoundAndTheAppRecovers() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = true
         fault("none")
         launch(url: url, token: token)
@@ -277,7 +277,7 @@ final class ReconnectFaultUITests: XCTestCase {
     // MARK: A reset in the middle of a turn, and a long time away
 
     func testAReconnectMidTurnLosesNeitherTheMessageNorItsApproval() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = true
         fault("none")
         launch(url: url, token: token)
@@ -313,7 +313,7 @@ final class ReconnectFaultUITests: XCTestCase {
     /// open chat and the chat list are current, not merely working: the turn's report is in the chat, and the other
     /// chat's row shows what changed, without being asked.
     func testALongTimeAwayComesBackCurrent() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = true
         fault("none")
         launch(url: url, token: token)
@@ -387,7 +387,7 @@ final class ReconnectFaultUITests: XCTestCase {
     }
 
     private func launchConnected() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = true
         fault("none")
         launch(url: url, token: token)

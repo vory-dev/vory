@@ -120,7 +120,7 @@ final class DuoStockCodeUITests: XCTestCase {
 
     private func voidAndSkip(_ reason: String) throws -> Never {
         print("DUOSTOCK_CODE VOID: \(reason)")
-        throw XCTSkip("VOID: \(reason)")
+        throw XCTSkip("NOT TESTED: VOID: \(reason)")
     }
 
     private func parseStripRange(geometry: String, windowFrame: CGRect) -> (minX: CGFloat, maxX: CGFloat)? {

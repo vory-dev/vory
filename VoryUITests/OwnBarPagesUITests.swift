@@ -92,7 +92,7 @@ final class OwnBarPagesUITests: XCTestCase {
     /// Settings › Gateways (the bar's Back) › Edit Gateway (its own Cancel and Save, the bar aside),
     /// Cancel back to Gateways (the bar's Back again), Back to Settings.
     func testEditGatewayKeepsOwnBar() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "settings")
         try app.requireMorphBar()
         let gateway = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Workshop'")).firstMatch
@@ -120,7 +120,7 @@ final class OwnBarPagesUITests: XCTestCase {
 
     /// Settings › Gateways and Status › Sign-in (Edit Gateway again, from another way in), Cancel back to the page.
     func testStatusSignInKeepsOwnBar() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "settings")
         try app.requireMorphBar()
         let status = any("settings.row.gateways")
@@ -142,7 +142,7 @@ final class OwnBarPagesUITests: XCTestCase {
 
     /// Settings › More › Scheduled Tasks › a job (Save on the right, the system back on the left), back.
     func testTaskDetailKeepsOwnBar() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "settings")
         try app.requireMorphBar()
         let tasks = any("settings.row.cron")
@@ -171,7 +171,7 @@ final class OwnBarPagesUITests: XCTestCase {
     /// Bots › a bot's page › Profile › Instructions (SOUL.md): the editor's own check mark on the
     /// right, the system back on the left, the bar aside; back to the Profile page with the bar's Back.
     func testSoulEditorKeepsOwnBar() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "bots")
         try app.requireMorphBar()
         XCTAssertTrue(any("bots.newBot").waitForExistence(timeout: 15), "no Bots page")
@@ -210,7 +210,7 @@ final class OwnBarPagesUITests: XCTestCase {
 
     /// Add Gateway is a sheet over Gateways: nothing of the bar may be over its Cancel.
     func testAddGatewaySheetClear() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "settings")
         try app.requireMorphBar()
         let gateway = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Workshop'")).firstMatch

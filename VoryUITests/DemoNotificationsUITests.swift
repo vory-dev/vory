@@ -15,7 +15,7 @@ final class DemoNotificationsUITests: XCTestCase {
 
     private func launch(_ extra: [String] = []) throws {
         guard let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"], !bundle.isEmpty else {
-            throw XCTSkip("HERMES_E2E_BUNDLE not set")
+            throw XCTSkip("NOT TESTED: HERMES_E2E_BUNDLE not set")
         }
         app = XCUIApplication(bundleIdentifier: bundle)
         app.launchArguments = ["-vory-demo", "-companionPromptShown", "YES", "-launchTab", "chats"] + extra

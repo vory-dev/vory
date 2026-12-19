@@ -110,11 +110,11 @@ final class HeaderTextSizeUITests: XCTestCase {
     }
 
     func testBackStaysOnScreenAtAnAccessibilityTextSize() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = false
         // Four bots and a name past the header's own cap: the longest header the app draws.
         let made = mock(url, "POST", "/api/_mock/rooms", ["name": roomName, "handles": ["default", "work", "research", "writer"]])
-        guard made?["room"] != nil else { throw XCTSkip("this mock cannot make a group chat (update Tools/mock-gateway/mock_gateway.py)") }
+        guard made?["room"] != nil else { throw XCTSkip("NOT TESTED: this mock cannot make a group chat (update Tools/mock-gateway/mock_gateway.py)") }
         launch(url: url, token: token)
 
         // The group chat, from Bots.

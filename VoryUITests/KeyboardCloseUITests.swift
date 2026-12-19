@@ -20,7 +20,7 @@ final class KeyboardCloseUITests: XCTestCase {
     private func launch(_ extra: [String] = []) throws {
         let e = ProcessInfo.processInfo.environment
         guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty,
-              let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("needs the mock (HERMES_E2E_URL / TOKEN / BUNDLE)") }
+              let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("NOT TESTED: needs the mock (HERMES_E2E_URL / TOKEN / BUNDLE)") }
         continueAfterFailure = true
         app = XCUIApplication(bundleIdentifier: bundle)
         app.launchArguments = ["-vory-demo-gateway", url, token, "Workshop", "-companionPromptShown", "YES", "-vory-card-probe"] + extra
@@ -304,7 +304,7 @@ final class KeyboardCloseUITests: XCTestCase {
     }
 
     func testASwipeDownClosesTheKeyboardInADemoChat() throws {
-        guard let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("HERMES_E2E_BUNDLE not set") }
+        guard let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("NOT TESTED: HERMES_E2E_BUNDLE not set") }
         continueAfterFailure = true
         for (chatTitle, fast) in [("Packing list for the lake weekend", true), ("Morning checks on the home servers", false)] {
             app = XCUIApplication(bundleIdentifier: bundle)

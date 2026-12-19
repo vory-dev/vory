@@ -75,7 +75,7 @@ final class VoryUITests: XCTestCase {
     /// last row above the floating bar. Needs a saved gateway (the previous test leaves one) so the app is past onboarding.
     func testLastSettingsRowClearsTheTabBar() throws {
         guard let settingsTab = app.appTab("settings", title: "Settings", timeout: 45) else {
-            throw XCTSkip("no tab bar: app is on onboarding, no saved gateway")
+            throw XCTSkip("NOT TESTED: no tab bar: app is on onboarding, no saved gateway")
         }
         for _ in 0..<2 where !settingsTab.isSelected {
             settingsTab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
@@ -169,7 +169,7 @@ final class VoryUITests: XCTestCase {
     }
 
     @MainActor func testOnboardingConnectChatAndSettings() throws {
-        guard let cfg = env else { throw XCTSkip("HERMES_E2E settings not found: \(envDiagnosis)") }
+        guard let cfg = env else { throw XCTSkip("NOT TESTED: HERMES_E2E settings not found: \(envDiagnosis)") }
         shot("01-onboarding")
         // A fresh install opens on the first screen (Get Started / Restore from iCloud), then the
         // tour; both stand between it and the gateway form.

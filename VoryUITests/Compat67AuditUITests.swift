@@ -25,7 +25,7 @@ final class Compat67AuditUITests: XCTestCase {
     private func need(_ group: String) throws {
         guard let url = env["HERMES_E2E_URL"], !url.isEmpty, let b = env["HERMES_E2E_BUNDLE"], b.hasSuffix(".demo"),
               env["HERMES_E2E_GROUP"] == group else {
-            throw XCTSkip("needs the mock (HERMES_E2E_URL), the demo copy (HERMES_E2E_BUNDLE) and HERMES_E2E_GROUP=\(group)")
+            throw XCTSkip("NOT TESTED: needs the mock (HERMES_E2E_URL), the demo copy (HERMES_E2E_BUNDLE) and HERMES_E2E_GROUP=\(group)")
         }
         base = url; bundle = b
         continueAfterFailure = true
@@ -42,7 +42,7 @@ final class Compat67AuditUITests: XCTestCase {
     /// A fresh demo copy signed in to the mock with a username and password, through the first screen and the form.
     private func launchSigningIn(extra: [String] = []) throws {
         guard let user = env["HERMES_E2E_USER"], let password = env["HERMES_E2E_PASSWORD"], !user.isEmpty, !password.isEmpty else {
-            throw XCTSkip("needs HERMES_E2E_USER and HERMES_E2E_PASSWORD (the mock's password gate)")
+            throw XCTSkip("NOT TESTED: needs HERMES_E2E_USER and HERMES_E2E_PASSWORD (the mock's password gate)")
         }
         app = XCUIApplication(bundleIdentifier: bundle)
         app.launchArguments = ["-companionPromptShown", "YES", "-colorSchemePreference", "light"] + extra
@@ -566,7 +566,7 @@ final class Compat67AuditUITests: XCTestCase {
     /// after a scroll of the step. Each Back on screen is printed with its frame ("BACK786"), with a still at each. The
     /// mock with its password gate on, as E1 has it (HERMES_E2E_GROUP=R786).
     func testR786_theSignInStepShowsOneBackAtRest() throws {
-        try XCTSkipIf(true, "#786 is out of 69: the wizard keeps 68's push and its page Back; a way out while locked is 70's")
+        try XCTSkipIf(true, "NOT TESTED: #786 is out of 69: the wizard keeps 68's push and its page Back; a way out while locked is 70's")
         try need("R786")
         try launchSigningIn(extra: ["-vory-setup-signin"])
         try openSettings("companion")
@@ -599,7 +599,7 @@ final class Compat67AuditUITests: XCTestCase {
     /// where it landed, one SWIPE786 line either way: the Companion page (a stock pop out of the wizard), another wizard
     /// step, or the same step (the swipe did nothing). It fails only when it did nothing.
     func testR786S_anEdgeSwipeOnALaterStepLeavesTheStep() throws {
-        try XCTSkipIf(true, "#786 is out of 69: the wizard keeps 68's push and its page Back; a way out while locked is 70's")
+        try XCTSkipIf(true, "NOT TESTED: #786 is out of 69: the wizard keeps 68's push and its page Back; a way out while locked is 70's")
         try need("R786")
         try launchSigningIn(extra: ["-vory-setup-signin"])
         try openSettings("companion")

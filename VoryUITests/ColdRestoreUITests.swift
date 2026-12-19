@@ -104,7 +104,7 @@ final class ColdRestoreUITests: XCTestCase {
     }
 
     func testTheChatOpenWhenTheAppWasEndedInTheBackgroundComesBack() throws {
-        guard let (u, t) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (u, t) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         url = u; token = t
         launch()
         fromTheList()
@@ -119,7 +119,7 @@ final class ColdRestoreUITests: XCTestCase {
     /// A link to a chat (a widget's, the Live Activity's), given while Home is in front: its chat opens on Chats, one copy
     /// of it, and the same link opens it again after Back.
     @MainActor func testALinkOpensItsChatOnceAndAgainAfterBack() throws {
-        guard let (u, t) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (u, t) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         url = u; token = t
         launch()
         fromTheList()
@@ -142,7 +142,7 @@ final class ColdRestoreUITests: XCTestCase {
     }
 
     func testAChatClosedBeforeLeavingStaysClosed() throws {
-        guard let (u, t) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (u, t) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         url = u; token = t
         launch()
         fromTheList()
@@ -160,7 +160,7 @@ final class ColdRestoreUITests: XCTestCase {
     /// Away and back, then ended in front (a crash there, or a test ending the app): what the
     /// time away saved is not this end's, and the relaunch is on the list.
     func testAnEndInFrontDoesNotReopenWhatWasOpenAway() throws {
-        guard let (u, t) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (u, t) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         url = u; token = t
         launch()
         fromTheList()

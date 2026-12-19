@@ -106,12 +106,12 @@ final class RememberSignInUITests: XCTestCase {
         let env = ProcessInfo.processInfo.environment
         guard let url = env["HERMES_E2E_URL"], !url.isEmpty, env["HERMES_E2E_TOKEN"] == "mock-token",
               let bundle = env["HERMES_E2E_BUNDLE"], bundle.hasSuffix(".demo") else {
-            throw XCTSkip("needs the mock gateway (HERMES_E2E_URL, HERMES_E2E_TOKEN=mock-token) and the demo copy (HERMES_E2E_BUNDLE)")
+            throw XCTSkip("NOT TESTED: needs the mock gateway (HERMES_E2E_URL, HERMES_E2E_TOKEN=mock-token) and the demo copy (HERMES_E2E_BUNDLE)")
         }
         continueAfterFailure = false
         gatewayURL = url
         let on = mock("POST", "/api/_mock/password-auth", ["enabled": true, "username": username, "password": password])
-        guard on?["enabled"] as? Bool == true else { throw XCTSkip("this mock has no password sign-in (update Tools/mock-gateway/mock_gateway.py)") }
+        guard on?["enabled"] as? Bool == true else { throw XCTSkip("NOT TESTED: this mock has no password sign-in (update Tools/mock-gateway/mock_gateway.py)") }
 
         // A fresh demo copy: no gateway yet, so the first screen leads to the form.
         app = XCUIApplication(bundleIdentifier: bundle)

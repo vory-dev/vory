@@ -27,13 +27,13 @@ final class TourMentionUITests: XCTestCase {
     /// The tour from its first screen: a first launch (no gateway), or a replay from Troubleshooting over the mock's.
     private func launch(_ scheme: String, replay: Bool, hold: Bool = true) throws {
         let e = ProcessInfo.processInfo.environment
-        guard let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("HERMES_E2E_BUNDLE not set (the demo copy)") }
+        guard let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("NOT TESTED: HERMES_E2E_BUNDLE not set (the demo copy)") }
         continueAfterFailure = true
         app = XCUIApplication(bundleIdentifier: bundle)
         // The list of bots held up for 8 s rather than 1.4 (DEBUG): a reading of the screen here can take two seconds.
         var args = ["-companionPromptShown", "YES", "-colorSchemePreference", scheme, "-vory-ax-oracle"] + (hold ? ["-vory-tour-list-hold", "8"] : [])
         if replay {
-            guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty else { throw XCTSkip("the replay needs the mock") }
+            guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty else { throw XCTSkip("NOT TESTED: the replay needs the mock") }
             args = ["-vory-demo-gateway", url, token, "Workshop", "-launchTab", "settings"] + args
         }
         app.launchArguments = args
@@ -137,7 +137,7 @@ final class TourMentionUITests: XCTestCase {
 
     /// The app's own list of bots, for the still beside the tour's: Demo mode's chat, "@Gi" typed, light and dark.
     func testTheAppsOwnListOfBotsInTheDemo() throws {
-        guard let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("HERMES_E2E_BUNDLE not set") }
+        guard let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("NOT TESTED: HERMES_E2E_BUNDLE not set") }
         for scheme in ["light", "dark"] {
             app = XCUIApplication(bundleIdentifier: bundle)
             app.launchArguments = ["-vory-demo", "-companionPromptShown", "YES", "-launchTab", "chats", "-colorSchemePreference", scheme]

@@ -25,7 +25,7 @@ final class BarHitAreaUITests: XCTestCase {
     }
 
     func testTheChatsCapsulesControlsAreTheBarsHeightToHit() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         let args = ["-vory-custom-bars", "-companionPromptShown", "YES", "-launchTab", "chats", "-colorSchemePreference", "light"]
         if let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"], !bundle.isEmpty {
             app = XCUIApplication(bundleIdentifier: bundle)
@@ -40,7 +40,7 @@ final class BarHitAreaUITests: XCTestCase {
         let sort = any("chats.sort")
         guard sort.waitForExistence(timeout: 30) else {
             // The wide layout keeps sort and filters in the View menu, with the system's own bar.
-            if app.windows.firstMatch.frame.width > 700 { throw XCTSkip("the morph bar is the phone's") }
+            if app.windows.firstMatch.frame.width > 700 { throw XCTSkip("NOT TESTED: the morph bar is the phone's") }
             return XCTFail("no sort control on Chats")
         }
         RunLoop.current.run(until: Date().addingTimeInterval(2))

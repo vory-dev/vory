@@ -40,7 +40,7 @@ final class Keyboard777UITests: XCTestCase {
     }
 
     private func launch() throws {
-        guard let bundle = env["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("HERMES_E2E_BUNDLE not set") }
+        guard let bundle = env["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("NOT TESTED: HERMES_E2E_BUNDLE not set") }
         app = XCUIApplication(bundleIdentifier: bundle)
         app.launchArguments = ["-vory-demo", "-companionPromptShown", "YES", "-launchTab", "chats", "-restore.openChat", "none",
                                "-colorSchemePreference", "light"]
@@ -50,9 +50,9 @@ final class Keyboard777UITests: XCTestCase {
     /// The demo's first chat, opened by its row, with the bar at rest.
     private func openChat() throws {
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Packing list' AND NOT (identifier BEGINSWITH 'chat.')")).firstMatch
-        guard row.waitForExistence(timeout: 30) else { say("VOID SETUP: no demo chat row"); throw XCTSkip("no demo chat row") }
+        guard row.waitForExistence(timeout: 30) else { say("VOID SETUP: no demo chat row"); throw XCTSkip("NOT TESTED: no demo chat row") }
         row.tap()
-        guard el("composer.pill").waitForExistence(timeout: 20) else { say("VOID SETUP: no bar at rest"); throw XCTSkip("no bar at rest") }
+        guard el("composer.pill").waitForExistence(timeout: 20) else { say("VOID SETUP: no bar at rest"); throw XCTSkip("NOT TESTED: no bar at rest") }
         pause(1.5)
         say("SETUP window \(f(app.windows.firstMatch.frame)) dock \(f(el("chat.dock").frame))")
     }
@@ -116,7 +116,7 @@ final class Keyboard777UITests: XCTestCase {
             el("composer.pill").tap()
             guard waitKeyboard(true, 5) else {
                 say("VOID \(cycle): no software keyboard after the tap (a hardware keyboard attached?)")
-                throw XCTSkip("no software keyboard")
+                throw XCTSkip("NOT TESTED: no software keyboard")
             }
             pause(1.2)
             let header = app.chatHeaderFrame(timeout: 0)

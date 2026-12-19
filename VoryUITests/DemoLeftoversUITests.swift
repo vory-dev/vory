@@ -106,7 +106,7 @@ final class DemoLeftoversUITests: XCTestCase {
 
     func testDemoLeftovers() throws {
         guard let leftCase = ProcessInfo.processInfo.environment["HERMES_E2E_LEFT_CASE"], !leftCase.isEmpty else {
-            throw XCTSkip("HERMES_E2E_LEFT_CASE not set")
+            throw XCTSkip("NOT TESTED: HERMES_E2E_LEFT_CASE not set")
         }
         continueAfterFailure = true
         switch leftCase {

@@ -24,11 +24,11 @@ final class Audit66UITests: XCTestCase {
     private func launch(_ args: [String], mock: Bool) throws {
         let bundle = e["HERMES_E2E_BUNDLE"] ?? ""
         if mock {
-            guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty, !token.isEmpty else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+            guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty, !token.isEmpty else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
             app = bundle.isEmpty ? XCUIApplication() : XCUIApplication(bundleIdentifier: bundle)
             app.launchArguments = (bundle.isEmpty ? [] : ["-vory-demo-gateway", url, token, "Workshop"]) + args
         } else {
-            guard !bundle.isEmpty else { throw XCTSkip("HERMES_E2E_BUNDLE not set") }
+            guard !bundle.isEmpty else { throw XCTSkip("NOT TESTED: HERMES_E2E_BUNDLE not set") }
             app = XCUIApplication(bundleIdentifier: bundle)
             app.launchArguments = ["-vory-demo"] + args
         }
@@ -98,7 +98,7 @@ final class Audit66UITests: XCTestCase {
 
     /// 3: the Board pushed from Settings, on the mock's one-board mode (#435's case), light and dark.
     func testTheBoardPushedFromSettings() throws {
-        guard (e["HERMES_E2E_ARGS"] ?? "").contains("one-board") else { throw XCTSkip("the mock is not in its one-board mode") }
+        guard (e["HERMES_E2E_ARGS"] ?? "").contains("one-board") else { throw XCTSkip("NOT TESTED: the mock is not in its one-board mode") }
         for look in ["light", "dark"] {
             try launch(["-companionPromptShown", "YES", "-launchTab", "settings", "-colorSchemePreference", look,
                         "-tabLayout", "chats,projects,cron,settings", "-tabLayout.homeFirstApplied", "YES"], mock: true)

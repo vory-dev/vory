@@ -23,7 +23,7 @@ final class PushedPageBackUITests: XCTestCase {
 
     private func launch(tab: String) throws {
         let e = ProcessInfo.processInfo.environment
-        guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = true
         let args = ["-vory-custom-bars", "-companionPromptShown", "YES", "-launchTab", tab, "-colorSchemePreference", "light"]
         if let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty {
@@ -79,7 +79,7 @@ final class PushedPageBackUITests: XCTestCase {
 
     func testASettingsPageHasOneBackAfterAWalk() throws {
         try launch(tab: "settings")
-        if app.windows.firstMatch.frame.width > 700 { throw XCTSkip("the bar is the narrow window's (the wide one's test covers it)") }
+        if app.windows.firstMatch.frame.width > 700 { throw XCTSkip("NOT TESTED: the bar is the narrow window's (the wide one's test covers it)") }
         guard open("env") else { return }
         pause(2)
         walkTheTree()
@@ -93,7 +93,7 @@ final class PushedPageBackUITests: XCTestCase {
     func testPagesWithASearchFieldHaveOneBackAfterAWalk() throws {
         for id in ["config", "env", "skills", "sessions"] {
             try launch(tab: "settings")
-            if app.windows.firstMatch.frame.width > 700 { throw XCTSkip("the bar is the narrow window's") }
+            if app.windows.firstMatch.frame.width > 700 { throw XCTSkip("NOT TESTED: the bar is the narrow window's") }
             guard open(id) else { continue }
             pause(2)
             walkTheTree()
@@ -119,7 +119,7 @@ final class PushedPageBackUITests: XCTestCase {
     /// one let go early leaves the page where it was. The narrow window's: the bar's Back is there.
     func testAnEdgeSwipeStillGoesBack() throws {
         try launch(tab: "settings")
-        if app.windows.firstMatch.frame.width > 700 { throw XCTSkip("the bar is the narrow window's") }
+        if app.windows.firstMatch.frame.width > 700 { throw XCTSkip("NOT TESTED: the bar is the narrow window's") }
         func swipe(to dx: CGFloat) {
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
                 .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: dx, dy: 0.5)), withVelocity: .slow, thenHoldForDuration: 0.3)
@@ -154,7 +154,7 @@ final class PushedPageBackUITests: XCTestCase {
     func testTheSearchPagesStillSwipeBack() throws {
         for id in ["config", "env", "skills", "sessions"] {
             try launch(tab: "settings")
-            if app.windows.firstMatch.frame.width > 700 { throw XCTSkip("the bar is the narrow window's") }
+            if app.windows.firstMatch.frame.width > 700 { throw XCTSkip("NOT TESTED: the bar is the narrow window's") }
             guard open(id) else { continue }
             pause(1.5)
             for (dx, back) in [(0.2, false), (0.8, true)] {
@@ -170,7 +170,7 @@ final class PushedPageBackUITests: XCTestCase {
     /// one Back, the system's, and none of the bar's.
     func testAWideWindowsPageHasTheSystemsBackOnly() throws {
         try launch(tab: "settings")
-        guard app.windows.firstMatch.frame.width > 700 else { throw XCTSkip("a wide window's") }
+        guard app.windows.firstMatch.frame.width > 700 else { throw XCTSkip("NOT TESTED: a wide window's") }
         guard open("env") else { return }
         pause(2)
         walkTheTree()
@@ -186,7 +186,7 @@ final class PushedPageBackUITests: XCTestCase {
     /// shows no Back of the bar's and no second one of the system's; back on Gateways, the bar's Back alone again.
     func testAPageWithItsOwnBarAndBackAgain() throws {
         try launch(tab: "settings")
-        if app.windows.firstMatch.frame.width > 700 { throw XCTSkip("the bar is the narrow window's") }
+        if app.windows.firstMatch.frame.width > 700 { throw XCTSkip("NOT TESTED: the bar is the narrow window's") }
         let gateway = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Workshop'")).firstMatch
         XCTAssertTrue(gateway.waitForExistence(timeout: 20), "no gateway row on Settings")
         pause(1.5); gateway.tap(); pause(1.5)

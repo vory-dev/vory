@@ -69,7 +69,7 @@ final class SymbolLabelsUITests: XCTestCase {
     }
 
     func testTheToursConnectPageReadsItsWordsNotItsIcons() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = true
         launch(url: url, token: token, extra: ["-vory-show-tour", "-vory-ax-oracle"])
         let skip = any("onboarding.skip")
@@ -85,7 +85,7 @@ final class SymbolLabelsUITests: XCTestCase {
     }
 
     func testAChatAndSettingsReadNoSymbolNames() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = true
         launch(url: url, token: token, extra: ["-vory-ax-oracle"])
         XCTAssertTrue(any("chats.new").waitForExistence(timeout: 40))
@@ -150,7 +150,7 @@ final class SymbolLabelsUITests: XCTestCase {
     }
 
     func testTheTouchedScreensPassTheAudit() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = true
         var flagged: [String] = []
 

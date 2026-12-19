@@ -69,7 +69,7 @@ final class BoardEditUITests: XCTestCase {
     }
 
     @MainActor func testTheTaskSheetRenamesAndEditsTheDescription() throws {
-        guard env != nil else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard env != nil else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = false
         app = XCUIApplication()
         // The Board on the bar (the default bar has no Board), and the app opened on it: the

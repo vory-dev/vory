@@ -27,10 +27,10 @@ final class BackToListUITests: XCTestCase {
     private func settle(_ seconds: Double) { RunLoop.current.run(until: Date().addingTimeInterval(seconds)) }
 
     func testBackFromAChatShowsTheList() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         let frame = app.windows.firstMatch.frame
-        guard frame.width < 700 || frame.height > frame.width else { throw XCTSkip("a wide window keeps the list beside the chat") }
+        guard frame.width < 700 || frame.height > frame.width else { throw XCTSkip("NOT TESTED: a wide window keeps the list beside the chat") }
         let rows = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Disk cleanup'"))
         let deadline = Date().addingTimeInterval(40)
         var row: XCUIElement?

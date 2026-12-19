@@ -67,7 +67,7 @@ final class ThreadEndsUITests: XCTestCase {
     /// shows its newest rows first (65) and the next page up at each reach of its top, so it is flung until the row
     /// that says older ones are left (`thread.older`) is gone: the chat's own first row is then loaded.
     func testReopenFlungToTopShowsFirstRow() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         try reopenLongChat()
         let thread = app.scrollViews.firstMatch
@@ -90,7 +90,7 @@ final class ThreadEndsUITests: XCTestCase {
     /// Mid-way, a finger's scroll comes to rest and the thread then stays where it stopped: one row's frame read at
     /// the rest and a second later differs by no more than a point.
     func testNoMoveAfterAScrollStops() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         try reopenLongChat()
         let thread = app.scrollViews.firstMatch

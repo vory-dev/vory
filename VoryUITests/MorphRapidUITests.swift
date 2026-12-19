@@ -44,7 +44,7 @@ final class MorphRapidUITests: XCTestCase {
     }
 
     func testRapidInAndOutEndsWithOneSet() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         // The one set at rest is the morph bar's: NOT TESTED by name where the system draws the bars.
         try app.requireMorphBar()

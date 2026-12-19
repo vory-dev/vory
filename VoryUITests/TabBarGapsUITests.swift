@@ -123,7 +123,7 @@ final class TabBarGapsUITests: XCTestCase {
     }
 
     func testTabBarGapsSwallowTaps() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         // One launch to read the bar before anything is set up; each probe below launches its own.
         launch(url: url, token: token, tab: "chats")
         try skipOffTheOwnBar()
@@ -191,7 +191,7 @@ final class TabBarGapsUITests: XCTestCase {
     /// nothing lying on the bar, on Chats, Bots, Home and Settings. The hit-only capsule behind
     /// the bar's shapes read as an element with no description the size of the bar (1.5 (20)).
     func testTabBarAuditClean() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "chats")
         try skipOffTheOwnBar()
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup'")).firstMatch.waitForExistence(timeout: 40), "no chat rows")

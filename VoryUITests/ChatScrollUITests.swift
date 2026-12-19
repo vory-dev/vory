@@ -164,7 +164,7 @@ final class ChatScrollUITests: XCTestCase {
     func testTheThreadStaysWhereItWasPutWithTheKeyboardDown() throws { try threadStaysWhereItWasPut(closeFirst: true) }
 
     private func threadStaysWhereItWasPut(closeFirst: Bool) throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         shotTag = closeFirst ? "-keyboard-down" : ""
         continueAfterFailure = false
         launch(url: url, token: token)
@@ -244,7 +244,7 @@ final class ChatScrollUITests: XCTestCase {
     /// the place is kept per chat, `ChatViewMemory`), not pulled to the end. The open's own landing
     /// must not take it away (1.5 (24): the open lands a past-the-end at once while locked).
     func testAReaderReopensAChatAtTheirPlace() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = false
         launch(url: url, token: token)
         // The list's row, not the chat's title pill, which carries the same words.

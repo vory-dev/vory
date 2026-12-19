@@ -63,7 +63,7 @@ final class DemoEntryUITests: XCTestCase {
     /// (chats.profile); on a wide window, the toolbar's.
     func testTryADemoOnTheFirstScreenAndLeaveDemoFromTheChatsMenu() throws {
         let e = ProcessInfo.processInfo.environment
-        guard let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("HERMES_E2E_BUNDLE not set") }
+        guard let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("NOT TESTED: HERMES_E2E_BUNDLE not set") }
         continueAfterFailure = false
         let size = e["HERMES_E2E_SIZE"].flatMap { $0.isEmpty ? nil : $0 }
         let scheme = e["HERMES_E2E_SCHEME"].flatMap { $0.isEmpty ? nil : $0 }
@@ -121,7 +121,7 @@ final class DemoEntryUITests: XCTestCase {
 
     func testTryADemoOpensTheDemoAndLeavingItGoesBack() throws {
         guard let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"], !bundle.isEmpty else {
-            throw XCTSkip("HERMES_E2E_BUNDLE not set")
+            throw XCTSkip("NOT TESTED: HERMES_E2E_BUNDLE not set")
         }
         continueAfterFailure = false
         app = XCUIApplication(bundleIdentifier: bundle)
@@ -159,7 +159,7 @@ final class DemoEntryUITests: XCTestCase {
     /// in Status: the demo has none, and its form could remember one under the demo's id.
     func testTheDemoOffersNoCompanionOrSignIn() throws {
         guard let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"], !bundle.isEmpty else {
-            throw XCTSkip("HERMES_E2E_BUNDLE not set")
+            throw XCTSkip("NOT TESTED: HERMES_E2E_BUNDLE not set")
         }
         continueAfterFailure = false
         app = XCUIApplication(bundleIdentifier: bundle)
@@ -201,7 +201,7 @@ final class DemoEntryUITests: XCTestCase {
     /// Bots page's +.
     func testTheDemoHasNoLookEditorOrNewBot() throws {
         guard let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"], !bundle.isEmpty else {
-            throw XCTSkip("HERMES_E2E_BUNDLE not set")
+            throw XCTSkip("NOT TESTED: HERMES_E2E_BUNDLE not set")
         }
         continueAfterFailure = true
         app = XCUIApplication(bundleIdentifier: bundle)

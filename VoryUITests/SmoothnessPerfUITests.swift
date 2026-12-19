@@ -81,7 +81,7 @@ final class SmoothnessPerfUITests: XCTestCase {
 
     /// list → chat → back: the system's navigation transition intervals.
     func testListToChatAndBack() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup'")).firstMatch.waitForExistence(timeout: 40))
         pause(2)
@@ -95,7 +95,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// Diagnostic, not a measurement: one back swipe and one button Back, for the order of
     /// the app's "pop:" notes in the log (when the path empties against the transition's end).
     func testSwipeBackOrder() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         openFirstChat(); pause(1.5)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
@@ -109,7 +109,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// A chat this device has never opened (no transcript or settings cache), pushed and popped:
     /// for a frame check of what the page shows before its history lands.
     func testColdOpen() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, extra: ["-chats.scheduled.open", "YES"])
         // A fresh install on the phone asks about the local network first; the list waits on it.
         let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"]
@@ -128,7 +128,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// A fast back swipe out of a chat, for a frame check of the bar and the list's top coming
     /// back (2026-10-12: "swiping back fast the nav bar pops up kinda choppy").
     func testFastSwipeBack() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         openFirstChat(); pause(2)
         for _ in 0..<3 {
@@ -149,7 +149,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// for a frame check that the refresh spinner does not draw inside the search field (the
     /// 2026-10-10 bug the old pinned field caused; 2026-10-12 moved to the native drawer).
     func testSearchDrawerAndRefresh() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         waitForList()
         // Drawer hidden: a slow pull from the top refreshes (and flashes the drawer on the way).
@@ -167,7 +167,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// Every root page's heading and its pull-to-refresh (Home, Files, Settings, then Chats): a
     /// screenshot at rest and one mid-refresh each, for a look at the wheel beside the title.
     func testPageHeadings() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         waitForList()
         func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
@@ -195,7 +195,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// jumps, so it'll almost reload everything when going back"): scrolled a screen down, a
     /// row's frame before the chat opens equals its frame after the swipe back.
     func testListKeepsPlaceAfterBack() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         waitForList()
         func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
@@ -218,7 +218,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// seconds (default 7) while the displays are recorded from outside: the composer with the
     /// keyboard, the + panel, the "/" list, then the Bots grid. Prints "STEPD <state> <time>".
     func testStepDStates() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         let hold = Double(ProcessInfo.processInfo.environment["HERMES_E2E_STEP"] ?? "7") ?? 7
         func mark(_ s: String) { print("STEPD \(s) \(Date().timeIntervalSince1970)") }
         launch(url: url, token: token)
@@ -248,7 +248,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// accessibility, and whether Back's tap leaves the chat (BarAfterRotationUITests fails
     /// there; the probe shows the bar active with the chat adopted).
     func testBackFrameAfterTurn() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         waitForList()
         XCUIDevice.shared.orientation = .landscapeLeft; pause(2.5)
@@ -268,7 +268,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// landscape with the composer focused, turned upright; does Back exist and is it hittable,
     /// and does the edge swipe still leave the chat?
     func testKeyboardTurnSwipeBack() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         waitForList()
         XCUIDevice.shared.orientation = .landscapeLeft; pause(2.5)
@@ -293,7 +293,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// recording for the frames of the return (2026-10-12: "opening task switcher and
     /// then back to Vory app still has that weird lag time").
     func testAppSwitchReturn() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         waitForList()
         let rows = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup'"))
@@ -313,7 +313,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// gone (2026-10-12: "swiping back on other pages is broken"), and the title capsule
     /// must be back and live once the page is at its root.
     @MainActor func testPushedPageSwipeBack() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "settings")
         pause(4)
         try app.requireMorphBar()
@@ -372,7 +372,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// The bot starts as HERMES_E2E_SHAPE_FROM (Cloud; set, then a relaunch, so the Bots page is
     /// first drawn with it, as the reported one was) and becomes HERMES_E2E_SHAPE (Circle).
     func testShapeChange() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         let e = ProcessInfo.processInfo.environment
         let from = e["HERMES_E2E_SHAPE_FROM"] ?? "Cloud", target = e["HERMES_E2E_SHAPE"] ?? "Circle"
         func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
@@ -410,7 +410,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// tab, and the same leading edge on the tabs without a round control before it (Chats' bot,
     /// Files' Home).
     func testHeadingSpotEveryRoot() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         waitForList()
         // The title capsule is the morph bar's: NOT TESTED by name where the system draws the bars.
@@ -447,7 +447,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// with the page still pushed, and the bar is that page's (its Back), not Settings' title
     /// capsule (the bar kept the closing chat's state through the switch back).
     func testComposeFromPushedPage() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "settings")
         // The title capsule's absence over the pushed page is a morph bar check.
         try app.requireMorphBar()
@@ -474,7 +474,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// push; the probe has to hear pushes past the root), and Back pops one page at a time. The
     /// bot's page comes through its card's menu ("Chats"): a tap on a card lands on its face.
     func testPushedPageDepthThree() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "bots", extra: ["-vory-geometry-probe"])
         try app.requireMorphBar()
         func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
@@ -510,7 +510,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// leaves the bar's Back circle: the bar follows only a swipe to the root (it went to the root's
     /// title and stayed there). The next swipe, to the root, still morphs the bar to the root.
     func testSwipeBackFromDepthThree() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "bots")
         try app.requireMorphBar()
         func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
@@ -547,7 +547,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// presentation for no push, so the bar stays at the root (its +, no Back) and nothing is recorded.
     /// No root presents a full-screen cover; these sheets are the roots' only presentations.
     func testRootSheetKeepsBar() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "bots", extra: ["-vory-geometry-probe"])
         try app.requireMorphBar()
         func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
@@ -574,7 +574,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// A page pushed on Settings, then Chats and back: the pushed page's Back belongs to its tab
     /// (Chats shows its own title and no Back), and it is there again back on Settings.
     func testPushedPageTabSwitch() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "settings")
         func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
         let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'settings.row.'")).firstMatch
@@ -594,7 +594,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// Holds the Bots page at rest for HERMES_E2E_HOLD seconds (default 14): the cards' faces
     /// blink by picture swap; with `-bots.glassAll YES` in HERMES_E2E_ARGS they are glass bots.
     func testHoldBots() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "bots")
         pause(3)
         pause(Double(ProcessInfo.processInfo.environment["HERMES_E2E_HOLD"] ?? "14") ?? 14)
@@ -604,7 +604,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// (default 14), for an idle CPU reading from outside: nothing may run per frame under a
     /// pushed page (the battery rule, #248).
     func testHoldPushedPage() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "settings")
         let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'settings.row.'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10), "no settings row")
@@ -626,7 +626,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// face keeps its cached still under the live view, and the still's outline must never show
     /// behind the moving face (the Mac's question; its row faces don't move).
     func testRowFaceDuringTurn() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         waitForList()
         // Rows show their bots only with All bots on (the launch argument arrives as a string,
@@ -654,7 +654,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// Holds the Chats list at rest for HERMES_E2E_HOLD seconds (default 14): the recording
     /// shows whether a row's face changes beyond a blink.
     func testHoldList() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         waitForList()
         pause(Double(ProcessInfo.processInfo.environment["HERMES_E2E_HOLD"] ?? "14") ?? 14)
@@ -663,7 +663,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// Holds the app in a chat with a draft for HERMES_E2E_HOLD seconds (default 600) while the
     /// Duo's hinge is driven from outside (Device Hub), for screen recordings and stills.
     func testHoldChatWithDraft() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         waitForList()
         openFirstChat(); pause(2)
@@ -677,7 +677,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// Hidden tab pages stay out of the accessibility tree (#326): on Chats, each chat row is
     /// found once (Home lists the recent chats too), and none of Home's activity blocks show.
     func testHiddenPagesOutOfTheTree() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "dashboard")
         pause(3)
         let home = try XCTUnwrap(app.appTab("chats", title: "Chats", timeout: 10), "no Chats tab"); home.tap(); pause(2)
@@ -693,7 +693,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// refresh wheel doesn't appear on some of the pages"): the bar is relaunched with each group
     /// of four tabs, every page pulled, and the wheel's "Refreshing" looked for after the release.
     func testPullWheelEveryRoot() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
         // Four slots on the bar, Chats and Settings always among them: two pages per launch.
         let groups = [["dashboard", "bots"], ["files", "projects"], ["kanban", "sessions"], ["cron", "status"], ["approvals", "system", "settings"]]
@@ -724,7 +724,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// Every way back out of a chat, for a clip and a hitch trace: a slow swipe let go past the
     /// middle, a fast flick, a swipe let go early (cancelled), and the Back button.
     func testSwipeBackKinds() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         func edge(_ y: CGFloat = 0.5) -> XCUICoordinate { app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: y)) }
         func at(_ x: CGFloat) -> XCUICoordinate { app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.5)) }
@@ -754,7 +754,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// Diagnostic for the morph prototype's Back on the device: where the Back element is, whether
     /// it is hittable, and what is on screen after the tap.
     func testMorphBackDiag() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         openFirstChat(); pause(2)
         func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
@@ -777,7 +777,7 @@ final class SmoothnessPerfUITests: XCTestCase {
 
     /// Diagnostic: a cancelled swipe, then Back (the morph prototype's Back died after a cancel).
     func testMorphCancelThenBack() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         try app.requireMorphBar()
         openFirstChat(); pause(2)
@@ -810,7 +810,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// which is VoiceOver's path), not by a touch at its coordinates: a glass-hosted control
     /// on the device answered a touch but not that path until it was given an explicit action.
     func testMorphControlsActivate() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         waitForList(); clearSystemAlert()
         try app.requireMorphBar()
@@ -890,7 +890,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// what each token costs while a reply streams, for the hitch and Time Profiler recordings
     /// and the DEBUG body counters (`HERMES_E2E_ROW` sets the seconds, 30 by default).
     func testStreamLongReply() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         let secs = Int(ProcessInfo.processInfo.environment["HERMES_E2E_ROW"] ?? "") ?? 30
         launch(url: url, token: token)
         waitForList(); clearSystemAlert()
@@ -913,7 +913,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// that slides off before it lifts, for the phone's frames (the log's Press lines are the
     /// moments). Whatever opened is closed again; the slide-off must not open the New Bot sheet.
     func testPressedStyle() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         waitForList(); clearSystemAlert()
         try app.requireMorphBar()
@@ -948,7 +948,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// Tab switches by a tap, Chats → Bots → Files → Settings → Chats, for a frame check of the
     /// morph prototype's bar morphing one page's set into the next.
     func testTabTapSwitch() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         waitForList(); clearSystemAlert()
         // A tab in the launch layout must be reached; one outside it (Files) is printed NOT TESTED by name.
@@ -967,7 +967,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// search drawer tucked and shown? Frames of the row and the field, hittability, a shot
     /// each, then a touch at the row's centre.
     func testAXRowReach() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         waitForList(); clearSystemAlert(); pause(1)
         func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
@@ -994,7 +994,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// then upright → landscape → upright, with the Back elements counted, the draft read back
     /// and a screenshot per pose.
     func testRotateWithChatOpen() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         openFirstChat(); pause(2)
         func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
@@ -1017,7 +1017,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// A page pushed on another tab (Settings → a row) with the morph bar on: the bar steps aside
     /// and the pushed page keeps the system's title and Back; then Back to the root.
     func testMorphPushedPage() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         // The geometry probe's banner (at 150 pt, clear of the rows) carries the probe's record of
         // the push: whether UIKit was asked to animate it and had a coordinator for it.
         launch(url: url, token: token, tab: "settings", extra: ["-vory-geometry-probe"])
@@ -1046,7 +1046,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// the + is gone as the Back forms, and the page keeps its title. Pushed through the card's
     /// menu ("Chats"): an XCTest tap on a card lands on its face, which keeps the tap.
     func testMorphPushedBotPage() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "bots")
         try app.requireMorphBar()
         func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
@@ -1073,7 +1073,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// fling. HERMES_E2E_TAB picks the page (chats; dashboard is Home), HERMES_E2E_PULL the speed
     /// (slow: to the trigger and past it; fast: a quick flick down).
     func testPullHitches() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         let e = ProcessInfo.processInfo.environment
         let tab = e["HERMES_E2E_TAB"] ?? "chats", fast = e["HERMES_E2E_PULL"] == "fast"
         launch(url: url, token: token, tab: tab)
@@ -1096,7 +1096,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// Back and stretched it into an oval until the refresh ended. (Chats takes its pull away as
     /// a chat opens, so a page on Settings is the case.)
     func testRefreshThenPushPage() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "settings", extra: ["-vory-refresh-hold", "3"])
         try app.requireMorphBar()
         func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
@@ -1127,7 +1127,7 @@ final class SmoothnessPerfUITests: XCTestCase {
 
     /// The "/" list out of the field and back (type "/", then delete it).
     func testSlashMenu() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         openFirstChat(); pause(1.5)
         let field = app.textViews["composer.text"].firstMatch
@@ -1146,7 +1146,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// Settings › Appearance flung down to the bot rows and back (2026-10-11: "lags so
     /// hard" as the bots come in).
     func testAppearanceScroll() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "settings")
         // The row is further down the Settings root; rows off screen are not in the tree yet.
         XCTAssertTrue(app.waitForSettingsRoot(timeout: 40) && app.goToPage(with: "appearance"), "no settings")
@@ -1163,7 +1163,7 @@ final class SmoothnessPerfUITests: XCTestCase {
 
     /// A "Background process finished" note opened and closed (the mock's nightly-export chat).
     func testInjectedNote() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         waitForList()
         // The list re-sorts as the sessions load; a row tapped before it settles is tapped where
@@ -1209,7 +1209,7 @@ final class SmoothnessPerfUITests: XCTestCase {
 
     /// The + panel out of the + button and back.
     func testPlusPanel() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         openFirstChat(); pause(1.5)
         let plus = app.buttons["composer.attach"].firstMatch
@@ -1223,7 +1223,7 @@ final class SmoothnessPerfUITests: XCTestCase {
 
     /// The bot card (a sheet at full height) and its close.
     func testBotCard() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         openFirstChat(); pause(1.5)
         // The phone's header pill (the bot sits on it); "chat.bot" is the Mac toolbar's.
@@ -1241,7 +1241,7 @@ final class SmoothnessPerfUITests: XCTestCase {
 
     /// The model chip's menu.
     func testModelChip() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         openFirstChat(); pause(1.5)
         let chip = any("composer.modelChip")
@@ -1257,7 +1257,7 @@ final class SmoothnessPerfUITests: XCTestCase {
 
     /// The list's View menu (filters on a phone, the merged menu in a strip or a column).
     func testViewMenu() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup'")).firstMatch.waitForExistence(timeout: 40))
         pause(1.5)
@@ -1275,7 +1275,7 @@ final class SmoothnessPerfUITests: XCTestCase {
 
     /// Settings › Gateway › Add Gateway, a form sheet, opened and dismissed.
     func testSettingsSheet() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "settings")
         // Add Gateway lives on the Gateways page, behind the gateway's row on the Settings root.
         let gateway = try XCTUnwrap(app.gatewaysRow(timeout: 40), "no gateway row")
@@ -1294,7 +1294,7 @@ final class SmoothnessPerfUITests: XCTestCase {
 
     /// A long thread flung up and down: the system's scroll deceleration intervals.
     func testThreadScroll() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         openFirstChat(); pause(1)
         // One long turn first, so there is something to scroll.
@@ -1315,7 +1315,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// The keyboard up and down in a chat (feedback: "bringing up the keyboard and bringing it down
     /// is very laggy and choppy"): the dock and the thread ride with it.
     func testKeyboard() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         openFirstChat(); pause(1.5)
         let field = app.textViews.firstMatch
@@ -1331,7 +1331,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// The keyboard dragged down over the thread (interactive dismiss), the drag slow enough for
     /// the keyboard to track the finger (frames of 60 to 79 ms were seen inside the tracking).
     func testKeyboardDrag() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         openFirstChat(); pause(1.5)
         let field = app.textViews.firstMatch
@@ -1349,7 +1349,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// The tab bar's lens held on Chats and dragged slowly across to Settings and back (feedback:
     /// "holding the nav bar selector and then dragging it across to change views is a bit laggy").
     func testTabLensDrag() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         waitForList()
         let chats = try XCTUnwrap(app.appTab("chats", title: "Chats", timeout: 10), "no tab bar slots: Chats")
@@ -1375,7 +1375,7 @@ final class SmoothnessPerfUITests: XCTestCase {
 
     /// The long chat list flung down and back up: the system's scroll deceleration intervals.
     func testChatListScroll() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         waitForList()
         measure(metrics: [XCTOSSignpostMetric.scrollDecelerationMetric], options: longOptions) {
@@ -1387,7 +1387,7 @@ final class SmoothnessPerfUITests: XCTestCase {
 
     /// A chat deep in the list opened and closed: the push and the pop with a long list behind.
     func testDeepRowAndBack() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         waitForList()
         for _ in 0..<3 { app.swipeUp(velocity: .fast); pause(0.8) }
@@ -1421,7 +1421,7 @@ final class SmoothnessPerfUITests: XCTestCase {
     /// The All bots switch in the list's bot menu, off to on and back: the list rebuilds with
     /// every bot's chats and their faces.
     func testAllBotsSwitch() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         let args = ["-companionPromptShown", "YES", "-launchTab", "chats", "-colorSchemePreference", "light", "-chat.showBots", "YES", "-chats.allBots", "NO"]
         if let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"], !bundle.isEmpty {
             app = XCUIApplication(bundleIdentifier: bundle); app.launchArguments = ["-vory-demo-gateway", url, token, "Workshop"] + args
@@ -1443,7 +1443,7 @@ final class SmoothnessPerfUITests: XCTestCase {
 
     /// The Bots page with fourteen bots: the tab switch, then a fling of its grid.
     func testBotsPage() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         waitForList()
         let bots = try XCTUnwrap(app.appTab("bots", title: "Bots", timeout: 10), "no Bots tab")
@@ -1459,7 +1459,7 @@ final class SmoothnessPerfUITests: XCTestCase {
 
     /// A whole default turn with the bot animating (orb, bubbles, toolbox, the approval, rest).
     func testFullTurn() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         openFirstChat(); pause(1)
         let field = app.textViews.firstMatch

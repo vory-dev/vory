@@ -39,8 +39,8 @@ final class LiveVoiceUITests: XCTestCase {
     }
 
     func testTheLiveLoopHearsAsksTheBotAndSpeaks() throws {
-        guard env != nil else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
-        guard standInAnswers() else { throw XCTSkip("the stand-in Gemini is not on \(Self.fakeGemini)") }
+        guard env != nil else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard standInAnswers() else { throw XCTSkip("NOT TESTED: the stand-in Gemini is not on \(Self.fakeGemini)") }
         continueAfterFailure = false
         app = XCUIApplication()
         // Live, forced; the stand-in instead of Google; the canned line instead of the microphone.
