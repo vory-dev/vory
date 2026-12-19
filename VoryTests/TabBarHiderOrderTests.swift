@@ -714,9 +714,15 @@ import UIKit
         try await runCrossTabChatSwitch(newPageAppearsFirst: true, overPushedPage: overPushedPage, returnToHomeTabBeforeBack: true)
     }
 
+    /// True only on a non-Duo iPad host, where UIKit can form regular-width iPad windows and expanded splits.
+    private nonisolated static func runsOnIPadHost() async -> Bool {
+        await MainActor.run { UIDevice.current.userInterfaceIdiom == .pad && !DuoState.shared.isDuo }
+    }
+
     /// Regular-width iPad (including 678x1024 half screen) renders tabs at the top with the bottom `tabBar` hidden:
     /// `tabBarVisiblyOnScreen` must treat the bar as in sight while `!isTabBarHidden`, hide on push, and restore on Back.
-    @Test func topTabsOnRegularWidthHalfScreenIPadHideAndRestoreOnBack() async throws {
+    @Test(.enabled("NOT TESTED: requires a non-Duo iPad host") { await TabBarHiderOrderTests.runsOnIPadHost() })
+    func topTabsOnRegularWidthHalfScreenIPadHideAndRestoreOnBack() async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previous = scene.keyWindow
         let window = UIWindow(windowScene: scene)
@@ -741,17 +747,15 @@ import UIKit
         }
 
         let gotSize = "\(Int(window.bounds.width.rounded()))x\(Int(window.bounds.height.rounded()))"
-        try #require(
-            !DuoState.shared.isDuo,
-            "NOT TESTED: host is Duo; top-tab iPad placement does not apply on Duo"
-        )
-        try #require(
-            Int(window.bounds.width.rounded()) == 678
-                && Int(window.bounds.height.rounded()) == 1024
-                && tabs.traitCollection.userInterfaceIdiom == .pad
-                && tabs.traitCollection.horizontalSizeClass == .regular,
-            "NOT TESTED: host could not make a 678x1024 regular-width iPad window (got \(gotSize), idiom=\(tabs.traitCollection.userInterfaceIdiom.rawValue), hClass=\(tabs.traitCollection.horizontalSizeClass.rawValue))"
-        )
+        if DuoState.shared.isDuo {
+            try Test.cancel("NOT TESTED: host is Duo; top-tab iPad placement does not apply on Duo")
+        }
+        if Int(window.bounds.width.rounded()) != 678
+            || Int(window.bounds.height.rounded()) != 1024
+            || tabs.traitCollection.userInterfaceIdiom != .pad
+            || tabs.traitCollection.horizontalSizeClass != .regular {
+            try Test.cancel("NOT TESTED: host could not make a 678x1024 regular-width iPad window (got \(gotSize), idiom=\(tabs.traitCollection.userInterfaceIdiom.rawValue), hClass=\(tabs.traitCollection.horizontalSizeClass.rawValue))")
+        }
 
         // Simulate iPadOS hiding the legacy bottom tabBar while floating top tabs are shown.
         tabs.tabBar.isHidden = true
@@ -836,7 +840,8 @@ import UIKit
 
     /// `selectedTabTopHidesBar` follows only what is in front: never buried stack pages, never unselected tabs,
     /// and in a split view only the visible column(s) (detail alone when `.secondaryOnly`).
-    @Test func selectedTabTopHidesBarFollowsOnlyFrontChildrenAndVisibleSplitColumns() throws {
+    @Test(.enabled("NOT TESTED: requires a non-Duo iPad host") { await TabBarHiderOrderTests.runsOnIPadHost() })
+    func selectedTabTopHidesBarFollowsOnlyFrontChildrenAndVisibleSplitColumns() throws {
         // 1. Buried hiding page inside a nested stack underneath a non-hiding top page must be ignored.
         let nestedRoot = UIViewController()
         let nestedHiding = UIViewController()
@@ -891,10 +896,9 @@ import UIKit
             previous?.makeKey()
         }
 
-        try #require(
-            !split.isCollapsed && split.displayMode == .secondaryOnly,
-            "NOT TESTED: host split view did not enter expanded secondaryOnly mode (collapsed=\(split.isCollapsed), mode=\(split.displayMode.rawValue))"
-        )
+        if split.isCollapsed || split.displayMode != .secondaryOnly {
+            try Test.cancel("NOT TESTED: host split view did not enter expanded secondaryOnly mode (collapsed=\(split.isCollapsed), mode=\(split.displayMode.rawValue))")
+        }
         #expect(!DuoTabBarHider.selectedTabTopHidesBar(split), "hidden primary column must be ignored in secondaryOnly mode")
 
         let detailHiding = UIViewController()
