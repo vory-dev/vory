@@ -177,7 +177,8 @@ final class DuoChatsSplitUITests: XCTestCase {
 
     /// Returns every hittable tab label currently in sight across both `app.tabBars` (using prefix matching so
     /// badged labels like `"Chats, 2 notifications"` are still caught) and vertical side-strip edge buttons
-    /// (which live outside `app.tabBars` and are read directly without `sideStrip()`'s stability filter).
+    /// (which live outside `app.tabBars` and are read directly without `sideStrip()`'s stability filter), matched
+    /// by an exact or badged tab title so a control like "More options" doesn't count as a tab.
     private func visibleTabButtons() -> [String] {
         let win = app.windows.firstMatch.frame
         guard !win.isEmpty else { return [] }
@@ -193,7 +194,7 @@ final class DuoChatsSplitUITests: XCTestCase {
         for b in edgeButtons where b.exists && b.isHittable {
             let f = b.frame
             guard !f.isEmpty, f.intersects(win), f.midX <= win.minX + 120 || f.midX >= win.maxX - 120 else { continue }
-            guard let id = TabTitles.id(forLabel: b.label),
+            guard let id = TabTitles.exactOrBadgedID(forLabel: b.label),
                   ["bots", "chats", "cron", "dashboard", "settings"].contains(id),
                   !seen.contains(b.label) else { continue }
             seen.append(b.label)
@@ -233,7 +234,7 @@ final class DuoChatsSplitUITests: XCTestCase {
         for node in nodes where node.elementType == .button && node.identifier.isEmpty {
             let f = node.frame
             guard !f.isEmpty, f.intersects(win), f.midX <= win.minX + 120 || f.midX >= win.maxX - 120 else { continue }
-            guard let id = TabTitles.id(forLabel: node.label),
+            guard let id = TabTitles.exactOrBadgedID(forLabel: node.label),
                   ["bots", "chats", "cron", "dashboard", "settings"].contains(id),
                   !labels.contains(node.label) else { continue }
             labels.append(node.label)

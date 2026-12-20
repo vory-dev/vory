@@ -14,6 +14,24 @@ enum TabTitles {
         if label.hasPrefix("More") { return "settings" }
         return byID.first { label.hasPrefix($0.value) }?.key
     }
+
+    /// Strict match for stock tab labels (exact title, `"Title, <badge>"`, or `"Title <digits>"`),
+    /// excluding toolbar actions like `"More options"` or `"More actions"`.
+    static func exactOrBadgedID(forLabel label: String) -> String? {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        func matches(_ title: String) -> Bool {
+            if trimmed == title { return true }
+            if trimmed.hasPrefix(title + ",") { return true }
+            if trimmed.hasPrefix(title + " "),
+               let next = trimmed.dropFirst(title.count + 1).first,
+               next.isNumber {
+                return true
+            }
+            return false
+        }
+        if matches("More") { return "settings" }
+        return byID.first { matches($0.value) }?.key
+    }
 }
 
 /// The iPhone Duo's side strip, confirmed: the system's tab buttons in one column along one edge.
@@ -80,17 +98,37 @@ extension XCUIApplication {
         return b
     }
 
-    /// Floating top tab pill on an iPad (regular width, no own tabs, no non-empty bottom tab bar).
+    /// Floating top tab pill on a regular-width iPad (never on iPhone / open Duo, never with own tabs or a
+    /// non-empty bottom tab bar). Back (`BackButton`, `page.back`) and the toolbar's overflow
+    /// (`BottomOverflowBarButtonItem`) are left out by their identifiers, never by label: the pill's own More tab counts.
     private func topTabPillRead() -> [(id: String, button: XCUIElement)]? {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { return nil }
         let w = windows.firstMatch.frame
         guard min(w.width, w.height) >= 600, !ownTabs.firstMatch.exists else { return nil }
+        let bottomBar = tabBars.firstMatch
+        if bottomBar.exists, !bottomBar.frame.isEmpty, bottomBar.frame.minY > w.midY { return nil }
+        let excludedNavFrames = navigationBars.buttons.allElementsBoundByIndex.compactMap { b -> CGRect? in
+            guard b.exists, !b.frame.isEmpty else { return nil }
+            // By identifier only: the five-tab pill's own last tab is labeled More, so a label can't tell them apart.
+            let id = b.identifier
+            if id == "BackButton" || id == "page.back" || id == "BottomOverflowBarButtonItem" {
+                return b.frame
+            }
+            return nil
+        }
         let candidates = buttons.matching(
-            NSPredicate(format: "NOT (identifier BEGINSWITH 'keys.') AND NOT (identifier BEGINSWITH 'tab.') AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'chats.') AND NOT (identifier BEGINSWITH 'settings.') AND NOT (identifier BEGINSWITH 'more.')")
+            NSPredicate(format: "identifier != 'BackButton' AND identifier != 'page.back' AND identifier != 'BottomOverflowBarButtonItem' AND NOT (identifier BEGINSWITH 'keys.') AND NOT (identifier BEGINSWITH 'tab.') AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'chats.') AND NOT (identifier BEGINSWITH 'settings.') AND NOT (identifier BEGINSWITH 'more.')")
         ).allElementsBoundByIndex.filter { e in
             guard e.exists, e.isHittable else { return false }
             let f = e.frame
             guard !f.isEmpty, f.minY >= w.minY, f.maxY <= w.minY + 120 else { return false }
-            return TabTitles.id(forLabel: e.label) != nil
+            if excludedNavFrames.contains(where: {
+                abs($0.minX - f.minX) <= 2 && abs($0.minY - f.minY) <= 2
+                    && abs($0.width - f.width) <= 2 && abs($0.height - f.height) <= 2
+            }) {
+                return false
+            }
+            return TabTitles.exactOrBadgedID(forLabel: e.label) != nil
         }
         guard candidates.count >= 2 else { return nil }
         var best: [(id: String, button: XCUIElement)] = []
@@ -101,7 +139,7 @@ extension XCUIApplication {
             var seen: Set<String> = []
             var mapped: [(id: String, button: XCUIElement)] = []
             for e in row {
-                if let id = TabTitles.id(forLabel: e.label), seen.insert(id).inserted {
+                if let id = TabTitles.exactOrBadgedID(forLabel: e.label), seen.insert(id).inserted {
                     mapped.append((id: id, button: e))
                 }
             }

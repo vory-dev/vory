@@ -42,9 +42,13 @@ final class StockBarsAuditUITests: XCTestCase {
         app.launch()
     }
 
+    private func isOpenDuoWindow() -> Bool {
+        UIDevice.current.userInterfaceIdiom == .phone && DuoTestHelpers.isOpenDuo(app)
+    }
+
     private func isNarrowNonDuo() -> Bool {
         let w = app.windows.firstMatch.frame
-        return w.width < 700 && app.sideStrip() == nil && !DuoTestHelpers.isOpenDuo(app)
+        return w.width < 700 && app.sideStrip() == nil && !isOpenDuoWindow()
     }
 
     private func topFloatingTabs() -> [(id: String, button: XCUIElement)] {
@@ -243,7 +247,7 @@ final class StockBarsAuditUITests: XCTestCase {
         pause(1.2)
         let win = app.windows.firstMatch.frame
         let isWide = win.width >= 700
-        guard app.sideStrip() == nil, !DuoTestHelpers.isOpenDuo(app) else {
+        guard app.sideStrip() == nil, !isOpenDuoWindow() else {
             app.terminate()
             throw XCTSkip("NOT TESTED: non-Duo device required for stock toolbar check")
         }
@@ -427,9 +431,15 @@ final class StockBarsAuditUITests: XCTestCase {
         XCTAssertNotNil(app.appTab("chats", title: "Chats", timeout: 30), "Chats tab missing")
         pause(1.5)
         let win = app.windows.firstMatch.frame
+        guard UIDevice.current.userInterfaceIdiom == .pad, win.width >= 600 else {
+            throw XCTSkip("NOT TESTED: regular-width iPad window required (idiom=\(UIDevice.current.userInterfaceIdiom.rawValue), window \(win))")
+        }
         let topBefore = topFloatingTabs()
-        guard !topBefore.isEmpty, !DuoTestHelpers.isOpenDuo(app) else {
-            throw XCTSkip("NOT TESTED: iPad window with floating top tabs required (window \(win), topTabs \(topBefore.count))")
+        guard !topBefore.isEmpty else {
+            shot("stock-ipad-toptabs-missing")
+            let list = app.tabList()
+            XCTFail("Regular-width iPad (\(Int(win.width))x\(Int(win.height))) did not show floating top tabs (source=\(list.source), tabs=\(list.tabs.map(\.id)))")
+            return
         }
         shot("stock-ipad-toptabs-1-root")
 
@@ -500,7 +510,7 @@ final class StockBarsAuditUITests: XCTestCase {
         XCTAssertNotNil(app.appTab("chats", title: "Chats", timeout: 30), "Chats tab missing on wide iPad")
         pause(1.5)
         let win = app.windows.firstMatch.frame
-        guard win.width >= 700, !DuoTestHelpers.isOpenDuo(app) else {
+        guard win.width >= 700, !isOpenDuoWindow() else {
             throw XCTSkip("NOT TESTED: wide iPad window required (window \(win))")
         }
 
