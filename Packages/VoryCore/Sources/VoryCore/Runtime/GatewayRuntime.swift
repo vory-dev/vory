@@ -813,7 +813,7 @@ public final class GatewayRuntime {
         guard let s = error as? SocketError else { return false }
         switch s {
         case .timeout, .notConnected, .closed, .cancelled: return true
-        case .refused: return false
+        case .refused, .insecureRedirect: return false
         }
     }
 
