@@ -114,7 +114,11 @@ import Testing
         return what()
     }
 
-    /// Only the lock's own page asks by itself, as it comes up.
+    /// The windows the test has open.
+    @MainActor private final class Open { var windows: [NSWindow] = [] }
+
+    /// Only the lock's own page asks by itself, as it comes up, and it stands in a window of its own over the main one. The
+    /// main window's view asks nothing.
     @Test func lockedWithTheWindowClosedItsPageIsThereAsItOpens() async throws {
         let (lock, person) = try await LocksPerson.openLock(), domain = "dev.vory.tests.arming." + UUID().uuidString
         defer { UserDefaults.standard.removePersistentDomain(forName: domain) }
@@ -124,18 +128,36 @@ import Testing
         let center = NotificationCenter(), clock = Clock(), listener = MacSleepAway(lock: lock, away: { _ in }, now: { clock.now })
         listener.start(center: center)
         defer { listener.stop(center: center) }
+        // The lock's real page, which asks. Off, so that no window here is ever made the key one.
+        let open = Open()
+        let windows = LockedWindows(lock: lock, windows: { open.windows }, kind: { w in open.windows.last === w ? .main : .other }, isActive: { false })
+        defer { windows.stop() }
 
         let first = window(model)
+        open.windows = [first]
+        windows.update()
         try await Task.sleep(for: .milliseconds(300))
         #expect(person.asked == 1, "asked while the lock is open")
         close(first)
         post([Self.dark, Self.light], every: 60, on: center, clock)
         #expect(lock.isLocked)
+        windows.update()
         try await Task.sleep(for: .milliseconds(300))
         #expect(person.asked == 1, "asked with no window to ask in")
+        #expect(windows.page == nil, "a lock's window with no window under it")
 
         let second = window(model)
-        defer { close(second) }
+        defer {
+            MacLockedWindowsTests.offScreen([first, second, windows.page])
+            close(second)
+        }
+        // Not in the list yet, so only the window's own view could ask.
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(person.asked == 1, "the main window's view asked")
+        open.windows = [first, second]
+        windows.look()
+        let page = try #require(windows.page, "no lock's window over the main one")
+        #expect(page.parent === second)
         let asks = try await comes { person.asked == 2 }
         #expect(asks, "the window is open again without the lock's page")
         #expect(lock.isLocked)
