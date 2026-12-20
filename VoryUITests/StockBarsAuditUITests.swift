@@ -58,11 +58,17 @@ final class StockBarsAuditUITests: XCTestCase {
         }
     }
 
+    /// Apple's bottom tab bar's frame while it is on screen and in use: in the window's lower half, its top above the
+    /// window's bottom edge, and at least one of its tab buttons hittable. A bar moved off screen or hidden gives nil,
+    /// so no clearance check passes against it without judging.
     private func bottomStockTabBarFrame() -> CGRect? {
         let w = app.windows.firstMatch.frame
         let bar = app.tabBars.firstMatch
-        guard bar.exists, !bar.frame.isEmpty, bar.frame.minY > w.midY else { return nil }
-        return bar.frame
+        guard bar.exists, !bar.frame.isEmpty, bar.frame.minY > w.midY, bar.frame.minY < w.maxY - 1 else { return nil }
+        let hittableTab = bar.buttons.allElementsBoundByIndex.contains {
+            $0.exists && $0.isHittable && !$0.identifier.hasPrefix("keys.") && TabTitles.exactOrBadgedID(forLabel: $0.label) != nil
+        }
+        return hittableTab ? bar.frame : nil
     }
 
     private func waitForChatRow(timeout: TimeInterval = 30) -> XCUIElement? {
@@ -661,5 +667,128 @@ final class StockBarsAuditUITests: XCTestCase {
         pause(1.2)
         assertFiveBottomTabsVisibleAndHittable(stop: "home-after-back")
         shot("stock-crosstab-6-home-after-back")
+    }
+
+    // MARK: 9. Open Duo upright: Board Live label and Settings-type page last row clear Apple's tab bar
+
+    /// The pose gate, read before anything is asserted about the tabs: NOT TESTED off the open Duo upright.
+    private func requireOpenDuoUpright() throws {
+        let win = app.windows.firstMatch.frame
+        guard isOpenDuoWindow(), win.width >= 600, win.width < 700, win.height > win.width else {
+            throw XCTSkip("NOT TESTED: open Duo upright window required (window \(win))")
+        }
+    }
+
+    private func requireOpenDuoUprightTabBar() throws -> CGRect {
+        let win = app.windows.firstMatch.frame
+        return try XCTUnwrap(bottomStockTabBarFrame(), "Open Duo upright: Apple's bottom tab bar is not on screen with a hittable tab (window \(win))")
+    }
+
+    private func scrollToHittableRow(id: String, tag: String, maxSwipes: Int = 8) -> XCUIElement? {
+        let row = any(id)
+        if row.waitForExistence(timeout: 5), row.isHittable { return row }
+        for step in 1...maxSwipes {
+            if row.exists, row.isHittable { return row }
+            _ = DuoTestHelpers.swipeWindow(app, up: true, tag: "\(tag)-\(step)")
+        }
+        return (row.exists && row.isHittable) ? row : nil
+    }
+
+    func testOpenDuoUprightBoardLiveLabelClearsTabBar() throws {
+        launch(tab: "settings", preferMock: true)
+        defer { app.terminate() }
+
+        try requireOpenDuoUpright()
+        XCTAssertNotNil(app.appTab("settings", title: "More", timeout: 30), "More tab missing on open Duo upright")
+        pause(1.2)
+        let rootTabBar = try requireOpenDuoUprightTabBar()
+
+        guard let boardRow = scrollToHittableRow(id: "settings.row.kanban", tag: "duo-upright-board-row") else {
+            if mockEnv != nil {
+                XCTFail("Open Duo upright: Board row (settings.row.kanban) missing in More with mock gateway")
+                return
+            }
+            throw XCTSkip("NOT TESTED: Board row (settings.row.kanban) requires a live or mock gateway with Board enabled")
+        }
+        boardRow.tap()
+        pause(1.5)
+        shot("duo-upright-board-live")
+
+        let tabBar = try XCTUnwrap(bottomStockTabBarFrame(), "Open Duo upright: Apple's bottom tab bar missing on Board (root was \(rootTabBar))")
+        let live = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Live updates on'")).firstMatch
+        let liveShown = live.exists || live.waitForExistence(timeout: 8)
+        guard liveShown, !live.frame.isEmpty else {
+            if mockEnv != nil {
+                XCTFail("Open Duo upright: Board Live label ('Live updates on') did not appear with mock gateway")
+                return
+            }
+            throw XCTSkip("NOT TESTED: Board Live label ('Live updates on') requires a live or mock gateway connection")
+        }
+        print("DUO_UPRIGHT_CLEAR board live=\(live.frame) hittable=\(live.isHittable) tabBar=\(tabBar)")
+        XCTAssertLessThanOrEqual(
+            live.frame.maxY, tabBar.minY + 1,
+            "Open Duo upright: Board Live label overlaps Apple's tab bar (live \(live.frame) vs tabBar \(tabBar))"
+        )
+    }
+
+    func testOpenDuoUprightSettingsLastRowClearsTabBar() throws {
+        launch(tab: "settings")
+        defer { app.terminate() }
+
+        try requireOpenDuoUpright()
+        XCTAssertNotNil(app.appTab("settings", title: "More", timeout: 30), "More tab missing on open Duo upright")
+        pause(1.2)
+        let rootTabBar = try requireOpenDuoUprightTabBar()
+
+        let settingsRow = try XCTUnwrap(
+            scrollToHittableRow(id: "more.row.settings", tag: "duo-upright-settings-row"),
+            "Open Duo upright: Settings row (more.row.settings) missing in More"
+        )
+        settingsRow.tap()
+        pause(0.8)
+
+        let icloudRow = try XCTUnwrap(
+            scrollToHittableRow(id: "settings.row.icloud", tag: "duo-upright-icloud-row"),
+            "Open Duo upright: iCloud Sync row (settings.row.icloud) missing in Settings"
+        )
+        icloudRow.tap()
+        XCTAssertTrue(app.switches["cloud.autoBackup"].firstMatch.waitForExistence(timeout: 10), "Open Duo upright: iCloud Sync did not open")
+
+        // Scroll to the end of the Settings-type list using window drags (never app.swipeUp on open Duo).
+        var stalledCount = 0
+        for step in 1...8 {
+            let drag = DuoTestHelpers.swipeWindow(app, up: true, tag: "duo-upright-icloud-end-\(step)")
+            if !drag.moved {
+                stalledCount += 1
+                if step >= 3, stalledCount >= 2 { break }
+            } else {
+                stalledCount = 0
+            }
+        }
+        pause(0.6)
+        shot("duo-upright-settings-last-row")
+
+        let tabBar = try XCTUnwrap(bottomStockTabBarFrame(), "Open Duo upright: Apple's bottom tab bar missing on iCloud Sync (root was \(rootTabBar))")
+
+        // Read the last row and trailing footer without filtering by isHittable so anything sitting under Apple's tab bar fails.
+        let lastRowText = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Their addresses, session tokens'")).firstMatch
+        XCTAssertTrue(lastRowText.waitForExistence(timeout: 5), "Open Duo upright: last row ('Gateways' detail) missing on iCloud Sync")
+        XCTAssertFalse(lastRowText.frame.isEmpty, "Open Duo upright: last row frame is empty")
+        let lastRowCell = app.collectionViews.cells.containing(NSPredicate(format: "label CONTAINS 'Their addresses, session tokens'")).firstMatch
+        let lastRowFrame = (lastRowCell.exists && !lastRowCell.frame.isEmpty) ? lastRowCell.frame : lastRowText.frame
+
+        let footer = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Stays on each device'")).firstMatch
+        XCTAssertTrue(footer.waitForExistence(timeout: 5), "Open Duo upright: trailing footer missing on iCloud Sync")
+        XCTAssertFalse(footer.frame.isEmpty, "Open Duo upright: trailing footer frame is empty")
+
+        print("DUO_UPRIGHT_CLEAR settings lastRow=\(lastRowFrame) textHittable=\(lastRowText.isHittable) footer=\(footer.frame) footerHittable=\(footer.isHittable) tabBar=\(tabBar)")
+        XCTAssertLessThanOrEqual(
+            lastRowFrame.maxY, tabBar.minY + 1,
+            "Open Duo upright: Settings-type page last row sits under Apple's tab bar (lastRow \(lastRowFrame) vs tabBar \(tabBar))"
+        )
+        XCTAssertLessThanOrEqual(
+            footer.frame.maxY, tabBar.minY + 1,
+            "Open Duo upright: Settings-type page trailing footer sits under Apple's tab bar (footer \(footer.frame) vs tabBar \(tabBar))"
+        )
     }
 }
