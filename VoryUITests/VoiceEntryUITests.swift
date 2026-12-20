@@ -14,11 +14,20 @@ final class VoiceEntryUITests: XCTestCase {
         return d
     }()
 
-    override func setUpWithError() throws {
+    override func setUp() async throws {
         continueAfterFailure = false
-        app = XCUIApplication()
         // The mic circle is a setting now (Settings › Appearance › Voice button): pinned on.
-        app.launchArguments = ["-launchTab", "chats", "-vory-voice-fake-input", "-tabBar.showVoice", "YES"]
+        let args = ["-launchTab", "chats", "-vory-voice-fake-input", "-tabBar.showVoice", "YES"]
+        // With a demo copy named and the mock's address, start the copy on the mock as the other tests do;
+        // otherwise the app under test, as before.
+        let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"] ?? ""
+        if !bundle.isEmpty, let mock = env {
+            app = XCUIApplication(bundleIdentifier: bundle)
+            app.launchArguments = ["-vory-demo-gateway", mock.0, mock.1, "Workshop", "-companionPromptShown", "YES"] + args
+        } else {
+            app = XCUIApplication()
+            app.launchArguments = args
+        }
         app.launch()
     }
 

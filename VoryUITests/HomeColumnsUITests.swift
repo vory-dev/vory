@@ -2,7 +2,8 @@ import XCTest
 
 /// #541: Home in two columns on a wide window held wider than tall (the Duo on its side, an iPad in landscape), you on
 /// the left and your bots on the right (`HomeColumns`). Runs in whatever pose and orientation the simulator is in;
-/// HERMES_E2E_LANDSCAPE=1 turns an iPad to landscape first (and back after). The demo's own chats and numbers, opened on
+/// HERMES_E2E_LANDSCAPE=1 turns an iPad to landscape first (and back after); unset, an iPad held upright turns itself
+/// and is put back as it was found. The demo's own chats and numbers, opened on
 /// Home (`-vory-demo`), so nothing needs a gateway. Home's columns come off its DEBUG readout (`-vory-columns-frames`, `home.columns`), when the build has one (the release head's has none). Driven by
 /// HERMES_E2E_COLS_CASE:
 /// - "fold": nothing on Home stands on the fold. The band is taken from the window (its middle, 20 pt either side: the
@@ -33,6 +34,18 @@ final class HomeColumnsUITests: XCTestCase {
     private var app: XCUIApplication!
     private var env: [String: String] { ProcessInfo.processInfo.environment }
     private func pause(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
+    private func orientName(_ o: UIDeviceOrientation) -> String {
+        switch o {
+        case .portrait: return "portrait"
+        case .portraitUpsideDown: return "portraitUpsideDown"
+        case .landscapeLeft: return "landscapeLeft"
+        case .landscapeRight: return "landscapeRight"
+        case .faceUp: return "faceUp"
+        case .faceDown: return "faceDown"
+        case .unknown: return "unknown"
+        @unknown default: return "raw\(o.rawValue)"
+        }
+    }
     private func any(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
 
     /// A rect from the readout's part named `key` ("upfold x y w h"), or nil ("none", or no such part).
@@ -76,8 +89,23 @@ final class HomeColumnsUITests: XCTestCase {
         app = XCUIApplication(bundleIdentifier: bundle)
         app.launchArguments = args
         let landscape = env["HERMES_E2E_LANDSCAPE"] == "1"
-        if landscape { XCUIDevice.shared.orientation = .landscapeLeft }
-        defer { if landscape { XCUIDevice.shared.orientation = .portrait } }
+        // With HERMES_E2E_LANDSCAPE unset, an iPad held upright turns itself to landscape for the fold band, and is put
+        // back as it was found.
+        let before = XCUIDevice.shared.orientation
+        let turnsItself = env["HERMES_E2E_LANDSCAPE"] == nil && UIDevice.current.userInterfaceIdiom == .pad
+            && (before == .portrait || before == .portraitUpsideDown)
+        if landscape || turnsItself { XCUIDevice.shared.orientation = .landscapeLeft }
+        defer {
+            if turnsItself {
+                if XCUIDevice.shared.orientation != before {
+                    XCUIDevice.shared.orientation = before
+                    sleep(2)
+                }
+                print("HOMECOLUMNS ORIENT before \(orientName(before)) set landscapeLeft after \(orientName(XCUIDevice.shared.orientation))")
+            } else if landscape {
+                XCUIDevice.shared.orientation = .portrait
+            }
+        }
         if colsCase == "launch" { print("COLS launch at \(String(format: "%.3f", Date().timeIntervalSince1970))") }
         app.launch()
         XCTAssertTrue(any("home.heading").waitForExistence(timeout: 40), "Home isn't in front")
