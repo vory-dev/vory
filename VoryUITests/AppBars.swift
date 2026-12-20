@@ -270,12 +270,13 @@ extension XCUIApplication {
         return nil
     }
 
-    /// Starts Voice mode: taps `chats.voice` when custom bars show it, else holds `chats.new` and taps Voice mode
-    /// in the compose menu (or the first bot under "Voice mode with…").
+    /// Starts Voice mode: taps `chats.voice` when custom bars show it, else holds `chats.new` and taps the
+    /// named `"Voice mode"` item in the compose menu. Never taps an arbitrary unnamed button.
     @discardableResult
     func openVoiceFromComposeMenu(timeout: TimeInterval = 10) -> Bool {
         let voice = buttons.matching(identifier: "chats.voice").firstMatch
         let compose = buttons.matching(identifier: "chats.new").firstMatch
+        let voiceItemPredicate = NSPredicate(format: "label ==[c] 'Voice mode' AND NOT (identifier BEGINSWITH 'keys.')")
         let end = Date().addingTimeInterval(timeout)
         repeat {
             if voice.exists, voice.isHittable {
@@ -284,24 +285,11 @@ extension XCUIApplication {
             }
             if compose.exists, compose.isHittable {
                 compose.press(forDuration: 0.7)
-                let direct = buttons.matching(NSPredicate(format: "label == 'Voice mode'")).firstMatch
-                let pick = buttons.matching(NSPredicate(format: "label BEGINSWITH 'Voice mode with'")).firstMatch
                 let menuEnd = Date().addingTimeInterval(4)
                 repeat {
-                    if direct.exists, direct.isHittable {
+                    if let direct = buttons.matching(voiceItemPredicate).allElementsBoundByIndex.first(where: { $0.exists && $0.isHittable }) {
                         direct.tap()
                         return true
-                    }
-                    if pick.exists, pick.isHittable {
-                        pick.tap()
-                        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
-                        if let bot = buttons.allElementsBoundByIndex.first(where: {
-                            $0.exists && $0.isHittable && !$0.label.isEmpty && !$0.label.hasPrefix("Voice mode") && $0.identifier.isEmpty
-                        }) {
-                            bot.tap()
-                            return true
-                        }
-                        return false
                     }
                     RunLoop.current.run(until: Date().addingTimeInterval(0.2))
                 } while Date() < menuEnd

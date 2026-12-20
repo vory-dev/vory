@@ -1079,14 +1079,17 @@ final class ReplyBar59UITests: XCTestCase {
                 continue
             }
             field.typeText("Later Q2")
+            // The proof Q2 was taken: its queued row (the strip, queue.edit) or one more user row in the thread. An empty
+            // field proves nothing, as a field can clear without the message going anywhere.
+            let userRowsBeforeQ2 = users().count
             send.tap()
-            say("QUEUE MARK Q2 tapped run \(run)")
+            say("QUEUE MARK Q2 tapped run \(run) userRows=\(userRowsBeforeQ2)")
             var queuedOrSent = false
             for s in [1.0, 3.0] {
                 pause(s == 1.0 ? 1.0 : 2.0)
                 let value = field.exists ? (field.value as? String ?? "?") : "(no field)"
                 let pill = el("composer.pill")
-                if el("queue.edit").exists || (field.exists && value.isEmpty) || pill.exists { queuedOrSent = true }
+                if el("queue.edit").exists || users().count > userRowsBeforeQ2 { queuedOrSent = true }
                 say("QUEUE run \(run) +\(Int(s))s field=\"\(value)\" strip=\(el("queue.edit").exists) pill=\(pill.exists) pillValue=\"\(pill.exists ? (pill.value as? String ?? "?") : "-")\" userRows=\(users().count) stop=\(stop.exists)")
             }
             XCTAssertTrue(queuedOrSent, "QUEUE run \(run): Later Q2 was neither queued nor sent")

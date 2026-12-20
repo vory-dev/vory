@@ -111,10 +111,11 @@ final class Top537UITests: XCTestCase {
         if !FileManager.default.fileExists(atPath: done), !stillMissed { stillMissed = true; say("STILL \(name): not taken in 8 s (no more is said of later ones)") }
     }
     private var stillMissed = false
-    /// One column (T537_COLUMNS=one): the two-columns rules are not asked. Strict (T537_STRICT=1): the test fails on a
-    /// judged MOVED and, in two columns, on any read without the search field.
+    /// One column (T537_COLUMNS=one): the two-columns rules are not asked. Strict (on by default; set T537_STRICT=0
+    /// for a read-only probe that ends with XCTSkip("NOT TESTED: ..."): the test fails on a judged MOVED and, in two
+    /// columns, on any read without the search field.
     private var oneColumn = false
-    private var strict = false
+    private var strict = true
     /// The open Duo on its side (HERMES_E2E_POSE=side), the only pose where a trip can be KNOWN: on the iPad and in
     /// one column the two known moves were not read, and a MOVED there fails the strict gate as before.
     private var openDuo = false
@@ -728,7 +729,7 @@ final class Top537UITests: XCTestCase {
 
         let setup = env["T537_SETUP"] ?? ""
         oneColumn = env["T537_COLUMNS"] == "one"
-        strict = env["T537_STRICT"] == "1"
+        strict = env["T537_STRICT"] != "0"
         openDuo = env["HERMES_E2E_POSE"] == "side"
         // The refresh leg keeps the spinner up long enough to leave under it (the app's own test hold, DEBUG builds).
         // The fold leg and the plain app leg (no setup, no scroll), on any device, end with one read under a refresh
@@ -831,22 +832,25 @@ final class Top537UITests: XCTestCase {
         var scroll = (read: false, away: false)
         if scrollAsked { scroll = scrollOnce() }
 
-        // Always assert the stability verdict so MOVED or missing search field never passes silently.
+        // Assert the stability verdict when strict is on (the default); an explicit T537_STRICT=0 read-only probe
+        // finishes its readings and ends with NOT TESTED rather than passing silently.
         if total == 0 && !scrollAsked {
             throw XCTSkip("NOT TESTED: no trips made (T537_TRIPS=0) and T537_SCROLL not set")
         }
-        var faults: [String] = []
-        if moved > known { faults.append(known == 0 ? "\(moved) of \(total) trips MOVED" : "\(moved - known) of \(total) trips MOVED by more than the two known moves (\(known) by those alone)") }
-        if !oneColumn {
-            if before.frame("search") == nil { faults.append("BEFORE has no search field") }
-            if noField > 0 { faults.append("\(noField) of \(total) reads after a return have no search field") }
-            if extraLeading > 0 { faults.append("\(extraLeading) of \(total) reads after a return have an extra leading item left of the face") }
-            if scrollAsked, !scroll.read { faults.append("the scroll gave no reading (the list did not scroll)") }
-            if scrollAsked, scroll.away { faults.append("the search field moved or scrolled away with the list") }
+        if strict {
+            var faults: [String] = []
+            if moved > known { faults.append(known == 0 ? "\(moved) of \(total) trips MOVED" : "\(moved - known) of \(total) trips MOVED by more than the two known moves (\(known) by those alone)") }
+            if !oneColumn {
+                if before.frame("search") == nil { faults.append("BEFORE has no search field") }
+                if noField > 0 { faults.append("\(noField) of \(total) reads after a return have no search field") }
+                if extraLeading > 0 { faults.append("\(extraLeading) of \(total) reads after a return have an extra leading item left of the face") }
+                if scrollAsked, !scroll.read { faults.append("the scroll gave no reading (the list did not scroll)") }
+                if scrollAsked, scroll.away { faults.append("the search field moved or scrolled away with the list") }
+            }
+            if faults.isEmpty, known > 0 { say("STRICT KNOWN: \(total) trips (\(known) with only known moves, \(total - known) SAME), the search field in every read, the list column unmoved, no extra leading item; only the two known moves (the other tabs' bars +54; the Chats title up to 1 pt in x)\(scrollAsked ? "; the list scrolled and the field stayed at its place" : ""), unsettled \(unsettled)") }
+            else if faults.isEmpty { say("STRICT PASS: \(total) trips\(total == 0 ? " (none made: a scroll read only, no proof about trips)" : " SAME")\(oneColumn ? " (one column)" : ", the search field in every read, no extra leading item")\(scrollAsked ? ", the list scrolled and the field stayed at its place" : ""), unsettled \(unsettled)") }
+            else { say("STRICT FAIL (unsettled \(unsettled)) | " + faults.joined(separator: "; ")); XCTFail("STRICT: " + faults.joined(separator: "; ")) }
         }
-        if faults.isEmpty, known > 0 { say("STRICT KNOWN: \(total) trips (\(known) with only known moves, \(total - known) SAME), the search field in every read, the list column unmoved, no extra leading item; only the two known moves (the other tabs' bars +54; the Chats title up to 1 pt in x)\(scrollAsked ? "; the list scrolled and the field stayed at its place" : ""), unsettled \(unsettled)") }
-        else if faults.isEmpty { say("STRICT PASS: \(total) trips\(total == 0 ? " (none made: a scroll read only, no proof about trips)" : " SAME")\(oneColumn ? " (one column)" : ", the search field in every read, no extra leading item")\(scrollAsked ? ", the list scrolled and the field stayed at its place" : ""), unsettled \(unsettled)") }
-        else { say("STRICT FAIL (unsettled \(unsettled)) | " + faults.joined(separator: "; ")); XCTFail("STRICT: " + faults.joined(separator: "; ")) }
 
         // The fold leg and the plain app leg: one read under a refresh, after the verdict and before the relaunch.
         if refreshReadAsked { refreshRead() }
@@ -863,5 +867,8 @@ final class Top537UITests: XCTestCase {
             XCTFail("NOT TESTED: VOID: no RELAUNCH read")
         }
         say(total == 0 ? "RESULT no trips made (a scroll read only)" : (moved > 0 ? "RESULT MOVED \(moved) of \(total) (unsettled \(unsettled))" : "RESULT SAME \(total) of \(total) (unsettled \(unsettled))"))
+        if !strict {
+            throw XCTSkip("NOT TESTED: T537_STRICT=0 read-only probe (no verdict asserted)")
+        }
     }
 }

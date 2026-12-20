@@ -224,8 +224,20 @@ final class ThreadLayoutUITests: XCTestCase {
             if app.keyboards.count == 0 {
                 checkEndClearsTheDock("turn\(n)-keyboard-down")
             } else {
+                // Recorded, and the test goes on: the other turns are still judged, and it ends NOT TESTED after them.
                 print("THREAD-LAYOUT turn\(n)-keyboard-down NOT TESTED: keyboard did not dismiss on drag")
+                keyboardStayedUp.append("turn\(n)")
             }
+        }
+    }
+
+    /// The turns whose keyboard-down check couldn't run, as the keyboard didn't go down on a drag.
+    private var keyboardStayedUp: [String] = []
+
+    /// NOT TESTED at the end, after every other assertion, when a turn's keyboard-down check couldn't run.
+    private func skipIfAKeyboardStayedUp() throws {
+        guard keyboardStayedUp.isEmpty else {
+            throw XCTSkip("NOT TESTED: the keyboard did not dismiss on drag for \(keyboardStayedUp.joined(separator: ", ")), so their keyboard-down checks did not run")
         }
     }
 
@@ -332,5 +344,6 @@ final class ThreadLayoutUITests: XCTestCase {
         XCTAssertGreaterThan(checks, 30, "too few checks to mean anything")
         assertHeaderWasRead()
         XCTAssertTrue(problems.isEmpty, "rows drawn over each other:\n" + problems.prefix(20).joined(separator: "\n"))
+        try skipIfAKeyboardStayedUp()
     }
 }
