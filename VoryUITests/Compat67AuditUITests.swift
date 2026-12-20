@@ -502,7 +502,7 @@ final class Compat67AuditUITests: XCTestCase {
         try openSettings("gateways")
         // The row is there at once, and its words once the Companion has been read.
         XCTAssertNotNil(scrolledTo(labelled("label BEGINSWITH 'Companion: '")), "no Companion row under the gateways")
-        let row = try XCTUnwrap(hittable(labelled("label BEGINSWITH 'Companion: ' AND label CONTAINS 'Update it from Settings'"), timeout: 30),
+        let row = try XCTUnwrap(hittable(labelled("label BEGINSWITH 'Companion: ' AND label CONTAINS 'Update it from ' AND label CONTAINS 'Settings \u{203A} Companion'"), timeout: 30),
                                 "Status's Companion row doesn't ask for the update")
         try audit("status", "older-companion", changed: [row])
         XCTAssertTrue(flagged.isEmpty, "the audit flags the changed elements: \(flagged)")
