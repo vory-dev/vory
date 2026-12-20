@@ -34,6 +34,15 @@ import VoryCore
         }
     }
 
+    /// The search field says whose chats it looks through: several bots by how many, one by the name the list shows.
+    @Test func theFieldSaysWhoseChatsItSearches() {
+        #expect(ChatListView.searchPrompt(bots: ["Writer", "Ops", "Research"]) == "Search 3 bots' chats")
+        #expect(ChatListView.searchPrompt(bots: ["Writer", "Ops"]) == "Search 2 bots' chats")
+        #expect(ChatListView.searchPrompt(bots: ["Writer"]) == "Search Writer's chats")
+        #expect(ChatListView.searchPrompt(bots: [""]) == "Search chats", "no bot chosen")
+        #expect(ChatListView.searchPrompt(bots: []) == "Search chats", "a gateway with no bots")
+    }
+
     @Test func nothingIsShownWhileTheOthersMayStillAnswer() async throws {
         let gate = Gate(), shown = Shown()
         let search = ask(["ada", "bob", "claire"], gate, shown)

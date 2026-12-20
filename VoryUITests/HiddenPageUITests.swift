@@ -64,8 +64,11 @@ final class HiddenPageUITests: XCTestCase {
     }
 
     /// Labels VoiceOver would speak only on Chats, Bots or Settings/More.
-    private static let otherTabSpoken = ["Search chats", "Search bots", "Search settings", "Search More and Settings",
+    private static let otherTabSpoken = ["Search bots", "Search settings", "Search More and Settings",
                                          "No chat selected", "API Keys & Environment"]
+
+    /// Chats' search field, which says whose chats it searches: "Search chats", "Search Writer's chats", "Search 3 bots' chats".
+    private static func isChatsSearch(_ label: String) -> Bool { label.contains(#/Search (\d+ bots' |.+'s )?chats/#) }
 
     private func visit(_ tabs: [String]) {
         for id in tabs {
@@ -124,7 +127,7 @@ final class HiddenPageUITests: XCTestCase {
         let stops = ((oracle.value as? String) ?? "").split(separator: "\n").map(String.init)
         let spoken = stops.filter { stop in
             let label = String(stop.prefix { $0 != "|" })
-            return Self.otherTabSpoken.contains { label.contains($0) }
+            return Self.isChatsSearch(label) || Self.otherTabSpoken.contains { label.contains($0) }
         }
         for s in spoken { print("HIDDENPAGE home spoken from another tab: \(s)") }
         print("HIDDENPAGE oracle \(stops.count) stops, \(spoken.count) from another tab")

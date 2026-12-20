@@ -258,7 +258,7 @@ struct ChatListView: View {
             .searchable(text: $searchText,
                         isPresented: $searchPresented,
                         placement: .navigationBarDrawer(displayMode: detailPath != nil ? .always : .automatic),
-                        prompt: "Search chats")
+                        prompt: Text(searchPromptText))
             // Wherever the floating bar stands over the system's band (non-Duo iPhones, #648), keep the bar while
             // searching so the field and its Close button never ride up under the trailing capsule.
             .searchPresentationToolbarBehavior(TopBarRoom.keepsBarWhileSearching(
@@ -810,7 +810,7 @@ struct ChatListView: View {
     private var searchField: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("Search chats", text: $searchText)
+            TextField(searchPromptText, text: $searchText)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
                 .submitLabel(.search)
                 .textFieldStyle(.plain)
@@ -1302,6 +1302,18 @@ struct ChatListView: View {
     nonisolated static func searchedBots(allBots: Bool, loaded: [String]?, selected: String?) -> [String] {
         if allBots, let loaded { return loaded }
         return [selected ?? ""]
+    }
+
+    /// The search field's words (#874): whose chats a search looks through, so a search of one bot doesn't read as one of
+    /// them all. Several bots by how many, one by its name, and the plain words with none chosen.
+    nonisolated static func searchPrompt(bots: [String]) -> String {
+        guard bots.count < 2 else { return "Search \(bots.count) bots' chats" }
+        guard let bot = bots.first, !bot.isEmpty else { return "Search chats" }
+        return "Search \(bot)'s chats"
+    }
+    /// `searchPrompt` for the bots searched now, by the names the list shows them by.
+    private var searchPromptText: String {
+        Self.searchPrompt(bots: searchedBots.map { bot in bot.isEmpty ? "" : runtime?.profiles.first { $0.name == bot }?.label ?? bot })
     }
 
     /// What a search is of, as one key: the gateway, the bots, and the words.
