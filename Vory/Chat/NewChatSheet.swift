@@ -259,6 +259,10 @@ struct NewChatSheet: View {
         }
         .onChange(of: chosen.first?.name) { _, name in retarget(to: name) }
         .onChange(of: projectBot) { _, bot in picked = NewChatProject.kept(picked, for: bot) }
+        // What each bot runs, read again as the sheet opens: a default model changed elsewhere (`/model … --global`) stayed
+        // the old one on the chip and the rows for the app's whole run (#968). Quietly: a failed read leaves the sheet as it
+        // is, and the bot in use stays where it is (#934).
+        .task { await runtime.loadProfiles(quietly: true) }
         .task(id: unreadBot) {
             guard let bot = unreadBot, let open = await runtime.projects.askOpen(for: bot) else { return }
             asked[bot] = open

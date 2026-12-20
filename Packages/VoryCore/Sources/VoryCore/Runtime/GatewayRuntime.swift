@@ -606,7 +606,9 @@ public final class GatewayRuntime {
 
     /// Reads the gateway's bots. The first list after connecting puts the default bot in use. One read again later (a bot
     /// edited, made or deleted, a pull) leaves the bot in use as it is, unless the gateway hasn't got it any more (#934).
-    public func loadProfiles() async {
+    /// `quietly`: one that fails leaves everything as it was, `lastError` too: the New Chat sheet's read as it opens (#968),
+    /// which only freshens what the bots run.
+    public func loadProfiles(quietly: Bool = false) async {
         do {
             let r: ProfilesResponse = try await api.get("/api/profiles")
             let first = !profilesLoaded
@@ -619,7 +621,7 @@ public final class GatewayRuntime {
                 selectedProfile = active?.current ?? profiles.first(where: { $0.isDefault == true })?.name ?? profiles.first?.name
             }
         } catch {
-            lastError = error.localizedDescription
+            if !quietly { lastError = error.localizedDescription }
         }
     }
 
