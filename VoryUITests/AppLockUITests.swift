@@ -715,7 +715,25 @@ final class AppLockUITests: XCTestCase {
     func testTheAppSwitcherShowsNoWords() throws {
         try judgeWords("switcher") {
             guard row.waitForExistence(timeout: 40) else { throw nothing("switcher", "no chat row") }
+            // On an iPad the list stands beside an empty column, with too few words for the reading's control.
+            if isPad { try openTheChatBesideTheList("switcher") }
         }
+    }
+
+    /// On an iPad: the first chat open in the column beside the list, read by its reply area.
+    private func openTheChatBesideTheList(_ step: String) throws {
+        pause(1)
+        guard row.exists, row.isHittable else { throw nothing(step, "the first chat's row can't be touched") }
+        let list = row.frame
+        row.tap()
+        let dock = byID("chat.dock")
+        guard dock.waitForExistence(timeout: 20) else { throw nothing(step, "the first chat didn't open") }
+        let reply = dock.frame
+        guard row.exists, reply.minX >= list.maxX else {
+            throw nothing(step, "the chat isn't beside the list: its reply area starts at x \(Int(reply.minX)), the list's row ends at x \(Int(list.maxX))")
+        }
+        say(step, "READ", "the chat is open beside the list: its reply area from x \(Int(reply.minX)) to \(Int(reply.maxX)), the list's row up to x \(Int(list.maxX))")
+        pause(1)
     }
 
     /// The same with New Message open over the list.
