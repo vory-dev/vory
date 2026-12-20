@@ -12,7 +12,9 @@ import XCTest
 ///   in Home's own page (the smallest scroll view holding its heading: other tabs' pages stay mounted, and the system's
 ///   bars span the window) is read off one snapshot, and any whose span across the window meets the band is listed. The
 ///   page scrolls under the band, so only the x range counts. FOLD PASS with none, FOLD FAIL otherwise: today's one
-///   column must FAIL (the red run) for a PASS on two to count.
+///   column must FAIL (the red run) for a PASS on two to count. Where there is no fold (not a phone, and the readout
+///   says "upfold none") the band is instead the readout's own gap between the columns: elements spanning both columns
+///   are containers (printed, not judged), each column must hold an element, and GAP FAIL lists anything else across it.
 /// - "oracle": what VoiceOver stops on (`-vory-ax-oracle`) on Home's page, in order: each column read whole, the left
 ///   first (ORDER PASS when no stop in the left column comes after one in the right).
 /// - "audit": performAccessibilityAudit on Home, every type: every issue printed, for the run's compare with the release
@@ -284,6 +286,13 @@ final class HomeColumnsUITests: XCTestCase {
                 print("COLS fold: NO BAND (the window is taller than wide)")
                 throw XCTSkip("NOT TESTED: window is taller than wide; no two-column Home fold band")
             }
+            // No fold (an iPad held wider than tall: the readout says "upfold none"): the band is the readout's own gap
+            // between the two columns, not the window's middle.
+            let noFold = UIDevice.current.userInterfaceIdiom != .phone && label.split(separator: ";").contains { $0 == "upfold none" }
+            if noFold {
+                try checkColumnGap(label, page: page)
+                return
+            }
             var all = 0, crossing = 0
             func walk(_ e: XCUIElementSnapshot) {
                 for child in e.children {
@@ -301,5 +310,51 @@ final class HomeColumnsUITests: XCTestCase {
             XCTAssertGreaterThan(all, 0, "NOT TESTED: no elements read on Home page")
             XCTAssertEqual(crossing, 0, "COLS fold FOLD FAIL: \(crossing) elements cross the middle band \(band)")
         }
+    }
+
+    /// The fold case where there is no fold: the gap between the columns comes from the readout's "columns" (left width,
+    /// gap, right width) set in the middle of its "page". Elements that span both columns whole are containers, counted
+    /// and printed but not judged; each column must hold at least one element; anything else that crosses the gap fails.
+    private func checkColumnGap(_ readout: String, page: XCUIElement) throws {
+        let widths = readout.split(separator: ";").first(where: { $0.hasPrefix("columns ") })
+            .map { $0.split(separator: " ").dropFirst().compactMap { Double($0) } } ?? []
+        guard widths.count == 3, let pageRect = rect(readout, "page") else {
+            print("COLS gap: NO GAP (readout '\(readout)')")
+            throw XCTSkip("NOT TESTED: the readout gives no columns and page to take the gap from")
+        }
+        let left0 = pageRect.minX + (pageRect.width - (widths[0] + widths[1] + widths[2])) / 2
+        let leftColumn = left0...(left0 + widths[0])
+        let gap = (left0 + widths[0])...(left0 + widths[0] + widths[1])
+        let rightColumn = gap.upperBound...(gap.upperBound + widths[2])
+        print("COLS gap \(gap.lowerBound) to \(gap.upperBound) from columns \(widths) page \(pageRect) (no fold)")
+        var all = 0, containers = 0, inLeft = 0, inRight = 0, crossing = 0
+        func walk(_ e: XCUIElementSnapshot) {
+            for child in e.children {
+                all += 1
+                let f = child.frame
+                if f.width > 0, f.height > 0 {
+                    let line = "type \(child.elementType.rawValue) id '\(child.identifier)' label '\(child.label.prefix(50))' x \(f.minX) to \(f.maxX)"
+                    if f.minX <= leftColumn.lowerBound + 0.5 && f.maxX >= rightColumn.upperBound - 0.5 {
+                        containers += 1
+                        if containers <= 40 { print("COLS container: \(line)") }
+                    } else if f.maxX > gap.lowerBound + 0.5 && f.minX < gap.upperBound - 0.5 {
+                        crossing += 1
+                        if crossing <= 40 { print("COLS on the gap: \(line)") }
+                    } else if f.minX >= leftColumn.lowerBound - 0.5 && f.maxX <= leftColumn.upperBound + 0.5 {
+                        inLeft += 1
+                    } else if f.minX >= rightColumn.lowerBound - 0.5 && f.maxX <= rightColumn.upperBound + 0.5 {
+                        inRight += 1
+                    }
+                }
+                walk(child)
+            }
+        }
+        walk(try page.snapshot())
+        let verdict = crossing == 0 ? "GAP PASS" : "GAP FAIL"
+        print("COLS gap: \(all) elements on Home, left \(inLeft), right \(inRight), containers \(containers), \(crossing) on the gap: \(verdict)")
+        guard all > 0 else { throw XCTSkip("NOT TESTED: no elements read on Home page") }
+        guard inLeft > 0 else { throw XCTSkip("NOT TESTED: the left column holds no element") }
+        guard inRight > 0 else { throw XCTSkip("NOT TESTED: the right column holds no element") }
+        XCTAssertEqual(crossing, 0, "COLS gap GAP FAIL: \(crossing) elements cross the gap between the columns")
     }
 }
