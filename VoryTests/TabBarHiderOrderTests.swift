@@ -728,14 +728,20 @@ import UIKit
             #expect(!stage.tabs.isTabBarHidden, "Back on Home after returning from Chats' chat left the bar hidden")
             #expect(DuoTabBarHider.tabBarVisiblyOnScreen(stage.tabs), "the tab bar is not in sight after Back on Home")
 
-            // Switching to Chats' still-open chat hides the bar again, and Back there brings it back too.
+            // Switching to Chats' still-open chat takes the bar out of sight again, and Back there brings it back too.
+            // UIKit keeps the bar away here through the chat page's hidesBottomBarWhenPushed, without setting
+            // isTabBarHidden, so the check reads what the user sees rather than that flag.
+            let toldBeforeChatsReturn = stage.tabs.told.count
             var chatsChatAppeared = false
             newPage.onDidAppear = { chatsChatAppeared = true }
             stage.tabs.selectedIndex = 1
             stage.window.layoutIfNeeded()
-            try await stage.until(3) { chatsChatAppeared && stage.tabs.isTabBarHidden }
+            try await stage.until(3) { chatsChatAppeared && !DuoTabBarHider.tabBarVisiblyOnScreen(stage.tabs) }
             try #require(chatsChatAppeared && stage.tabs.selectedViewController === chatsNav, "NOT TESTED: switching back to Chats did not show Chats' open chat")
-            #expect(stage.tabs.isTabBarHidden, "returning to Chats' still-open chat did not hide the bar again")
+            let addedOnChatsReturn = Array(stage.tabs.told.dropFirst(toldBeforeChatsReturn))
+            let noneRestoredOnChatsReturn = addedOnChatsReturn.allSatisfy(\.hidden)
+            #expect(!DuoTabBarHider.tabBarVisiblyOnScreen(stage.tabs), "the tab bar is in sight over Chats' still-open chat after returning to it")
+            #expect(noneRestoredOnChatsReturn, "returning to Chats' still-open chat called setTabBarHidden(false): \(addedOnChatsReturn)")
 
             chatsNav.popViewController(animated: false)
             stage.window.layoutIfNeeded()
@@ -866,16 +872,27 @@ import UIKit
         #expect(!DuoTabBarHider.tabBarVisiblyOnScreen(stage.tabs))
         stage.tabs.setTabBarHidden(false, animated: false)
 
+        // At the bottom the bar view itself decides, unlike at the top, where a hand-hidden bar still counts as in
+        // sight. setTabBarHidden(false) above shows the bar view again, so each bottom case hides it by hand first.
         stage.tabs.traitOverrides.horizontalSizeClass = .compact
         stage.window.layoutIfNeeded()
         #expect(!DuoTabBarHider.tabBarStandsAtTop(stage.tabs, isDuo: false))
-        #expect(!DuoTabBarHider.tabBarVisiblyOnScreen(stage.tabs))
+        try expectBottomBarReadsItsView(stage.tabs, "compact iPad")
 
         stage.tabs.traitOverrides.userInterfaceIdiom = .phone
         stage.tabs.traitOverrides.horizontalSizeClass = .regular
         stage.window.layoutIfNeeded()
         #expect(!DuoTabBarHider.tabBarStandsAtTop(stage.tabs, isDuo: false))
-        #expect(!DuoTabBarHider.tabBarVisiblyOnScreen(stage.tabs))
+        try expectBottomBarReadsItsView(stage.tabs, "regular-width iPhone")
+    }
+
+    /// A bottom bar hidden by hand is out of sight, and in sight again once shown.
+    private func expectBottomBarReadsItsView(_ tabs: UITabBarController, _ placement: String) throws {
+        tabs.tabBar.isHidden = true
+        try #require(tabs.tabBar.isHidden, "NOT TESTED: the bottom bar did not stay hidden (\(placement))")
+        #expect(!DuoTabBarHider.tabBarVisiblyOnScreen(tabs), "a hand-hidden bottom bar counts as in sight (\(placement))")
+        tabs.tabBar.isHidden = false
+        #expect(DuoTabBarHider.tabBarVisiblyOnScreen(tabs), "a shown bottom bar does not count as in sight (\(placement))")
     }
 
     /// Upright open Duo's split-view tab-bar handoff helper is strictly Duo-only and only true for Chats with a chat alone or pending.
