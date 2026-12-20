@@ -12,6 +12,8 @@ struct MacRootView: View {
     @State private var showCompanionPrompt = false
     @State private var showInstaller = false
     @State private var companionFound: String?
+    /// The sign-in sheet is on screen.
+    @State private var signInUp = false
     @State private var voiceSession = HandsFreeSession.shared
     @Environment(\.openWindow) private var openWindow
     /// DEBUG: `-vory-show-welcome` shows the first screen over a configured app.
@@ -30,6 +32,7 @@ struct MacRootView: View {
                 ContentUnavailableView("Waiting for the Keychain", systemImage: "lock",
                                        description: Text("Vory reads your saved gateways once this Mac's Keychain can be read."))
                     .frame(minWidth: 520, minHeight: 680)
+                    .modifier(RestsWhileLocked(locked: model.lock.isLocked))
             } else if model.hasConnections && !Self.forceWelcome {
                 MainSplitView()
             } else {
@@ -39,6 +42,8 @@ struct MacRootView: View {
                     // to the top of the window, with only the three window buttons over them.
                     .toolbar(removing: .title)
                     .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+                    // What was typed here is still there after the unlock.
+                    .modifier(RestsWhileLocked(locked: model.lock.isLocked))
             }
             if model.lock.isLocked {
                 MacLockView()
@@ -59,14 +64,18 @@ struct MacRootView: View {
         #if DEBUG
         .task { if AppModel.forceSignIn, let c = model.store.active { model.signInPrompt = [c] } }
         #endif
-        // One sheet at a time, and none over the lock: the sign-in a restore owes comes first,
-        // the Companion prompt once that is settled (its check needs a signed-in gateway).
+        // One sheet at a time: the sign-in a restore owes comes first, the Companion prompt once
+        // that is settled (its check needs a signed-in gateway). A sign-in that is up stays up while
+        // the app is locked, with what was typed; one that is not up yet waits for the unlock.
         .onChange(of: model.signInPrompt.isEmpty) { _, _ in offerCompanion() }
         .onChange(of: model.needsSignIn == nil) { _, _ in offerCompanion() }
         .onChange(of: model.lock.isLocked) { _, _ in offerCompanion() }
-        .sheet(isPresented: Binding(get: { !model.signInPrompt.isEmpty && !model.lock.isLocked && !showCompanionPrompt && !showInstaller },
+        .sheet(isPresented: Binding(get: { LockedWindows.asksForSignIn(isUp: signInUp, owed: !model.signInPrompt.isEmpty, locked: model.lock.isLocked,
+                                                                       another: showCompanionPrompt || showInstaller) },
                                     set: { if !$0 { model.signInPrompt = [] } })) {
             GatewaySignInSheet(connections: model.signInPrompt).withAppModel()
+                .onAppear { signInUp = true }
+                .onDisappear { signInUp = false }
         }
         .sheet(isPresented: $showCompanionPrompt) {
             CompanionPromptSheet(found: companionFound, install: {
@@ -210,7 +219,6 @@ private struct MainSplitView: View {
                 .modifier(MacPage(tab: tab, shown: shown, windowLive: windowLive))
             }
         }
-        .modifier(FocusRestsWhileLocked(lock: model.lock, focus: pageFocus, page: { model.selectedTab }))
         // Room for the rail, the list and a reading column with a table in it: narrower than this
         // the bubbles squeezed to a few words a line.
         .frame(minWidth: 860, minHeight: 520)
@@ -590,23 +598,26 @@ struct GatewayFormSheet: View {
     }
 }
 
-/// The lock, over everything, until Touch ID or the password says yes.
+/// The cover over the window while the app is locked. What it says, its button and its question are in a window of its own
+/// over this one (`LockedWindows`).
 private struct MacLockView: View {
-    @Environment(AppModel.self) private var model
-
     var body: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "lock.fill").font(.system(size: 34, weight: .medium)).foregroundStyle(.secondary).accessibilityHidden(true)
-            Text("Vory is locked").font(.headline)
-            if let e = model.lock.lastError { Text(e).font(.footnote).foregroundStyle(.secondary) }
-            Button("Unlock with \(model.lock.biometryName)") { Task { await model.lock.unlock() } }
-                .buttonStyle(.glassProminent)
-                .keyboardShortcut(.defaultAction)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.regularMaterial)
-        // A file dropped here isn't for the page behind.
-        .onDrop(of: [.item], isTargeted: nil) { _ in false }
-        .task { await model.lock.unlock() }
+        Color.clear
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(.regularMaterial)
+            // A file dropped here isn't for the page behind.
+            .onDrop(of: [.item], isTargeted: nil) { _ in false }
+    }
+}
+
+/// The first screen and the Keychain's page while the app is locked, as the pages behind it: not drawn, not hit-testable and
+/// not read by accessibility. They stay in place.
+private struct RestsWhileLocked: ViewModifier {
+    var locked: Bool
+    func body(content: Content) -> some View {
+        content
+            .opacity(locked ? 0 : 1)
+            .allowsHitTesting(!locked)
+            .accessibilityHidden(locked)
     }
 }

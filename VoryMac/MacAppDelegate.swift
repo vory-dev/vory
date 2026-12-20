@@ -11,6 +11,8 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
         // #708: the unit-test host starts none of the app's own work (the backup, MetricKit, the menus, sleep and wake).
         if TestHostGuard.proceeded { return }
         #endif
+        // The app's other windows follow its lock, with the main window closed too.
+        LockedWindows.shared.start()
         // Started behind another app (at login, say), it's told nothing until it comes to the front.
         LocalNotifier.isForeground = NSApp.isActive
         UNUserNotificationCenter.current().delegate = self

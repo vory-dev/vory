@@ -212,6 +212,8 @@ struct VoryMacApp: App {
         MenuBarExtra {
             TurnMenu().environment(model)
                 .botWindowLiveness(needsKey: false)
+                // It says nothing of the chats while the app is locked, and stays in sight.
+                .sparedAtTheLock()
         } label: {
             // A waveform while a voice session is live, else the turns and approvals.
             Image(systemName: voiceSession.isActive ? "waveform.badge.mic" : board.attention > 0 ? "exclamationmark.bubble.fill" : (board.running > 0 ? "ellipsis.message.fill" : "cloud.fill"))
@@ -227,6 +229,8 @@ struct VoryMacApp: App {
         Window("Voice Mode", id: MacWindow.voice) {
             MacVoiceHUD()
                 .botWindowLiveness(needsKey: false)
+                // Paused while the app is locked, with End still there.
+                .sparedAtTheLock()
                 .environment(model)
                 .preferredColorScheme(.dark)
         }

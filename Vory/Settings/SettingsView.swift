@@ -366,7 +366,13 @@ struct SecurityView: View {
         SettingsList {
             SettingsHeaderSection(title: "Security", symbol: "faceid", color: .green, description: "\(!DeviceWords.isMac ? "Face ID" : "Touch ID") lock, a second step for approvals, and how \(DeviceWords.this) keeps its credentials.")
             Section {
-                Toggle("Require \(model.lock.biometryName)", isOn: Binding(get: { model.lock.isEnabled }, set: { model.lock.isEnabled = $0 }))
+                Toggle("Require \(model.lock.biometryName)", isOn: Binding(get: { model.lock.isEnabled }, set: {
+                    model.lock.isEnabled = $0
+                    #if os(macOS)
+                    // The Mac's menus are followed only with the lock on.
+                    LockedWindows.shared.followMenus()
+                    #endif
+                }))
             } footer: { Text("\(DeviceWords.isMac ? "Locks the app when the Mac sleeps or its screen locks." : "Locks the app after it has been in the background.") Gateway credentials are stored in the Keychain (device-only).") }
             Section {
                 Picker(DeviceWords.isMac ? "Confirm from notifications" : "Confirm from the Lock Screen", selection: $confirmMode) {
