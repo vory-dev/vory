@@ -345,7 +345,9 @@ final class AppModel {
         duo = false
         #endif
         let layout: TabLayout
-        if !duo, !defaults.bool(forKey: TabLayout.homeFirstAppliedKey) {
+        // The old four stand only where the Home-first step can still run, which is off the Duo with Apple's bars off.
+        // With Apple's bars on, the bar shows the resolved layout, so the launch tab is read against it.
+        if !duo, !StockBars.enabled, !defaults.bool(forKey: TabLayout.homeFirstAppliedKey) {
             layout = .default
         } else {
             layout = TabLayout.load(from: defaults, isDuo: duo)
