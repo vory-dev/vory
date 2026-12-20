@@ -108,12 +108,14 @@ final class KanbanFilterMenuUITests: XCTestCase {
 
         item.tap()
         pause(1.0)
-        let flipped = shownOn(try openKanbanItem(step: "after the flip"), step: "after the flip")
+        let afterFlip = try openKanbanItem(step: "after the flip")
+        let flipped = shownOn(afterFlip, step: "after the flip")
         XCTAssertNotEqual(flipped, before, "The menu doesn't show the flip: \"Kanban chats\" reads on=\(flipped), as before it")
         print("KANBAN_FLIP shown=\(flipped != before) from on=\(before) to on=\(flipped)")
 
-        // Back as it was, and read once more.
-        try openKanbanItem(step: "put back").tap()
+        // Back as it was, from the menu the read above left open (the bar's button is under it), and read once more.
+        print("KANBAN_MENU put back: \"Kanban chats\" in the menu that's open, at \(afterFlip.frame)")
+        afterFlip.tap()
         pause(1.0)
         let back = shownOn(try openKanbanItem(step: "after putting back"), step: "after putting back")
         XCTAssertEqual(back, before, "\"Kanban chats\" didn't go back: reads on=\(back), was on=\(before)")
