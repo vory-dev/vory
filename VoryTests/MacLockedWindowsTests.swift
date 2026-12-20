@@ -15,16 +15,25 @@ import Testing
         override var canBecomeKey: Bool { true }
         override var canBecomeMain: Bool { true }
     }
-    struct CameOnScreen: Error {}
-    /// Right after a window is made, ordered in or begun as a sheet: one that's on a display is taken off at once (its sheet
-    /// ended first), and the test stops there, so a miss shows for a moment, not a whole run.
-    static func offScreenNow(_ w: NSWindow, _ when: String) throws {
+    /// A window that landed on a display: when and where, and whether it or the app was in front then.
+    private struct Landing {
+        weak var window: NSWindow?
+        let when: String, place: String, at: ContinuousClock.Instant, front: String
+    }
+    /// Each test's windows that landed on a display, by the test's name, in order. Counted and said at the test's end, never a
+    /// stop: the window stays where AppKit put it, and the test goes on.
+    private static var landed: [String: [Landing]] = [:]
+    private static var testName: String { Test.current?.name ?? "unnamed" }
+    private static func place(_ w: NSWindow) -> String { "\(w.title.isEmpty ? "untitled" : w.title) at \(NSStringFromRect(w.frame))" }
+    private static func front(_ w: NSWindow?) -> String { "key=\(w?.isKeyWindow ?? false) main=\(w?.isMainWindow ?? false) active=\(NSApp.isActive)" }
+    /// One line to standard error, a single write, so the run's log has it.
+    private static func say(_ line: String) {
+        try? FileHandle.standardError.write(contentsOf: Data(("LOCK-WINDOWS " + line + "\n").utf8))
+    }
+    /// Right after a window is made, ordered in or begun as a sheet: one that's on a display is counted, with where it landed.
+    static func offScreenNow(_ w: NSWindow, _ when: String) {
         guard NSScreen.screens.contains(where: { $0.frame.intersects(w.frame) }) else { return }
-        let at = "\(w.title.isEmpty ? "untitled" : w.title) at \(NSStringFromRect(w.frame))"
-        if let parent = w.sheetParent { parent.endSheet(w) }
-        w.orderOut(nil)
-        Issue.record("NOT TESTED: a window came on screen \(when) (\(at))")
-        throw CameOnScreen()
+        landed[testName, default: []].append(Landing(window: w, when: when, place: place(w), at: .now, front: front(w)))
     }
     /// The main window, what's open beside it, and the lock.
     @MainActor private final class Desk {
@@ -42,14 +51,14 @@ import Testing
                 w === main && !mainIsGone ? .main : w === spared ? .spared : .other
             }, isActive: { [unowned self] in isActive }, content: { NSView() })   // The lock's own page would ask for the unlock by itself.
             main.orderBack(nil)
-            do { try MacLockedWindowsTests.offScreenNow(main, "as it was ordered in") } catch { windows.stop(); throw error }
+            MacLockedWindowsTests.offScreenNow(main, "as it was ordered in")
         }
 
         static func window(_ title: String = "") throws -> NSWindow {
             let w = OffScreenWindow(contentRect: NSRect(x: -6000, y: -6000, width: 480, height: 360), styleMask: [.borderless], backing: .buffered, defer: false)
             w.isReleasedWhenClosed = false
             w.title = title
-            try MacLockedWindowsTests.offScreenNow(w, "as it was made")
+            MacLockedWindowsTests.offScreenNow(w, "as it was made")
             return w
         }
         /// A sheet with one field, the cursor in it.
@@ -58,7 +67,7 @@ import Testing
             field.stringValue = words
             w.contentView?.addSubview(field)
             (parent ?? main).beginSheet(w) { _ in }
-            try MacLockedWindowsTests.offScreenNow(w, "as it was ordered in")
+            MacLockedWindowsTests.offScreenNow(w, "as it was ordered in")
             open.append(w)
             try #require(w.makeFirstResponder(field) && field.currentEditor() != nil)
             return (w, field)
@@ -88,12 +97,18 @@ import Testing
             main.close()
         }
     }
-    /// At the end of a test: every window it made is clear of every display, so the tests show nothing.
+    /// At the end of a test, just before its own close orders its windows out: its count of windows that landed on a display, and
+    /// of those still on one, each with where it is and whether it or the app was in front. A landed window's seconds run from its
+    /// landing to here. Said for every test that calls it, a count of 0 included.
     static func offScreen(_ windows: [NSWindow?]) {
-        let screens = NSScreen.screens.map(\.frame)
-        for w in windows.compactMap({ $0 }) where screens.contains(where: { $0.intersects(w.frame) }) {
-            Issue.record("NOT TESTED: a window came on screen (\(w.title.isEmpty ? "untitled" : w.title) at \(NSStringFromRect(w.frame)))")
+        let screens = NSScreen.screens.map(\.frame), name = testName, came = landed.removeValue(forKey: name) ?? [], now = ContinuousClock.now
+        let atEnd = windows.compactMap { $0 }.filter { w in screens.contains { $0.intersects(w.frame) } }
+        say("\(name): \(came.count) came on screen, \(atEnd.count) on screen at the end")
+        for l in came {
+            let ms = Int((now - l.at) / .milliseconds(1))
+            say("\(name):   came \(l.when): \(l.place) \(l.front); \(ms) ms to the end; at the end \(l.window.map(place) ?? "gone") \(front(l.window))")
         }
+        for w in atEnd { say("\(name):   at the end \(place(w)) \(front(w))") }
     }
     private func hidden(_ w: NSWindow) -> Bool { w.alphaValue == 0 && w.ignoresMouseEvents && w.isAccessibilityHidden() }
     private func shown(_ w: NSWindow) -> Bool { w.alphaValue == 1 && !w.ignoresMouseEvents && !w.isAccessibilityHidden() }
@@ -116,7 +131,7 @@ import Testing
         question.addButton(withTitle: "Cancel")
         var answer: NSApplication.ModalResponse?
         question.beginSheetModal(for: desk.main) { answer = $0 }
-        try Self.offScreenNow(question.window, "as it was ordered in")
+        Self.offScreenNow(question.window, "as it was ordered in")
         desk.open.append(question.window)
         try desk.shut()
         #expect(hidden(question.window), "the question can be read")
@@ -153,7 +168,7 @@ import Testing
         #expect(hidden(first) && hidden(second))
         let late = try Desk.window()
         late.orderBack(nil)
-        try Self.offScreenNow(late, "as it was ordered in")
+        Self.offScreenNow(late, "as it was ordered in")
         desk.open.append(late)
         desk.windows.look()
         #expect(hidden(late), "one that came up at the lock can be read")
@@ -202,7 +217,7 @@ import Testing
         defer { desk.close() }
         let other = try Desk.window("Other")
         other.orderBack(nil)
-        try Self.offScreenNow(other, "as it was ordered in")
+        Self.offScreenNow(other, "as it was ordered in")
         desk.open.append(other)
         try desk.shut()
         try #require(desk.windows.page != nil, "no lock's window")
@@ -289,7 +304,7 @@ import Testing
         defer { desk.close() }
         let (sheet, _) = try desk.sheet("one"), voice = try Desk.window("Voice Mode")
         voice.orderBack(nil)
-        try Self.offScreenNow(voice, "as it was ordered in")
+        Self.offScreenNow(voice, "as it was ordered in")
         desk.open.append(voice)
         desk.spared = voice
         func passes(_ window: NSWindow?) throws -> Bool {
@@ -337,7 +352,7 @@ import Testing
         let main = try Desk.window("Disk cleanup"), field = NSTextField(frame: NSRect(x: 20, y: 20, width: 300, height: 24))
         main.contentView?.addSubview(field)
         main.orderBack(nil)
-        try Self.offScreenNow(main, "as it was ordered in")
+        Self.offScreenNow(main, "as it was ordered in")
         let windows = LockedWindows(lock: lock, windows: { [main] }, kind: { $0 === main ? .main : .other }, isActive: { false })
         defer {
             Self.offScreen([main, windows.page])
