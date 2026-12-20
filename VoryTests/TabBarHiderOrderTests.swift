@@ -879,11 +879,17 @@ import UIKit
         #expect(!DuoTabBarHider.tabBarStandsAtTop(stage.tabs, isDuo: false))
         try expectBottomBarReadsItsView(stage.tabs, "compact iPad")
 
-        stage.tabs.traitOverrides.userInterfaceIdiom = .phone
-        stage.tabs.traitOverrides.horizontalSizeClass = .regular
-        stage.window.layoutIfNeeded()
-        #expect(!DuoTabBarHider.tabBarStandsAtTop(stage.tabs, isDuo: false))
-        try expectBottomBarReadsItsView(stage.tabs, "regular-width iPhone")
+        // An iPad host given the phone idiom is still an iPad's tab bar controller, so this leg stands for an iPhone only
+        // on a phone host.
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            stage.tabs.traitOverrides.userInterfaceIdiom = .phone
+            stage.tabs.traitOverrides.horizontalSizeClass = .regular
+            stage.window.layoutIfNeeded()
+            #expect(!DuoTabBarHider.tabBarStandsAtTop(stage.tabs, isDuo: false))
+            try expectBottomBarReadsItsView(stage.tabs, "regular-width iPhone")
+        } else {
+            try? FileHandle.standardError.write(contentsOf: Data("NOT TESTED: the regular-width iPhone leg needs a phone host\n".utf8))
+        }
     }
 
     /// A bottom bar hidden by hand is out of sight, and in sight again once shown.
@@ -892,7 +898,12 @@ import UIKit
         try #require(tabs.tabBar.isHidden, "NOT TESTED: the bottom bar did not stay hidden (\(placement))")
         #expect(!DuoTabBarHider.tabBarVisiblyOnScreen(tabs), "a hand-hidden bottom bar counts as in sight (\(placement))")
         tabs.tabBar.isHidden = false
-        #expect(DuoTabBarHider.tabBarVisiblyOnScreen(tabs), "a shown bottom bar does not count as in sight (\(placement))")
+        let bar = tabs.tabBar
+        #expect(DuoTabBarHider.tabBarVisiblyOnScreen(tabs), """
+            a shown bottom bar does not count as in sight (\(placement)): window \(bar.window != nil), isHidden \(bar.isHidden), \
+            alpha \(bar.alpha), layer opacity \(bar.layer.opacity), \
+            frame \(bar.window.map { bar.convert(bar.bounds, to: $0) } ?? .null) in \(bar.window?.bounds ?? .null)
+            """)
     }
 
     /// Upright open Duo's split-view tab-bar handoff helper is strictly Duo-only and only true for Chats with a chat alone or pending.
