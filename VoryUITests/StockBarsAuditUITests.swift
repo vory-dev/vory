@@ -134,33 +134,39 @@ final class StockBarsAuditUITests: XCTestCase {
             throw XCTSkip("NOT TESTED: bottom stock tab bar required (window \(app.windows.firstMatch.frame))")
         }
 
-        // Chats root scrolled to bottom.
+        // Chats root scrolled to bottom. Keep non-hittable cells so cells hidden under the tab bar are judged.
         for _ in 0..<4 { app.windows.firstMatch.swipeUp(velocity: .fast) }
         pause(0.8)
         shot("stock-clear-chats")
         var hadFailure = false
-        let chatCells = app.collectionViews.cells.allElementsBoundByIndex.filter { $0.exists && $0.isHittable && !$0.frame.isEmpty }
-        let lastCell = try XCTUnwrap(chatCells.max(by: { $0.frame.maxY < $1.frame.maxY }), "NOT TESTED: no visible chat cell to check clearance above stock tab bar")
-        print("STOCK_CLEAR chats lastCell=\(lastCell.frame) tabBar=\(tabBar)")
+        let win = app.windows.firstMatch.frame
+        let chatsCollection = app.collectionViews.containing(.any, identifier: "chats.scheduled").firstMatch
+        let cellSource = chatsCollection.exists ? chatsCollection.cells : app.collectionViews.cells
+        let chatCells = cellSource.allElementsBoundByIndex.filter {
+            $0.exists && !$0.frame.isEmpty && $0.frame.maxY > win.minY && $0.frame.minY < win.maxY
+                && $0.frame.minX >= win.minX - 1 && $0.frame.maxX <= win.maxX + 1
+        }
+        let lastCell = try XCTUnwrap(chatCells.max(by: { $0.frame.maxY < $1.frame.maxY }), "NOT TESTED: no chat cell in window to check clearance above stock tab bar")
+        print("STOCK_CLEAR chats lastCell=\(lastCell.frame) hittable=\(lastCell.isHittable) tabBar=\(tabBar)")
         if lastCell.frame.maxY > tabBar.minY + 1 { hadFailure = true }
         XCTAssertLessThanOrEqual(lastCell.frame.maxY, tabBar.minY + 1, "Chats last cell overlaps stock tab bar (\(lastCell.frame) vs \(tabBar))")
 
-        // Home scrolled to bottom.
+        // Home scrolled to bottom. Keep non-hittable items so content under the tab bar is judged too.
         let homeTab = try XCTUnwrap(app.appTab("dashboard", title: "Home", timeout: 10), "Home tab missing")
         homeTab.tap()
         pause(1.2)
         for _ in 0..<6 { app.windows.firstMatch.swipeUp(velocity: .fast) }
         pause(0.8)
         shot("stock-clear-home")
-        let win = app.windows.firstMatch.frame
         let homeScroll = app.scrollViews.allElementsBoundByIndex.first { $0.exists && $0.isHittable && !$0.frame.isEmpty }
         let homeItems = (homeScroll?.descendants(matching: .any).allElementsBoundByIndex ?? []).filter {
-            $0.exists && $0.isHittable && !$0.frame.isEmpty
+            $0.exists && !$0.frame.isEmpty
                 && ($0.elementType == .button || $0.elementType == .staticText)
-                && $0.frame.minY >= win.minY + 60 && $0.frame.maxY <= win.maxY
+                && $0.frame.minY >= win.minY + 60 && $0.frame.minY < win.maxY
+                && $0.frame.minX >= win.minX - 1 && $0.frame.maxX <= win.maxX + 1
         }
-        let lastHome = try XCTUnwrap(homeItems.max(by: { $0.frame.maxY < $1.frame.maxY }), "NOT TESTED: no visible Home scroll content to check clearance above stock tab bar")
-        print("STOCK_CLEAR home lastItem=\(lastHome.frame) tabBar=\(tabBar)")
+        let lastHome = try XCTUnwrap(homeItems.max(by: { $0.frame.maxY < $1.frame.maxY }), "NOT TESTED: no Home scroll content in window to check clearance above stock tab bar")
+        print("STOCK_CLEAR home lastItem=\(lastHome.frame) hittable=\(lastHome.isHittable) tabBar=\(tabBar)")
         if lastHome.frame.maxY > tabBar.minY + 1 { hadFailure = true }
         XCTAssertLessThanOrEqual(lastHome.frame.maxY, tabBar.minY + 1, "Home bottom content overlaps stock tab bar (\(lastHome.frame) vs \(tabBar))")
 
@@ -501,8 +507,22 @@ final class StockBarsAuditUITests: XCTestCase {
         shot("stock-wide-ipad-1-placeholder")
         let topTabs = topFloatingTabs()
         XCTAssertGreaterThanOrEqual(topTabs.count, 4, "Expected floating top tabs on wide iPad, found \(topTabs.map(\.id))")
-        XCTAssertEqual(app.tabList().tabs.filter { $0.button.frame.maxX < win.minX + 120 && $0.button.frame.minY > win.minY + 130 }.count, 0,
-                       "Left sidebar tab column must not appear on wide iPad")
+        // Independently verify no left tab sidebar exists below the top bar (do not filter tabList(), which only reads top tabs).
+        let tabTitleSet = Set(["Bots", "Chats", "Tasks", "Home", "More", "Settings"])
+        let leftSidebarTabs = (app.buttons.allElementsBoundByIndex + app.cells.allElementsBoundByIndex).filter { el in
+            guard el.exists, !el.frame.isEmpty,
+                  !el.identifier.hasPrefix("keys."), !el.identifier.hasPrefix("chat."), !el.identifier.hasPrefix("chats."),
+                  el.frame.minY > win.minY + 120, el.frame.maxX <= win.minX + 320 else { return false }
+            let trimmed = el.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            return tabTitleSet.contains(trimmed)
+                || tabTitleSet.contains(where: { trimmed.hasPrefix("\($0),") })
+        }
+        let leftSidebarIDs = Set(leftSidebarTabs.compactMap { TabTitles.id(forLabel: $0.label) })
+        XCTAssertLessThan(leftSidebarIDs.count, 2, "Left tab sidebar column appeared on wide iPad: \(leftSidebarIDs.sorted())")
+        let scheduled = any("chats.scheduled")
+        if scheduled.waitForExistence(timeout: 5), !scheduled.frame.isEmpty {
+            XCTAssertLessThan(scheduled.frame.minX, win.minX + 80, "Chats list was pushed right (minX=\(scheduled.frame.minX)) as if a left tab sidebar appeared")
+        }
 
         let composes = app.buttons.matching(identifier: "chats.new").allElementsBoundByIndex.filter { $0.exists && $0.isHittable }
         XCTAssertEqual(composes.count, 1, "Expected exactly 1 chats.new on wide iPad with no chat open, found \(composes.count)")

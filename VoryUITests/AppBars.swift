@@ -55,8 +55,8 @@ extension XCUIApplication {
     private func stripRead() -> SideStrip? {
         let w = windows.firstMatch.frame
         guard min(w.width, w.height) < 700, tabBars.count == 0, !ownTabs.firstMatch.exists else { return nil }
-        let found = buttons.matching(NSPredicate(format: "label IN %@ AND identifier == ''", TabTitles.all))
-            .allElementsBoundByIndex.filter(\.exists)
+        let found = buttons.matching(NSPredicate(format: "identifier == ''"))
+            .allElementsBoundByIndex.filter { $0.exists && TabTitles.id(forLabel: $0.label) != nil }
         let lead = found.filter { $0.frame.midX <= w.minX + 120 }
         let trail = found.filter { $0.frame.midX >= w.maxX - 120 }
         guard lead.isEmpty != trail.isEmpty else { return nil }
@@ -66,8 +66,9 @@ extension XCUIApplication {
               Set(side.map { Int($0.frame.minY.rounded()) }).count == side.count,
               side.allSatisfy(\.isHittable) else { return nil }
         let labels = side.map(\.label)
-        guard (2...5).contains(labels.count), Set(labels).count == labels.count,
-              labels.contains("Chats"), labels.contains("Settings") || labels.contains("More") else { return nil }
+        let ids = labels.compactMap(TabTitles.id(forLabel:))
+        guard (2...5).contains(labels.count), Set(ids).count == labels.count,
+              ids.contains("chats"), ids.contains("settings") else { return nil }
         return SideStrip(edge: lead.isEmpty ? "trailing" : "leading", buttons: side, labels: labels)
     }
 
@@ -113,19 +114,20 @@ extension XCUIApplication {
         return best.isEmpty ? nil : best
     }
 
-    /// A root tab: the app's own `tab.<id>`, else the system tab bar's button for `title`, else the iPad's top
-    /// floating tab pill, else the confirmed side strip's button labeled `title`.
+    /// A hittable root tab: the app's own `tab.<id>`, else the system tab bar's button for `title`, else the
+    /// iPad's top floating tab pill, else the confirmed side strip's button for `id`. Never returns a hidden or
+    /// minimized tab button.
     func appTab(_ id: String, title: String, timeout: TimeInterval = 10) -> XCUIElement? {
         let own = buttons.matching(identifier: "tab.\(id)").firstMatch
         let titles = id == "settings" ? Array(Set([title, "More", "Settings"])) : [title]
         let stocks = titles.map { tabBars.buttons.matching(Self.stockTab($0)).firstMatch }
         let end = Date().addingTimeInterval(timeout)
         repeat {
-            if own.exists { return own }
-            if let stock = stocks.first(where: { $0.exists && !$0.frame.isEmpty }) { return stock }
-            if let top = topTabPillRead(), let found = top.first(where: { $0.id == id }) { return found.button }
-            if let s = sideStrip(), let i = s.labels.firstIndex(where: { titles.contains($0) }) { return s.buttons[i] }
-            if let stock = stocks.first(where: \.exists) { return stock }
+            if own.exists, own.isHittable { return own }
+            if let stock = stocks.first(where: { $0.exists && $0.isHittable && !$0.frame.isEmpty }) { return stock }
+            if let top = topTabPillRead(), let found = top.first(where: { $0.id == id && $0.button.isHittable }) { return found.button }
+            if let s = sideStrip(), let i = s.labels.firstIndex(where: { TabTitles.id(forLabel: $0) == id }), s.buttons[i].isHittable { return s.buttons[i] }
+            if Date() >= end { break }
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         } while Date() < end
         return nil
