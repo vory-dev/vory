@@ -23,12 +23,17 @@ import UIKit
         #expect(!StockBars.chatHasBar(isDuo: false, wide: true, enabled: true))
         #expect(!StockBars.chatHasBar(isDuo: true, wide: false, enabled: true))
         #expect(!StockBars.chatHasBar(isDuo: true, wide: true, enabled: true))
-        #if os(iOS)
+    }
+
+    #if os(iOS)
+    /// The same with the switch as iOS has it by default. Under -vory-custom-bars the switch is off, so this is NOT TESTED.
+    @Test(.enabled(if: StockBars.enabled, "NOT TESTED: StockBars.enabled is off (-vory-custom-bars)"))
+    func byDefaultANarrowWindowHasOne() {
         #expect(StockBars.chatHasBar(isDuo: false, wide: false))
         #expect(!StockBars.chatHasBar(isDuo: false, wide: true))
         #expect(!StockBars.chatHasBar(isDuo: true, wide: false))
-        #endif
     }
+    #endif
 
     @Test func noPageHidesApplesTabBarWithTheSwitchOff() {
         for isDuo in [false, true] {
@@ -49,13 +54,18 @@ import UIKit
         for wide in [false, true] {
             #expect(!StockBars.pageHidesTabBar(isDuo: true, wide: wide, alsoWide: true, enabled: true))
         }
-        #if os(iOS)
+    }
+
+    #if os(iOS)
+    /// The same with the switch as iOS has it by default. Under -vory-custom-bars the switch is off, so this is NOT TESTED.
+    @Test(.enabled(if: StockBars.enabled, "NOT TESTED: StockBars.enabled is off (-vory-custom-bars)"))
+    func byDefaultAPageHidesItOffTheDuo() {
         #expect(StockBars.pageHidesTabBar(isDuo: false, wide: false, alsoWide: false))
         #expect(StockBars.pageHidesTabBar(isDuo: false, wide: true, alsoWide: true))
         #expect(!StockBars.pageHidesTabBar(isDuo: false, wide: true, alsoWide: false))
         #expect(!StockBars.pageHidesTabBar(isDuo: true, wide: false, alsoWide: true))
-        #endif
     }
+    #endif
 
     @Test func fiveTabsAndMoreWithTheSwitchOn() {
         #expect(StockBars.usesMore(isDuo: true, enabled: false))
@@ -174,7 +184,8 @@ import UIKit
     }
 
     /// With the switch on, an iPhone chat uses the same stock navigation bar as the open Duo upright.
-    @MainActor @Test func anIPhonesChatHasApplesBar() throws {
+    @MainActor @Test(.enabled(if: StockBars.enabled, "NOT TESTED: StockBars.enabled is off (-vory-custom-bars)"))
+    func anIPhonesChatHasApplesBar() throws {
         let page = ConversationView(route: ChatRoute(storedID: "a chat", title: "Soil"))
         let duo = try bar(over: page, isDuo: true)
         #expect(duo.shown && duo.buttons > 0, "nothing read: \(duo)")
@@ -183,7 +194,8 @@ import UIKit
     }
 
     /// With the switch on, New Chat stands in Apple's bar on both the Duo and a normal iPhone.
-    @MainActor @Test func anIPhonesTabHasNewChatInApplesBar() throws {
+    @MainActor @Test(.enabled(if: StockBars.enabled, "NOT TESTED: StockBars.enabled is off (-vory-custom-bars)"))
+    func anIPhonesTabHasNewChatInApplesBar() throws {
         let page = Color.clear.tabRoot(.bots)
         let duo = try bar(over: page, isDuo: true)
         #expect(duo.buttons > 0, "nothing read: \(duo)")
@@ -211,7 +223,8 @@ import UIKit
     }
 
     /// With the switch on, a pushed chat hides Apple's tab bar on both the Duo and a normal iPhone.
-    @MainActor @Test func anIPhonesChatHidesApplesTabBar() throws {
+    @MainActor @Test(.enabled(if: StockBars.enabled, "NOT TESTED: StockBars.enabled is off (-vory-custom-bars)"))
+    func anIPhonesChatHidesApplesTabBar() throws {
         let page = ConversationView(route: ChatRoute(storedID: "a chat", title: "Soil"))
         let duo = try pushed(page, isDuo: true)
         #expect(duo.hides && duo.hider, "nothing read: \(duo)")
@@ -227,7 +240,8 @@ import UIKit
     }
 
     /// Group chats and the Companion's setup hide Apple's tab bar off the Duo when the switch is on, leaving the Duo unchanged.
-    @MainActor @Test func aPageThatHidesApplesTabBarDoesSoOffTheDuo() throws {
+    @MainActor @Test(.enabled(if: StockBars.enabled, "NOT TESTED: StockBars.enabled is off (-vory-custom-bars)"))
+    func aPageThatHidesApplesTabBarDoesSoOffTheDuo() throws {
         let there = try pushed(Color.clear.background(DuoTabBarHider(active: true)), isDuo: false)
         #expect(there.hides && there.hider, "nothing read: \(there)")
         let phone = try pushed(Color.clear.hidesStockTabBar(alsoWide: true), isDuo: false)
@@ -236,7 +250,8 @@ import UIKit
         #expect(!duo.hides, "duo: \(duo)")
     }
 
-    @MainActor @Test func anIPhoneUsesApplesBarsWithoutCustomBarRoom() {
+    @MainActor @Test(.enabled(if: StockBars.enabled, "NOT TESTED: StockBars.enabled is off (-vory-custom-bars)"))
+    func anIPhoneUsesApplesBarsWithoutCustomBarRoom() {
         let wasDuo = DuoState.shared.isDuo
         defer { DuoState.shared.isDuo = wasDuo }
         DuoState.shared.isDuo = false
