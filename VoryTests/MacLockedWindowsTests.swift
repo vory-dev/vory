@@ -83,12 +83,13 @@ import Testing
             try #require(!lock.isLocked)
             windows.update()
         }
-        /// The key as AppKit hands it out: past the lock first, then to its window.
+        /// The key as AppKit hands it out: past the lock first, then to its window, as a key equivalent first (a default button's
+        /// Return) and as a key only if nothing there takes it.
         func press(_ characters: String, _ code: UInt16, in window: NSWindow, _ modifiers: NSEvent.ModifierFlags = []) throws {
             let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: window.windowNumber,
                                                       context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
             try #require(event.window === window)
-            if let on = windows.hand(event) { on.window?.sendEvent(on) }
+            if let on = windows.hand(event), let to = on.window, !to.performKeyEquivalent(with: on) { to.sendEvent(on) }
         }
         func close() {
             MacLockedWindowsTests.offScreen(open + [main, windows.page])
