@@ -765,13 +765,23 @@ public final class GatewayRuntime {
     /// `profile`: the bot the chat is with when it is not the selected one (the watch's choice,
     /// without switching the phone's list under the person).
     ///
-    /// One create per target at a time (t_d9e40a18): a convoyed `session.create` takes tens of
-    /// seconds, so a person tapping "New chat" again sees a hung screen and taps again — three
-    /// taps minted three drafts on 2026-12-15. The second tap joins the create in flight, and a
-    /// tap after an UNKNOWN failure re-sends the SAME create (same chat, same
-    /// `idempotency_key`), which the owner answers with the original draft.
-    public func newChat(cwd: String? = nil, profile: String? = nil) async throws -> ChatSession {
-        let target = Self.newChatTarget(cwd: cwd, profile: profile)
+    /// One create per New Chat at a time (t_d9e40a18): a convoyed `session.create` takes tens of
+    /// seconds, and the same New Chat asking again joins the create in flight; one asking after an
+    /// UNKNOWN failure re-sends the SAME create (same chat, same `idempotency_key`), which the owner
+    /// answers with the original draft.
+    /// `intent`: the New Chat asking (`ChatStart`), and only the same one joins. Another New Chat for
+    /// the same folder and bot, opened after this one's page was left, is a chat of its own: joined,
+    /// it was handed the chat that was left, with the voice mode asked for there. With no intent (every
+    /// other caller: a chat's own New Chat, the tour, the watch, Shortcuts, push setup) each call
+    /// creates its own.
+    public func newChat(cwd: String? = nil, profile: String? = nil, intent: UUID? = nil) async throws -> ChatSession {
+        guard let intent else {
+            let session = ChatSession(runtime: self, storedID: nil, title: nil, profile: profile)
+            try await session.create(cwd: cwd)
+            registry.add(session)
+            return session
+        }
+        let target = Self.newChatTarget(cwd: cwd, profile: profile, intent: intent)
         let race: NewChatRace
 
         if let inFlight = newChatRaces[target] {
@@ -791,18 +801,19 @@ public final class GatewayRuntime {
             registry.add(race.session)
             return race.session
         case .failure(let error):
-            // UNKNOWN keeps the race: a retry re-sends ONE create with the same key. A refusal
+            // UNKNOWN keeps the race: a retry re-sends ONE create with the same key. One never
+            // retried stays here under its New Chat's intent, which no other New Chat joins. A refusal
             // the gateway answered created nothing, so a fresh tap starts a fresh create.
             if !Self.unknownCreateFailure(error) { newChatRaces[target] = nil }
             throw error
         }
     }
 
-    /// One "New chat" target: the folder it works in and the bot it is with. Two taps on the
-    /// same target are ONE intent; a different folder or bot is a different intent and is never
-    /// coalesced into it.
-    nonisolated static func newChatTarget(cwd: String?, profile: String?) -> String {
-        [cwd ?? "", profile ?? ""].joined(separator: "\u{1F}")
+    /// One "New chat" target: the folder it works in, the bot it is with, and the New Chat asking
+    /// (`intent`). Asks of the same New Chat are ONE intent; another folder, bot or New Chat is a
+    /// different intent and is never coalesced into it.
+    nonisolated static func newChatTarget(cwd: String?, profile: String?, intent: UUID? = nil) -> String {
+        ([cwd ?? "", profile ?? ""] + (intent.map { [$0.uuidString] } ?? [])).joined(separator: "\u{1F}")
     }
 
     /// Whether a failed create's outcome is still UNKNOWN: the request may have landed even

@@ -75,6 +75,9 @@ import VoryCore
     private var chats: [UUID: Made] = [:]
     /// The gateway it was started on, the only one its first message goes to.
     private let home: UUID
+    /// This New Chat, to the gateway's create (`GatewayRuntime.newChat`): its pages' asks join one create, and another New
+    /// Chat's never do.
+    private let intent = UUID()
     private var beginning: Task<Bool, Never>?
     private var voiceTaken = false
     /// "Start voice mode" was asked for this chat (`AppModel.takeVoiceMode`), and counts until then.
@@ -124,11 +127,11 @@ import VoryCore
 
     /// Made on `runtime`, or opened there again by its id.
     private func ask(for made: Made, of route: ChatRoute, bot: String?, on runtime: GatewayRuntime) -> Making {
-        let id = made.id, its = made.bot
+        let id = made.id, its = made.bot, intent = self.intent
         let task = Task<ChatSession, any Error> {
             defer { made.making = nil }
             let chat: ChatSession
-            if id.isEmpty { chat = try await Self.make(route, bot: bot, on: runtime) }
+            if id.isEmpty { chat = try await Self.make(route, bot: bot, intent: intent, on: runtime) }
             else { chat = try await runtime.openChat(storedID: id, title: nil, profile: await Self.sameBot(its, on: runtime)) }
             made.keep(chat)
             return chat
@@ -145,8 +148,8 @@ import VoryCore
         return runtime.profiles.isEmpty || runtime.profiles.contains(where: { $0.name == bot }) ? bot : nil
     }
 
-    private static func make(_ route: ChatRoute, bot: String?, on runtime: GatewayRuntime) async throws -> ChatSession {
-        let fresh = try await runtime.newChat(cwd: route.cwd, profile: bot)
+    private static func make(_ route: ChatRoute, bot: String?, intent: UUID, on runtime: GatewayRuntime) async throws -> ChatSession {
+        let fresh = try await runtime.newChat(cwd: route.cwd, profile: bot, intent: intent)
         // The compose sheet's model and reasoning level (#27), set before the chat shows
         // and before its first message goes, so that message runs on them.
         if let m = route.initialModel {
