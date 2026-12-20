@@ -2,8 +2,8 @@ import CoreGraphics
 import UIKit
 import XCTest
 
-/// The app's lock on an iPhone: while it's up, the pages are out of reach. Each step has a control in the same run that
-/// shows the reading can see what must not be there.
+/// The app's lock on an iPhone and an iPad: while it's up, the pages are out of reach. Each step has a control in the
+/// same run that shows the reading can see what must not be there.
 /// - VoiceOver stops on nothing but the lock, over the chat list and over an open chat.
 /// - The keyboard goes as the lock comes, and no key does anything: neither a letter nor Command-N.
 ///   In a simulator that gets no hardware letter into any field, the PASS line says that this one was not judged.
@@ -11,6 +11,8 @@ import XCTest
 /// - Back within five seconds the app is open without a question, the cursor where it was, in a sheet too.
 /// - Neither the app switcher's picture nor the locked screen has words in it, a sheet's neither: read as the share of
 ///   neighboring points that differ in brightness, with the lock off and on. The pictures are kept nowhere.
+/// - On an iPad the app has to fill the screen: each step says its window and the screen, and ends NOT TESTED where the app
+///   stands in a window of its own.
 ///
 /// `-vory-lock-test` stands in for Face ID, which a test can't answer: the question that comes by itself gets a no, the
 /// button's a yes, and `debug.lock` says how many were put. `-appLockEnabled YES` turns the lock on for the launch only.
@@ -55,7 +57,7 @@ final class AppLockUITests: XCTestCase {
         guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty, !token.isEmpty else {
             throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
         }
-        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("an iPhone's test") }
+        guard [.phone, .pad].contains(UIDevice.current.userInterfaceIdiom) else { throw XCTSkip("an iPhone's or an iPad's test") }
         continueAfterFailure = false
         app = XCUIApplication(bundleIdentifier: bundle)
         var args = ["-vory-demo-gateway", url, token, "Workshop", "-companionPromptShown", "YES", "-launchTab", "chats",
@@ -196,10 +198,15 @@ final class AppLockUITests: XCTestCase {
         }
     }
 
-    /// For a run on the iPhone Duo: which pose it was in.
-    private func sayWindow(_ step: String) {
+    private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+
+    /// For a run on the iPhone Duo: which pose it was in. On an iPad also the screen, which the app has to fill.
+    private func sayWindow(_ step: String) throws {
         let window = app.windows.firstMatch.frame
-        say(step, "READ", "window \(Int(window.width))x\(Int(window.height))")
+        guard isPad else { return say(step, "READ", "window \(Int(window.width))x\(Int(window.height))") }
+        let screen = springboard.frame
+        say(step, "READ", "window \(Int(window.width))x\(Int(window.height)), the screen \(Int(screen.width))x\(Int(screen.height))")
+        guard window.integral == screen.integral else { throw nothing(step, "the app stands in a window of its own, not on the whole screen") }
     }
 
     // MARK: VoiceOver
@@ -231,7 +238,7 @@ final class AppLockUITests: XCTestCase {
     private func start(of labels: [String]) -> String { labels.prefix(6).map { "'\($0.prefix(30))'" }.joined(separator: ", ") }
 
     private func judgeReach(_ step: String, whereOpen: () throws -> Void) throws {
-        sayWindow(step)
+        try sayWindow(step)
         let under = try stops(step), listedUnder = listed()
         let own = under.filter(isTheLocksOwn), others = under.filter { !isTheLocksOwn($0) }
         let listedOthers = listedUnder.filter { !isTheLocksOwn($0) }
@@ -286,7 +293,7 @@ final class AppLockUITests: XCTestCase {
         try waitForLock("keys", asked: 1)
         try unlock("keys")
         try openChatWithTheCursor("keys")
-        sayWindow("keys")
+        try sayWindow("keys")
         let kbBefore = keyboardUp
         let before = path
         guard before.hasPrefix("count 1") else { throw nothing("keys", "the path's readout isn't one chat: '\(before.prefix(40))'") }
@@ -423,7 +430,7 @@ final class AppLockUITests: XCTestCase {
     /// long as nothing lies over it, `underTheLock` is done while it's locked, and `takeAway` ends the thing: only where the
     /// lock turns out to lie under it, whose readout is out of reach then.
     private func judgeOver(_ step: String, _ what: String, _ thing: XCUIElement, underTheLock: () -> Void = {}, takeAway: () -> Void) throws {
-        sayWindow(step)
+        try sayWindow(step)
         guard thing.exists, thing.isHittable else { throw nothing(step, "\(what) can't be touched before the lock, so nothing says what lies over it") }
         leave(for: 9)
         let seen = (0..<6).map { _ in pause(0.5); return keyboardUp }
@@ -544,6 +551,7 @@ final class AppLockUITests: XCTestCase {
         try waitForLock("short", asked: 1)
         try unlock("short")
         try openChatWithTheCursor("short")
+        if isPad { try sayWindow("short") }
         // The time is the longest the trip can have taken. Locked after a longer one says nothing, so it's tried again.
         for trip in 1...3 {
             guard let before = lock() else { throw nothing("short", "no readout (debug.lock)") }
@@ -573,6 +581,7 @@ final class AppLockUITests: XCTestCase {
         try launch(locking: true, extra: ["-compose.tap", "sheet"])
         try waitForLock("shortsheet", asked: 1)
         try unlock("shortsheet")
+        if isPad { try sayWindow("shortsheet") }
         for trip in 1...3 {
             guard let before = lock() else { throw nothing("shortsheet", "no readout (debug.lock)") }
             let (close, bot, was) = try openNewMessageWithTheCursor("shortsheet")
@@ -670,6 +679,7 @@ final class AppLockUITests: XCTestCase {
     private func judgeWords(_ step: String, extra: [String] = [], openThePage: () throws -> Void) throws {
         try launch(locking: false, extra: extra)
         try openThePage()
+        if isPad { try sayWindow(step) }
         pause(2)
         let keysOpen = keyboardUp
         let screenOpen = try detailOnTheScreen(step, "the screen, open")
