@@ -1501,6 +1501,7 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
         /// Between `viewDidAppear` and `viewWillDisappear`.
         private var stands = false
         private var hideIsOnItsWay = false
+        private var restoreIsOnItsWay = false
         private var restoreScheduledForCoordinatorID: ObjectIdentifier?
         private weak var coordinatedTBC: UITabBarController?
         private weak var coordinatedNav: UINavigationController?
@@ -1794,11 +1795,17 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
             }()
             guard popping, let tbc else { return }
             let tc = pair?.stackVC.transitionCoordinator ?? nav?.transitionCoordinator
-            // Another hiding page is coming in front: keep the flag in case an interactive swipe is cancelled.
-            if anotherHidingPageInFront(in: tbc, nav: nav, stackVC: stackVC, tc: tc) {
-                return
+            if let tc {
+                // Another hiding page is coming in front: keep the flag in case an interactive swipe is cancelled.
+                if anotherHidingPageInFront(in: tbc, nav: nav, stackVC: stackVC, tc: tc) {
+                    return
+                }
+                restoreTabBar(using: tbc, tc: tc, nav: nav, stackVC: stackVC)
+            } else {
+                // With no transition, wait one turn before checking whether the incoming page hides the bar,
+                // so a replacement page's SwiftUI hider can attach and mark itself before this page restores.
+                restoreTabBarATurnLater(using: tbc, nav: nav, stackVC: stackVC, requireOwnership: true)
             }
-            restoreTabBar(using: tbc, tc: tc)
         }
 
         override func viewDidDisappear(_ animated: Bool) {
@@ -1820,13 +1827,19 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
                 return
             }
             // Restore when popped or when another tab was selected (the target tab may have a pushed page open
-            // over its root, so its root bar bridge does not run to bring the tab bar back).
+            // over its root, so its root bar bridge does not run to bring the tab bar back). Wait one turn
+            // when no transition is running so an incoming hiding page can mark itself first.
             if didCoordinateHide {
                 if !stillInStack || leftSelectedTab {
-                    restoreTabBarImmediately()
+                    guard restoreScheduledForCoordinatorID == nil else { return }
+                    if let tbc {
+                        restoreTabBarATurnLater(using: tbc, nav: nav, stackVC: stackVC, requireOwnership: true)
+                    } else {
+                        releaseOwnership()
+                    }
                 }
-            } else if active, leftSelectedTab, #available(iOS 18.0, *), tbc?.isTabBarHidden == true {
-                restoreTabBarImmediately()
+            } else if active, leftSelectedTab, #available(iOS 18.0, *), let tbc, tbc.isTabBarHidden {
+                restoreTabBarATurnLater(using: tbc, nav: nav, stackVC: stackVC, requireOwnership: false)
             }
         }
 
@@ -1856,10 +1869,15 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
             if tc == nil, restoreScheduledForCoordinatorID != nil {
                 return
             }
-            restoreTabBar(using: tbc, tc: tc)
+            restoreTabBar(using: tbc, tc: tc, nav: nav, stackVC: stackVC)
         }
 
-        private func restoreTabBar(using tbc: UITabBarController, tc: (any UIViewControllerTransitionCoordinator)?) {
+        private func restoreTabBar(
+            using tbc: UITabBarController,
+            tc: (any UIViewControllerTransitionCoordinator)?,
+            nav: UINavigationController?,
+            stackVC: UIViewController?
+        ) {
             if #available(iOS 18.0, *) {
                 if let tc {
                     let cid = ObjectIdentifier(tc)
@@ -1893,12 +1911,49 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
                     })
                     if scheduled { return }
                 }
-                if tbc.isTabBarHidden {
-                    tbc.setTabBarHidden(false, animated: false)
-                }
-                releaseOwnership()
+                restoreTabBarATurnLater(using: tbc, nav: nav, stackVC: stackVC, requireOwnership: true)
             } else {
                 releaseOwnership()
+            }
+        }
+
+        /// Waits one main-queue turn before checking whether a leaving page with no transition should
+        /// restore the tab bar, so an incoming hiding page's SwiftUI hider can attach and mark itself first.
+        private func restoreTabBarATurnLater(
+            using tbc: UITabBarController,
+            nav: UINavigationController?,
+            stackVC: UIViewController?,
+            requireOwnership: Bool
+        ) {
+            guard !restoreIsOnItsWay else { return }
+            restoreIsOnItsWay = true
+            DispatchQueue.main.async { [weak tbc, weak nav, weak stackVC] in
+                self.restoreIsOnItsWay = false
+                guard !self.stands else { return }
+                if requireOwnership, !self.didCoordinateHide { return }
+                guard let tbc else {
+                    if requireOwnership { self.releaseOwnership() }
+                    return
+                }
+                let currentPair = DuoTabBarHider.nearestNavStackChild(from: self)
+                let currentNav = currentPair?.nav ?? self.navigationController ?? nav ?? self.coordinatedNav
+                let currentStackVC = currentPair?.stackVC ?? stackVC ?? self.coordinatedStackVC
+                let stillInStack = currentPair.map { p in p.nav.viewControllers.contains(where: { $0 === p.stackVC }) } ?? false
+                let leftSelectedTab: Bool = {
+                    guard let currentNav, let selected = tbc.selectedViewController else { return false }
+                    return !DuoTabBarHider.isDescendant(currentNav, of: selected)
+                }()
+                if stillInStack, !leftSelectedTab {
+                    return
+                }
+                if self.anotherHidingPageInFront(in: tbc, nav: currentNav, stackVC: currentStackVC) {
+                    if requireOwnership { self.releaseOwnership() }
+                    return
+                }
+                if #available(iOS 18.0, *), tbc.isTabBarHidden {
+                    tbc.setTabBarHidden(false, animated: false)
+                }
+                if requireOwnership { self.releaseOwnership() }
             }
         }
 
