@@ -3,7 +3,8 @@ import XCTest
 /// #541: Home in two columns on a wide window held wider than tall (the Duo on its side, an iPad in landscape), you on
 /// the left and your bots on the right (`HomeColumns`). Runs in whatever pose and orientation the simulator is in;
 /// HERMES_E2E_LANDSCAPE=1 turns an iPad to landscape first (and back after); unset, an iPad held upright turns itself
-/// and is put back as it was found. The demo's own chats and numbers, opened on
+/// and is put back as it was found (one reporting unknown or flat with its window taller than wide counts as upright,
+/// is turned once the app is open, and is put back to portrait). The demo's own chats and numbers, opened on
 /// Home (`-vory-demo`), so nothing needs a gateway. Home's columns come off its DEBUG readout (`-vory-columns-frames`, `home.columns`), when the build has one (the release head's has none). Driven by
 /// HERMES_E2E_COLS_CASE:
 /// - "fold": nothing on Home stands on the fold. The band is taken from the window (its middle, 20 pt either side: the
@@ -92,16 +93,19 @@ final class HomeColumnsUITests: XCTestCase {
         // With HERMES_E2E_LANDSCAPE unset, an iPad held upright turns itself to landscape for the fold band, and is put
         // back as it was found.
         let before = XCUIDevice.shared.orientation
-        let turnsItself = env["HERMES_E2E_LANDSCAPE"] == nil && UIDevice.current.userInterfaceIdiom == .pad
-            && (before == .portrait || before == .portraitUpsideDown)
+        let mayTurnItself = env["HERMES_E2E_LANDSCAPE"] == nil && UIDevice.current.userInterfaceIdiom == .pad
+        var turnsItself = mayTurnItself && (before == .portrait || before == .portraitUpsideDown)
+        // An iPad reporting unknown or flat is judged by its window once the app is open, and put back to portrait.
+        var putBackTo = before
+        var beforeSays = orientName(before)
         if landscape || turnsItself { XCUIDevice.shared.orientation = .landscapeLeft }
         defer {
             if turnsItself {
-                if XCUIDevice.shared.orientation != before {
-                    XCUIDevice.shared.orientation = before
+                if XCUIDevice.shared.orientation != putBackTo {
+                    XCUIDevice.shared.orientation = putBackTo
                     sleep(2)
                 }
-                print("HOMECOLUMNS ORIENT before \(orientName(before)) set landscapeLeft after \(orientName(XCUIDevice.shared.orientation))")
+                print("HOMECOLUMNS ORIENT before \(beforeSays) set landscapeLeft after \(orientName(XCUIDevice.shared.orientation))")
             } else if landscape {
                 XCUIDevice.shared.orientation = .portrait
             }
@@ -110,6 +114,16 @@ final class HomeColumnsUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(any("home.heading").waitForExistence(timeout: 40), "Home isn't in front")
         pause(4)
+        if mayTurnItself, !landscape, [.unknown, .faceUp, .faceDown].contains(before) {
+            let window = app.windows.firstMatch.frame
+            if window.height > window.width {
+                turnsItself = true
+                putBackTo = .portrait
+                beforeSays = "\(orientName(before))(portrait window)"
+                XCUIDevice.shared.orientation = .landscapeLeft
+                pause(3)
+            }
+        }
         if colsCase == "launch" {
             for want in ["half-1", "flat-1"] {
                 signal("want-" + want)

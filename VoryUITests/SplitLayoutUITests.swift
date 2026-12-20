@@ -118,16 +118,27 @@ final class SplitLayoutUITests: XCTestCase {
         return candidates.first(where: { $0.isHittable }) ?? candidates.min(by: { $0.frame.midY < $1.frame.midY })
     }
 
+    /// The orientation a test starts in, read with the app open: one of the four as the device reports it, or, when the
+    /// device reports unknown, face up or face down while the app's window is taller than wide, portrait.
+    private func startOrientation() -> (orientation: UIDeviceOrientation, says: String) {
+        let reported = XCUIDevice.shared.orientation
+        let window = app.windows.firstMatch.frame
+        if [.unknown, .faceUp, .faceDown].contains(reported), window.height > window.width {
+            return (.portrait, "\(orientName(reported))(portrait window)")
+        }
+        return (reported, orientName(reported))
+    }
+
     /// Restores the device orientation found at the start of a test when it was one of the four interface orientations
     /// and the test left it turned, then logs the start, requested, and final orientations.
-    private func putBack(_ before: UIDeviceOrientation, set: UIDeviceOrientation, test: String) {
+    private func putBack(_ before: (orientation: UIDeviceOrientation, says: String), set: UIDeviceOrientation, test: String) {
         let four: [UIDeviceOrientation] = [.portrait, .portraitUpsideDown, .landscapeLeft, .landscapeRight]
-        if four.contains(before), XCUIDevice.shared.orientation != before {
-            XCUIDevice.shared.orientation = before
+        if four.contains(before.orientation), XCUIDevice.shared.orientation != before.orientation {
+            XCUIDevice.shared.orientation = before.orientation
             sleep(2)
         }
         let after = XCUIDevice.shared.orientation
-        print("SPLITLAYOUT ORIENT \(test) before \(orientName(before)) set \(orientName(set)) after \(orientName(after))")
+        print("SPLITLAYOUT ORIENT \(test) before \(before.says) set \(orientName(set)) after \(orientName(after))")
     }
 
     private func orientName(_ o: UIDeviceOrientation) -> String {
@@ -149,7 +160,7 @@ final class SplitLayoutUITests: XCTestCase {
     /// chat's row or choosing another row. Skipped elsewhere.
     func testTheListStandsOverTheChatOnANarrowUprightWindow() throws {
         guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
-        let before = XCUIDevice.shared.orientation
+        let before = startOrientation()
         defer { putBack(before, set: .portrait, test: "testTheListStandsOverTheChatOnANarrowUprightWindow") }
         XCUIDevice.shared.orientation = .portrait
         connectIfNeeded(url: url, token: token)
@@ -227,7 +238,7 @@ final class SplitLayoutUITests: XCTestCase {
 
     func testTheListStaysBesideTheOpenChatOnAWideWindow() throws {
         guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
-        let before = XCUIDevice.shared.orientation
+        let before = startOrientation()
         defer { putBack(before, set: .landscapeLeft, test: "testTheListStaysBesideTheOpenChatOnAWideWindow") }
         XCUIDevice.shared.orientation = .landscapeLeft
         connectIfNeeded(url: url, token: token)
