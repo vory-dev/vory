@@ -136,9 +136,16 @@ final class ThreadLayoutUITests: XCTestCase {
     /// lazy stack's rows far above the screen sit at its guesses; neither is drawn over anything.
     private var lasting: [String] = []
     private var lastOnScreen: Set<String> = []
+    /// The checks at which the chat's own header bar couldn't be read, so nothing on screen was judged against it.
+    /// Counted while a turn streams, and failed once with the count by `assertHeaderWasRead()`.
+    private var headerMisses: [String] = []
 
     private func noteOnScreen(_ rows: [Row], _ label: String) {
-        let top = app.chatHeaderFrame(timeout: 0)?.maxY ?? 0
+        guard let headerFrame = app.chatHeaderFrame(timeout: 0) else {
+            headerMisses.append(label)
+            return
+        }
+        let top = headerFrame.maxY
         let bottom = dock.exists ? dock.frame.minY : app.frame.maxY
         var now: Set<String> = []
         for (a, b) in zip(rows, rows.dropFirst()) where a.frame.height > 0 && b.frame.height > 0 && b.frame.minY < a.frame.maxY - 1 {
@@ -152,6 +159,12 @@ final class ThreadLayoutUITests: XCTestCase {
             }
         }
         lastOnScreen = now
+    }
+
+    /// One failure, with the count, when the chat's header couldn't be read at any check.
+    private func assertHeaderWasRead() {
+        XCTAssertTrue(headerMisses.isEmpty, "the chat header frame was missing at \(headerMisses.count) of \(checks) checks, first at: "
+            + headerMisses.prefix(5).joined(separator: ", "))
     }
 
     private func check(_ label: String) {
@@ -232,6 +245,7 @@ final class ThreadLayoutUITests: XCTestCase {
         print("THREAD-LAYOUT same ids: checks \(checks), problems \(problems.count), tool rows \(tools)")
         XCTAssertGreaterThan(tools, 6, "the calls that share an id are not each a row")
         XCTAssertGreaterThan(checks, 10, "too few checks to mean anything")
+        assertHeaderWasRead()
         XCTAssertTrue(problems.isEmpty, "rows drawn over each other:\n" + problems.prefix(20).joined(separator: "\n"))
     }
 
@@ -273,6 +287,7 @@ final class ThreadLayoutUITests: XCTestCase {
         print("THREAD-LAYOUT marathon: checks \(checks), any overlap \(problems.count), lasting on screen \(lasting.count)")
         for l in lasting { print("THREAD-LASTING \(l)") }
         XCTAssertGreaterThan(checks, 10, "too few checks to mean anything")
+        assertHeaderWasRead()
         XCTAssertTrue(lasting.isEmpty, "rows drawn over each other on screen:\n" + lasting.prefix(20).joined(separator: "\n"))
     }
 
@@ -315,6 +330,7 @@ final class ThreadLayoutUITests: XCTestCase {
         shot("thread-back-down")
         print("THREAD-LAYOUT checks \(checks), problems \(problems.count)")
         XCTAssertGreaterThan(checks, 30, "too few checks to mean anything")
+        assertHeaderWasRead()
         XCTAssertTrue(problems.isEmpty, "rows drawn over each other:\n" + problems.prefix(20).joined(separator: "\n"))
     }
 }

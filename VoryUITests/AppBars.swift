@@ -203,18 +203,46 @@ extension XCUIApplication {
         }
     }
 
-    /// The open chat's header frame: custom or wide `chat.header`, else the visible stock navigation bar, else
-    /// `chat.titlePill`. Nil if none appears within `timeout`.
+    /// The open chat's own header frame: live `chat.header` (custom or wide), else the stock navigation bar that
+    /// belongs to the open chat (identified by a hittable `chat.titlePill`, `chat.more`, or `chat.context` inside
+    /// or overlapping that navigation bar), else the hittable `chat.titlePill` itself. Never matches the chat list's
+    /// navigation bar on stock or split layouts; returns nil if no open chat bar appears within `timeout`.
     func chatHeaderFrame(timeout: TimeInterval = 5) -> CGRect? {
-        let custom = descendants(matching: .any).matching(identifier: "chat.header").firstMatch
-        let pill = descendants(matching: .any).matching(identifier: "chat.titlePill").firstMatch
+        let chatMarkers = NSPredicate(format: "identifier == 'chat.titlePill' OR identifier == 'chat.more' OR identifier == 'chat.context'")
         let end = Date().addingTimeInterval(timeout)
         repeat {
-            if custom.exists, !custom.frame.isEmpty { return custom.frame }
-            if let nav = navigationBars.allElementsBoundByIndex.first(where: { $0.exists && !$0.frame.isEmpty && $0.frame.maxY > 0 }) {
-                return nav.frame
+            let win = windows.firstMatch.frame
+            let headers = descendants(matching: .any).matching(identifier: "chat.header").allElementsBoundByIndex
+            if let custom = headers.first(where: { h in
+                guard h.exists, !h.frame.isEmpty, h.frame.intersects(win) else { return false }
+                if h.isHittable { return true }
+                return h.descendants(matching: .any).matching(chatMarkers).allElementsBoundByIndex.contains { $0.exists && $0.isHittable }
+            }) {
+                return custom.frame
             }
-            if pill.exists, !pill.frame.isEmpty { return pill.frame }
+
+            let liveMarkers = descendants(matching: .any).matching(chatMarkers).allElementsBoundByIndex.filter {
+                $0.exists && $0.isHittable && !$0.frame.isEmpty && $0.frame.intersects(win)
+            }
+            if !liveMarkers.isEmpty {
+                let navs = navigationBars.allElementsBoundByIndex.filter {
+                    $0.exists && !$0.frame.isEmpty && $0.frame.maxY > win.minY && $0.frame.intersects(win)
+                }
+                if let chatNav = navs.first(where: { nav in
+                    if nav.descendants(matching: .any).matching(chatMarkers).allElementsBoundByIndex.contains(where: {
+                        $0.exists && $0.isHittable && !$0.frame.isEmpty
+                    }) {
+                        return true
+                    }
+                    return liveMarkers.contains { nav.frame.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
+                }) {
+                    return chatNav.frame
+                }
+                if let pill = liveMarkers.first(where: { $0.identifier == "chat.titlePill" }) {
+                    return pill.frame
+                }
+            }
+            if Date() >= end { break }
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         } while Date() < end
         return nil

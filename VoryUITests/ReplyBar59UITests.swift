@@ -101,8 +101,8 @@ final class ReplyBar59UITests: XCTestCase {
     /// still be open, or VOID. A close with no pill after it is the caller's FAIL. The perf log's GEO lines show any
     /// change in the thread's height near the tap, so a card hit shows.
     private func dismissKeyboard() throws {
-        let headerRect = app.chatHeaderFrame(timeout: 0), dock = el("chat.dock").frame, win = app.windows.firstMatch.frame
-        let header = headerRect ?? .zero
+        let header = try XCTUnwrap(app.chatHeaderFrame(timeout: 2), "chat header frame missing")
+        let dock = el("chat.dock").frame, win = app.windows.firstMatch.frame
         let top = max(win.minY, header.maxY) + 4, bottom = dock.minY - 4
         let rows = app.descendants(matching: .any).matching(identifier: "thread.row.user").allElementsBoundByIndex
         guard let row = rows.last(where: { $0.frame.midY > top && $0.frame.midY < bottom && $0.frame.width > 64 }) else {
@@ -110,7 +110,7 @@ final class ReplyBar59UITests: XCTestCase {
             throw XCTSkip("NOT TESTED: no user row in the band to tap beside")
         }
         let x = row.frame.minX + 8, y = row.frame.midY
-        let line = "DISMISS tap at (\(Int(x)),\(Int(y))) beside user row \(f(row.frame)) header \(headerRect.map { f($0) } ?? "none") dock \(f(dock))"
+        let line = "DISMISS tap at (\(Int(x)),\(Int(y))) beside user row \(f(row.frame)) header \(f(header)) dock \(f(dock))"
         say(line)
         underPoint(CGPoint(x: x, y: y))   // what the chat holds under the point, just before the tap
         app.windows.firstMatch.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x - win.minX, dy: y - win.minY)).tap()
@@ -147,7 +147,10 @@ final class ReplyBar59UITests: XCTestCase {
     /// stops moving (two reads within 1 pt), up to four drags; each logged. True when it stood still.
     private func scrollToEnd() -> Bool {
         let win = app.windows.firstMatch.frame, dock = el("chat.dock").frame, origin = app.coordinate(withNormalizedOffset: .zero)
-        let header = app.chatHeaderFrame(timeout: 0)?.maxY ?? win.minY
+        guard let header = app.chatHeaderFrame(timeout: 2)?.maxY else {
+            XCTFail("chat header frame missing")
+            return false
+        }
         let rows = { self.app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'thread.row.'")).allElementsBoundByIndex }
         var last: CGFloat = -1
         for i in 1...4 {
@@ -700,7 +703,7 @@ final class ReplyBar59UITests: XCTestCase {
         let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'thread.row.'")).allElementsBoundByIndex
         // The topmost row whose top is in the band (below the header, 40 pt above the dock), whatever its height (the
         // demo's reply row can be 676 pt tall and run past the dock).
-        let header = app.chatHeaderFrame(timeout: 0)?.maxY ?? 140
+        let header = try XCTUnwrap(app.chatHeaderFrame(timeout: 2)?.maxY, "chat header frame missing")
         guard let row = rows.filter({ $0.frame.minY > header && $0.frame.minY < dock.minY - 40 }).min(by: { $0.frame.minY < $1.frame.minY }) else {
             say("VOID scrolled-up: no row below \(Int(header)) and above \(Int(dock.minY)); rows: "
                 + rows.map { "\($0.identifier) \(f($0.frame))" }.joined(separator: "; "))

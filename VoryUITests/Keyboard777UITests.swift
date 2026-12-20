@@ -119,7 +119,8 @@ final class Keyboard777UITests: XCTestCase {
                 throw XCTSkip("NOT TESTED: no software keyboard")
             }
             pause(1.2)
-            let header = app.chatHeaderFrame(timeout: 0)
+            let header = app.chatHeaderFrame(timeout: 2)
+            XCTAssertNotNil(header, "cycle \(cycle): chat header frame missing")
             say("\(cycle) up dock \(f(el("chat.dock").frame)) keyboard \(keyboardFrame) header \(header.map { f($0) } ?? "-")")
             if cycle % 2 == 1 { closeByTap(cycle) } else { closeBySwipe(cycle) }
             if !waitKeyboard(false, 5) {
