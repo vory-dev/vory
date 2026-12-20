@@ -2,22 +2,32 @@ import CoreGraphics
 import Foundation
 import XCTest
 
-/// Measures whether the Chats split list flashes over a chat opened by a link or cold start
-/// on the upright open iPhone Duo, sampling the list's frame and hittable state every 50 ms
-/// from start to 3 s and printing FLASH yes or no with its length.
+/// Measures whether the Chats split list or tab bar flashes over a chat opened by a link or cold start
+/// on the upright open iPhone Duo. Uses a single accessibility snapshot per reading. The readings that are
+/// judged start once the action has returned (`app.open` for a link from Home, `app.launch()` for a cold
+/// start, which blocks until the app is idle); for the link, one reading just before it only shows the app
+/// was on Home, and isn't judged. Prints the actual sampling period reached and when the first reading
+/// arrived, skips with `NOT TESTED` if too few readings are collected or the slowest gap between two
+/// readings is over `slowestGapLimitMs`, and bounds any "no flash" verdict to after the first reading
+/// and to flashes longer than the slowest gap.
 @MainActor
 final class DuoUprightListFlashUITests: XCTestCase {
     private var app: XCUIApplication!
 
     private static let chatID = "20261014_081500_sprout"
     private static let chatTitle = "Packing list for the lake weekend"
+    private static let targetStep: TimeInterval = 0.05
+    private static let minimumReadings = 4
+    /// A flash shorter than the slowest gap between two readings can fall between them unseen. 250 ms keeps that
+    /// bound under the length of a page's push transition (about 350 ms), so a list or tab bar riding in on a
+    /// page's entrance can't hide whole between two readings, and leaves room for a slow snapshot.
+    private static let slowestGapLimitMs = 250
 
     private struct Sample {
         let time: TimeInterval
         let onHome: Bool
         let colFrame: CGRect
         let colVisible: Bool
-        let rowHittable: Bool
         let rowFrame: CGRect
         let rowVisible: Bool
         let tabBarFrame: CGRect
@@ -25,16 +35,26 @@ final class DuoUprightListFlashUITests: XCTestCase {
         let columns: String
         let hasProbe: Bool
         let chatVisible: Bool
-        var shown: Bool { !onHome && (colVisible || rowHittable || rowVisible) }
+        var shown: Bool { !onHome && (colVisible || rowVisible) }
         var tabBarShown: Bool { !onHome && tabBarVisible }
         var observedOffHome: Bool { !onHome && (hasProbe || chatVisible) }
+    }
+
+    private struct SamplingStats {
+        let count: Int
+        let firstReadingAt: TimeInterval
+        let firstPostReturnAt: TimeInterval
+        let meanPeriodMs: Int
+        let maxPeriodMs: Int
     }
 
     private struct FlashSpan {
         let start: TimeInterval
         let end: TimeInterval
         let count: Int
-        var lengthMs: Int { max(50, Int(((end - start) * 1000).rounded()) + 50) }
+        func lengthMs(periodMs: Int) -> Int {
+            max(periodMs, Int(((end - start) * 1000).rounded()) + periodMs)
+        }
     }
 
     private func pause(_ seconds: Double) {
@@ -59,10 +79,23 @@ final class DuoUprightListFlashUITests: XCTestCase {
         return CGRect(x: nums[0], y: nums[1], width: nums[2], height: nums[3])
     }
 
-    private func readColumnListFrame() -> CGRect {
-        guard let raw = elementText("debug.striplayout"), raw != "missing", !raw.hasPrefix("none") else {
-            return .zero
+    private func snapshotNodes(_ root: any XCUIElementSnapshot) -> [any XCUIElementSnapshot] {
+        var out: [any XCUIElementSnapshot] = []
+        func walk(_ node: any XCUIElementSnapshot) {
+            out.append(node)
+            for child in node.children { walk(child) }
         }
+        walk(root)
+        return out
+    }
+
+    private func snapshotText(_ node: any XCUIElementSnapshot) -> String? {
+        if !node.label.isEmpty { return node.label }
+        return node.value as? String
+    }
+
+    private func parseColumnListFrame(from raw: String?) -> CGRect {
+        guard let raw, raw != "missing", !raw.hasPrefix("none") else { return .zero }
         for line in raw.split(separator: "\n") {
             let parts = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
             if parts.count == 2, parts[0] == "column list", let r = parseRect(parts[1]) {
@@ -72,8 +105,8 @@ final class DuoUprightListFlashUITests: XCTestCase {
         return .zero
     }
 
-    private func readColumnsState() -> String {
-        guard let text = elementText("geometry.window") else { return "-" }
+    private func parseColumnsState(from text: String?) -> String {
+        guard let text else { return "-" }
         let tokens = text.split(whereSeparator: { $0.isWhitespace }).map(String.init)
         guard let idx = tokens.lastIndex(of: "columns"), idx + 1 < tokens.count else { return "-" }
         return tokens[idx + 1]
@@ -111,78 +144,112 @@ final class DuoUprightListFlashUITests: XCTestCase {
     }
 
     private func chatIsShown() -> Bool {
-        if byID("chat.dock").exists { return true }
         let pill = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == 'chat.titlePill' AND label CONTAINS[c] %@", Self.chatTitle))
             .firstMatch
         return pill.exists
     }
 
-    /// Samples the split's primary chat list frame and row hittable state every 50 ms for `duration` seconds.
-    private func sampleList(tag: String, duration: TimeInterval = 3.0) -> [Sample] {
+    /// Takes a single-snapshot reading at `elapsed` seconds since `origin`.
+    private func takeSample(elapsed: TimeInterval) -> Sample? {
+        guard let root = try? app.snapshot() else { return nil }
+        let nodes = snapshotNodes(root)
+        let win = nodes.first(where: { $0.elementType == .window && !$0.frame.isEmpty })?.frame ?? root.frame
+        let onHome = nodes.contains { $0.identifier == "home.heading" && !$0.frame.isEmpty && $0.frame.intersects(win) }
+
+        let stripRaw = nodes.first(where: { $0.identifier == "debug.striplayout" }).flatMap(snapshotText)
+        let colFrame = parseColumnListFrame(from: stripRaw)
+        let colVisible = !win.isEmpty && !colFrame.isEmpty && colFrame.intersects(win) && colFrame.maxX > win.minX + 1
+
+        let geoText = nodes.first(where: { $0.identifier == "geometry.window" }).flatMap(snapshotText)
+        let columns = parseColumnsState(from: geoText)
+
+        // Sidebar overlay on upright open Duo is narrower than the window (~340 pt vs 669 pt).
+        var rowFrame = CGRect.zero
+        var rowVisible = false
+        if !onHome, !win.isEmpty {
+            for cell in nodes where cell.elementType == .cell && !cell.frame.isEmpty {
+                let f = cell.frame
+                guard f.width > 100, f.width < win.width - 100, f.intersects(win), f.maxX > win.minX + 1 else { continue }
+                let cellNodes = snapshotNodes(cell)
+                let hasPacking = cellNodes.contains {
+                    !$0.identifier.hasPrefix("chat.") && !$0.identifier.hasPrefix("chats.")
+                        && $0.label.localizedCaseInsensitiveContains("Packing list")
+                }
+                if hasPacking {
+                    rowFrame = f
+                    rowVisible = true
+                    break
+                }
+            }
+        }
+
+        var tabBarFrame = CGRect.zero
+        var tabBarVisible = false
+        if !onHome, !win.isEmpty {
+            if let bar = nodes.first(where: { $0.elementType == .tabBar && !$0.frame.isEmpty && $0.frame.intersects(win) }) {
+                tabBarFrame = bar.frame
+                let barButtons = snapshotNodes(bar).filter {
+                    $0.elementType == .button && !$0.identifier.hasPrefix("keys.")
+                        && !$0.frame.isEmpty && $0.frame.intersects(win)
+                        && TabTitles.id(forLabel: $0.label) != nil
+                }
+                tabBarVisible = !barButtons.isEmpty || bar.frame.minY < win.maxY - 1
+            }
+        }
+
+        let chatVisible = !onHome && nodes.contains {
+            $0.identifier == "chat.titlePill" && $0.label.localizedCaseInsensitiveContains(Self.chatTitle)
+        }
+        let hasProbe = columns != "-" || !colFrame.isEmpty || rowVisible || tabBarVisible
+
+        return Sample(
+            time: elapsed,
+            onHome: onHome,
+            colFrame: colFrame,
+            colVisible: colVisible,
+            rowFrame: rowFrame,
+            rowVisible: rowVisible,
+            tabBarFrame: tabBarFrame,
+            tabBarVisible: tabBarVisible,
+            columns: columns,
+            hasProbe: hasProbe,
+            chatVisible: chatVisible
+        )
+    }
+
+    private func logSample(tag: String, phase: String, _ sample: Sample) {
+        print(String(
+            format: "FLASH_SAMPLE %@ %@ t=%.3fs home=%@ columns=%@ col=(%.0f,%.0f,%.0f,%.0f) rowVis=%@ row=(%.0f,%.0f,%.0f,%.0f) shown=%@ tabBar=(%.0f,%.0f,%.0f,%.0f) tabShown=%@",
+            tag,
+            phase,
+            sample.time,
+            sample.onHome ? "yes" : "no",
+            sample.columns,
+            Double(sample.colFrame.minX), Double(sample.colFrame.minY), Double(sample.colFrame.width), Double(sample.colFrame.height),
+            sample.rowVisible ? "yes" : "no",
+            Double(sample.rowFrame.minX), Double(sample.rowFrame.minY), Double(sample.rowFrame.width), Double(sample.rowFrame.height),
+            sample.shown ? "yes" : "no",
+            Double(sample.tabBarFrame.minX), Double(sample.tabBarFrame.minY), Double(sample.tabBarFrame.width), Double(sample.tabBarFrame.height),
+            sample.tabBarShown ? "yes" : "no"
+        ))
+    }
+
+    /// Samples for `duration` seconds using single-snapshot reads, recording timestamps relative to `origin`.
+    private func sampleList(tag: String, origin: Date, duration: TimeInterval = 3.0) -> [Sample] {
         var samples: [Sample] = []
-        let start = Date()
-        let step: TimeInterval = 0.05
-        var nextAt = start
-        let end = start.addingTimeInterval(duration)
-        let rowPredicate = NSPredicate(format: "label CONTAINS[c] %@", "Packing list")
+        let loopStart = Date()
+        var nextAt = loopStart
+        let end = loopStart.addingTimeInterval(duration)
 
         while true {
             let now = Date()
-            let elapsed = now.timeIntervalSince(start)
-            if elapsed > duration + 0.005 { break }
-
-            let win = app.windows.firstMatch.frame
-            let onHome = byID("home.heading").exists
-            let colFrame = readColumnListFrame()
-            let colVisible = !win.isEmpty && !colFrame.isEmpty && colFrame.intersects(win) && colFrame.maxX > win.minX + 1
-
-            let row = app.chatListRows(rowPredicate).firstMatch
-            let rowExists = !onHome && row.exists
-            let rowFrame = rowExists ? row.frame : .zero
-            // Sidebar overlay on upright open Duo is narrower than the window (~340 pt vs 669 pt),
-            // distinguishing chat list cells from full-width views.
-            let isSidebarWidth = !win.isEmpty && rowFrame.width > 100 && rowFrame.width < win.width - 100
-            let rowHittable = rowExists && isSidebarWidth && row.isHittable
-            let rowVisible = rowExists && isSidebarWidth && rowFrame.intersects(win) && rowFrame.maxX > win.minX + 1
-            let tabBar = app.tabBars.firstMatch
-            let tabBarExists = !onHome && tabBar.exists
-            let tabBarFrame = tabBarExists ? tabBar.frame : .zero
-            let tabBarVisible = tabBarExists && !win.isEmpty && !tabBarFrame.isEmpty && tabBarFrame.intersects(win) && tabBar.isHittable
-            let columns = readColumnsState()
-            let chatVisible = !onHome && chatIsShown()
-            let hasProbe = columns != "-" || !colFrame.isEmpty || rowExists || tabBarExists
-
-            let sample = Sample(
-                time: elapsed,
-                onHome: onHome,
-                colFrame: colFrame,
-                colVisible: colVisible,
-                rowHittable: rowHittable,
-                rowFrame: rowFrame,
-                rowVisible: rowVisible,
-                tabBarFrame: tabBarFrame,
-                tabBarVisible: tabBarVisible,
-                columns: columns,
-                hasProbe: hasProbe,
-                chatVisible: chatVisible
-            )
-            samples.append(sample)
-            print(String(
-                format: "FLASH_SAMPLE %@ t=%.3fs home=%@ columns=%@ col=(%.0f,%.0f,%.0f,%.0f) rowHit=%@ row=(%.0f,%.0f,%.0f,%.0f) shown=%@ tabBar=(%.0f,%.0f,%.0f,%.0f) tabShown=%@",
-                tag,
-                elapsed,
-                onHome ? "yes" : "no",
-                columns,
-                Double(colFrame.minX), Double(colFrame.minY), Double(colFrame.width), Double(colFrame.height),
-                rowHittable ? "yes" : "no",
-                Double(rowFrame.minX), Double(rowFrame.minY), Double(rowFrame.width), Double(rowFrame.height),
-                sample.shown ? "yes" : "no",
-                Double(tabBarFrame.minX), Double(tabBarFrame.minY), Double(tabBarFrame.width), Double(tabBarFrame.height),
-                sample.tabBarShown ? "yes" : "no"
-            ))
-
-            nextAt = nextAt.addingTimeInterval(step)
+            if now.timeIntervalSince(loopStart) > duration + 0.005 { break }
+            if let sample = takeSample(elapsed: now.timeIntervalSince(origin)) {
+                samples.append(sample)
+                logSample(tag: tag, phase: "post", sample)
+            }
+            nextAt = nextAt.addingTimeInterval(Self.targetStep)
             let after = Date()
             if after >= end { break }
             if nextAt > after {
@@ -192,6 +259,27 @@ final class DuoUprightListFlashUITests: XCTestCase {
             }
         }
         return samples
+    }
+
+    private func computeStats(samples: [Sample], actionReturned: TimeInterval) -> SamplingStats? {
+        guard let first = samples.first else { return nil }
+        let gaps = zip(samples, samples.dropFirst()).map { $1.time - $0.time }
+        let meanMs = gaps.isEmpty ? 0 : Int(((gaps.reduce(0, +) / Double(gaps.count)) * 1000).rounded())
+        let maxMs = gaps.isEmpty ? 0 : Int(((gaps.max() ?? 0) * 1000).rounded())
+        return SamplingStats(
+            count: samples.count,
+            firstReadingAt: first.time,
+            firstPostReturnAt: max(0, first.time - actionReturned),
+            meanPeriodMs: meanMs,
+            maxPeriodMs: maxMs
+        )
+    }
+
+    /// NOT TESTED when the slowest gap between two readings is over `slowestGapLimitMs`.
+    private func requireGapsUnderLimit(_ stats: SamplingStats, tag: String) throws {
+        guard stats.maxPeriodMs <= Self.slowestGapLimitMs else {
+            throw XCTSkip("NOT TESTED: \(tag): the slowest gap between readings was \(stats.maxPeriodMs) ms, over the \(Self.slowestGapLimitMs) ms limit, so a shorter flash could fall between two readings")
+        }
     }
 
     private func spans(in samples: [Sample], where predicate: (Sample) -> Bool) -> [FlashSpan] {
@@ -217,44 +305,65 @@ final class DuoUprightListFlashUITests: XCTestCase {
         return out
     }
 
-    private func summarize(tag: String, samples: [Sample]) -> (flashed: Bool, lengthMs: Int, line: String) {
+    private func summarize(tag: String, samples: [Sample], stats: SamplingStats) -> (flashed: Bool, lengthMs: Int, line: String) {
+        let period = max(1, stats.meanPeriodMs)
         let found = spans(in: samples, where: \.shown)
-        let maxMs = found.map(\.lengthMs).max() ?? 0
-        let totalMs = found.reduce(0) { $0 + $1.lengthMs }
+        let maxMs = found.map { $0.lengthMs(periodMs: period) }.max() ?? 0
+        let totalMs = found.reduce(0) { $0 + $1.lengthMs(periodMs: period) }
         let colCount = samples.filter { !$0.onHome && $0.colVisible }.count
-        let hitCount = samples.filter(\.rowHittable).count
+        let rowCount = samples.filter(\.rowVisible).count
         let flashed = !found.isEmpty
         let spanText = found.map {
-            String(format: "%.3f..%.3fs(%dms)", $0.start, $0.end, $0.lengthMs)
+            String(format: "%.3f..%.3fs(%dms)", $0.start, $0.end, $0.lengthMs(periodMs: period))
         }.joined(separator: ",")
-        let line = "FLASH \(flashed ? "yes" : "no") \(tag) length=\(maxMs)ms total=\(totalMs)ms spans=\(found.count)[\(spanText)] samples=\(samples.count) colVisible=\(colCount) rowHittable=\(hitCount)"
+        let line = String(
+            format: "FLASH %@ %@ length=%dms total=%dms spans=%d[%@] samples=%d firstAt=%.3fs periodMean=%dms periodMax=%dms colVisible=%d rowVisible=%d",
+            flashed ? "yes" : "no", tag, maxMs, totalMs, found.count, spanText, samples.count,
+            stats.firstReadingAt, stats.meanPeriodMs, stats.maxPeriodMs, colCount, rowCount
+        )
         return (flashed, maxMs, line)
     }
 
-    private func summarizeTabBar(tag: String, samples: [Sample]) -> (flashed: Bool, lengthMs: Int, line: String) {
+    private func summarizeTabBar(tag: String, samples: [Sample], stats: SamplingStats) -> (flashed: Bool, lengthMs: Int, line: String) {
+        let period = max(1, stats.meanPeriodMs)
         let found = spans(in: samples, where: \.tabBarShown)
-        let maxMs = found.map(\.lengthMs).max() ?? 0
-        let totalMs = found.reduce(0) { $0 + $1.lengthMs }
+        let maxMs = found.map { $0.lengthMs(periodMs: period) }.max() ?? 0
+        let totalMs = found.reduce(0) { $0 + $1.lengthMs(periodMs: period) }
         let tabCount = samples.filter(\.tabBarShown).count
         let flashed = !found.isEmpty
         let spanText = found.map {
-            String(format: "%.3f..%.3fs(%dms)", $0.start, $0.end, $0.lengthMs)
+            String(format: "%.3f..%.3fs(%dms)", $0.start, $0.end, $0.lengthMs(periodMs: period))
         }.joined(separator: ",")
-        let line = "FLASH \(flashed ? "yes" : "no") \(tag)-tabbar length=\(maxMs)ms total=\(totalMs)ms spans=\(found.count)[\(spanText)] samples=\(samples.count) tabVisible=\(tabCount)"
+        let line = String(
+            format: "FLASH %@ %@-tabbar length=%dms total=%dms spans=%d[%@] samples=%d firstAt=%.3fs periodMean=%dms periodMax=%dms tabVisible=%d",
+            flashed ? "yes" : "no", tag, maxMs, totalMs, found.count, spanText, samples.count,
+            stats.firstReadingAt, stats.meanPeriodMs, stats.maxPeriodMs, tabCount
+        )
         return (flashed, maxMs, line)
     }
 
     func testColdLaunchIntoChatListFlash() throws {
         app = makeApp(tab: "chats", openChat: Self.chatID)
-        let beforeLaunch = Date()
+        let launchStart = Date()
         app.launch()
         defer { app.terminate() }
-        print(String(format: "FLASH_START cold launchReturned=%.3fs", Date().timeIntervalSince(beforeLaunch)))
+        let launchReturned = Date().timeIntervalSince(launchStart)
+        print(String(format: "FLASH_START cold launchReturned=%.3fs (cold-launch moment itself NOT TESTED: app.launch() blocks until idle)", launchReturned))
 
-        let samples = sampleList(tag: "cold", duration: 3.0)
-        guard !samples.isEmpty else {
-            throw XCTSkip("NOT TESTED: no list samples recorded after launch")
+        let samples = sampleList(tag: "cold", origin: launchStart, duration: 3.0)
+        guard let stats = computeStats(samples: samples, actionReturned: launchReturned),
+              stats.count >= Self.minimumReadings else {
+            throw XCTSkip("NOT TESTED: too few readings after cold launch (\(samples.count) < \(Self.minimumReadings))")
         }
+        try requireGapsUnderLimit(stats, tag: "cold")
+        print(String(
+            format: "FLASH_TIMING cold preAction=0 actionReturned=%.3fs firstReading=%.3fs (postReturn=%.3fs) readings=%d achievedPeriodMean=%dms achievedPeriodMax=%dms",
+            launchReturned, stats.firstReadingAt, stats.firstPostReturnAt, stats.count, stats.meanPeriodMs, stats.maxPeriodMs
+        ))
+        print(String(
+            format: "FLASH_SCOPE cold cold-launch moment itself (0..%.3fs) is NOT TESTED; no-flash verdict holds only after t=%.3fs and only for flashes longer than %dms (max period; mean %dms)",
+            launchReturned, stats.firstReadingAt, stats.maxPeriodMs, stats.meanPeriodMs
+        ))
         guard samples.contains(where: \.observedOffHome) else {
             DuoTestHelpers.captureFailureDiagnostics(self, tag: "flash-cold-unobserved", app: app)
             throw XCTSkip("NOT TESTED: app probes and chat did not appear during the 3 s sample window")
@@ -273,12 +382,12 @@ final class DuoUprightListFlashUITests: XCTestCase {
             throw XCTSkip("NOT TESTED: cold-launched chat did not appear")
         }
 
-        let result = summarize(tag: "cold", samples: samples)
-        let tabResult = summarizeTabBar(tag: "cold", samples: samples)
+        let result = summarize(tag: "cold", samples: samples, stats: stats)
+        let tabResult = summarizeTabBar(tag: "cold", samples: samples, stats: stats)
         print(result.line)
         print(tabResult.line)
-        XCTAssertFalse(result.flashed, "Chat list flashed over cold-launched chat: \(result.line)")
-        XCTAssertFalse(tabResult.flashed, "Tab bar flashed over cold-launched chat: \(tabResult.line)")
+        XCTAssertFalse(result.flashed, "Chat list flashed over cold-launched chat after t=\(String(format: "%.3fs", stats.firstReadingAt)): \(result.line)")
+        XCTAssertFalse(tabResult.flashed, "Tab bar flashed over cold-launched chat after t=\(String(format: "%.3fs", stats.firstReadingAt)): \(tabResult.line)")
     }
 
     func testLinkFromHomeIntoChatListFlash() throws {
@@ -302,14 +411,34 @@ final class DuoUprightListFlashUITests: XCTestCase {
         }
 
         let url = try XCTUnwrap(URL(string: "vory://chat/\(Self.chatID)?profile=default"))
-        let beforeOpen = Date()
-        app.open(url)
-        print(String(format: "FLASH_START link openReturned=%.3fs", Date().timeIntervalSince(beforeOpen)))
-
-        let samples = sampleList(tag: "link", duration: 3.0)
-        guard !samples.isEmpty else {
-            throw XCTSkip("NOT TESTED: no list samples recorded after opening link")
+        // One reading just before the link, only to show the app was on Home. It isn't judged for a flash: Home
+        // has its tab bar in sight. The clock for the link starts after it.
+        guard let preSample = takeSample(elapsed: 0) else {
+            throw XCTSkip("NOT TESTED: no reading could be taken just before the link")
         }
+        logSample(tag: "link", phase: "pre", preSample)
+        guard preSample.onHome else {
+            throw XCTSkip("NOT TESTED: the reading just before the link was not on Home")
+        }
+        let actionStart = Date()
+        app.open(url)
+        let openReturned = Date().timeIntervalSince(actionStart)
+        print(String(format: "FLASH_START link onHomeBefore=1 openReturned=%.3fs", openReturned))
+
+        let samples = sampleList(tag: "link", origin: actionStart, duration: 3.0)
+        guard let stats = computeStats(samples: samples, actionReturned: openReturned),
+              stats.count >= Self.minimumReadings else {
+            throw XCTSkip("NOT TESTED: too few readings after link open (\(samples.count) < \(Self.minimumReadings))")
+        }
+        try requireGapsUnderLimit(stats, tag: "link")
+        print(String(
+            format: "FLASH_TIMING link actionReturned=%.3fs firstReading=%.3fs (postReturn=%.3fs) readings=%d achievedPeriodMean=%dms achievedPeriodMax=%dms",
+            openReturned, stats.firstReadingAt, stats.firstPostReturnAt, stats.count, stats.meanPeriodMs, stats.maxPeriodMs
+        ))
+        print(String(
+            format: "FLASH_SCOPE link no-flash verdict holds only after firstReading t=%.3fs and only for flashes longer than %dms (max period; mean %dms)",
+            stats.firstReadingAt, stats.maxPeriodMs, stats.meanPeriodMs
+        ))
         guard samples.contains(where: \.observedOffHome) else {
             DuoTestHelpers.captureFailureDiagnostics(self, tag: "flash-link-unobserved", app: app)
             throw XCTSkip("NOT TESTED: app stayed on Home or probes stayed unread for the entire 3 s sample window")
@@ -322,11 +451,11 @@ final class DuoUprightListFlashUITests: XCTestCase {
             throw XCTSkip("NOT TESTED: linked chat did not appear")
         }
 
-        let result = summarize(tag: "link", samples: samples)
-        let tabResult = summarizeTabBar(tag: "link", samples: samples)
+        let result = summarize(tag: "link", samples: samples, stats: stats)
+        let tabResult = summarizeTabBar(tag: "link", samples: samples, stats: stats)
         print(result.line)
         print(tabResult.line)
-        XCTAssertFalse(result.flashed, "Chat list flashed over linked chat: \(result.line)")
-        XCTAssertFalse(tabResult.flashed, "Tab bar flashed over linked chat: \(tabResult.line)")
+        XCTAssertFalse(result.flashed, "Chat list flashed over linked chat after t=\(String(format: "%.3fs", stats.firstReadingAt)): \(result.line)")
+        XCTAssertFalse(tabResult.flashed, "Tab bar flashed over linked chat after t=\(String(format: "%.3fs", stats.firstReadingAt)): \(tabResult.line)")
     }
 }
