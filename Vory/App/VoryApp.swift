@@ -65,6 +65,10 @@ struct VoryApp: App {
                 .onChange(of: model.lock.isLocked) { _, locked in
                     if !locked { Task { await model.signInAgainIfExpired() } }
                 }
+                // What a Shortcut asked for under the cover comes once it has gone (`coverGone`).
+                .onChange(of: model.lock.isCovered) { _, covered in
+                    if !covered { model.coverGone() }
+                }
                 .onChange(of: scenePhase) { _, phase in
                     switch phase {
                     case .active:

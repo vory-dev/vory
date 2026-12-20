@@ -508,6 +508,7 @@ final class AppModel {
     /// The lock has opened: what was asked for at it starts now. Only for a minute, so the microphone doesn't open by itself
     /// long after.
     func lockOpened(at now: ContinuousClock.Instant = .now) {
+        coverGone(at: now)
         guard let ask = voiceAskedAtLock else { return }
         voiceAskedAtLock = nil
         if now - ask.at < .seconds(60) { requestVoiceMode(profile: ask.profile) }
@@ -559,10 +560,22 @@ final class AppModel {
     }
     /// A new chat from the "Ask in a New Chat" Shortcut (#875): the lane Siri's New Chat takes (`askForNewChat`), with
     /// the trimmed text waiting in the composer or going out at once.
+    /// Under the lock's cover no chat is made and no word goes into one: the words wait until the cover has gone
+    /// (`coverGone`).
     func requestNewChat(profile: String?, message: String, sendImmediately: Bool) {
+        if lock.isCovered { newChatAskedUnderCover = (profile, message, sendImmediately, .now); return }
         newChatHandoff = NewChatHandoff(text: message, sendImmediately: sendImmediately)
         newChatHandoffAt = Date()
         askForNewChat(profile: profile)
+    }
+    /// A new chat with a Shortcut's words, asked for while the lock's cover was up.
+    @ObservationIgnored private var newChatAskedUnderCover: (profile: String?, message: String, sendImmediately: Bool, at: ContinuousClock.Instant)?
+    /// The lock's cover has gone: the new chat asked for under it opens now with its words, if it was asked for less than a
+    /// minute ago. Later, nothing opens by itself.
+    func coverGone(at now: ContinuousClock.Instant = .now) {
+        guard !lock.isCovered, let ask = newChatAskedUnderCover else { return }
+        newChatAskedUnderCover = nil
+        if now - ask.at < .seconds(60) { requestNewChat(profile: ask.profile, message: ask.message, sendImmediately: ask.sendImmediately) }
     }
 
     /// One of the recent chats, from Siri, a Shortcut or Spotlight (#310), or from Home's Pick up
