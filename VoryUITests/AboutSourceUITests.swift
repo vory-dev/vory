@@ -2,6 +2,7 @@ import XCTest
 
 /// Settings › About says where the source code is and under which license, as a link row. A
 /// screenshot of the row is kept. HERMES_E2E_BUNDLE=com.vorantx.vory.demo drives the demo copy.
+@MainActor
 final class AboutSourceUITests: XCTestCase {
     private var app: XCUIApplication!
 

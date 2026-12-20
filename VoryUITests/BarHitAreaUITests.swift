@@ -3,6 +3,7 @@ import XCTest
 /// The top bar's capsule controls (+, sort and filters on Chats; a page's own on a pushed page) are the capsule's
 /// full height to hit and pass the audit's hit region. The sort arrows' glyph alone (24 × 19) was the hit area and
 /// failed it (#340's run, on the closed Duo and the iPhone). Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set.
+@MainActor
 final class BarHitAreaUITests: XCTestCase {
     private var app: XCUIApplication!
 

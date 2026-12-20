@@ -329,7 +329,7 @@ import UIKit
         #expect(phone.buttons == 0, "non-Duo placeholder must not duplicate chats.new: \(phone)")
     }
 
-    @Test func voiceSettingsCopyReflectsStockBarsMenu() {
+    @MainActor @Test func voiceSettingsCopyReflectsStockBarsMenu() {
         let onText = VoiceSettingsView.voiceModeWhere(isDuo: false, stockBars: true)
         #expect(onText.contains("New Chat's press-and-hold menu"))
         #expect(!onText.contains("mic beside the compose button"))

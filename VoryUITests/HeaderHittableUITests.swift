@@ -7,6 +7,7 @@ import XCTest
 /// (the last reply of a long chat does) and wins it there means a finger on Back hears the
 /// message behind it. 1.4 (8)'s per-message groups did that to all three circles.
 /// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set (the mock gateway).
+@MainActor
 final class HeaderHittableUITests: XCTestCase {
     private var app: XCUIApplication!
     private lazy var shotDir: URL = {

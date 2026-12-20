@@ -5,6 +5,7 @@ import XCTest
 /// shows in full (#235), and End leaves the person in that chat. Then the New Message sheet's
 /// + panel offers Voice mode and its mic button (#236). Skipped unless HERMES_E2E_URL /
 /// HERMES_E2E_TOKEN are set (the mock gateway) on a simulator that has allowed the microphone.
+@MainActor
 final class VoiceEntryUITests: XCTestCase {
     private var app: XCUIApplication!
     private lazy var shotDir: URL = {

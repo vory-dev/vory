@@ -90,6 +90,7 @@ final class RotationUITests: XCTestCase {
         app.buttons["gateway.save"].firstMatch.tap()
     }
 
+    @MainActor
     func testLandscapeWithTheKeyboardUpStaysResponsive() throws {
         guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         connectIfNeeded(url: url, token: token)

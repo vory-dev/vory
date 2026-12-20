@@ -3,6 +3,7 @@ import XCTest
 /// Drives a full conversation against the mock gateway in Tools/mock-gateway and captures the
 /// chat surfaces: streaming, tool cards, the approval card, the finished transcript, the context
 /// sheet and the model picker. Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set.
+@MainActor
 final class ChatShowcaseUITests: XCTestCase {
     private var app: XCUIApplication!
     private lazy var shotDir: URL = {

@@ -102,6 +102,7 @@ final class RememberSignInUITests: XCTestCase {
         return e
     }
 
+    @MainActor
     func testTheSwitchRemembersAndAnExpiredSessionSignsInAgain() throws {
         let env = ProcessInfo.processInfo.environment
         guard let url = env["HERMES_E2E_URL"], !url.isEmpty, env["HERMES_E2E_TOKEN"] == "mock-token",

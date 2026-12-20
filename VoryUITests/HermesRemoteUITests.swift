@@ -73,6 +73,7 @@ final class VoryUITests: XCTestCase {
 
     /// The tab bar must not hide the last row of a long list: Settings, scrolled to the very end, keeps its
     /// last row above the floating bar. Needs a saved gateway (the previous test leaves one) so the app is past onboarding.
+    @MainActor
     func testLastSettingsRowClearsTheTabBar() throws {
         guard let settingsTab = app.appTab("settings", title: "Settings", timeout: 45) else {
             throw XCTSkip("NOT TESTED: no tab bar: app is on onboarding, no saved gateway")

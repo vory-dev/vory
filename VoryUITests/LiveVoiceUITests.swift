@@ -4,6 +4,7 @@ import XCTest
 /// on 9121) hears the stand-in microphone, asks the bot through the mock gateway, and speaks;
 /// the person's words and the bot's land in the transcript, and End leaves the chat. Skipped
 /// unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set and the stand-in answers on its port.
+@MainActor
 final class LiveVoiceUITests: XCTestCase {
     private var app: XCUIApplication!
     static let fakeGemini = "ws://127.0.0.1:9121"
