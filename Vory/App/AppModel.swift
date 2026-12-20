@@ -557,17 +557,12 @@ final class AppModel {
         guard let handoff = newChatHandoff, Date().timeIntervalSince(newChatHandoffAt ?? .distantPast) < 20 else { return nil }
         return handoff
     }
-    /// A new chat from the "Ask in a New Chat" Shortcut (#875): the New Chat lane, with the
-    /// trimmed text waiting in the composer or going out at once.
+    /// A new chat from the "Ask in a New Chat" Shortcut (#875): the lane Siri's New Chat takes (`askForNewChat`), with
+    /// the trimmed text waiting in the composer or going out at once.
     func requestNewChat(profile: String?, message: String, sendImmediately: Bool) {
         newChatHandoff = NewChatHandoff(text: message, sendImmediately: sendImmediately)
         newChatHandoffAt = Date()
-        composeProfile = profile
-        selectedTab = .chats
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(500))
-            newChatRequest = UUID()
-        }
+        askForNewChat(profile: profile)
     }
 
     /// One of the recent chats, from Siri, a Shortcut or Spotlight (#310), or from Home's Pick up
