@@ -9,8 +9,8 @@ import XCTest
 /// and takes a picture of each page.
 ///
 /// Then taps `gateways.add` on Gateways to verify the gateway form opens and Cancel closes it.
-/// Designed to run identically on both build 81 (five tabs with More) and build 80 (four tabs with Settings):
-/// on build 80, Gateways' empty circle reports `glyph=no`, proving the check can fail.
+/// Designed to run identically with five tabs with More and with four tabs with Settings: with four tabs with
+/// Settings, Gateways' empty circle reports `glyph=no`, proving the check can fail.
 @MainActor
 final class DuoPageButtonsUITests: XCTestCase {
     private var app: XCUIApplication!
@@ -120,18 +120,38 @@ final class DuoPageButtonsUITests: XCTestCase {
         return found
     }
 
-    /// Reports whether a button's frame lies in the closed Duo's vertical side strip or in the horizontal top bar.
-    private func buttonPlace(_ frame: CGRect, strip: SideStrip) -> String {
-        if strip.edge == "trailing" {
-            return frame.midX >= strip.frame.minX - 6 ? "strip" : "topBar"
+    /// Reports whether a button's frame lies in the closed Duo's vertical side strip or in the horizontal top bar,
+    /// using the strip edge and frame captured once at the root.
+    private func buttonPlace(_ frame: CGRect, stripEdge: String, stripFrame: CGRect) -> String {
+        if stripEdge == "trailing" {
+            return frame.midX >= stripFrame.minX - 6 ? "strip" : "topBar"
         }
-        return frame.midX <= strip.frame.maxX + 6 ? "strip" : "topBar"
+        return frame.midX <= stripFrame.maxX + 6 ? "strip" : "topBar"
+    }
+
+    /// Polls `sideStrip()` briefly so a single unsteady layout read at launch does not trigger a false skip.
+    private func pollSideStrip(timeout: TimeInterval = 5) -> SideStrip? {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if let strip = app.sideStrip() { return strip }
+            pause(0.3)
+        }
+        return app.sideStrip()
+    }
+
+    /// Reports any failures already collected before skipping partway through the crawl.
+    private func failCollectedThenSkip(_ failures: [String], checked: [String], reason: String) throws -> Never {
+        if !failures.isEmpty {
+            XCTFail("Closed Duo page toolbar buttons failed before skip (checked=\(checked.joined(separator: ","))): \(failures.joined(separator: "; "))")
+        }
+        throw XCTSkip(reason)
     }
 
     private func inspectPage(
         name: String,
         buttonIDs: [String],
-        strip: SideStrip,
+        stripEdge: String,
+        stripFrame: CGRect,
         failures: inout [String],
         failOnMissingGlyph: Bool,
         allowOverflow: Bool = false
@@ -146,7 +166,7 @@ final class DuoPageButtonsUITests: XCTestCase {
             let exists = btn.waitForExistence(timeout: 6)
             if !exists, let name2 = Self.names[id], inOverflow(name2) {
                 let more = byID("BottomOverflowBarButtonItem")
-                let morePlace = more.exists ? buttonPlace(more.frame, strip: strip) : "missing"
+                let morePlace = more.exists ? buttonPlace(more.frame, stripEdge: stripEdge, stripFrame: stripFrame) : "missing"
                 print("PAGEBTN \(name) id=\(id) place=overflow overflow=yes overflowButton=\(morePlace) label='\(name2)'")
                 if failOnMissingGlyph && !allowOverflow {
                     failures.append("\(name): button '\(id)' landed in overflow instead of strip")
@@ -164,7 +184,7 @@ final class DuoPageButtonsUITests: XCTestCase {
             }
             let f = btn.frame
             let hit = btn.isHittable
-            let place = buttonPlace(f, strip: strip)
+            let place = buttonPlace(f, stripEdge: stripEdge, stripFrame: stripFrame)
             let glyph = DuoTestHelpers.checkButtonGlyph(btn, test: self, name: "pagebtn-\(name)-\(id)")
             let frameStr = String(format: "(%.0f,%.0f,%.0f,%.0f)", Double(f.minX), Double(f.minY), Double(f.width), Double(f.height))
             print("PAGEBTN \(name) id=\(id) place=\(place) exists=yes label='\(btn.label)' frame=\(frameStr) hittable=\(hit ? "yes" : "no") glyph=\(glyph.hasGlyph ? "yes" : "no") spread=\(glyph.spread)")
@@ -218,17 +238,23 @@ final class DuoPageButtonsUITests: XCTestCase {
             DuoTestHelpers.captureFailureDiagnostics(self, tag: "pagebtn-wrong-pose", app: app)
             throw XCTSkip("NOT TESTED: requires closed iPhone Duo pose (got \(Int(win.width))x\(Int(win.height)))")
         }
-        guard let strip = app.sideStrip() else {
+        guard let strip = pollSideStrip(timeout: 5) else {
             DuoTestHelpers.captureFailureDiagnostics(self, tag: "pagebtn-no-strip", app: app)
-            throw XCTSkip("NOT TESTED: closed Duo side strip could not be read")
+            throw XCTSkip("NOT TESTED: closed Duo side strip could not be read within 5 s")
+        }
+        let stripEdge = strip.edge
+        let stripFrame = strip.frame
+        guard !stripFrame.isEmpty else {
+            DuoTestHelpers.captureFailureDiagnostics(self, tag: "pagebtn-empty-strip", app: app)
+            throw XCTSkip("NOT TESTED: closed Duo side strip frame was empty at root")
         }
         let isMoreRoot = byID("more.row.gateways").exists
-        print("PAGEBTN POSE closed window \(Int(win.width))x\(Int(win.height)) strip=\(strip.readout) mode=\(hasMock ? "mock" : "demo") root=\(isMoreRoot ? "more" : "settings")")
+        print("PAGEBTN POSE closed window \(Int(win.width))x\(Int(win.height)) strip=\(strip.readout) stripFrame=\(stripFrame) mode=\(hasMock ? "mock" : "demo") root=\(isMoreRoot ? "more" : "settings")")
 
         var failures: [String] = []
         var checked: [String] = []
 
-        // Top anchors for the fifth tab's root (More on 81, Settings on 80).
+        // Top anchors for the last tab's root (More with five tabs, Settings with four).
         let rootAnchors = isMoreRoot ? ["more.row.gateways", "more.row.settings"] : ["settings.row.gateways", "settings.row.more"]
 
         // 1. Gateways and Status (required; also verify Add button opens form and Cancel closes it).
@@ -237,7 +263,7 @@ final class DuoPageButtonsUITests: XCTestCase {
             DuoTestHelpers.captureFailureDiagnostics(self, tag: "pagebtn-no-gateways", app: app)
             throw XCTSkip("NOT TESTED: Gateways row could not be opened")
         }
-        inspectPage(name: "gateways", buttonIDs: ["gateways.add"], strip: strip, failures: &failures, failOnMissingGlyph: true)
+        inspectPage(name: "gateways", buttonIDs: ["gateways.add"], stripEdge: stripEdge, stripFrame: stripFrame, failures: &failures, failOnMissingGlyph: true)
         checked.append("gateways")
 
         let addGatewayBtn = byID("gateways.add")
@@ -267,10 +293,10 @@ final class DuoPageButtonsUITests: XCTestCase {
         }
         guard tapBack(waitFor: rootAnchors, stage: "gateways") else {
             DuoTestHelpers.captureFailureDiagnostics(self, tag: "pagebtn-back-gateways", app: app)
-            throw XCTSkip("NOT TESTED: Back from Gateways did not return to root")
+            try failCollectedThenSkip(failures, checked: checked, reason: "NOT TESTED: Back from Gateways did not return to root")
         }
 
-        // 2. Pages directly on More (on 81) or under Settings / More (on 80):
+        // 2. Pages directly on More (five tabs with More) or under Settings / More (four tabs with Settings):
         //    Projects, Scheduled Tasks, Board, Sessions, Files.
         let workPages: [PageSpec] = [
             PageSpec(name: "projects", underSettings: false, rowIDs: ["settings.row.projects"], buttonIDs: ["projects.new"], required: true),
@@ -280,7 +306,7 @@ final class DuoPageButtonsUITests: XCTestCase {
             PageSpec(name: "files", underSettings: false, rowIDs: ["settings.row.files"], buttonIDs: ["files.home", "files.hidden", "files.upload"], required: true),
         ]
 
-        // On build 80 (Settings root), work pages live under Settings › More if `settings.row.more` exists.
+        // With four tabs with Settings (Settings root), work pages live under Settings › More if `settings.row.more` exists.
         var enteredMoreUnder80 = false
         if !isMoreRoot && byID("settings.row.more").exists {
             if findAndTapRow(ids: ["settings.row.more"], topAnchors: rootAnchors, pageName: "more80") {
@@ -295,7 +321,8 @@ final class DuoPageButtonsUITests: XCTestCase {
                 inspectPage(
                     name: spec.name,
                     buttonIDs: spec.buttonIDs,
-                    strip: strip,
+                    stripEdge: stripEdge,
+                    stripFrame: stripFrame,
                     failures: &failures,
                     failOnMissingGlyph: spec.required,
                     allowOverflow: spec.buttonIDs.count > 2
@@ -303,7 +330,7 @@ final class DuoPageButtonsUITests: XCTestCase {
                 checked.append(spec.name)
                 if !tapBack(waitFor: spec.rowIDs + workAnchors, stage: spec.name) {
                     DuoTestHelpers.captureFailureDiagnostics(self, tag: "pagebtn-back-\(spec.name)", app: app)
-                    throw XCTSkip("NOT TESTED: Back from \(spec.name) failed")
+                    try failCollectedThenSkip(failures, checked: checked, reason: "NOT TESTED: Back from \(spec.name) failed")
                 }
             } else {
                 print("PAGEBTN \(spec.name) skipped (row not present)")
@@ -314,7 +341,7 @@ final class DuoPageButtonsUITests: XCTestCase {
             _ = tapBack(waitFor: rootAnchors, stage: "more80")
         }
 
-        // 3. API Keys & Environment (under Settings; on 81 step into More › Settings first).
+        // 3. API Keys & Environment (under Settings; with five tabs with More, step into More › Settings first).
         //    In demo mode `env.add` is intentionally hidden (`!model.isInDemo`), so fail on missing glyph only with mock.
         var enteredSettings = false
         if isMoreRoot {
@@ -328,7 +355,7 @@ final class DuoPageButtonsUITests: XCTestCase {
         let settingsAnchors = ["settings.row.gateways", "settings.row.model", "settings.row.env"]
         if !isMoreRoot || enteredSettings {
             if findAndTapRow(ids: ["settings.row.env"], topAnchors: settingsAnchors, pageName: "env") {
-                inspectPage(name: "env", buttonIDs: ["env.add"], strip: strip, failures: &failures, failOnMissingGlyph: hasMock)
+                inspectPage(name: "env", buttonIDs: ["env.add"], stripEdge: stripEdge, stripFrame: stripFrame, failures: &failures, failOnMissingGlyph: hasMock)
                 checked.append("env")
                 _ = tapBack(waitFor: ["settings.row.env"] + settingsAnchors, stage: "env")
             } else {
@@ -339,7 +366,7 @@ final class DuoPageButtonsUITests: XCTestCase {
 
         print("PAGEBTN DONE checked=\(checked.joined(separator: ",")) skipped=\(skippedRows.joined(separator: ",")) failures=\(failures.count)")
         XCTAssertTrue(failures.isEmpty, "Closed Duo page toolbar buttons failed: \(failures.joined(separator: "; "))")
-        if failures.isEmpty && !skippedRows.isEmpty {
+        if !skippedRows.isEmpty {
             throw XCTSkip("NOT TESTED: skipped rows not present: \(skippedRows.joined(separator: ", "))")
         }
     }
