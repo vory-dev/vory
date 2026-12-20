@@ -85,6 +85,17 @@ final class PageOwnButtonsUITests: XCTestCase {
         if isMorph {
             XCTAssertFalse(barButton(label).exists && barButton(label).isHittable, "\(page): \(label) is in the page's own bar as well")
         } else {
+            let topControls = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", id, label))
+                .allElementsBoundByIndex
+                .filter { $0.exists && $0.isHittable && !$0.frame.isEmpty && $0.frame.minY < 120 }
+            let uniqueControls = topControls.reduce(into: [CGRect]()) { acc, b in
+                if !acc.contains(where: { abs($0.minX - b.frame.minX) <= 2 && abs($0.minY - b.frame.minY) <= 2 }) {
+                    acc.append(b.frame)
+                }
+            }
+            XCTAssertEqual(uniqueControls.count, 1, "\(page): expected exactly one \(label) in stock top bar, found \(uniqueControls.count) (\(uniqueControls))")
+            XCTAssertTrue(barButton(label).exists && barButton(label).isHittable, "\(page): \(label) must live in the stock navigation bar")
+            XCTAssertFalse(any("morph.bar").exists, "\(page): custom morph.bar must not appear under stock bars")
             XCTAssertLessThan(back.frame.minY, 120, "\(page): stock Back is not in the top bar: \(back.frame)")
             XCTAssertFalse(any("page.back").exists, "\(page): custom page.back must not appear under stock bars")
         }

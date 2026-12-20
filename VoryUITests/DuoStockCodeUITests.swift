@@ -271,7 +271,12 @@ final class DuoStockCodeUITests: XCTestCase {
         return "text=(\(tvDesc)) pill=(\(pillDesc)) kb=\(app.keyboards.count) ov=\(keyboardOverlap() ?? -1)"
     }
 
-    private func assertBarVoiceOverOrder(stage: String, strip: (minX: CGFloat, maxX: CGFloat)? = nil, backFrame: CGRect? = nil) throws {
+    private func assertBarVoiceOverOrder(
+        stage: String,
+        strip: (minX: CGFloat, maxX: CGFloat)? = nil,
+        backFrame: CGRect? = nil,
+        stockBack: Bool = false
+    ) throws {
         let stops = try XCTUnwrap(voiceOverStops(), "no VoiceOver oracle (-vory-ax-oracle)")
         let backIndices: [Int]
         if let strip {
@@ -279,6 +284,11 @@ final class DuoStockCodeUITests: XCTestCase {
             backIndices = stops.indices.filter { idx in
                 let stop = stops[idx]
                 return inStrip(stop.frame) && (isStockBackLabel(stop.label) || (backFrame.map { nearFrame(stop.frame, $0) } ?? false))
+            }
+        } else if stockBack {
+            backIndices = stops.indices.filter { idx in
+                let stop = stops[idx]
+                return stop.frame.minY < 150 && (isStockBackLabel(stop.label) || (backFrame.map { nearFrame(stop.frame, $0) } ?? false))
             }
         } else {
             backIndices = stops.indices.filter { stops[$0].label == "Back" }
@@ -290,7 +300,7 @@ final class DuoStockCodeUITests: XCTestCase {
         XCTAssertEqual(moreIndices.count, 1, "\(stage): expected Chat options reachable exactly once in VoiceOver order, got \(moreIndices)")
         let b = try XCTUnwrap(backIndices.first, "\(stage): Back missing from VoiceOver stops")
         let m = try XCTUnwrap(moreIndices.first, "\(stage): Chat options missing from VoiceOver stops")
-        if strip != nil {
+        if strip != nil || stockBack {
             XCTAssertTrue(isStockBackLabel(stops[b].label), "\(stage): VoiceOver label for stock Back must be 'Back' or 'Chats', got '\(stops[b].label)'")
             let xcBackLabel = stockChatBack.label
             XCTAssertFalse(xcBackLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -468,7 +478,13 @@ final class DuoStockCodeUITests: XCTestCase {
         XCTAssertEqual(more.label, "Chat options")
         XCTAssertLessThan(back.frame.minY, 150, "Back must remain in top horizontal row")
         XCTAssertLessThan(more.frame.minY, 150, "More must remain in top horizontal row")
-        if !app.hasStockBars {
+        if app.hasStockBars {
+            XCTAssertTrue(isStockBackLabel(back.label), "Stock Back label must be 'Back' or 'Chats', got '\(back.label)'")
+            XCTAssertGreaterThanOrEqual(back.frame.height, 43.5, "Stock Back must keep >= 44 pt hit height (\(formatRect(back.frame)))")
+            XCTAssertGreaterThanOrEqual(more.frame.height, 43.5, "Stock More must keep >= 44 pt hit height (\(formatRect(more.frame)))")
+            XCTAssertLessThan(back.frame.maxX, more.frame.minX, "Stock Back must sit left of More")
+            try assertBarVoiceOverOrder(stage: "phone-\(look)", backFrame: back.frame, stockBack: true)
+        } else {
             XCTAssertEqual(back.label, "Back")
             XCTAssertEqual(back.frame.height, 44, accuracy: 2, "MorphTopBar Back must keep 44 pt circle")
             XCTAssertEqual(more.frame.height, 44, accuracy: 2, "MorphTopBar More must keep 44 pt circle")

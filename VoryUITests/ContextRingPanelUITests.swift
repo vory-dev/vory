@@ -566,7 +566,13 @@ final class ContextRingPanelUITests: XCTestCase {
         XCTAssertLessThanOrEqual(abs(ring.frame.midY - more.frame.midY), 4, "17 Pro chat.context and chat.more must share top row")
         let titleCenterOffset = abs(titlePill.frame.midX - winFrame.midX)
         print("CONTEXT_RING TITLE_CENTER 17pro-\(currentLook) | pill=\(formatRect(titlePill.frame)) winMidX=\(String(format: "%.1f", winFrame.midX)) offset=\(String(format: "%.2f", titleCenterOffset))")
-        if !app.hasStockBars {
+        if app.hasStockBars {
+            XCTAssertLessThan(titlePill.frame.minY, 150, "17 Pro stock chat.titlePill must sit in top bar (\(formatRect(titlePill.frame)))")
+            XCTAssertGreaterThanOrEqual(titlePill.frame.width, 60, "17 Pro stock chat.titlePill collapsed (\(formatRect(titlePill.frame)))")
+            XCTAssertLessThanOrEqual(back.frame.maxX, titlePill.frame.minX + 2, "17 Pro stock Back overlaps chat.titlePill (\(formatRect(back.frame)) vs \(formatRect(titlePill.frame)))")
+            XCTAssertLessThanOrEqual(titlePill.frame.maxX, ring.frame.minX + 2, "17 Pro stock chat.titlePill overlaps chat.context (\(formatRect(titlePill.frame)) vs \(formatRect(ring.frame)))")
+            XCTAssertLessThanOrEqual(abs(titlePill.frame.midY - more.frame.midY), 6, "17 Pro stock chat.titlePill and chat.more must share top row")
+        } else {
             XCTAssertLessThanOrEqual(
                 titleCenterOffset,
                 1.0,
@@ -604,11 +610,26 @@ final class ContextRingPanelUITests: XCTestCase {
         pause(0.5)
         let newChatCenterOffset = abs(newChatTitle.frame.midX - winFrame.midX)
         print("CONTEXT_RING TITLE_CENTER 17pro-newchat-\(currentLook) | pill=\(formatRect(newChatTitle.frame)) winMidX=\(String(format: "%.1f", winFrame.midX)) offset=\(String(format: "%.2f", newChatCenterOffset))")
-        XCTAssertLessThanOrEqual(
-            newChatCenterOffset,
-            1.0,
-            "17 Pro New chat titlePill center offset \(String(format: "%.2f", newChatCenterOffset)) pt exceeds 1 pt (\(formatRect(newChatTitle.frame)) in \(formatRect(winFrame)))"
-        )
+        if app.hasStockBars {
+            let newMore = byID("chat.more")
+            let newRing = byID("chat.context")
+            // The demo gives a new chat 9% usage, so its ring is there: no falling back to chat.more for the trailing edge.
+            XCTAssertTrue(newMore.waitForExistence(timeout: 5), "17 Pro New chat missing chat.more in top bar")
+            XCTAssertTrue(newRing.waitForExistence(timeout: 5) && !newRing.frame.isEmpty, "17 Pro New chat missing chat.context in top bar")
+            let newBack = try XCTUnwrap(app.appBack(timeout: 5), "17 Pro New chat missing stock Back button")
+            XCTAssertLessThan(newChatTitle.frame.minY, 150, "17 Pro New chat stock titlePill must sit in top bar (\(formatRect(newChatTitle.frame)))")
+            XCTAssertGreaterThanOrEqual(newChatTitle.frame.width, 60, "17 Pro New chat stock titlePill collapsed (\(formatRect(newChatTitle.frame)))")
+            XCTAssertLessThanOrEqual(newBack.frame.maxX, newChatTitle.frame.minX + 2, "17 Pro New chat stock Back overlaps titlePill")
+            XCTAssertLessThanOrEqual(newChatTitle.frame.maxX, newRing.frame.minX + 2, "17 Pro New chat stock titlePill overlaps chat.context (\(formatRect(newChatTitle.frame)) vs \(formatRect(newRing.frame)))")
+            XCTAssertLessThanOrEqual(abs(newChatTitle.frame.midY - newMore.frame.midY), 6, "17 Pro New chat stock titlePill and chat.more must share top row")
+            XCTAssertLessThanOrEqual(abs(newRing.frame.midY - newMore.frame.midY), 4, "17 Pro New chat chat.context and chat.more must share top row")
+        } else {
+            XCTAssertLessThanOrEqual(
+                newChatCenterOffset,
+                1.0,
+                "17 Pro New chat titlePill center offset \(String(format: "%.2f", newChatCenterOffset)) pt exceeds 1 pt (\(formatRect(newChatTitle.frame)) in \(formatRect(winFrame)))"
+            )
+        }
         XCTAssertTrue(byID("chat.more").exists, "17 Pro chat.more must remain after New Chat")
     }
 
