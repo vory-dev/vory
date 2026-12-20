@@ -2,6 +2,50 @@ import Foundation
 import Observation
 import OSLog
 
+/// One "New chat" target's create (t_d9e40a18): whoever asks first creates, and whoever asks
+/// again while it is still running waits for that SAME create instead of sending another
+/// `session.create`. A create whose outcome is still UNKNOWN (a timeout: the request may have
+/// landed) can be run again on the SAME chat, so the retry carries the same
+/// `idempotency_key` and the owner answers the original draft instead of a second one.
+@MainActor final class NewChatRace {
+    let session: ChatSession
+    private var settled: Result<Void, Error>?
+    private var running = false
+    private var waiters: [CheckedContinuation<Result<Void, Error>, Never>] = []
+
+    init(session: ChatSession) { self.session = session }
+
+    /// The first caller creates. One that arrives while it runs waits; one that arrives after
+    /// an UNKNOWN failure retries the same create. A settled SUCCESS never runs again.
+    func run(cwd: String?) async {
+        guard !running else { return }
+        if case .success = settled { return }
+        if case let .failure(error) = settled, !GatewayRuntime.unknownCreateFailure(error) { return }
+        settled = nil
+        running = true
+        do {
+            try await session.create(cwd: cwd)
+            settled = .success(())
+        } catch {
+            settled = .failure(error)
+        }
+        running = false
+        settleWaiters()
+    }
+
+    func wait() async -> Result<Void, Error> {
+        if let settled { return settled }
+        return await withCheckedContinuation { waiters.append($0) }
+    }
+
+    private func settleWaiters() {
+        guard let settled else { return }
+        let waiting = waiters
+        waiters = []
+        for waiter in waiting { waiter.resume(returning: settled) }
+    }
+}
+
 /// Everything live for the active gateway: REST client, WebSocket, profiles, open chats and pending attention.
 @MainActor
 @Observable
@@ -131,6 +175,11 @@ public final class GatewayRuntime {
     public var needsAttention: Set<String> = []
     /// Not private so a test can put a chat in it without a gateway and route events to it.
     var registry = ChatRegistry<ChatSession>()
+    /// A "New chat" that has not answered yet, by target (t_d9e40a18): a second "New chat"
+    /// for the SAME folder and bot joins the create in flight instead of minting another
+    /// draft. Removed once the create has answered — an UNKNOWN outcome (a timeout) keeps it,
+    /// so a retry re-sends that same create with the same `idempotency_key`.
+    var newChatRaces: [String: NewChatRace] = [:]
     /// Every open chat, in the order it was opened.
     public var chats: [ChatSession] { registry.all }
     /// This gateway answered `session.undo` with "unknown method": a Hermes without it, where a sent message can't be
@@ -715,11 +764,57 @@ public final class GatewayRuntime {
     /// `cwd`: a folder on the gateway the chat works in, so it belongs to that project.
     /// `profile`: the bot the chat is with when it is not the selected one (the watch's choice,
     /// without switching the phone's list under the person).
+    ///
+    /// One create per target at a time (t_d9e40a18): a convoyed `session.create` takes tens of
+    /// seconds, so a person tapping "New chat" again sees a hung screen and taps again — three
+    /// taps minted three drafts on 2026-12-15. The second tap joins the create in flight, and a
+    /// tap after an UNKNOWN failure re-sends the SAME create (same chat, same
+    /// `idempotency_key`), which the owner answers with the original draft.
     public func newChat(cwd: String? = nil, profile: String? = nil) async throws -> ChatSession {
-        let session = ChatSession(runtime: self, storedID: nil, title: nil, profile: profile)
-        try await session.create(cwd: cwd)
-        registry.add(session)
-        return session
+        let target = Self.newChatTarget(cwd: cwd, profile: profile)
+        let race: NewChatRace
+
+        if let inFlight = newChatRaces[target] {
+            race = inFlight
+        } else {
+            race = NewChatRace(session: ChatSession(runtime: self, storedID: nil, title: nil, profile: profile))
+            newChatRaces[target] = race
+        }
+
+        await race.run(cwd: cwd)
+        let outcome = await race.wait()
+
+        switch outcome {
+        case .success:
+            // Definitive: the draft exists, and the next "New chat" is a new intent.
+            newChatRaces[target] = nil
+            registry.add(race.session)
+            return race.session
+        case .failure(let error):
+            // UNKNOWN keeps the race: a retry re-sends ONE create with the same key. A refusal
+            // the gateway answered created nothing, so a fresh tap starts a fresh create.
+            if !Self.unknownCreateFailure(error) { newChatRaces[target] = nil }
+            throw error
+        }
+    }
+
+    /// One "New chat" target: the folder it works in and the bot it is with. Two taps on the
+    /// same target are ONE intent; a different folder or bot is a different intent and is never
+    /// coalesced into it.
+    nonisolated static func newChatTarget(cwd: String?, profile: String?) -> String {
+        [cwd ?? "", profile ?? ""].joined(separator: "\u{1F}")
+    }
+
+    /// Whether a failed create's outcome is still UNKNOWN: the request may have landed even
+    /// though no reply came (a timeout, a socket that went away mid-call). Those keep the race
+    /// alive so a retry re-sends the SAME create. Anything the gateway ANSWERED (a refusal)
+    /// created nothing, so a fresh tap starts a fresh create.
+    nonisolated static func unknownCreateFailure(_ error: Error) -> Bool {
+        guard let s = error as? SocketError else { return false }
+        switch s {
+        case .timeout, .notConnected, .closed, .cancelled: return true
+        case .refused: return false
+        }
     }
 
     /// Drops a bot's open chats from the registry without closing them on the gateway: the bot
