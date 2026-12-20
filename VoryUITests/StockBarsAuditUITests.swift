@@ -112,11 +112,6 @@ final class StockBarsAuditUITests: XCTestCase {
             pause(1.0)
             shot("stock-title-\(page.id)")
 
-            let navBars = app.navigationBars.allElementsBoundByIndex.filter { $0.exists && !$0.frame.isEmpty && $0.frame.minY >= win.minY && $0.frame.maxY < win.midY }
-            for nav in navBars {
-                XCTAssertLessThanOrEqual(nav.frame.height, 65, "\(page.tabTitle): navigation bar expanded to large title height \(nav.frame.height) pt")
-            }
-
             let topBandMaxY = win.minY + 160
             let matches = app.staticTexts.matching(NSPredicate(format: "label IN %@", page.headings)).allElementsBoundByIndex.filter { el in
                 guard el.exists, !el.frame.isEmpty else { return false }
@@ -129,6 +124,27 @@ final class StockBarsAuditUITests: XCTestCase {
             }
             print("STOCK_TITLE \(page.id): matches=\(uniqueFrames.count) frames=\(uniqueFrames)")
             XCTAssertEqual(uniqueFrames.count, 1, "\(page.tabTitle): expected exactly one top heading, found \(uniqueFrames.count) (\(uniqueFrames))")
+            // A large title's own text is taller than an inline one's.
+            for heading in uniqueFrames {
+                XCTAssertLessThanOrEqual(heading.height, 30, "\(page.tabTitle): heading is \(heading.height) pt tall, a large title")
+            }
+
+            // The bar's height up to a search field it holds below the heading (Bots and More keep one in their bar);
+            // without one, the whole bar.
+            let navBars = app.navigationBars.allElementsBoundByIndex.filter { $0.exists && !$0.frame.isEmpty && $0.frame.minY >= win.minY && $0.frame.maxY < win.midY }
+            for nav in navBars {
+                let bar = nav.frame
+                let field = nav.searchFields.firstMatch
+                var measured = bar.height
+                var fieldSays = "none"
+                if field.exists, !field.frame.isEmpty, bar.insetBy(dx: -1, dy: -1).contains(field.frame),
+                   let heading = uniqueFrames.first, field.frame.minY >= heading.maxY {
+                    measured = field.frame.minY - bar.minY
+                    fieldSays = "\(field.frame)"
+                }
+                print("STOCK_BAR \(page.id): bar=\(bar) search=\(fieldSays) measured=\(measured)")
+                XCTAssertLessThanOrEqual(measured, 65, "\(page.tabTitle): navigation bar expanded to large title height \(measured) pt (bar \(bar.height) pt, search field \(fieldSays))")
+            }
         }
     }
 

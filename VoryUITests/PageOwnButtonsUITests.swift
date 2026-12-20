@@ -160,10 +160,10 @@ final class PageOwnButtonsUITests: XCTestCase {
 
         // Settings › API Keys & Environment: its own Add, which asks for the variable.
         openSettingsRow("env")
-        let add = control("env.add", "Add")
+        let add = control("env.add", "Add variable")
         XCTAssertTrue(add.waitForExistence(timeout: 10) && add.isHittable, "API Keys & Environment has no Add")
         shot("426-\(device)-settings-env")
-        try checkBar("env.add", "Add", page: "API Keys")
+        try checkBar("env.add", "Add variable", page: "API Keys")
         if add.exists {
             add.tap()
             XCTAssertTrue(app.alerts["Add variable"].waitForExistence(timeout: 5), "Add did not ask for a variable")
