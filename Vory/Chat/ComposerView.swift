@@ -610,6 +610,11 @@ struct ComposerView: View {
             let inFront = UIApplication.shared.applicationState == .active
             let away = inFront && ComposerAwayFocus.take(for: chat)
             let wanting = away || ChatViewMemory.focused.contains(ChatViewMemory.key(for: chat))
+                // #969: with a hardware keyboard attached, a chat with nothing in it opens ready to type, as the Mac has
+                // done since #212. With none attached nothing is focused: opening a chat never pops the on-screen
+                // keyboard. Under the cover this cursor waits like the others.
+                || ComposerFocusRule.opensFocused(emptyChat: chat.items.isEmpty, isDraft: chat.isDraft,
+                                                  hardwareKeyboard: KeyboardCloseRule.hardwareKeyboard)
             if awayBar.appears(wantingCursor: wanting, inFront: inFront, covered: AppModel.shared.lock.isCovered) { focused = true; refocus += 1 }
         }
         // 60: a cursor given back by the return isn't remembered by a chat that leaves the screen just after it (a link
