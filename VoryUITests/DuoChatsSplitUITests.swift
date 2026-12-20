@@ -168,11 +168,85 @@ final class DuoChatsSplitUITests: XCTestCase {
         return el.exists && el.isHittable
     }
 
-    private func hittableTabTitles() -> [String] {
-        ["Bots", "Chats", "Tasks", "Home", "More", "Settings"].filter { title in
-            let tab = app.tabBars.buttons[title].firstMatch
-            return tab.exists && tab.isHittable
+    private static let samplerTargetStep: TimeInterval = 0.05
+    private static let minimumSamplerReadings = 4
+    /// A flash shorter than the slowest gap between two readings can fall between them unseen. 250 ms keeps that
+    /// bound under the length of a page's push transition (about 350 ms), so a tab bar riding in on a page's
+    /// entrance can't hide whole between two readings, and leaves room for a slow snapshot.
+    private static let samplerSlowestGapLimitMs = 250
+
+    /// Returns every hittable tab label currently in sight across both `app.tabBars` (using prefix matching so
+    /// badged labels like `"Chats, 2 notifications"` are still caught) and vertical side-strip edge buttons
+    /// (which live outside `app.tabBars` and are read directly without `sideStrip()`'s stability filter).
+    private func visibleTabButtons() -> [String] {
+        let win = app.windows.firstMatch.frame
+        guard !win.isEmpty else { return [] }
+        var seen: [String] = []
+        for title in ["Bots", "Chats", "Tasks", "Home", "More", "Settings"] {
+            let matches = app.tabBars.buttons.matching(XCUIApplication.stockTab(title)).allElementsBoundByIndex
+            if let hit = matches.first(where: { $0.exists && $0.isHittable && !$0.frame.isEmpty && $0.frame.intersects(win) }) {
+                seen.append(hit.label)
+            }
         }
+        // Vertical side-strip tab buttons sit along the leading or trailing 120 pt edge outside `app.tabBars`.
+        let edgeButtons = app.buttons.matching(NSPredicate(format: "identifier == ''")).allElementsBoundByIndex
+        for b in edgeButtons where b.exists && b.isHittable {
+            let f = b.frame
+            guard !f.isEmpty, f.intersects(win), f.midX <= win.minX + 120 || f.midX >= win.maxX - 120 else { continue }
+            guard let id = TabTitles.id(forLabel: b.label),
+                  ["bots", "chats", "cron", "dashboard", "settings"].contains(id),
+                  !seen.contains(b.label) else { continue }
+            seen.append(b.label)
+        }
+        return seen
+    }
+
+    private func snapshotNodes(_ root: any XCUIElementSnapshot) -> [any XCUIElementSnapshot] {
+        var out: [any XCUIElementSnapshot] = []
+        func walk(_ node: any XCUIElementSnapshot) {
+            out.append(node)
+            for child in node.children { walk(child) }
+        }
+        walk(root)
+        return out
+    }
+
+    private func snapshotText(_ node: any XCUIElementSnapshot) -> String? {
+        if !node.label.isEmpty { return node.label }
+        return node.value as? String
+    }
+
+    /// Reads visible tabs (bottom `tabBar` buttons with prefix badge matching, plus side-strip edge buttons)
+    /// from one accessibility snapshot.
+    private func snapshotVisibleTabs(in nodes: [any XCUIElementSnapshot], win: CGRect) -> (barFrame: CGRect, labels: [String], shown: Bool) {
+        guard !win.isEmpty else { return (.zero, [], false) }
+        var barFrame = CGRect.zero
+        var labels: [String] = []
+        if let bar = nodes.first(where: { $0.elementType == .tabBar && !$0.frame.isEmpty && $0.frame.intersects(win) }) {
+            barFrame = bar.frame
+            for child in snapshotNodes(bar) where child.elementType == .button && !child.identifier.hasPrefix("keys.") {
+                guard !child.frame.isEmpty, child.frame.intersects(win),
+                      TabTitles.id(forLabel: child.label) != nil else { continue }
+                if !labels.contains(child.label) { labels.append(child.label) }
+            }
+        }
+        for node in nodes where node.elementType == .button && node.identifier.isEmpty {
+            let f = node.frame
+            guard !f.isEmpty, f.intersects(win), f.midX <= win.minX + 120 || f.midX >= win.maxX - 120 else { continue }
+            guard let id = TabTitles.id(forLabel: node.label),
+                  ["bots", "chats", "cron", "dashboard", "settings"].contains(id),
+                  !labels.contains(node.label) else { continue }
+            labels.append(node.label)
+        }
+        let barVisible = !barFrame.isEmpty && barFrame.intersects(win) && barFrame.minY < win.maxY - 1
+        return (barFrame, labels, barVisible || !labels.isEmpty)
+    }
+
+    private func parseColumnsState(from geoText: String?) -> String {
+        guard let geoText else { return "-" }
+        let tokens = geoText.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        guard let idx = tokens.lastIndex(of: "columns"), idx + 1 < tokens.count else { return "-" }
+        return tokens[idx + 1]
     }
 
     // MARK: - 3. A Link From Home (Upright)
@@ -192,21 +266,30 @@ final class DuoChatsSplitUITests: XCTestCase {
             throw XCTSkip("NOT TESTED: requires the open Duo upright (got \(Int(win.width))x\(Int(win.height)))")
         }
         pause(2.0)
+        // Control: verify the tabs-hidden check actually detects the visible tab bar on Home root before the link.
+        let controlTabs = visibleTabButtons()
+        guard !controlTabs.isEmpty else {
+            XCTFail("NOT TESTED: control failed — tabs-hidden check saw no tabs on Home root before link")
+            return
+        }
         guard let before = elementText("debug.chatpath"), !before.contains("page appear") else {
             XCTFail("NOT TESTED: the Chats page was made before the link, or its notes are missing")
             return
         }
         let packing = NSPredicate(format: "label CONTAINS[c] 'Packing list'")
+        let packingPill = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'chat.titlePill' AND label CONTAINS[c] 'Packing list'"))
+            .firstMatch
         app.open(URL(string: "vory://chat/20261014_081500_sprout?profile=default")!)
-        guard byID("chat.dock").waitForExistence(timeout: 30) else {
-            XCTFail("upright-\(look): the link opened no chat")
+        guard packingPill.waitForExistence(timeout: 30) else {
+            XCTFail("upright-\(look): the link did not open 'Packing list'")
             return
         }
         // The split view's late answer came within half a second in every start read. Looked at twice after that.
         for wait in [2.0, 2.0] {
             pause(wait)
             let geo = readGeometrySplitState()
-            let tabs = hittableTabTitles()
+            let tabs = visibleTabButtons()
             print("DUO_SPLIT LINK upright-\(look) | split=\(geo.split ?? "?") overlay=\(geo.overlay ?? "?") columns=\(geo.columns ?? "?") list=\(anyRowHittable(packing)) tabs=\(tabs)")
             XCTAssertEqual(geo.split, "yes", "upright-\(look): expected the split")
             XCTAssertEqual(geo.columns, "detailOnly", "upright-\(look): the list must stay away from a chat a link opened")
@@ -230,8 +313,12 @@ final class DuoChatsSplitUITests: XCTestCase {
     // MARK: - 3b. A Link From an Open Home Chat Into Upright Chats
 
     /// Open Duo upright with a chat already open on Home (hiding the tab bar via `DuoTabBarHider`),
-    /// then a link opens a chat in Chats' detail column (where `DuoTabBarHider` is off): the tabs must
-    /// stay away at once and still be away 3 s later, printing readings every 50 ms.
+    /// then a link opens a chat in Chats' detail column (where `DuoTabBarHider` is off): asserts one reading
+    /// taken just before the link shows no tabs, then, once the link has been opened, samples with
+    /// single-snapshot reads for 3 s, prints the actual achieved period and first reading time, verifies the
+    /// linked chat itself opened, and asserts the tabs stay hidden at every reading. Any reading with tabs
+    /// fails, even when too few readings came; with none, too few readings or a slowest gap over
+    /// `samplerSlowestGapLimitMs` is NOT TESTED.
     func testUprightLinkFromOpenHomeChatKeepsTabsAway() throws {
         let look = ProcessInfo.processInfo.environment["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"
         launchDemo(look: look, probes: true, tab: "dashboard")
@@ -247,6 +334,20 @@ final class DuoChatsSplitUITests: XCTestCase {
             throw XCTSkip("NOT TESTED: requires the open Duo upright (got \(Int(win.width))x\(Int(win.height)), device '\(startLayout.device ?? "missing")')")
         }
         pause(1.5)
+
+        // Control: prove both the live check and the snapshot sampler detect visible tabs on Home root.
+        let controlLiveTabs = visibleTabButtons()
+        let controlSnap: (barFrame: CGRect, labels: [String], shown: Bool) = {
+            guard let root = try? app.snapshot() else { return (.zero, [], false) }
+            let nodes = snapshotNodes(root)
+            let w = nodes.first(where: { $0.elementType == .window && !$0.frame.isEmpty })?.frame ?? root.frame
+            return snapshotVisibleTabs(in: nodes, win: w)
+        }()
+        print("DUO_SPLIT HOME_LINK_CONTROL upright-\(look) | liveTabs=\(controlLiveTabs) snapShown=\(controlSnap.shown) snapLabels=\(controlSnap.labels)")
+        guard !controlLiveTabs.isEmpty, controlSnap.shown else {
+            XCTFail("NOT TESTED: control failed — tabs-hidden checks did not see tabs on Home root (live=\(controlLiveTabs), snap=\(controlSnap.labels))")
+            return
+        }
 
         // Open a chat on Home from "Pick up where you left off", scrolling via the window if needed.
         let soilPredicate = NSPredicate(format: "label CONTAINS[c] 'Soil for the raised beds'")
@@ -274,18 +375,17 @@ final class DuoChatsSplitUITests: XCTestCase {
         }
         pause(1.0)
         DuoTestHelpers.capturePicture(self, name: "duo-split-home-link-before-\(look)", app: app)
-        let beforeTabs = hittableTabTitles()
+        let beforeTabs = visibleTabButtons()
         guard beforeTabs.isEmpty else {
             XCTFail("NOT TESTED: tab bar was not hidden over Home's open chat before link (saw \(beforeTabs))")
             return
         }
 
-        // Open a different chat in Chats via deep link and sample every 50 ms for 3 s.
+        // One reading just before the link (asserted: no tabs), then single-snapshot reads for 3 s once it is opened.
         let packingPredicate = NSPredicate(format: "label CONTAINS[c] 'Packing list'")
         let packingPill = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == 'chat.titlePill' AND label CONTAINS[c] 'Packing list'"))
             .firstMatch
-        app.open(URL(string: "vory://chat/20261014_081500_sprout?profile=default")!)
 
         struct Tick {
             let t: TimeInterval
@@ -295,48 +395,69 @@ final class DuoChatsSplitUITests: XCTestCase {
             let tabShown: Bool
             let tabs: [String]
         }
+
+        func takeTick(elapsed: TimeInterval) -> Tick? {
+            guard let root = try? app.snapshot() else { return nil }
+            let nodes = snapshotNodes(root)
+            let liveWin = nodes.first(where: { $0.elementType == .window && !$0.frame.isEmpty })?.frame ?? root.frame
+            let snapTabs = snapshotVisibleTabs(in: nodes, win: liveWin)
+            let geoText = nodes.first(where: { $0.identifier == "geometry.window" }).flatMap(snapshotText)
+            let columns = parseColumnsState(from: geoText)
+            let packingShown = nodes.contains {
+                $0.identifier == "chat.titlePill" && $0.label.localizedCaseInsensitiveContains("Packing list")
+            }
+            return Tick(
+                t: elapsed,
+                packingShown: packingShown,
+                columns: columns,
+                tabBarFrame: snapTabs.barFrame,
+                tabShown: snapTabs.shown,
+                tabs: snapTabs.labels
+            )
+        }
+
+        guard let preTick = takeTick(elapsed: 0) else {
+            XCTFail("NOT TESTED: no reading could be taken just before the link")
+            return
+        }
+        print(String(
+            format: "DUO_SPLIT HOME_LINK_SAMPLE upright-%@ pre t=%.3fs packing=%@ columns=%@ tabBar=(%.0f,%.0f,%.0f,%.0f) tabShown=%@ tabs=%@",
+            look, preTick.t, preTick.packingShown ? "yes" : "no", preTick.columns,
+            Double(preTick.tabBarFrame.minX), Double(preTick.tabBarFrame.minY),
+            Double(preTick.tabBarFrame.width), Double(preTick.tabBarFrame.height),
+            preTick.tabShown ? "yes" : "no", preTick.tabs.joined(separator: ",")
+        ))
+        XCTAssertFalse(preTick.tabShown, "upright-\(look): the reading just before the link showed tabs over Home's open chat (tabs=\(preTick.tabs) frame=\(preTick.tabBarFrame))")
+
+        let actionStart = Date()
+        app.open(URL(string: "vory://chat/20261014_081500_sprout?profile=default")!)
+        let openReturned = Date().timeIntervalSince(actionStart)
+
         var ticks: [Tick] = []
-        let start = Date()
+        let loopStart = Date()
         let duration: TimeInterval = 3.0
-        let step: TimeInterval = 0.05
-        var nextAt = start
-        let end = start.addingTimeInterval(duration)
+        var nextAt = loopStart
+        let end = loopStart.addingTimeInterval(duration)
 
         while true {
             let now = Date()
-            let elapsed = now.timeIntervalSince(start)
-            if elapsed > duration + 0.005 { break }
+            if now.timeIntervalSince(loopStart) > duration + 0.005 { break }
+            if let tick = takeTick(elapsed: now.timeIntervalSince(actionStart)) {
+                ticks.append(tick)
+                print(String(
+                    format: "DUO_SPLIT HOME_LINK_SAMPLE upright-%@ post t=%.3fs packing=%@ columns=%@ tabBar=(%.0f,%.0f,%.0f,%.0f) tabShown=%@ tabs=%@",
+                    look,
+                    tick.t,
+                    tick.packingShown ? "yes" : "no",
+                    tick.columns,
+                    Double(tick.tabBarFrame.minX), Double(tick.tabBarFrame.minY),
+                    Double(tick.tabBarFrame.width), Double(tick.tabBarFrame.height),
+                    tick.tabShown ? "yes" : "no",
+                    tick.tabs.joined(separator: ",")
+                ))
+            }
 
-            let liveWin = app.windows.firstMatch.frame
-            let tabBar = app.tabBars.firstMatch
-            let tabBarExists = tabBar.exists
-            let tabBarFrame = tabBarExists ? tabBar.frame : .zero
-            let tabBarVisible = tabBarExists && !liveWin.isEmpty && !tabBarFrame.isEmpty && tabBarFrame.intersects(liveWin) && tabBar.isHittable
-            let tabs = hittableTabTitles()
-            let tabShown = tabBarVisible || !tabs.isEmpty
-            let geo = readGeometrySplitState()
-            let packingShown = packingPill.exists
-            let tick = Tick(
-                t: elapsed,
-                packingShown: packingShown,
-                columns: geo.columns ?? "-",
-                tabBarFrame: tabBarFrame,
-                tabShown: tabShown,
-                tabs: tabs
-            )
-            ticks.append(tick)
-            print(String(
-                format: "DUO_SPLIT HOME_LINK_SAMPLE upright-%@ t=%.3fs packing=%@ columns=%@ tabBar=(%.0f,%.0f,%.0f,%.0f) tabShown=%@ tabs=%@",
-                look,
-                elapsed,
-                packingShown ? "yes" : "no",
-                tick.columns,
-                Double(tabBarFrame.minX), Double(tabBarFrame.minY), Double(tabBarFrame.width), Double(tabBarFrame.height),
-                tabShown ? "yes" : "no",
-                tabs.joined(separator: ",")
-            ))
-
-            nextAt = nextAt.addingTimeInterval(step)
+            nextAt = nextAt.addingTimeInterval(Self.samplerTargetStep)
             let after = Date()
             if after >= end { break }
             if nextAt > after {
@@ -347,21 +468,40 @@ final class DuoChatsSplitUITests: XCTestCase {
         }
 
         DuoTestHelpers.capturePicture(self, name: "duo-split-home-link-after-\(look)", app: app)
-        guard let first = ticks.first, let last = ticks.last else {
-            XCTFail("NOT TESTED: no 50 ms readings collected")
-            return
-        }
-        guard packingPill.exists || byID("chat.dock").exists else {
-            XCTFail("NOT TESTED: link did not open Packing list in Chats within 3 s")
-            return
-        }
+        // Any reading that showed tabs fails, whatever else came: too few readings or slow gaps can't make it NOT TESTED.
         let shownTicks = ticks.filter(\.tabShown)
-        let geo = readGeometrySplitState()
-        print("DUO_SPLIT HOME_LINK_SUMMARY upright-\(look) samples=\(ticks.count) tabShownCount=\(shownTicks.count) firstShown=\(first.tabShown) lastShown=\(last.tabShown) columns=\(geo.columns ?? "?") path=\(pathCount() ?? "?")")
+        XCTAssertEqual(shownTicks.count, 0, "upright-\(look): tabs appeared on \(shownTicks.count) of \(ticks.count) readings after the link from Home's open chat, first at t=\(shownTicks.first.map { String(format: "%.3fs", $0.t) } ?? "-") (tabs=\(shownTicks.first?.tabs ?? []))")
+        guard ticks.count >= Self.minimumSamplerReadings, let first = ticks.first, let last = ticks.last else {
+            guard shownTicks.isEmpty else { return }
+            throw XCTSkip("NOT TESTED: too few readings after opening link (\(ticks.count) < \(Self.minimumSamplerReadings))")
+        }
+        let gaps = zip(ticks, ticks.dropFirst()).map { $1.t - $0.t }
+        let meanMs = gaps.isEmpty ? 0 : Int(((gaps.reduce(0, +) / Double(gaps.count)) * 1000).rounded())
+        let maxMs = gaps.isEmpty ? 0 : Int(((gaps.max() ?? 0) * 1000).rounded())
+        print(String(
+            format: "DUO_SPLIT HOME_LINK_TIMING upright-%@ openReturned=%.3fs firstReading=%.3fs (postReturn=%.3fs) readings=%d achievedPeriodMean=%dms achievedPeriodMax=%dms",
+            look, openReturned, first.t, max(0, first.t - openReturned), ticks.count, meanMs, maxMs
+        ))
+        if shownTicks.isEmpty, maxMs > Self.samplerSlowestGapLimitMs {
+            throw XCTSkip("NOT TESTED: the slowest gap between readings was \(maxMs) ms, over the \(Self.samplerSlowestGapLimitMs) ms limit, so a shorter flash could fall between two readings")
+        }
+        print(String(
+            format: "DUO_SPLIT HOME_LINK_SCOPE upright-%@ no-flash verdict holds only after firstReading t=%.3fs and only for flashes longer than %dms (max period; mean %dms)",
+            look, first.t, maxMs, meanMs
+        ))
 
-        XCTAssertFalse(first.tabShown, "upright-\(look): tabs appeared at once after link from Home's open chat (tabs=\(first.tabs) frame=\(first.tabBarFrame))")
-        XCTAssertFalse(last.tabShown, "upright-\(look): tabs were visible 3 s after link from Home's open chat (tabs=\(last.tabs) frame=\(last.tabBarFrame))")
-        XCTAssertEqual(shownTicks.count, 0, "upright-\(look): tabs appeared on \(shownTicks.count) of \(ticks.count) 50 ms readings")
+        // Require something only the linked chat has (never chat.dock, which Home's chat already had).
+        guard packingPill.exists else {
+            XCTFail("NOT TESTED: link did not open 'Packing list' in Chats within 3 s (soilPill=\(soilPill.exists))")
+            return
+        }
+        let settledLiveTabs = visibleTabButtons()
+        let geo = readGeometrySplitState()
+        print("DUO_SPLIT HOME_LINK_SUMMARY upright-\(look) samples=\(ticks.count) tabShownCount=\(shownTicks.count) firstShown=\(first.tabShown) lastShown=\(last.tabShown) liveTabs=\(settledLiveTabs) columns=\(geo.columns ?? "?") path=\(pathCount() ?? "?")")
+
+        XCTAssertFalse(first.tabShown, "upright-\(look): tabs appeared at first reading t=\(String(format: "%.3fs", first.t)) after link from Home's open chat (tabs=\(first.tabs) frame=\(first.tabBarFrame))")
+        XCTAssertFalse(last.tabShown, "upright-\(look): tabs were visible at end of 3 s window after link from Home's open chat (tabs=\(last.tabs) frame=\(last.tabBarFrame))")
+        XCTAssertTrue(settledLiveTabs.isEmpty, "upright-\(look): live tabs check saw visible tabs over linked chat: \(settledLiveTabs)")
         XCTAssertEqual(geo.columns, "detailOnly", "upright-\(look): list must stay away over linked chat")
         XCTAssertFalse(anyRowHittable(packingPredicate), "upright-\(look): list row stands over linked chat")
     }
@@ -389,6 +529,12 @@ final class DuoChatsSplitUITests: XCTestCase {
         let startLayout = readStripLayoutReadout(stage: "turn-start-\(look)")
         guard startLayout.device == "duo", startWin.width > startWin.height, startWin.height >= 600, startWin.height < 700 else {
             throw XCTSkip("NOT TESTED: requires the open Duo on its side (got \(Int(startWin.width))x\(Int(startWin.height)), device '\(startLayout.device ?? "missing")')")
+        }
+        // Control: verify the tabs check detects the side strip on open-side before opening a chat.
+        let sideControlTabs = visibleTabButtons()
+        guard !sideControlTabs.isEmpty else {
+            XCTFail("NOT TESTED: control failed — tabs check saw no side-strip tabs on open-side before turn")
+            return
         }
 
         hittableRow(packing).tap()
@@ -422,7 +568,7 @@ final class DuoChatsSplitUITests: XCTestCase {
         DuoTestHelpers.capturePicture(self, name: "duo-split-turn-upright-\(look)", app: app)
 
         let geo = readGeometrySplitState()
-        let tabs = hittableTabTitles()
+        let tabs = visibleTabButtons()
         print("DUO_SPLIT TURN upright-\(look) | columns=\(geo.columns ?? "?") path=\(pathCount() ?? "?") list=\(anyRowHittable(packing)) tabs=\(tabs)")
         XCTAssertEqual(pathCount(), "count 1", "turn-upright-\(look): chat must stay at count 1 after turning from side")
         XCTAssertTrue(packingPill.exists, "turn-upright-\(look): open chat pill disappeared after turning from side")
@@ -432,6 +578,11 @@ final class DuoChatsSplitUITests: XCTestCase {
 
         let show = app.buttons["Show Sidebar"].firstMatch
         XCTAssertTrue(becomesHittable(show, timeout: 6), "turn-upright-\(look): Show Sidebar must be reachable after turn")
+        // Control on upright: opening the sidebar overlay restores the bottom tab bar, proving visibleTabButtons() sees it.
+        show.tap()
+        pause(1.2)
+        let uprightControlTabs = visibleTabButtons()
+        XCTAssertFalse(uprightControlTabs.isEmpty, "turn-upright-\(look): control failed — tabs check did not see restored upright tab bar after Show Sidebar")
     }
 
     // MARK: - 5. Fold and Reopen With a Chat Open
@@ -458,6 +609,12 @@ final class DuoChatsSplitUITests: XCTestCase {
         guard startLayout.device == "duo" else {
             throw XCTSkip("NOT TESTED: requires Duo device readout (got '\(startLayout.device ?? "missing")')")
         }
+        // Control: verify the tabs check detects visible tabs on the starting Chats list before opening a chat.
+        let foldStartControlTabs = visibleTabButtons()
+        guard !foldStartControlTabs.isEmpty else {
+            XCTFail("NOT TESTED: control failed — tabs check saw no tabs on open Duo Chats list before fold")
+            return
+        }
 
         hittableRow(packing).tap()
         let packingPill = app.descendants(matching: .any)
@@ -470,7 +627,7 @@ final class DuoChatsSplitUITests: XCTestCase {
         pause(1.0)
         XCTAssertEqual(pathCount(), "count 1", "fold-open-\(look): expected count 1 before fold")
         if startPose == .openUpright {
-            XCTAssertTrue(hittableTabTitles().isEmpty, "fold-open-\(look): tab bar must hide over upright open chat before fold")
+            XCTAssertTrue(visibleTabButtons().isEmpty, "fold-open-\(look): tab bar must hide over upright open chat before fold")
         }
         DuoTestHelpers.capturePicture(self, name: "duo-split-fold-before-\(look)", app: app)
 
@@ -491,14 +648,13 @@ final class DuoChatsSplitUITests: XCTestCase {
         }
         pause(1.5)
         DuoTestHelpers.capturePicture(self, name: "duo-split-fold-closed-\(look)", app: app)
-        let closedTabs = hittableTabTitles()
+        let closedTabs = visibleTabButtons()
         print("DUO_SPLIT FOLD closed-\(look) | path=\(pathCount() ?? "?") back=\(stockChatBack.exists) tabs=\(closedTabs)")
         XCTAssertEqual(pathCount(), "count 1", "fold-closed-\(look): chat must stay at count 1 after folding")
         XCTAssertTrue(packingPill.exists, "fold-closed-\(look): chat pill missing after folding")
         XCTAssertTrue(stockChatBack.waitForExistence(timeout: 5), "fold-closed-\(look): closed Duo must show stock BackButton")
         XCTAssertFalse(byID("chat.back").exists, "fold-closed-\(look): custom chat.back must not appear")
-        XCTAssertTrue(closedTabs.isEmpty, "fold-closed-\(look): tab bar must stay hidden over chat when closed (saw \(closedTabs))")
-        XCTAssertNil(app.sideStrip(), "fold-closed-\(look): side strip tabs must stay hidden over open chat when closed")
+        XCTAssertTrue(closedTabs.isEmpty, "fold-closed-\(look): tabs (tab bar or side strip) must stay hidden over chat when closed (saw \(closedTabs))")
 
         print("DUO_SPLIT REOPEN-READY-\(look)")
         fflush(nil)
@@ -519,7 +675,7 @@ final class DuoChatsSplitUITests: XCTestCase {
         DuoTestHelpers.capturePicture(self, name: "duo-split-fold-reopened-\(look)", app: app)
         let reopenWin = app.windows.firstMatch.frame
         let reopenGeo = readGeometrySplitState()
-        let reopenTabs = hittableTabTitles()
+        let reopenTabs = visibleTabButtons()
         print("DUO_SPLIT REOPEN \(Int(reopenWin.width))x\(Int(reopenWin.height))-\(look) | columns=\(reopenGeo.columns ?? "?") path=\(pathCount() ?? "?") list=\(anyRowHittable(packing)) tabs=\(reopenTabs)")
         XCTAssertEqual(pathCount(), "count 1", "fold-reopen-\(look): chat must stay at count 1 after reopening")
         XCTAssertTrue(packingPill.exists, "fold-reopen-\(look): chat pill missing after reopening")
@@ -587,6 +743,11 @@ final class DuoChatsSplitUITests: XCTestCase {
         XCTAssertFalse(byID("composer.pill").exists, "\(tag): composer.pill must be absent before tapping a row")
         XCTAssertFalse(byID("composer.text").exists, "\(tag): composer.text must be absent before tapping a row")
         XCTAssertFalse(byID("chat.more").exists, "\(tag): chat.more must be absent before tapping a row")
+        let startControlTabs = visibleTabButtons()
+        guard !startControlTabs.isEmpty else {
+            XCTFail("NOT TESTED: \(tag): control failed — tabs check saw no tabs on Chats list before opening a chat")
+            return
+        }
 
         let packingStart = hittableRow(packingLabel)
         let soilStart = hittableRow(soilLabel)
@@ -682,7 +843,7 @@ final class DuoChatsSplitUITests: XCTestCase {
                 winFrame.width * 0.80,
                 "\(tag): dock width \(Int(dock.frame.width)) must span at least 80% of window \(Int(winFrame.width))"
             )
-            XCTAssertTrue(hittableTabTitles().isEmpty, "\(tag): tab bar must hide over an open upright chat with list closed")
+            XCTAssertTrue(visibleTabButtons().isEmpty, "\(tag): tab bar must hide over an open upright chat with list closed")
 
             // Open the overlay list over the open chat via Show Sidebar.
             let showSidebar = app.buttons["Show Sidebar"].firstMatch
@@ -702,6 +863,7 @@ final class DuoChatsSplitUITests: XCTestCase {
             XCTAssertTrue(anyRowHittable(packingLabel), "\(tag): Packing list row not hittable in upright overlay")
             XCTAssertTrue(anyRowHittable(soilLabel), "\(tag): Soil row not hittable in upright overlay")
             XCTAssertFalse(composer.isHittable, "\(tag): composer.pill must not be hittable underneath the dimmed list overlay")
+            XCTAssertFalse(visibleTabButtons().isEmpty, "\(tag): control failed — tabs check saw no upright tabs with list overlay open")
 
             // Upright re-tap check: tapping the already-open "Packing list" row closes the list overlay and keeps the chat open.
             hittableRow(packingLabel).tap()
