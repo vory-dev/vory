@@ -22,6 +22,15 @@ import XCTest
 @MainActor
 final class DuoChatsSplitUITests: XCTestCase {
     private var app: XCUIApplication!
+    private var cues = 0
+
+    /// Asks the runner for one posture press on a `SPLIT81 CUE <n> <open|closed|rotate>` line, counted from 1 in each
+    /// test. The window read that follows is the proof that the press took.
+    private func cue(_ button: String) {
+        cues += 1
+        print("SPLIT81 CUE \(cues) \(button)")
+        fflush(nil)
+    }
 
     private enum ChatPose: String {
         case closed
@@ -509,16 +518,13 @@ final class DuoChatsSplitUITests: XCTestCase {
 
     // MARK: - 4. Turn From Side to Upright With a Chat Open
 
-    /// Open Duo on its side with a chat open, turned upright: the chat stays at count 1, the list stays away,
-    /// and the tab bar stays hidden over the open upright chat.
+    /// Open Duo on its side with a chat open, turned upright by the runner (a rotate cue): the chat stays at count 1,
+    /// the list stays away, and the tab bar stays hidden over the open upright chat. A second rotate cue turns it back
+    /// on its side.
     func testTurnFromSideToUprightHidesTabBarOverOpenChat() throws {
         let look = ProcessInfo.processInfo.environment["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"
-        let savedOrientation = XCUIDevice.shared.orientation
         launchDemo(look: look, probes: true)
-        defer {
-            XCUIDevice.shared.orientation = savedOrientation
-            app.terminate()
-        }
+        defer { app.terminate() }
 
         let packing = NSPredicate(format: "label CONTAINS[c] 'Packing list'")
         guard app.chatListRows(packing).firstMatch.waitForExistence(timeout: 30) else {
@@ -550,8 +556,8 @@ final class DuoChatsSplitUITests: XCTestCase {
         XCTAssertEqual(pathCount(), "count 1", "open-side-\(look): expected count 1 before turn")
         DuoTestHelpers.capturePicture(self, name: "duo-split-turn-side-\(look)", app: app)
 
-        XCUIDevice.shared.orientation = .portrait
-        let turnDeadline = Date().addingTimeInterval(10)
+        cue("rotate")
+        let turnDeadline = Date().addingTimeInterval(60)
         var reachedUpright = false
         while Date() < turnDeadline {
             let f = app.windows.firstMatch.frame
@@ -584,11 +590,29 @@ final class DuoChatsSplitUITests: XCTestCase {
         pause(1.2)
         let uprightControlTabs = visibleTabButtons()
         XCTAssertFalse(uprightControlTabs.isEmpty, "turn-upright-\(look): control failed — tabs check did not see restored upright tab bar after Show Sidebar")
+
+        cue("rotate")
+        let backDeadline = Date().addingTimeInterval(60)
+        var backOnSide = false
+        while Date() < backDeadline {
+            let f = app.windows.firstMatch.frame
+            if f.width > f.height, f.height >= 600, f.height < 700 {
+                backOnSide = true
+                break
+            }
+            pause(0.25)
+        }
+        let backWin = app.windows.firstMatch.frame
+        print("DUO_SPLIT TURN back-\(look) | window=\(Int(backWin.width))x\(Int(backWin.height)) side=\(backOnSide)")
+        guard backOnSide else {
+            throw XCTSkip("NOT TESTED: turn back to the side did not take (window \(Int(backWin.width))x\(Int(backWin.height)))")
+        }
     }
 
     // MARK: - 5. Fold and Reopen With a Chat Open
 
-    /// Open Duo with a chat open, folded to closed and reopened (driven by the runner on READY lines):
+    /// Open Duo with a chat open, folded to closed and reopened (the runner presses on the cue line printed beside each
+    /// READY line):
     /// the chat stays open throughout and the tab bar stays hidden when closed and when upright.
     func testFoldAndReopenKeepsChatAndHidesTabBar() throws {
         let look = ProcessInfo.processInfo.environment["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"
@@ -634,6 +658,7 @@ final class DuoChatsSplitUITests: XCTestCase {
 
         print("DUO_SPLIT FOLD-READY-\(look)")
         fflush(nil)
+        cue("closed")
         let foldDeadline = Date().addingTimeInterval(60)
         var reachedClosed = false
         while Date() < foldDeadline {
@@ -659,6 +684,7 @@ final class DuoChatsSplitUITests: XCTestCase {
 
         print("DUO_SPLIT REOPEN-READY-\(look)")
         fflush(nil)
+        cue("open")
         let reopenDeadline = Date().addingTimeInterval(60)
         var reachedOpen = false
         while Date() < reopenDeadline {
