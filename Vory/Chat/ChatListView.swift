@@ -8,6 +8,9 @@ struct ChatRoute: Hashable, Codable {
     var profile: String?
     /// Sent as soon as the chat opens: the first message typed in the compose sheet.
     var initialText: String? = nil
+    /// Waits in the composer, unsent, when the chat opens (the "Ask in a New Chat" Shortcut,
+    /// #875). Not restored with a saved route: the composer draft already keeps these words.
+    var prefillText: String? = nil
     /// Files picked in the compose sheet; staged into the chat and sent with the first message.
     var initialAttachments: [AttachmentPreview] = []
     /// Another bot's chat opened from a "Messaged X" notice: the transcript, no composer, no cards.
@@ -579,11 +582,18 @@ struct ChatListView: View {
     #endif
 
     /// The compose circle's tap, `/new`, or a new chat from Siri: a fresh chat with the bot asked for (else the one the list
-    /// shows), in the project the list is narrowed to, with nothing to fill in first.
+    /// shows), in the project the list is narrowed to, with nothing to fill in first. The "Ask in a New Chat" Shortcut
+    /// rides the same request (#875), carrying words for this chat alone.
     private func openFreshChat(with bot: String?) {
+        // Taken before the guard: a request answered elsewhere, or dropped, must not leave its words for the next plain
+        // New Chat.
+        let handoff = model.takeNewChatHandoff()
         guard model.selectedTab == .chats, let runtime else { returnFromCompose(); return }
-        open(Self.composeRoute(bot, selectedProfile: runtime.selectedProfile, filter: prefs.projectFilter, projects: runtime.projects),
-             returningTo: model.composeReturnTab, coming: .new)
+        var route = Self.composeRoute(bot, selectedProfile: runtime.selectedProfile, filter: prefs.projectFilter, projects: runtime.projects)
+        if let handoff {
+            if handoff.sendImmediately { route.initialText = handoff.text } else { route.prefillText = handoff.text }
+        }
+        open(route, returningTo: model.composeReturnTab, coming: .new)
     }
 
     /// The chat New Chat opens: a fresh one with the bot asked for, else the bot the list shows.

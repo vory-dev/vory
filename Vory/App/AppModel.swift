@@ -544,6 +544,32 @@ final class AppModel {
         voiceModeRequested = false
     }
 
+    /// Words a Shortcut carries into the fresh chat it opens ("Ask in a New Chat", #875): sent
+    /// as its first message when sendImmediately, else left in the composer.
+    struct NewChatHandoff { var text: String; var sendImmediately: Bool }
+    private var newChatHandoff: NewChatHandoff?
+    private var newChatHandoffAt: Date?
+    /// The carried words, taken once and only for the request that set them: asked with no chat
+    /// list to answer it (the Mac's window closed), they must not fill whatever chat opens an
+    /// hour later — the same moment rule `voiceModeWanted` keeps.
+    func takeNewChatHandoff() -> NewChatHandoff? {
+        defer { newChatHandoff = nil; newChatHandoffAt = nil }
+        guard let handoff = newChatHandoff, Date().timeIntervalSince(newChatHandoffAt ?? .distantPast) < 20 else { return nil }
+        return handoff
+    }
+    /// A new chat from the "Ask in a New Chat" Shortcut (#875): the New Chat lane, with the
+    /// trimmed text waiting in the composer or going out at once.
+    func requestNewChat(profile: String?, message: String, sendImmediately: Bool) {
+        newChatHandoff = NewChatHandoff(text: message, sendImmediately: sendImmediately)
+        newChatHandoffAt = Date()
+        composeProfile = profile
+        selectedTab = .chats
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(500))
+            newChatRequest = UUID()
+        }
+    }
+
     /// One of the recent chats, from Siri, a Shortcut or Spotlight (#310), or from Home's Pick up
     /// (#378), which comes back to Home when the chat closes. `reopening`: the chat left open, opened again at launch.
     func openStoredChat(id: String, profile: String?, title: String? = nil, returningTo back: AppTab? = nil, reopening: Bool = false) {

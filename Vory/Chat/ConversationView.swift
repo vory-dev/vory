@@ -202,6 +202,9 @@ struct ConversationView: View {
     /// the dock (the command list) instead of lifting the dock, which left the composer under
     /// the keyboard.
     @State private var confirming: ApprovalConfirm?
+    /// The "Ask in a New Chat" words (#875) are seeded once: after the person edits or clears
+    /// the composer it is theirs, even when `open()` runs again as the page comes back (#450).
+    @State private var seededPrefill = false
     /// This route's chat, and what it begins with: a new one's, made once for all its pages, or the one New Chat put in here.
     @State private var start: ChatStart?
     /// New Chat put its chat into this page, or into the one before it when the page was made anew (#949).
@@ -636,6 +639,12 @@ struct ConversationView: View {
                 chat = made
             }
             if self.chat !== chat { self.chat = chat }
+            // The "Ask in a New Chat" words (#875): they sit in the composer, unsent, ahead of
+            // any draft (the route's words are the fresher ones), and they seed once.
+            if chat != nil, !seededPrefill, let prefill = route.prefillText, !prefill.isEmpty {
+                seededPrefill = true
+                composerText = prefill
+            }
             // The draft is what this page last had, or that with words in front that came back while it was out of view (#924).
             // One that doesn't end in this bar's words is another window's.
             let mine = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
