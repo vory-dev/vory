@@ -247,8 +247,8 @@ final class StockBarsAuditUITests: XCTestCase {
     // MARK: 3. New Chat placement and absence of collisions on crowded bars
 
     func testNewChatPlacementOnCrowdedBars() throws {
-        // First pass: default 5 tabs (Chats, Bots, Tasks).
-        launch(tab: "chats", preferMock: true)
+        // First pass: default 5 tabs (Chats, Bots, Tasks), at the largest accessibility text size.
+        launch(tab: "chats", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], preferMock: true)
         XCTAssertNotNil(app.appTab("chats", title: "Chats", timeout: 30), "Chats tab missing")
         pause(1.2)
         let win = app.windows.firstMatch.frame
@@ -308,8 +308,9 @@ final class StockBarsAuditUITests: XCTestCase {
         verifyBar(tag: "tasks", expectSingleCompose: !isWide)
         app.terminate()
 
-        // Second pass: Files & Board as root tabs to test crowded bars (4 and 3 buttons).
-        launch(tab: "files", extra: ["-tabLayout", "chats,files,kanban,bots,settings", "-tabLayout.homeFirstApplied", "YES"], preferMock: true)
+        // Second pass: Files & Board as root tabs to test crowded bars (4 and 3 buttons), at the same text size.
+        launch(tab: "files", extra: ["-tabLayout", "chats,files,kanban,bots,settings", "-tabLayout.homeFirstApplied", "YES",
+                                     "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], preferMock: true)
         defer { app.terminate() }
         XCTAssertNotNil(app.appTab("files", title: "Files", timeout: 30), "Files tab missing")
         pause(1.2)
