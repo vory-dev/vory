@@ -76,9 +76,11 @@ final class Compat67AuditUITests: XCTestCase {
     }
 
     /// The first match that can be tapped and isn't under the software keyboard or, while it is there, the floating tab
-    /// bar: a row under the bar still reads as hittable, but a tap at its middle lands on the bar. iOS's own "Save
-    /// Password?" sheet, which comes up over the app when a form with a password goes away, is answered Not Now on the
-    /// way, as RememberSignInUITests does.
+    /// bar: a row under the bar still reads as hittable, but a tap at its middle lands on the bar. An element other than
+    /// the bar's own buttons is judged by its tap point: it counts only when its middle sits above the top of the bar's
+    /// area, so a row that merely reaches under the bar can still be tapped. iOS's own "Save Password?" sheet, which comes
+    /// up over the app when a form with a password goes away, is answered Not Now on the way, as RememberSignInUITests
+    /// does.
     private func hittable(_ query: XCUIElementQuery, timeout: TimeInterval = 10) -> XCUIElement? {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
@@ -89,7 +91,7 @@ final class Compat67AuditUITests: XCTestCase {
             let bar = tabBarArea()
             if let e = query.allElementsBoundByIndex.first(where: {
                 $0.isHittable && !$0.frame.intersects(covered)
-                    && (isBarButton($0) || !bar.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)))
+                    && (isBarButton($0) || bar.isNull || $0.frame.midY < bar.minY)
             }) { return e }
             pause(0.3)
         }
@@ -105,17 +107,26 @@ final class Compat67AuditUITests: XCTestCase {
             return CGRect(x: screen.minX, y: top - 4, width: screen.width, height: screen.maxY - top + 4)
         }
         let stock = app.tabBars.firstMatch
-        if stock.exists, !stock.frame.isEmpty, stock.frame.minY > app.frame.midY {
+        let stockActive = stock.exists && !stock.frame.isEmpty && stock.frame.minY > app.frame.midY
+            && (stock.isHittable || app.tabBars.buttons.allElementsBoundByIndex.contains { $0.exists && $0.isHittable })
+        if stockActive {
             let screen = app.frame
             return CGRect(x: screen.minX, y: stock.frame.minY - 4, width: screen.width, height: screen.maxY - stock.frame.minY + 4)
         }
         return .null
     }
 
-    /// One of the tab bar's own buttons, which the bar's area never hides.
+    /// One of the tab bar's own buttons, which the bar's area never hides. Never matches a list row hidden under the bar.
     private func isBarButton(_ e: XCUIElement) -> Bool {
         if e.identifier.hasPrefix("tab.") || e.identifier == "chats.new" { return true }
-        return app.tabBars.firstMatch.exists && app.tabBars.firstMatch.frame.contains(CGPoint(x: e.frame.midX, y: e.frame.midY))
+        guard e.elementType == .button, !e.identifier.hasPrefix("keys."), TabTitles.id(forLabel: e.label) != nil else {
+            return false
+        }
+        return app.tabBars.buttons.allElementsBoundByIndex.contains { b in
+            b.exists && b.label == e.label
+                && abs(b.frame.minX - e.frame.minX) <= 1 && abs(b.frame.minY - e.frame.minY) <= 1
+                && abs(b.frame.width - e.frame.width) <= 1 && abs(b.frame.height - e.frame.height) <= 1
+        }
     }
 
     private func tap(_ query: XCUIElementQuery, _ what: String, timeout: TimeInterval = 10) throws {
