@@ -1,4 +1,5 @@
 #if os(iOS)
+import SwiftUI
 import Testing
 import UIKit
 @testable import Vory
@@ -499,30 +500,64 @@ import UIKit
         #expect(DuoTabBarHider.tabBarVisiblyOnScreen(stage.tabs), "the tab bar is not in sight after pop to root")
     }
 
-    /// A replaced by C in the same stack: `setTabBarHidden(false)` is never called in between, and Back from C shows the bar.
+    private struct HostedHidingBody: View {
+        var body: some View {
+            Color.clear.background(DuoTabBarHider(active: true))
+        }
+    }
+
+    /// A pushed hiding page whose `DuoTabBarHider` joins via SwiftUI's `UIViewControllerRepresentable`
+    /// when the hosting controller builds and lays out, with no hand-set `hidesBottomBarWhenPushed`.
+    private final class SwiftUIHidingPage: UIHostingController<HostedHidingBody> {
+        var onDidAppear: (() -> Void)?
+
+        init() {
+            super.init(rootView: HostedHidingBody())
+        }
+
+        @available(*, unavailable)
+        required init?(coder aDecoder: NSCoder) { nil }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            onDidAppear?()
+        }
+    }
+
+    /// A replaced by C in the same stack with no animation and no hand-set mark on C: C's hider joins
+    /// through SwiftUI, every `setTabBarHidden` call is recorded, the bar is never shown in between,
+    /// and Back from C brings the bar back.
     @Test func replacingHidingPageWithAnotherInSameStackNeverShowsBarUntilBack() async throws {
         let stage = try Stage()
         defer { stage.close() }
         try await stage.until(3) { DuoTabBarHider.tabBarVisiblyOnScreen(stage.tabs) }
         try #require(DuoTabBarHider.tabBarVisiblyOnScreen(stage.tabs), "NOT TESTED: the tab bar is not in sight")
 
-        let pageA = HidingPage()
-        stage.nav.pushViewController(pageA, animated: false)
-        attachHider(to: pageA)
-        stage.window.layoutIfNeeded()
-        try await stage.until(3) { stage.tabs.isTabBarHidden && pageA.hidesBottomBarWhenPushed }
-        try #require(stage.tabs.isTabBarHidden, "NOT TESTED: A did not hide the tab bar")
+        // After its checks only a weak reference to A is kept, so when C replaces it A is released as in the
+        // app, and its hider's dismantle and detach restore run.
+        weak var weakA: SwiftUIHidingPage?
+        do {
+            let pageA = SwiftUIHidingPage()
+            weakA = pageA
+            stage.nav.pushViewController(pageA, animated: false)
+            stage.window.layoutIfNeeded()
+            try await stage.until(3) { stage.tabs.isTabBarHidden && pageA.hidesBottomBarWhenPushed }
+            try #require(stage.tabs.isTabBarHidden && pageA.hidesBottomBarWhenPushed, "NOT TESTED: A did not hide the tab bar")
+        }
 
-        let pageC = HidingPage()
-        pageC.hidesBottomBarWhenPushed = true
+        let pageC = SwiftUIHidingPage()
+        try #require(!pageC.hidesBottomBarWhenPushed, "NOT TESTED: replacement page C already had hidesBottomBarWhenPushed set before entering the stack")
+        try #require(pageC.children.isEmpty, "NOT TESTED: replacement page C already had a hider child before entering the stack")
         var cAppeared = false
         pageC.onDidAppear = { cAppeared = true }
-        attachHider(to: pageC)
 
         let toldBeforeReplace = stage.tabs.told.count
         stage.nav.setViewControllers([stage.first, pageC], animated: false)
         stage.window.layoutIfNeeded()
-        try await stage.until(3) { cAppeared && stage.nav.topViewController === pageC }
+        try await stage.until(3) { cAppeared && stage.nav.topViewController === pageC && pageC.hidesBottomBarWhenPushed && weakA == nil }
+        try #require(cAppeared && stage.nav.topViewController === pageC, "NOT TESTED: replacement page C did not appear")
+        try #require(pageC.hidesBottomBarWhenPushed, "NOT TESTED: SwiftUI hider did not mark replacement page C")
+        try #require(weakA == nil, "NOT TESTED: page A was still alive after the replace, so its release path never ran")
         try await Task.sleep(for: .milliseconds(150))
         let addedDuringReplace = Array(stage.tabs.told.dropFirst(toldBeforeReplace))
         let neverShownInBetween = addedDuringReplace.allSatisfy(\.hidden)
@@ -532,6 +567,7 @@ import UIKit
         stage.nav.popViewController(animated: false)
         stage.window.layoutIfNeeded()
         try await stage.until(3) { stage.nav.topViewController === stage.first && !stage.tabs.isTabBarHidden && DuoTabBarHider.tabBarVisiblyOnScreen(stage.tabs) }
+        try #require(stage.nav.topViewController === stage.first, "NOT TESTED: Back from C did not reach the first page")
         #expect(!stage.tabs.isTabBarHidden, "Back from replacement page C left the tab bar hidden")
         #expect(DuoTabBarHider.tabBarVisiblyOnScreen(stage.tabs), "the tab bar is not in sight after Back from C")
     }
