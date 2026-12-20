@@ -24,6 +24,40 @@ final class StockBarsAuditUITests: XCTestCase {
         DuoTestHelpers.capturePicture(self, name: name, app: app)
     }
 
+    /// The lowest item under `root` that `keep` takes, read from one snapshot at a time and never from bound elements read
+    /// again: snapshots 0.5 s apart until the lowest item's maxY is the same twice, for up to 5 s. Null or infinite frames
+    /// are left out; hittable or not, an item counts. No item, or no settling, fails NOT TESTED naming the leg.
+    private func settledLowest(_ root: XCUIElement, leg: String,
+                               keep: (any XCUIElementSnapshot) -> Bool) throws -> (frame: CGRect, name: String, snapshots: Int) {
+        var lastMaxY: CGFloat?
+        var lowest: (frame: CGRect, name: String)?
+        var taken = 0
+        let deadline = Date().addingTimeInterval(5)
+        while true {
+            taken += 1
+            lowest = nil
+            if let tree = try? root.snapshot() {
+                func walk(_ node: any XCUIElementSnapshot) {
+                    let f = node.frame
+                    if !f.isNull, !f.isInfinite, f.minX.isFinite, f.minY.isFinite, f.width.isFinite, f.height.isFinite,
+                       !f.isEmpty, keep(node), f.maxY > (lowest?.frame.maxY ?? -CGFloat.greatestFiniteMagnitude) {
+                        lowest = (f, node.identifier.isEmpty ? node.label : node.identifier)
+                    }
+                    for child in node.children { walk(child) }
+                }
+                walk(tree)
+            }
+            if let lowest, let lastMaxY, abs(lowest.frame.maxY - lastMaxY) < 0.5 {
+                return (lowest.frame, lowest.name, taken)
+            }
+            lastMaxY = lowest?.frame.maxY
+            if Date() >= deadline { break }
+            pause(0.5)
+        }
+        let why = lowest == nil ? "no item in window to check clearance above stock tab bar" : "the lowest item never stood still in 5 s"
+        return try XCTUnwrap(nil as (frame: CGRect, name: String, snapshots: Int)?, "NOT TESTED: \(leg): \(why) (\(taken) snapshots)")
+    }
+
     private func launch(tab: String = "chats", extra: [String] = [], preferMock: Bool = false) {
         let e = ProcessInfo.processInfo.environment
         if let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty {
@@ -167,13 +201,13 @@ final class StockBarsAuditUITests: XCTestCase {
         var hadFailure = false
         let win = app.windows.firstMatch.frame
         let chatsCollection = app.collectionViews.containing(.any, identifier: "chats.scheduled").firstMatch
-        let cellSource = chatsCollection.exists ? chatsCollection.cells : app.collectionViews.cells
-        let chatCells = cellSource.allElementsBoundByIndex.filter {
-            $0.exists && !$0.frame.isEmpty && $0.frame.maxY > win.minY && $0.frame.minY < win.maxY
-                && $0.frame.minX >= win.minX - 1 && $0.frame.maxX <= win.maxX + 1
+        let chatsRoot: XCUIElement = chatsCollection.exists ? chatsCollection : app
+        let lastCell = try settledLowest(chatsRoot, leg: "Chats") { node in
+            let f = node.frame
+            return node.elementType == .cell && f.maxY > win.minY && f.minY < win.maxY
+                && f.minX >= win.minX - 1 && f.maxX <= win.maxX + 1
         }
-        let lastCell = try XCTUnwrap(chatCells.max(by: { $0.frame.maxY < $1.frame.maxY }), "NOT TESTED: no chat cell in window to check clearance above stock tab bar")
-        print("STOCK_CLEAR chats lastCell=\(lastCell.frame) hittable=\(lastCell.isHittable) tabBar=\(tabBar)")
+        print("STOCK_CLEAR chats lastCell=\(lastCell.frame) name='\(lastCell.name)' snapshots=\(lastCell.snapshots) tabBar=\(tabBar)")
         if lastCell.frame.maxY > tabBar.minY + 1 { hadFailure = true }
         XCTAssertLessThanOrEqual(lastCell.frame.maxY, tabBar.minY + 1, "Chats last cell overlaps stock tab bar (\(lastCell.frame) vs \(tabBar))")
 
@@ -184,15 +218,15 @@ final class StockBarsAuditUITests: XCTestCase {
         for _ in 0..<6 { app.windows.firstMatch.swipeUp(velocity: .fast) }
         pause(0.8)
         shot("stock-clear-home")
-        let homeScroll = app.scrollViews.allElementsBoundByIndex.first { $0.exists && $0.isHittable && !$0.frame.isEmpty }
-        let homeItems = (homeScroll?.descendants(matching: .any).allElementsBoundByIndex ?? []).filter {
-            $0.exists && !$0.frame.isEmpty
-                && ($0.elementType == .button || $0.elementType == .staticText)
-                && $0.frame.minY >= win.minY + 60 && $0.frame.minY < win.maxY
-                && $0.frame.minX >= win.minX - 1 && $0.frame.maxX <= win.maxX + 1
+        let homeScroll = try XCTUnwrap(app.scrollViews.allElementsBoundByIndex.first { $0.exists && $0.isHittable && !$0.frame.isEmpty },
+                                       "NOT TESTED: Home: no scroll view in window to check clearance above stock tab bar")
+        let lastHome = try settledLowest(homeScroll, leg: "Home") { node in
+            let f = node.frame
+            return (node.elementType == .button || node.elementType == .staticText)
+                && f.minY >= win.minY + 60 && f.minY < win.maxY
+                && f.minX >= win.minX - 1 && f.maxX <= win.maxX + 1
         }
-        let lastHome = try XCTUnwrap(homeItems.max(by: { $0.frame.maxY < $1.frame.maxY }), "NOT TESTED: no Home scroll content in window to check clearance above stock tab bar")
-        print("STOCK_CLEAR home lastItem=\(lastHome.frame) hittable=\(lastHome.isHittable) tabBar=\(tabBar)")
+        print("STOCK_CLEAR home lastItem=\(lastHome.frame) name='\(lastHome.name)' snapshots=\(lastHome.snapshots) tabBar=\(tabBar)")
         if lastHome.frame.maxY > tabBar.minY + 1 { hadFailure = true }
         XCTAssertLessThanOrEqual(lastHome.frame.maxY, tabBar.minY + 1, "Home bottom content overlaps stock tab bar (\(lastHome.frame) vs \(tabBar))")
 
