@@ -65,7 +65,10 @@ import UIKit
         }
 
         init() throws {
-            let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let scene = try #require(
+                UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first,
+                "NOT TESTED: no connected UIWindowScene"
+            )
             previous = scene.keyWindow
             window = UIWindow(windowScene: scene)
             nav = UINavigationController(rootViewController: first)
@@ -327,6 +330,7 @@ import UIKit
         stage.nav.pushViewController(middle, animated: false)
         stage.window.layoutIfNeeded()
         try await stage.until(3) { stage.nav.topViewController === middle && stage.nav.transitionCoordinator == nil }
+        try #require(stage.nav.topViewController === middle && stage.nav.transitionCoordinator == nil, "NOT TESTED: middle page did not settle")
 
         try await stage.bring(animated: false)
         try #require(stage.tabs.isTabBarHidden, "NOT TESTED: the bar did not hide over the pushed page")
@@ -377,7 +381,7 @@ import UIKit
         attachHider(to: pageA)
         stage.window.layoutIfNeeded()
         try await stage.until(3) { stage.tabs.isTabBarHidden && pageA.hidesBottomBarWhenPushed }
-        try #require(stage.tabs.isTabBarHidden, "NOT TESTED: A did not hide the tab bar")
+        try #require(stage.tabs.isTabBarHidden && pageA.hidesBottomBarWhenPushed, "NOT TESTED: A did not hide the tab bar")
 
         let pageB = HidingPage()
         var bAppeared = false
@@ -386,7 +390,7 @@ import UIKit
         attachHider(to: pageB)
         stage.window.layoutIfNeeded()
         try await stage.until(3) { bAppeared && stage.nav.topViewController === pageB && pageB.hidesBottomBarWhenPushed }
-        try #require(stage.nav.topViewController === pageB, "NOT TESTED: B did not push over A")
+        try #require(bAppeared && stage.nav.topViewController === pageB && pageB.hidesBottomBarWhenPushed, "NOT TESTED: B did not appear and mark hidesBottomBarWhenPushed over A")
         try await Task.sleep(for: .milliseconds(150))
         #expect(stage.tabs.isTabBarHidden, "the tab bar reappeared after pushing B over A")
 
@@ -396,6 +400,7 @@ import UIKit
         stage.nav.popViewController(animated: false)
         stage.window.layoutIfNeeded()
         try await stage.until(3) { aReturned && stage.nav.topViewController === pageA }
+        try #require(aReturned && stage.nav.topViewController === pageA, "NOT TESTED: Back from B did not return to A")
         try await Task.sleep(for: .milliseconds(150))
         let addedOnPopB = Array(stage.tabs.told.dropFirst(toldBeforePopB))
         let noneRestoredOnPopB = addedOnPopB.allSatisfy(\.hidden)
@@ -405,6 +410,7 @@ import UIKit
         stage.nav.popViewController(animated: false)
         stage.window.layoutIfNeeded()
         try await stage.until(3) { stage.nav.topViewController === stage.first && !stage.tabs.isTabBarHidden && DuoTabBarHider.tabBarVisiblyOnScreen(stage.tabs) }
+        try #require(stage.nav.topViewController === stage.first, "NOT TESTED: Back from A did not reach the first page")
         #expect(!stage.tabs.isTabBarHidden, "Back from A left the tab bar hidden")
         #expect(DuoTabBarHider.tabBarVisiblyOnScreen(stage.tabs), "the tab bar is not in sight after Back from A")
     }
@@ -423,7 +429,7 @@ import UIKit
         attachHider(to: pageA)
         stage.window.layoutIfNeeded()
         try await stage.until(3) { stage.tabs.isTabBarHidden && pageA.hidesBottomBarWhenPushed }
-        try #require(stage.tabs.isTabBarHidden, "NOT TESTED: A did not hide the tab bar")
+        try #require(stage.tabs.isTabBarHidden && pageA.hidesBottomBarWhenPushed, "NOT TESTED: A did not hide the tab bar")
 
         let pageB = HidingPage()
         var bAppeared = false
@@ -432,7 +438,7 @@ import UIKit
         attachHider(to: pageB)
         stage.window.layoutIfNeeded()
         try await stage.until(3) { bAppeared && stage.nav.topViewController === pageB && pageB.hidesBottomBarWhenPushed }
-        try #require(stage.nav.topViewController === pageB, "NOT TESTED: B did not push over A")
+        try #require(bAppeared && stage.nav.topViewController === pageB && pageB.hidesBottomBarWhenPushed, "NOT TESTED: B did not appear and mark hidesBottomBarWhenPushed over A")
 
         let toldBeforeSwipe = stage.tabs.told.count
         let driver = InteractivePopDriver()
@@ -458,6 +464,7 @@ import UIKit
         let toldBeforePopB = stage.tabs.told.count
         stage.nav.popViewController(animated: true)
         try await stage.until(3) { aReturned && stage.nav.topViewController === pageA && stage.nav.transitionCoordinator == nil }
+        try #require(aReturned && stage.nav.topViewController === pageA && stage.nav.transitionCoordinator == nil, "NOT TESTED: Back from B did not settle on A")
         try await Task.sleep(for: .milliseconds(150))
         let addedOnPopB = Array(stage.tabs.told.dropFirst(toldBeforePopB))
         let noneRestoredOnPopB = addedOnPopB.allSatisfy(\.hidden)
@@ -466,6 +473,7 @@ import UIKit
 
         stage.nav.popViewController(animated: true)
         try await stage.until(3) { stage.nav.topViewController === stage.first && stage.nav.transitionCoordinator == nil && !stage.tabs.isTabBarHidden }
+        try #require(stage.nav.topViewController === stage.first && stage.nav.transitionCoordinator == nil, "NOT TESTED: Back from A did not settle on root")
         #expect(!stage.tabs.isTabBarHidden, "Back from A to root left the tab bar hidden")
         #expect(DuoTabBarHider.tabBarVisiblyOnScreen(stage.tabs), "the tab bar is not in sight after Back from A")
     }
@@ -482,7 +490,7 @@ import UIKit
         attachHider(to: pageA)
         stage.window.layoutIfNeeded()
         try await stage.until(3) { stage.tabs.isTabBarHidden && pageA.hidesBottomBarWhenPushed }
-        try #require(stage.tabs.isTabBarHidden, "NOT TESTED: A did not hide the tab bar")
+        try #require(stage.tabs.isTabBarHidden && pageA.hidesBottomBarWhenPushed, "NOT TESTED: A did not hide the tab bar")
 
         let pageB = HidingPage()
         var bAppeared = false
@@ -490,12 +498,13 @@ import UIKit
         stage.nav.pushViewController(pageB, animated: false)
         attachHider(to: pageB)
         stage.window.layoutIfNeeded()
-        try await stage.until(3) { bAppeared && stage.nav.topViewController === pageB }
-        try #require(stage.nav.topViewController === pageB, "NOT TESTED: B did not push over A")
+        try await stage.until(3) { bAppeared && stage.nav.topViewController === pageB && pageB.hidesBottomBarWhenPushed }
+        try #require(bAppeared && stage.nav.topViewController === pageB && pageB.hidesBottomBarWhenPushed, "NOT TESTED: B did not appear and mark hidesBottomBarWhenPushed over A")
 
         stage.nav.popToRootViewController(animated: false)
         stage.window.layoutIfNeeded()
         try await stage.until(3) { stage.nav.topViewController === stage.first && !stage.tabs.isTabBarHidden && DuoTabBarHider.tabBarVisiblyOnScreen(stage.tabs) }
+        try #require(stage.nav.topViewController === stage.first, "NOT TESTED: pop to root did not reach the first page")
         #expect(!stage.tabs.isTabBarHidden, "pop to root from B over A left the tab bar hidden")
         #expect(DuoTabBarHider.tabBarVisiblyOnScreen(stage.tabs), "the tab bar is not in sight after pop to root")
     }
@@ -584,17 +593,22 @@ import UIKit
         attachHider(to: pageA)
         stage.window.layoutIfNeeded()
         try await stage.until(3) { stage.tabs.isTabBarHidden && pageA.hidesBottomBarWhenPushed }
-        try #require(stage.tabs.isTabBarHidden, "NOT TESTED: A did not hide the tab bar")
+        try #require(stage.tabs.isTabBarHidden && pageA.hidesBottomBarWhenPushed, "NOT TESTED: A did not hide the tab bar")
 
         let cover = UIViewController()
         cover.modalPresentationStyle = .fullScreen
         var aDisappeared = false
         pageA.onDidDisappear = { aDisappeared = true }
+        let toldBeforeCover = stage.tabs.told.count
         stage.tabs.present(cover, animated: false)
         stage.window.layoutIfNeeded()
-        try await stage.until(3) { stage.tabs.presentedViewController === cover }
+        try await stage.until(3) { stage.tabs.presentedViewController === cover && aDisappeared }
         try #require(stage.tabs.presentedViewController === cover, "NOT TESTED: full-screen cover did not present")
-        _ = aDisappeared
+        try #require(aDisappeared, "NOT TESTED: A did not disappear under the full-screen cover")
+        let addedOnCover = Array(stage.tabs.told.dropFirst(toldBeforeCover))
+        let noneRestoredOnCover = addedOnCover.allSatisfy(\.hidden)
+        #expect(noneRestoredOnCover, "presenting full-screen cover over A called setTabBarHidden(false): \(addedOnCover)")
+        #expect(stage.tabs.isTabBarHidden, "presenting full-screen cover over A showed the tab bar")
 
         var aReappeared = false
         pageA.onDidAppear = { aReappeared = true }
@@ -602,11 +616,13 @@ import UIKit
         stage.window.layoutIfNeeded()
         try await stage.until(3) { stage.tabs.presentedViewController == nil && aReappeared }
         try #require(stage.tabs.presentedViewController == nil, "NOT TESTED: full-screen cover did not dismiss")
+        try #require(aReappeared, "NOT TESTED: A did not reappear after dismissing the cover")
         #expect(stage.tabs.isTabBarHidden, "the tab bar reappeared over A after dismissing the cover")
 
         stage.nav.popViewController(animated: false)
         stage.window.layoutIfNeeded()
         try await stage.until(3) { stage.nav.topViewController === stage.first && !stage.tabs.isTabBarHidden && DuoTabBarHider.tabBarVisiblyOnScreen(stage.tabs) }
+        try #require(stage.nav.topViewController === stage.first, "NOT TESTED: Back from A did not reach the first page")
         #expect(!stage.tabs.isTabBarHidden, "Back from A after full-screen cover left the tab bar hidden")
         #expect(DuoTabBarHider.tabBarVisiblyOnScreen(stage.tabs), "the tab bar is not in sight after Back from A")
     }
@@ -698,6 +714,7 @@ import UIKit
             stage.tabs.selectedIndex = 0
             stage.window.layoutIfNeeded()
             try await stage.until(3) { homeChatAppeared && stage.tabs.selectedViewController === homeNav }
+            try #require(homeChatAppeared && stage.tabs.selectedViewController === homeNav, "NOT TESTED: switching back to Home did not show Home's open chat")
             try await Task.sleep(for: .milliseconds(200))
             let addedOnReturn = Array(stage.tabs.told.dropFirst(toldBeforeReturn))
             let noneRestoredOnReturn = addedOnReturn.allSatisfy(\.hidden)
@@ -717,11 +734,13 @@ import UIKit
             stage.tabs.selectedIndex = 1
             stage.window.layoutIfNeeded()
             try await stage.until(3) { chatsChatAppeared && stage.tabs.isTabBarHidden }
+            try #require(chatsChatAppeared && stage.tabs.selectedViewController === chatsNav, "NOT TESTED: switching back to Chats did not show Chats' open chat")
             #expect(stage.tabs.isTabBarHidden, "returning to Chats' still-open chat did not hide the bar again")
 
             chatsNav.popViewController(animated: false)
             stage.window.layoutIfNeeded()
             try await stage.until(3) { chatsNav.topViewController === chatsUnder && !stage.tabs.isTabBarHidden && DuoTabBarHider.tabBarVisiblyOnScreen(stage.tabs) }
+            try #require(chatsNav.topViewController === chatsUnder, "NOT TESTED: Back on Chats did not land on expected page")
             #expect(!stage.tabs.isTabBarHidden, "Back on Chats left the bar hidden")
             #expect(DuoTabBarHider.tabBarVisiblyOnScreen(stage.tabs), "the tab bar is not in sight after Back on Chats")
         } else {
@@ -759,7 +778,10 @@ import UIKit
     /// `tabBarVisiblyOnScreen` must treat the bar as in sight while `!isTabBarHidden`, hide on push, and restore on Back.
     @Test(.enabled("NOT TESTED: requires a non-Duo iPad host") { await TabBarHiderOrderTests.runsOnIPadHost() })
     func topTabsOnRegularWidthHalfScreenIPadHideAndRestoreOnBack() async throws {
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let scene = try #require(
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first,
+            "NOT TESTED: no connected UIWindowScene"
+        )
         let previous = scene.keyWindow
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 678, height: 1024)
@@ -806,6 +828,7 @@ import UIKit
         while !tabs.isTabBarHidden, Date() < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
+        try #require(nav.topViewController === page, "NOT TESTED: hiding page did not push on 678x1024 regular-width iPad")
         #expect(tabs.isTabBarHidden, "hiding page did not hide top tabs on 678x1024 regular-width iPad")
         #expect(!DuoTabBarHider.tabBarVisiblyOnScreen(tabs), "hidden top tabs must not count as in sight")
 
@@ -815,15 +838,18 @@ import UIKit
         while tabs.isTabBarHidden, Date() < popDeadline {
             try await Task.sleep(for: .milliseconds(20))
         }
+        try #require(nav.topViewController === first, "NOT TESTED: Back did not return to root on 678x1024 regular-width iPad")
         #expect(!tabs.isTabBarHidden, "Back did not restore top tabs on 678x1024 regular-width iPad")
         #expect(DuoTabBarHider.tabBarVisiblyOnScreen(tabs), "restored top tabs must count as in sight again")
     }
 
     /// Only non-Duo regular-width iPad uses the top-tab rule; compact iPad, every iPhone, and Duo keep bottom-bar visibility checks.
     @Test func tabBarVisiblyOnScreenRespectsTopVsBottomPlacement() async throws {
+        if DuoState.shared.isDuo {
+            try Test.cancel("NOT TESTED: host is Duo; top-tab iPad placement does not apply on Duo")
+        }
         let stage = try Stage()
         defer { stage.close() }
-        try #require(!DuoState.shared.isDuo, "NOT TESTED: host is Duo")
 
         stage.tabs.tabBar.isHidden = true
         stage.tabs.traitOverrides.userInterfaceIdiom = .pad
@@ -874,10 +900,9 @@ import UIKit
         ))
     }
 
-    /// `selectedTabTopHidesBar` follows only what is in front: never buried stack pages, never unselected tabs,
-    /// and in a split view only the visible column(s) (detail alone when `.secondaryOnly`).
-    @Test(.enabled("NOT TESTED: requires a non-Duo iPad host") { await TabBarHiderOrderTests.runsOnIPadHost() })
-    func selectedTabTopHidesBarFollowsOnlyFrontChildrenAndVisibleSplitColumns() throws {
+    /// `selectedTabTopHidesBar` follows only what is in front: never buried stack pages and never unselected tabs.
+    /// Runs on every iPhone, Duo, and iPad host.
+    @Test func selectedTabTopHidesBarFollowsOnlyFrontChildren() {
         // 1. Buried hiding page inside a nested stack underneath a non-hiding top page must be ignored.
         let nestedRoot = UIViewController()
         let nestedHiding = UIViewController()
@@ -906,10 +931,16 @@ import UIKit
         #expect(!DuoTabBarHider.selectedTabTopHidesBar(nestedTBC), "unselected tab child must not count")
         nestedTBC.selectedIndex = 1
         #expect(DuoTabBarHider.selectedTabTopHidesBar(nestedTBC), "selected tab child with hiding top must count")
+    }
 
-        // 3. Expanded split view in `.secondaryOnly`: hidden primary column's pushed hiding page is ignored;
-        //    detail column's pushed hiding page counts.
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    /// In an expanded split view in `.secondaryOnly`, `selectedTabTopHidesBar` ignores the hidden primary column
+    /// and counts only the visible detail column. Requires a non-Duo iPad host for an expanded split.
+    @Test(.enabled("NOT TESTED: requires a non-Duo iPad host") { await TabBarHiderOrderTests.runsOnIPadHost() })
+    func selectedTabTopHidesBarFollowsOnlyVisibleSplitColumns() throws {
+        let scene = try #require(
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first,
+            "NOT TESTED: no connected UIWindowScene"
+        )
         let previous = scene.keyWindow
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 800, height: 800)
