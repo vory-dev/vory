@@ -117,7 +117,7 @@ extension XCUIApplication {
             return nil
         }
         let candidates = buttons.matching(
-            NSPredicate(format: "identifier != 'BackButton' AND identifier != 'page.back' AND identifier != 'BottomOverflowBarButtonItem' AND NOT (identifier BEGINSWITH 'keys.') AND NOT (identifier BEGINSWITH 'tab.') AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'chats.') AND NOT (identifier BEGINSWITH 'settings.') AND NOT (identifier BEGINSWITH 'more.')")
+            NSPredicate(format: "identifier != 'BackButton' AND identifier != 'page.back' AND identifier != 'BottomOverflowBarButtonItem' AND NOT (identifier BEGINSWITH 'keys.') AND NOT (identifier BEGINSWITH 'tab.') AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'chats.') AND NOT (identifier BEGINSWITH 'settings.') AND NOT (identifier BEGINSWITH 'more.') AND NOT (identifier BEGINSWITH 'files.')")
         ).allElementsBoundByIndex.filter { e in
             guard e.exists, e.isHittable else { return false }
             let f = e.frame

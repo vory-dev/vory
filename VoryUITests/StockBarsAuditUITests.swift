@@ -326,8 +326,12 @@ final class StockBarsAuditUITests: XCTestCase {
                             acc.append(b)
                         }
                     }
-                    for (a, b) in zip(unique, unique.dropFirst()) {
-                        XCTAssertLessThanOrEqual(a.frame.maxX, b.frame.minX + 1, "\(tag): top bar controls overlap: '\(a.identifier.isEmpty ? a.label : a.identifier)' \(a.frame) and '\(b.identifier.isEmpty ? b.label : b.identifier)' \(b.frame)")
+                    // Every pair, by their frames: on a wide iPad the top tabs and the bar's buttons are on two rows, so
+                    // neighbors by x can be a row apart.
+                    for (i, a) in unique.enumerated() {
+                        for b in unique[(i + 1)...] {
+                            XCTAssertFalse(a.frame.insetBy(dx: 1, dy: 1).intersects(b.frame), "\(tag): top bar controls overlap: '\(a.identifier.isEmpty ? a.label : a.identifier)' \(a.frame) and '\(b.identifier.isEmpty ? b.label : b.identifier)' \(b.frame)")
+                        }
                     }
                 }
             }
