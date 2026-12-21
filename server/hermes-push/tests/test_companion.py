@@ -1389,16 +1389,18 @@ class RefreshGoesStraightTests(OwnHome, unittest.TestCase):
 class DozingDiscoveryTests(OwnHome, unittest.IsolatedAsyncioTestCase):
     """Discovery dozes until the gateway says something moved. A live session no store keeps (a
     kanban worker's own session, a `local-` run) used to cost a probe of every profile on every
-    pass, around the clock, because the nothing they answer was never remembered. The dead ends
-    are now remembered, the hits are too, and a `sessions.changed` is what wakes discovery."""
+    pass, around the clock. Those runs are now never probed, the dead ends every store answered
+    404 are remembered, the hits are too, a store that did not answer is no verdict, and a
+    `sessions.changed` is what wakes discovery."""
 
     class Gw:
         """The RPCs and REST a discovery pass asks, scripted: the aggregate list naming only what
         `listed` says (stored id to profile; nothing at first), stores holding only what `stores`
-        says, and every other ask answered 404."""
+        says, stores named in `errors` not answering at all, and every other ask answered 404."""
 
-        def __init__(self, profiles, live, stores=None) -> None:
+        def __init__(self, profiles, live, stores=None, errors=None) -> None:
             self.profiles, self.live, self.stores = profiles, live, stores or {}
+            self.errors = errors or set()
             self.listed: dict[str, str] = {}
             self.http: list[str] = []
 
@@ -1415,7 +1417,10 @@ class DozingDiscoveryTests(OwnHome, unittest.IsolatedAsyncioTestCase):
                 return {"sessions": [{"id": k, "profile": v} for k, v in self.listed.items()]}
             head, _, query = path[len("/api/sessions/"):].partition("?")
             stored = urllib.parse.unquote(head)
-            if self.stores.get(urllib.parse.parse_qs(query).get("profile", [""])[0]) == stored:
+            profile = urllib.parse.parse_qs(query).get("profile", [""])[0]
+            if profile in self.errors:
+                raise urllib.error.URLError("the store does not answer")
+            if self.stores.get(profile) == stored:
                 return {"id": stored, "session": {"id": stored}}
             raise urllib.error.HTTPError("http://gateway" + path, 404, "not found", {}, io.BytesIO(b"{}"))
 
@@ -1433,7 +1438,7 @@ class DozingDiscoveryTests(OwnHome, unittest.IsolatedAsyncioTestCase):
         return [p for p in gw.http if p.startswith("/api/sessions/" + urllib.parse.quote(stored))]
 
     async def test_an_unplaceable_id_is_asked_about_once_then_shielded(self) -> None:
-        stored = "local-dead0001beef0000"
+        stored = "chat-past-the-limit-1"
         gw = self.Gw(["alpha", "beta"], [{"id": "run-7", "session_key": stored}])
         relay = self.relay(gw)
         await relay.discover()
@@ -1446,13 +1451,74 @@ class DozingDiscoveryTests(OwnHome, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(gw.http), asked, "a shielded id still cost the gateway requests")
 
     async def test_the_shield_ages_out(self) -> None:
-        stored = "local-dead0002beef0000"
+        stored = "chat-past-the-limit-2"
         gw = self.Gw(["alpha", "beta"], [{"id": "run-8", "session_key": stored}])
         relay = self.relay(gw)
         await relay.discover()
         relay._probe_miss[stored] -= hermes_push.PROBE_MISS_SECONDS + 1
         await relay.discover()
         self.assertEqual(len(self.probes(gw, stored)), 4, "an aged-out dead end was not asked about again")
+
+    async def test_a_worker_run_is_never_asked_about(self) -> None:
+        """A kanban worker's own session and a `local-` run live in no store: discovery must not
+        spend one request per profile on them, not even the first time, and a turn they finish
+        must not buy a list ask either. Mirroring one could never attach."""
+        gw = self.Gw(["alpha", "beta"], [
+            {"id": "run-11", "session_key": "local-dead0003beef0000"},
+            {"id": "run-12", "session_key": "worker-44", "source": "kanban"},
+        ])
+        relay = self.relay(gw)
+        finished = self.finishes(relay)
+        await relay.discover()
+        await relay.discover()
+        self.assertEqual(self.probes(gw, "local-dead0003beef0000"), [], "a local- run was probed")
+        self.assertEqual(self.probes(gw, "worker-44"), [], "a kanban worker session was probed")
+        self.assertEqual(relay.attached, {}, "a run no store keeps was mirrored anyway")
+        before = self.lists(gw)
+        await relay._attach_then_handle("run-12", self.complete("run-12"))
+        self.assertEqual(self.lists(gw), before, "a worker's finished turn still cost a list ask past discovery")
+        self.assertEqual(finished, [])
+
+    async def test_a_worker_run_on_a_one_profile_box_is_still_mirrored_unprobed(self) -> None:
+        """With one profile there is nothing to choose between: such a run is mirrored under it as
+        before, so its first pending approval and finished turn still reach the phone. Only the
+        probe is skipped."""
+        stored = "local-dead0004beef0000"
+        gw = self.Gw(["alpha"], [{"id": "run-14", "session_key": stored}])
+        relay = self.relay(gw)
+        await relay.discover()
+        self.assertEqual(relay.attached.get("run-14", {}).get("profile"), "alpha", "the one profile's run was not mirrored")
+        self.assertEqual(self.probes(gw, stored), [], "a local- run was probed")
+
+    async def test_a_store_that_cannot_answer_is_not_a_refusal(self) -> None:
+        """404 from every store shields the id; a store that never answered at all is no verdict:
+        the id may be kept and only unreadable right now, so the next pass asks again."""
+        stored = "chat-maybe-in-beta"
+        gw = self.Gw(["alpha", "beta"], [{"id": "run-13", "session_key": stored}], errors={"alpha"})
+        relay = self.relay(gw)
+        await relay.discover()
+        self.assertFalse(relay._probe_shielded(stored), "a store failure was taken for a refusal")
+        await relay.discover()
+        self.assertEqual(len(self.probes(gw, stored)), 4, "the unreadable id was not asked about again")
+
+    async def test_a_store_that_never_answers_is_shielded_after_the_limit(self) -> None:
+        """A store that keeps failing gives no verdict each time, but only PROBE_NO_VERDICT_LIMIT
+        passes in a row: then the id is shielded for PROBE_MISS_SECONDS, as a refusal would be,
+        instead of costing a list ask and a sweep of every store on every pass."""
+        stored = "chat-in-stores-that-never-answer"
+        gw = self.Gw(["alpha", "beta"], [{"id": "run-15", "session_key": stored}], errors={"alpha", "beta"})
+        relay = self.relay(gw)
+        limit = hermes_push.PROBE_NO_VERDICT_LIMIT
+        for n in range(1, limit + 1):
+            self.assertFalse(relay._probe_shielded(stored), f"the id was shielded before pass {n}")
+            await relay.discover()
+            self.assertEqual(len(self.probes(gw, stored)), 2 * n, f"pass {n} did not ask each store once")
+        self.assertTrue(relay._probe_shielded(stored), "the id was not shielded after the limit")
+        self.assertNotIn(stored, relay._probe_no_verdict, "the count outlived the shield")
+        asked = len(gw.http)
+        await relay.discover()
+        self.assertEqual(len(self.probes(gw, stored)), 2 * limit, "a shielded id was asked about again")
+        self.assertEqual(len(gw.http), asked, "a shielded id still cost the gateway requests")
 
     async def test_a_probe_answer_is_reused(self) -> None:
         stored = "old-chat-past-the-list"
@@ -1541,8 +1607,8 @@ class DozingDiscoveryTests(OwnHome, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(finished, [("run-1", "beta")], "the chat's first alert never went out")
         self.assertEqual(len(self.probes(gw, stored)), 2, "a shielded id was probed per profile")
 
-    async def test_a_shielded_worker_costs_one_list_ask_a_minute(self) -> None:
-        stored = "local-worker0003beef0000"
+    async def test_a_shielded_unlisted_run_costs_one_list_ask_a_minute(self) -> None:
+        stored = "run-no-store-lists-0003"
         gw = self.Gw(["alpha", "beta"], [{"id": "run-2", "session_key": stored}])
         relay = self.relay(gw)
         finished = self.finishes(relay)
@@ -1550,8 +1616,8 @@ class DozingDiscoveryTests(OwnHome, unittest.IsolatedAsyncioTestCase):
         before = self.lists(gw)
         for _ in range(3):
             await relay._attach_then_handle("run-2", self.complete("run-2"))
-        self.assertEqual(self.lists(gw), before + 1, "a shielded worker's turns cost more than one list ask a minute")
-        self.assertEqual(len(self.probes(gw, stored)), 2, "a shielded worker was probed per profile")
+        self.assertEqual(self.lists(gw), before + 1, "a shielded run's turns cost more than one list ask a minute")
+        self.assertEqual(len(self.probes(gw, stored)), 2, "a shielded run was probed per profile")
         self.assertEqual(finished, [])
         relay._attach_refresh_at[stored] -= 61
         await relay._attach_then_handle("run-2", self.complete("run-2"))

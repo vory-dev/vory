@@ -49,6 +49,7 @@ import threading
 import time
 import re
 import socket
+import urllib.error
 import urllib.parse
 import uuid
 from pathlib import Path
@@ -75,7 +76,7 @@ def _ws_direct() -> dict:
 log = logging.getLogger("hermes-push")
 
 # Keep in step with plugin/vory-push/plugin.yaml; the app compares the two.
-VERSION = "1.0.42"
+VERSION = "1.0.43"
 USER_AGENT = f"Vory-Push/{VERSION} (Hermes companion)"
 try:
     # Fingerprint of the code actually running: the app compares it with the copy it ships, so a
@@ -84,10 +85,27 @@ try:
 except Exception:  # noqa: BLE001
     SCRIPT_SHA256 = ""
 
-# Seconds a probe that found nothing shields an id. A kanban worker's own session and a `local-`
-# run live in no profile's store, and a probe sweep asked every profile for them on every single
-# discovery: sixteen requests per id per pass, forever.
+# Seconds a probe that every store refused shields an id, and a probe's answer is trusted. A chat
+# can move stores, so neither is kept for good. Runs that no store ever keeps (see _never_kept)
+# are not probed at all.
 PROBE_MISS_SECONDS = 600.0
+
+# Probes in a row that may end with no verdict for one id (a store that did not answer) before
+# that id is shielded for PROBE_MISS_SECONDS anyway, as a refusal would be: a store that keeps
+# failing would otherwise cost a list ask and a sweep of every store on every pass.
+PROBE_NO_VERDICT_LIMIT = 3
+
+#: Live runs that no store ever keeps: the kanban board's worker sessions ride the live list with
+#: `source: kanban`, and a worker's own session and one-off runs carry a `local-` stored key. Every
+#: store answers such an id with a 404 and its mirror could never attach, while asking about them
+#: was measured at one sweep of every profile's store per id per discovery pass on a busy board.
+_NEVER_KEPT_SOURCES = frozenset({"kanban"})
+
+
+def _never_kept(row: dict, stored: str) -> bool:
+    """Whether the live list's `row`, stored under `stored`, is a run no store ever keeps."""
+    return stored.startswith("local-") or str(row.get("source") or "") in _NEVER_KEPT_SOURCES
+
 
 # The least time between two discovery passes a sessions.changed asks for: a streaming turn's
 # burst of notices is one pass, not a chase.
@@ -1014,6 +1032,8 @@ class Relay:
         #: Both age out after PROBE_MISS_SECONDS.
         self._probed_hits: dict[str, tuple[str, float]] = {}
         self._probe_miss: dict[str, float] = {}
+        #: Probes in a row that ended with no verdict, per stored id (see _note_no_verdict).
+        self._probe_no_verdict: dict[str, int] = {}
         #: The last discovery's live list and profiles, and when a message.complete last forced a
         #: list refresh for an unattached stored id (see _attach_shielded).
         self._last_live: list = []
@@ -1399,25 +1419,35 @@ class Relay:
             self.session_profile = found
         self._session_profile_at = time.time()
 
-    def _profile_by_probe(self, stored: str, profiles: list) -> str | None:
-        """Last resort for an id no list carries: ask each profile's store for it. The caller
-        shields the dead ends (_probe_shielded) and remembers the answers; this asks once."""
+    def _profile_by_probe(self, stored: str, profiles: list) -> tuple[str | None, bool]:
+        """Last resort for an id no list carries: ask each profile's store for it. Returns
+        `(profile that has it, refused)`. `refused` is True only when every store asked answered
+        404. A store that did not answer at all (down, unreachable, a server error) or answered
+        something else gives no verdict: the id may be kept and only unreadable right now, and a
+        companion cut off from its gateway must not shield its chats on one bad pass. The caller
+        shields the refusals (_probe_shielded) and an id with PROBE_NO_VERDICT_LIMIT passes in a
+        row of no verdict (_note_no_verdict), and remembers the answers; this asks once."""
+        refused, asked = True, 0
         for name in profiles:
             if not name:
                 continue
+            asked += 1
             try:
                 r = self.gw._http("GET", f"/api/sessions/{urllib.parse.quote(stored)}?profile={urllib.parse.quote(name)}")
                 if isinstance(r, dict) and (r.get("id") or r.get("session")):
-                    return name
+                    return name, False
+                refused = False  # neither a hit nor a refusal: no verdict
+            except urllib.error.HTTPError as exc:
+                if exc.code != 404:
+                    refused = False
             except Exception:  # noqa: BLE001
-                continue
-        return None
+                refused = False
+        return None, refused and asked > 0
 
     def _probe_shielded(self, stored: str) -> bool:
-        """True while a failed probe still shields the id: no store had it PROBE_MISS_SECONDS ago.
-        A kanban worker's own session and a `local-` run are never kept by a store, so asking the
-        whole server about them again minutes later answers the same nothing, and discovery would
-        pay a request per profile for the same dead end forever, as it once did."""
+        """True while a refused probe still shields the id: every store answered 404 for it less
+        than PROBE_MISS_SECONDS ago. Asking the whole server again minutes later would answer the
+        same nothing, and discovery would pay a request per profile for the same dead end."""
         at = self._probe_miss.get(stored)
         return at is not None and time.time() - at < PROBE_MISS_SECONDS
 
@@ -1426,6 +1456,20 @@ class Relay:
         now = time.time()
         self._probe_miss = {k: v for k, v in self._probe_miss.items() if now - v < PROBE_MISS_SECONDS}
         self._probe_miss[stored] = now
+        self._probe_no_verdict.pop(stored, None)
+
+    def _note_no_verdict(self, stored: str) -> None:
+        """Count a probe that ended with no verdict for the id. The PROBE_NO_VERDICT_LIMIT-th in a
+        row shields it as a refusal would (_remember_probe_miss, which clears the count), so a
+        store that keeps failing costs a sweep on at most that many passes per PROBE_MISS_SECONDS.
+        The table is cleared whole past 256 ids, like the probe answers."""
+        count = self._probe_no_verdict.get(stored, 0) + 1
+        if count >= PROBE_NO_VERDICT_LIMIT:
+            self._remember_probe_miss(stored)
+            return
+        if len(self._probe_no_verdict) >= 256 and stored not in self._probe_no_verdict:
+            self._probe_no_verdict.clear()
+        self._probe_no_verdict[stored] = count
 
     def _probed_hit(self, stored: str) -> str | None:
         """The profile a probe found the id in, while that answer is under PROBE_MISS_SECONDS old.
@@ -1445,6 +1489,7 @@ class Relay:
         if len(self._probed_hits) >= 256:
             self._probed_hits.clear()
         self._probed_hits[stored] = (pname, now)
+        self._probe_no_verdict.pop(stored, None)
 
     def _note_bot_chats(self, listed: list) -> None:
         """Each profile's Bot Chat from profiles.list (`canonical_session`)."""
@@ -1499,27 +1544,37 @@ class Relay:
                 # Which bot: the tagged all-profiles list, and only when it misses (an old chat past
                 # the list's recent limit, a chat its profile stopped listing) a probe of the stores
                 # (see _profile_by_probe). Never a guess: resuming with the wrong profile moves the
-                # chat into that store. One id per pass: the workers and local runs a busy board
-                # keeps live take turns at the last-resort asks minutes apart, instead of every
-                # profile answering for every one of them on every pass. And the asking is remembered
-                # either way: an id every store refused is not asked again for PROBE_MISS_SECONDS,
-                # and a store that had it is not asked again about it for as long.
+                # chat into that store. A run no store ever keeps (a kanban worker's session, a
+                # `local-` run: see _never_kept) is never probed: every store answers it with a 404.
+                # Otherwise one id per pass, and the asking is remembered either way: an id every
+                # store answered 404 is not asked again for PROBE_MISS_SECONDS, and a store that
+                # had it is not asked again about it for as long. A store that did not answer gives
+                # no verdict, so that id is asked again on a later pass, up to PROBE_NO_VERDICT_LIMIT
+                # passes in a row; then it is shielded as a refusal would be.
                 pname = self.session_profile.get(stored)
                 if pname is None:
                     pname = self._probed_hit(stored)
                 elif stored in self._probed_hits:
                     del self._probed_hits[stored]  # the list's word outranks a past probe
-                if pname is None and not probed_this_pass and not self._probe_shielded(stored):
+                never_kept = pname is None and _never_kept(s, stored)
+                if pname is None and not never_kept and not probed_this_pass and not self._probe_shielded(stored):
                     probed_this_pass = True
                     self._refresh_session_profiles(profiles, force=True)
-                    pname = self.session_profile.get(stored) or self._profile_by_probe(stored, profiles)
+                    pname, refused = self.session_profile.get(stored), False
                     if pname is None:
+                        pname, refused = self._profile_by_probe(stored, profiles)
+                    if pname is not None:
+                        self._remember_probe_hit(stored, pname)
+                    elif refused:
                         self._remember_probe_miss(stored)
                     else:
-                        self._remember_probe_hit(stored, pname)
+                        self._note_no_verdict(stored)
                 if pname is None:
                     if len([p for p in profiles if p]) <= 1:
                         pname = next((p for p in profiles if p), None) or "default"
+                    elif never_kept:
+                        log.debug("not mirroring %s: no store keeps this kind of run", stored[:12])
+                        continue
                     else:
                         log.info("not mirroring %s: no profile lists it yet", stored[:12])
                         continue
@@ -1528,6 +1583,7 @@ class Relay:
     async def _attach(self, sid: str, s: dict, stored: str, pname: str) -> None:
         """Track one live session under its runtime id `sid` and mirror it in profile `pname`:
         the live list's row `s`, stored under `stored`."""
+        self._probe_no_verdict.pop(stored, None)  # placed: no count of failed probes applies
         params = {"profile": pname}
         self.attached[sid] = {"stored": stored, "title": s.get("title") or "Hermes", "profile": pname,
                               "bot": self.labels.get(pname, pname), "source": s.get("source") or "",
@@ -1582,6 +1638,8 @@ class Relay:
         if rid in self.attached:
             return rid
         stored = s.get("session_key") or s.get("stored_session_id") or rid
+        if _never_kept(s, stored):
+            return None  # no list will ever carry it: not even the once-a-minute ask
         now = time.time()
         if now - self._attach_refresh_at.get(stored, 0.0) < 60:
             return None
