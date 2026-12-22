@@ -91,6 +91,8 @@ final class HeaderHittableUITests: XCTestCase {
     func testHeaderButtonsAreHittableOverALongThread() throws {
         guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         connectIfNeeded(url: url, token: token)
+        let w = app.windows.firstMatch.frame
+        print("POSE HeaderHittableUITests window \(Int(w.width))x\(Int(w.height))")
         let text = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup'")).firstMatch
         XCTAssertTrue(text.waitForExistence(timeout: 40), "the chat list never showed the mock's chats")
         // Every tab stays mounted, so the Home page's "Since you were here" carries the same

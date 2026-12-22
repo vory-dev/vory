@@ -82,6 +82,8 @@ final class BotsChatBarUITests: XCTestCase {
         app = XCUIApplication(bundleIdentifier: e["HERMES_E2E_BUNDLE"].flatMap { $0.isEmpty ? nil : $0 } ?? "com.vorantx.vory.demo")
         app.launchArguments = ["-vory-custom-bars", "-vory-demo-gateway", url, token, "Workshop", "-companionPromptShown", "YES"]
         app.launch()
+        let w = app.windows.firstMatch.frame
+        print("POSE BotsChatBarUITests window \(Int(w.width))x\(Int(w.height))")
         XCTAssertTrue(app.buttons["chats.new"].firstMatch.waitForExistence(timeout: 40), "no chat list")
 
         // A chat open on Chats.

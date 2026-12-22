@@ -76,9 +76,9 @@ struct ConversationView: View {
     /// Open Duo held upright (`669×951`): Apple's stock horizontal navigation bar carries Back, compact bot identity,
     /// and More, and hides the stock bottom tab bar.
     private var duoUpright: Bool { model.isDuo && !model.tabBarVertical }
-    /// Open Duo on its side or as a book: the chat's name stands in a glass pill, centered over the thread in a bar of its
-    /// own (`DuoOpenPillTopBar`). The closed Duo keeps its header.
-    private var duoOpenPillBar: Bool { model.isDuo && model.tabBarVertical && wide }
+    /// The Duo with its bars in the side strip (closed, open on its side or as a book, or a split-screen pane of it): the
+    /// chat's name stands in a glass pill, centered over the thread in a bar of its own (`DuoOpenPillTopBar`).
+    private var duoOpenPillBar: Bool { model.isDuo && model.tabBarVertical }
     /// The open Duo upright's bar on an iPhone and in an iPad's narrow window, with Apple's bars on there (`StockBars`).
     private var nonDuoStockChatBar: Bool { StockBars.chatHasBar(isDuo: model.isDuo, wide: wide) }
     /// Apple's bar stands along the top of this chat.
@@ -565,9 +565,9 @@ struct ConversationView: View {
             dockPlace(chat)
         }
             .modifier(DuoOpenPillTopBar(active: duoOpenPillBar) { duoStripTitleBar(chat) })
-            // On a non-Duo one-column layout MorphTopBar draws the chat's controls; on open Duo upright
-            // the stock horizontal navigation bar carries them, on its side or as a book the pill's bar above;
-            // elsewhere (iPad, closed Duo) this header draws over the thread. With `nonDuoStockChatBar` it is as upright.
+            // On a non-Duo one-column layout MorphTopBar draws the chat's controls; on open Duo upright the stock horizontal
+            // navigation bar carries them; with the Duo's bars in the side strip (closed, on its side or as a book) the pill's
+            // bar above. Elsewhere (iPad) this header draws over the thread. With `nonDuoStockChatBar` it is as upright.
             .overlay(alignment: .top) { if !MorphTopBar.active(model) && !stockHorizontalChatBar && !duoOpenPillBar { header(chat) } }
             // Voice mode runs out of sight under its pill, and in front on its own screen.
             .overlay(alignment: .top) {
@@ -583,8 +583,8 @@ struct ConversationView: View {
     }
 
     #if os(iOS)
-    /// The pill's bar on the open Duo's side: its height and bottom edge are the header's here (the attach panel's cap, the
-    /// Voice Mode pill).
+    /// The pill's bar on the Duo with its bars in the side strip: its height and bottom edge are the header's here (the
+    /// attach panel's cap, the Voice Mode pill).
     private func duoStripTitleBar(_ chat: ChatSession) -> some View {
         DuoStripTitlePill(chat: chat, onProfile: { showProfile = true }, onRename: { renaming = true })
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if $0 < 200 { headerHeight = $0 } }
@@ -727,9 +727,9 @@ struct ConversationView: View {
         let (dockTopArg, fallback, top, fade, hdrBottom): (CGFloat, CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0, 0)
         let stockTopBar = false
         #else
-        // On the open Duo a bar insets the thread natively: upright the stock horizontal navigation bar, on its side or as
-        // a book the pill's. With `nonDuoStockChatBar` it is as upright. Everywhere else, reserve space for the floating
-        // header until measured.
+        // On the Duo a bar insets the thread natively: open upright the stock horizontal navigation bar; with its bars in
+        // the side strip (closed, on its side or as a book) the pill's. With `nonDuoStockChatBar` it is as upright.
+        // Everywhere else, reserve space for the floating header until measured.
         let stockTopBar = stockHorizontalChatBar || duoOpenPillBar
         let (dockTopArg, fallback, top, fade, hdrBottom) = (
             dockTop,
@@ -1357,8 +1357,9 @@ struct ChatHeader: View {
     /// The chat list stands beside the chat (2026-10-28, #542: no Back then): the pane starts past the window's
     /// leading safe edge, the split's list column at its side. With that column hidden the pane runs from the edge.
     private var listBeside: Bool { wide && sideFrame.minX > windowGeometry.safeArea.leading + 1 }
-    /// Closed Duo and open Duo on its side or as a book: UIKit's vertical side strip carries stock Back and More,
-    /// while `messagesSide` draws only the bot face, name/status and `ChatBand` at top-left.
+    /// The Duo with its bars in the side strip: UIKit's vertical side strip carries stock Back and More, while
+    /// `messagesSide` draws only the bot face, name/status and `ChatBand` at top-left. The chat itself shows
+    /// `DuoStripTitlePill` there (`ConversationView.duoOpenPillBar`), so only the tour's chat card reaches this.
     private var duoSide: Bool { model.tabBarVertical && StatusStrip.side(of: windowGeometry.safeArea) != nil }
     @State private var showContextPopover = false
     private var showsHeaderContextRing: Bool { ContextRingPlacement.current == .topBar }
@@ -1684,7 +1685,8 @@ struct ChatBand: View {
     }
 }
 
-/// The bar the pill stands in, on the open Duo on its side or as a book only: elsewhere the page stays as it is.
+/// The bar the pill stands in, on the Duo with its bars in the side strip only (closed, on its side or as a book):
+/// elsewhere the page stays as it is.
 private struct DuoOpenPillTopBar<Bar: View>: ViewModifier {
     var active: Bool
     @ViewBuilder var bar: () -> Bar
@@ -1698,15 +1700,17 @@ private struct DuoOpenPillTopBar<Bar: View>: ViewModifier {
     }
 }
 
-/// The chat's name on the open Duo's side or as a book: a glass pill centered over the thread, one Chat info button like
-/// the other headers' names. A tap opens Bot info and the face reacts; a long press offers Rename chat and Bot info (the
-/// Large Content Viewer at the accessibility sizes), and VoiceOver has both as actions. As tall as its text.
+/// The chat's name on the Duo with its bars in the side strip (closed, on its side or as a book): a glass pill centered
+/// over the thread, one Chat info button like the other headers' names. A tap opens Bot info and the face reacts; a long
+/// press offers Rename chat and Bot info (the Large Content Viewer at the accessibility sizes), and VoiceOver has both as
+/// actions. As tall as its text.
 private struct DuoStripTitlePill: View {
     @Bindable var chat: ChatSession
     var onProfile: () -> Void
     var onRename: () -> Void
 
     nonisolated private static let space = "duoStripHeader"
+    @Environment(\.wideLayout) private var wide
     @Environment(\.windowGeometry) private var windowGeometry
     @Environment(\.reservedRegions) private var regions
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -1790,7 +1794,8 @@ private struct DuoStripTitlePill: View {
                     Text(headline).font(.subheadline.weight(.semibold)).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                     Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
                 }
-                if typeSize < .xxxLarge, !statusLine.isEmpty {
+                // Not on the closed Duo (not wide): there the caption over the scrolled thread fails the contrast audit.
+                if wide, typeSize < .xxxLarge, !statusLine.isEmpty {
                     Text(statusLine).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }

@@ -29,6 +29,8 @@ final class FaceTapUITests: XCTestCase {
             app.launchArguments = args
         }
         app.launch()
+        let w = app.windows.firstMatch.frame
+        print("POSE FaceTapUITests window \(Int(w.width))x\(Int(w.height))")
     }
 
     private func any(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }

@@ -63,6 +63,8 @@ final class HeaderTextSizeUITests: XCTestCase {
         // The third accessibility size (AX2), well past the largest of the usual sizes.
         app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
         app.launch()
+        let w = app.windows.firstMatch.frame
+        print("POSE HeaderTextSizeUITests window \(Int(w.width))x\(Int(w.height))")
     }
 
     /// The copy on screen: every tab page is mounted, so the first match can be another one.
@@ -100,10 +102,18 @@ final class HeaderTextSizeUITests: XCTestCase {
     /// after it, and the circle on the far side (when there is one) inside the trailing edge.
     private func checkRow(back: XCUIElement, plate: XCUIElement, trailing: XCUIElement?, _ page: String) {
         let screen = app.windows.firstMatch.frame
-        XCTAssertGreaterThanOrEqual(back.frame.minX, screen.minX + 12, "\(page): Back moved toward or past the leading edge: \(back.frame) on \(screen)")
-        XCTAssertGreaterThan(back.frame.width, 0, "\(page): Back has no size")
-        XCTAssertGreaterThanOrEqual(plate.frame.minX, back.frame.maxX, "\(page): the plate runs over Back: \(plate.frame), \(back.frame)")
-        XCTAssertLessThanOrEqual(plate.frame.maxX, screen.maxX - 12, "\(page): the plate runs past the trailing edge: \(plate.frame) on \(screen)")
+        if back.frame.minX >= plate.frame.maxX {
+            // Back in the side strip at the trailing edge: the plate keeps to the chat's lane, clear of the strip.
+            XCTAssertGreaterThan(back.frame.width, 0, "\(page): Back has no size")
+            XCTAssertLessThanOrEqual(back.frame.maxX, screen.maxX, "\(page): Back runs past the trailing edge: \(back.frame) on \(screen)")
+            XCTAssertGreaterThanOrEqual(plate.frame.minX, screen.minX + 12, "\(page): the plate runs toward the leading edge: \(plate.frame) on \(screen)")
+            XCTAssertLessThanOrEqual(plate.frame.maxX, back.frame.minX - 1, "\(page): the plate runs into the strip: \(plate.frame), \(back.frame)")
+        } else {
+            XCTAssertGreaterThanOrEqual(back.frame.minX, screen.minX + 12, "\(page): Back moved toward or past the leading edge: \(back.frame) on \(screen)")
+            XCTAssertGreaterThan(back.frame.width, 0, "\(page): Back has no size")
+            XCTAssertGreaterThanOrEqual(plate.frame.minX, back.frame.maxX, "\(page): the plate runs over Back: \(plate.frame), \(back.frame)")
+            XCTAssertLessThanOrEqual(plate.frame.maxX, screen.maxX - 12, "\(page): the plate runs past the trailing edge: \(plate.frame) on \(screen)")
+        }
         if let trailing {
             XCTAssertLessThanOrEqual(trailing.frame.maxX, screen.maxX - 12, "\(page): the trailing circle moved toward or past the edge: \(trailing.frame) on \(screen)")
         }

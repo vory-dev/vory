@@ -41,6 +41,8 @@ final class ThreadLayoutUITests: XCTestCase {
             app = XCUIApplication()
         }
         app.launch()
+        let w = app.windows.firstMatch.frame
+        print("POSE ThreadLayoutUITests window \(Int(w.width))x\(Int(w.height))")
         toTheChatList()
     }
 
@@ -126,7 +128,18 @@ final class ThreadLayoutUITests: XCTestCase {
         guard let first = rows.min(by: { $0.frame.minY < $1.frame.minY }),
               let headerFrame = app.chatHeaderFrame(timeout: 2) else { XCTFail("\(label): no rows or no header"); return }
         let gap = first.frame.minY - headerFrame.maxY
-        let required: CGFloat = header.exists ? (bandFade - 1) : -0.5
+        // The band's fade is the floating header's, which holds Back and the pill with the thread running under it. The
+        // Duo's pill bar holds only the pill (`chat.header` reports the pill's own frame) and insets the thread itself, so
+        // there the first row has only to start below it.
+        let pill = app.descendants(matching: .any).matching(identifier: "chat.titlePill").firstMatch
+        let pillFrame: CGRect? = pill.exists ? pill.frame : nil
+        let pillIsHeader = pillFrame.map { p in
+            abs(p.minX - headerFrame.minX) <= 1 && abs(p.minY - headerFrame.minY) <= 1
+                && abs(p.width - headerFrame.width) <= 1 && abs(p.height - headerFrame.height) <= 1
+        } ?? false
+        let floating = header.exists && !pillIsHeader
+        let required: CGFloat = floating ? (bandFade - 1) : -0.5
+        print("THREAD-LAYOUT top \(label): \(first.id) top \(Int(first.frame.minY)) header \(headerFrame) pill \(pillFrame.map { "\($0)" } ?? "-") floating \(floating) gap \(Int(gap)) required \(Int(required))")
         if gap < required { shot("thread-top-under-band-\(label)") }
         XCTAssertGreaterThanOrEqual(gap, required, "\(label): \(first.id) starts \(Int(gap)) pt below the header (required \(Int(required)) pt)")
     }

@@ -187,7 +187,7 @@ final class DuoStockCodeUITests: XCTestCase {
         return app.keyboards.count == 0 && (keyboardOverlap() ?? 0) <= 0.5
     }
 
-    private func launchDemo(look: String, geometryProbe: Bool = true) {
+    private func launchDemo(look: String, geometryProbe: Bool = true, extra: [String] = []) {
         let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"].flatMap { $0.isEmpty ? nil : $0 }
         app = bundle.map { XCUIApplication(bundleIdentifier: $0) } ?? XCUIApplication()
         var args = [
@@ -202,6 +202,7 @@ final class DuoStockCodeUITests: XCTestCase {
         if geometryProbe {
             args.append("-vory-geometry-probe")
         }
+        args += extra
         app.launchArguments = args
         app.launch()
     }
@@ -445,6 +446,75 @@ final class DuoStockCodeUITests: XCTestCase {
         XCTAssertFalse(byID("chat.more").exists, "chat.more must be absent after popping to list")
     }
 
+    /// The closed Duo's chat has the pill bar, as the open Duo on its side does: the chat's name in a glass pill centered
+    /// over the thread, where the old header stood it at the top left. Back, the context ring and More stay on the strip.
+    func testClosedDuoChatHasThePillBar() throws {
+        let look = ProcessInfo.processInfo.environment["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"
+        launchDemo(look: look)
+        defer { app.terminate() }
+
+        guard byID("geometry.window").waitForExistence(timeout: 30) else { try voidAndSkip("no geometry.window readout") }
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Packing list' AND NOT (identifier BEGINSWITH 'chat.')")).firstMatch
+        guard row.waitForExistence(timeout: 30) else { try voidAndSkip("no demo chat row") }
+        pause(1.0)
+
+        let winFrame = app.windows.firstMatch.frame
+        let geoText = elementText("geometry.window") ?? ""
+        print("DUOSTOCK_CODE POSE closed-check window \(Int(winFrame.width))x\(Int(winFrame.height)) geometry '\(geoText)'")
+        guard winFrame.width < 550, let strip = parseStripRange(geometry: geoText, windowFrame: winFrame) else {
+            try voidAndSkip("not closed Duo pose (\(Int(winFrame.width))x\(Int(winFrame.height)), \(geoText))")
+        }
+
+        row.tap()
+        let pill = byID("chat.titlePill")
+        XCTAssertTrue(pill.waitForExistence(timeout: 20), "no chat.titlePill in the open chat")
+        XCTAssertTrue(stockChatBack.waitForExistence(timeout: 10), "no stock BackButton on the strip")
+        pause(1.5)
+
+        // The chat's width: the window less the side strip, on whichever side the strip stands.
+        let stripTrailing = strip.minX > winFrame.midX
+        let lane = stripTrailing ? (minX: winFrame.minX, maxX: strip.minX) : (minX: strip.maxX, maxX: winFrame.maxX)
+        let center = (lane.minX + lane.maxX) / 2
+        let header = byID("chat.header")
+        // The thread's first row on screen: the topmost `thread.row.*` whose top is in the window.
+        let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'thread.row.'")).allElementsBoundByIndex
+        let firstRowTop = rows.map(\.frame).filter { !$0.isEmpty && $0.minY >= winFrame.minY }.map(\.minY).min()
+        print("DUOSTOCK_CODE PILLBAR closed-\(look) pill \(formatRect(pill.frame)) header \(header.exists ? formatRect(header.frame) : "-") height \(header.exists ? Int(header.frame.height) : -1) top \(header.exists ? Int(header.frame.minY - winFrame.minY) : -1) firstRowTop \(firstRowTop.map { String(Int($0)) } ?? "-") lane \(Int(lane.minX))-\(Int(lane.maxX)) center \(Int(center))")
+        XCTAssertGreaterThan(pill.frame.minX, lane.minX + 40, "the chat's name stands at the leading edge: the old header, not the pill bar")
+        XCTAssertLessThanOrEqual(abs(pill.frame.midX - center), 12, "the chat's name isn't centered over the thread: not the pill bar")
+        XCTAssertTrue(pill.frame.maxX <= lane.maxX + 1 && pill.frame.minX >= lane.minX - 1, "chat.titlePill must stay clear of the strip")
+        // The pill's bar: `chat.header` reports the pill's frame (the id is on the bar's container, its children
+        // contained), 8 pt under the safe top (`DuoStripTitlePill`'s vertical padding).
+        let safeTop = geoText.firstMatch(of: /safe t(\d+)/).flatMap { Double($0.1) }.map { CGFloat($0) }
+        if let safeTop, header.exists {
+            XCTAssertLessThanOrEqual(abs(header.frame.minY - (winFrame.minY + safeTop + 8)), 1,
+                                     "chat.header isn't 8 pt under the safe top (t\(Int(safeTop))): not the pill's bar")
+        } else {
+            XCTFail("NOT TESTED: no safe top in the geometry readout, or no chat.header ('\(geoText)')")
+        }
+        // No navigation bar wider than half the chat's lane stands above the pill's bar (the strip's own bar is narrow).
+        let laneWidth = lane.maxX - lane.minX
+        let wideAbove = header.exists ? app.navigationBars.allElementsBoundByIndex.filter {
+            $0.exists && !$0.frame.isEmpty && $0.frame.width > laneWidth / 2 && $0.frame.minY < header.frame.minY
+        } : []
+        print("DUOSTOCK_CODE PILLBAR-TOP closed-\(look) safeTop \(safeTop.map { String(Int($0)) } ?? "-") header \(header.exists ? formatRect(header.frame) : "-") wideNavsAbove \(wideAbove.map { formatRect($0.frame) })")
+        XCTAssertTrue(wideAbove.isEmpty, "a navigation bar wider than half the lane stands above chat.header: \(wideAbove.map { formatRect($0.frame) })")
+
+        assertClosedStripOnceEach(stage: "pillbar-closed-\(look)", strip: strip, windowWidth: winFrame.width)
+        XCTAssertTrue(byID("chat.context").waitForExistence(timeout: 10), "no context ring (chat.context) on the strip")
+        XCTAssertTrue(byID("chat.more").exists, "no chat.more on the strip")
+        attachStill("duostock-code-pillbar-closed-\(look)")
+
+        // A tap on the pill opens Bot info, judged as FaceTap judges it (its Close button within 3 s).
+        let closeBefore = app.buttons["Close"].exists
+        pill.tap()
+        let botInfo = app.buttons["Close"].waitForExistence(timeout: 3)
+        print("DUOSTOCK_CODE PILLTAP closed-\(look) closeBefore \(closeBefore) botInfo \(botInfo)")
+        XCTAssertFalse(closeBefore, "a Close button stood before the tap, so the tap can't be judged")
+        XCTAssertTrue(botInfo, "a tap on chat.titlePill did not open Bot info")
+        if !closeBefore, botInfo { app.buttons["Close"].tap() }
+    }
+
     /// Standard iPhone (17 Pro): confirms MorphTopBar stays completely unchanged and no vertical strip items exist.
     func testStandardPhoneUnchanged() throws {
         let look = ProcessInfo.processInfo.environment["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"
@@ -506,8 +576,18 @@ final class DuoStockCodeUITests: XCTestCase {
     /// element is `chat.back`, `chat.more`, UIKit's own strip or overflow buttons, or any element the stock chat items add;
     /// every other issue is logged with its type, id, label and frame and not failed.
     func testChatAccessibilityAudit() throws {
+        try runChatAudit(sizeTag: "", extra: [])
+    }
+
+    /// The same audit at the largest accessibility text size (AccessibilityXXXL), set by launch argument.
+    func testChatAccessibilityAuditAtLargestText() throws {
+        try runChatAudit(sizeTag: "-ax5", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+    }
+
+    /// The chat's audit, at the text size `extra` sets; `sizeTag` follows the look in its printed lines and still names.
+    private func runChatAudit(sizeTag: String, extra: [String]) throws {
         let look = ProcessInfo.processInfo.environment["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"
-        launchDemo(look: look, geometryProbe: false)
+        launchDemo(look: look, geometryProbe: false, extra: extra)
         defer { app.terminate() }
 
         let rows = app.chatListRows(NSPredicate(format: "label CONTAINS[c] 'Packing list'"))
@@ -526,7 +606,7 @@ final class DuoStockCodeUITests: XCTestCase {
             let f = app.windows.firstMatch.frame
             try voidAndSkip("pose not known (\(Int(f.width))x\(Int(f.height)), morph.bar \(byID("morph.bar").exists), strip items \(listItems.count))")
         }
-        print("DUOSTOCK_CODE AUDIT-POSE-READ \(pose.rawValue)-\(look)")
+        print("DUOSTOCK_CODE AUDIT-POSE-READ \(pose.rawValue)-\(look)\(sizeTag)")
 
         row.tap()
         let more = byID("chat.more"), pill = byID("chat.titlePill")
@@ -548,8 +628,11 @@ final class DuoStockCodeUITests: XCTestCase {
         case .closed: back = stockChatBack
         case .openUpright, .openSide: back = nil
         }
-        print("DUOSTOCK_CODE AUDIT-POSE \(deviceTag)-\(look) window \(Int(winFrame.width))x\(Int(winFrame.height)) uikitItems=\(uikitItems.count) geometryProbe=off")
-        attachStill("duostock-code-audit-\(deviceTag)-\(look)")
+        print("DUOSTOCK_CODE AUDIT-POSE \(deviceTag)-\(look)\(sizeTag) window \(Int(winFrame.width))x\(Int(winFrame.height)) uikitItems=\(uikitItems.count) geometryProbe=off")
+        attachStill("duostock-code-audit-\(deviceTag)-\(look)\(sizeTag)")
+        if !sizeTag.isEmpty {
+            print("DUOSTOCK_CODE PILLBAR-AX5 \(pose.rawValue)-\(look) pill \(pill.exists ? formatRect(pill.frame) : "-")")
+        }
 
         let backFrame = back.flatMap { $0.exists ? $0.frame : nil }
         let toggleFrame: CGRect? = sidebarToggle.exists ? sidebarToggle.frame : nil
@@ -569,9 +652,8 @@ final class DuoStockCodeUITests: XCTestCase {
                 return (winFrame.minX, maxX)
             }
         }()
-        // The Duo's title pill counts too (the standard iPhone's morph bar title is separate), and the words inside it.
+        // The Duo's title pill counts too (the standard iPhone's morph bar title is separate), and anything inside its frame.
         let pillFrame: CGRect? = pose != .phone && pill.exists ? pill.frame : nil
-        let pillLabel = pillFrame == nil ? "" : pill.label
         let addedIDs = Set(["BackButton", "chat.back", "chat.context", "chat.more", "debug.liveactivity.count"])
             .union(pose == .phone ? [] : ["chat.titlePill"])
         let buttonTypes: Set<XCUIElement.ElementType> = [.button, .menuButton, .popUpButton]
@@ -590,13 +672,13 @@ final class DuoStockCodeUITests: XCTestCase {
                 if let bf = backFrame, nearFrame(f, bf) || (isButton && bf.insetBy(dx: -2, dy: -2).contains(f)) { return true }
                 if let cf = contextFrame, nearFrame(f, cf) || (isButton && cf.insetBy(dx: -2, dy: -2).contains(f)) { return true }
                 if let mf = moreFrame, nearFrame(f, mf) || (isButton && mf.insetBy(dx: -2, dy: -2).contains(f)) { return true }
-                if let pf = pillFrame, nearFrame(f, pf)
-                    || (pf.insetBy(dx: -2, dy: -2).contains(f) && (isButton || (!label.isEmpty && pillLabel.contains(label)))) { return true }
+                if let pf = pillFrame, nearFrame(f, pf) || pf.insetBy(dx: -2, dy: -2).contains(f) { return true }
             }
             return false
         }
 
         var totalIssues = 0
+        var noFrameIssues = 0
         var touchedIssues: [String] = []
         try app.performAccessibilityAudit { issue in
             totalIssues += 1
@@ -613,29 +695,41 @@ final class DuoStockCodeUITests: XCTestCase {
                 onToggle = self.nearFrame(ef, tf) || tf.insetBy(dx: -4, dy: -4).contains(ef)
             }
             if onToggle {
-                print("DUOSTOCK_CODE AUDIT \(deviceTag)-\(look) [TOGGLE] | \(line)")
-                print("DUOSTOCK_CODE AUDIT-TOGGLE NOT TESTED \(deviceTag)-\(look) | \(line)")
+                print("DUOSTOCK_CODE AUDIT \(deviceTag)-\(look)\(sizeTag) [TOGGLE] | \(line)")
+                print("DUOSTOCK_CODE AUDIT-TOGGLE NOT TESTED \(deviceTag)-\(look)\(sizeTag) | \(line)")
                 return true
             }
             let touched = isTouchedElement(id: id, label: label, frame: f, type: elType)
-            print("DUOSTOCK_CODE AUDIT \(deviceTag)-\(look) [\(touched ? "TOUCHED" : "OTHER")] | \(line)")
+            print("DUOSTOCK_CODE AUDIT \(deviceTag)-\(look)\(sizeTag) [\(touched ? "TOUCHED" : "OTHER")] | \(line)")
             if touched {
                 touchedIssues.append(line)
+            } else if f.map({ $0.isEmpty }) ?? true {
+                // An issue the audit can't place stays OTHER, and is counted.
+                noFrameIssues += 1
             }
             return true
         }
-        print("DUOSTOCK_CODE AUDIT-DONE \(deviceTag)-\(look) | total=\(totalIssues) touched=\(touchedIssues.count)")
-        XCTAssertTrue(touchedIssues.isEmpty, "Accessibility audit flagged touched bar/strip controls on \(deviceTag)-\(look): \(touchedIssues)")
-        assertRowTopClearsChrome(pose: pose, look: look, deviceTag: deviceTag)
+        print("DUOSTOCK_CODE AUDIT-DONE \(deviceTag)-\(look)\(sizeTag) | total=\(totalIssues) touched=\(touchedIssues.count) noframe=\(noFrameIssues)")
+        if noFrameIssues > 0 {
+            print("DUOSTOCK_CODE AUDIT-NOFRAME NOT TESTED \(deviceTag)-\(look)\(sizeTag) | \(noFrameIssues) issue(s) the audit could not place")
+        }
+        XCTAssertTrue(touchedIssues.isEmpty, "Accessibility audit flagged touched bar/strip controls on \(deviceTag)-\(look)\(sizeTag): \(touchedIssues)")
+        assertRowTopClearsChrome(pose: pose, look: look, deviceTag: deviceTag, sizeTag: sizeTag)
     }
 
     /// Verifies on Duo poses that scrolling to the top of the thread leaves the first row clear of the chat column's
-    /// top chrome (title pill or horizontal chat navigation bar) within 0.5 pt. Logs NOT TESTED on non-Duo phones, and
-    /// fails with NOT TESTED whenever chrome, rows, or required downward scrolling on overflowed threads cannot be judged.
-    private func assertRowTopClearsChrome(pose: ChatPose, look: String, deviceTag: String) {
-        let poseTag = "\(pose.rawValue)-\(look)"
+    /// top chrome (title pill or horizontal chat navigation bar) within 0.5 pt. Logs NOT TESTED and returns early on
+    /// non-Duo phones and with a size tag (the largest text sizes); otherwise fails with NOT TESTED whenever chrome, rows,
+    /// or required downward scrolling on overflowed threads cannot be judged.
+    private func assertRowTopClearsChrome(pose: ChatPose, look: String, deviceTag: String, sizeTag: String) {
+        let poseTag = "\(pose.rawValue)-\(look)\(sizeTag)"
         if pose == .phone {
             print("DUOSTOCK_CODE ROWTOP NOT TESTED \(poseTag) | \(deviceTag): Duo poses only")
+            return
+        }
+        // At the largest text sizes the thread is longer than the shared check's swipes reach; it isn't judged there.
+        if !sizeTag.isEmpty {
+            print("DUOSTOCK_CODE ROWTOP NOT TESTED \(poseTag) | \(deviceTag): the top isn't within reach at this text size")
             return
         }
 
