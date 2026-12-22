@@ -307,13 +307,13 @@ final class DuoPageButtonsUITests: XCTestCase {
         ]
 
         // With four tabs with Settings (Settings root), work pages live under Settings › More if `settings.row.more` exists.
-        var enteredMoreUnder80 = false
+        var enteredMoreUnderSettings = false
         if !isMoreRoot && byID("settings.row.more").exists {
-            if findAndTapRow(ids: ["settings.row.more"], topAnchors: rootAnchors, pageName: "more80") {
-                enteredMoreUnder80 = true
+            if findAndTapRow(ids: ["settings.row.more"], topAnchors: rootAnchors, pageName: "more-under-settings") {
+                enteredMoreUnderSettings = true
             }
         }
-        let workAnchors = enteredMoreUnder80 ? ["settings.row.projects", "settings.row.cron"] : rootAnchors
+        let workAnchors = enteredMoreUnderSettings ? ["settings.row.projects", "settings.row.cron"] : rootAnchors
 
         var skippedRows: [String] = []
         for spec in workPages {
@@ -337,8 +337,8 @@ final class DuoPageButtonsUITests: XCTestCase {
                 skippedRows.append(spec.name)
             }
         }
-        if enteredMoreUnder80 {
-            _ = tapBack(waitFor: rootAnchors, stage: "more80")
+        if enteredMoreUnderSettings {
+            _ = tapBack(waitFor: rootAnchors, stage: "more-under-settings")
         }
 
         // 3. API Keys & Environment (under Settings; with five tabs with More, step into More › Settings first).

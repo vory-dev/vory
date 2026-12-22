@@ -2359,7 +2359,7 @@ final class DuoStockTabsUITests: XCTestCase {
                 }
                 // Inside the upright sidebar column, audit top-bar/navigation chrome (including the "Chats" title and
                 // search bar) and bar buttons, while leaving chat preview cells and the list's Scheduled section header
-                // logged as [OTHER] (matching Audit81ScreensUITests).
+                // logged as [OTHER] (matching ScreenAuditsUITests).
                 let inChatCell = f.map { rect in !rect.isEmpty && chatCells.contains(where: { $0.insetBy(dx: -2, dy: -2).contains(rect) }) } ?? false
                 let inScheduledRow = (scheduledFrame != nil && f != nil && !f!.isEmpty
                     && scheduledFrame!.insetBy(dx: -2, dy: -2).contains(f!))

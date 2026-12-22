@@ -1,7 +1,7 @@
 import XCTest
 
-/// Visual and behavioral check of the iPhone Duo's tab-bar hide fix on both build 81 (five tabs)
-/// and build 80 (four tabs) in the same poses:
+/// Visual and behavioral check of the iPhone Duo's tab-bar hide fix on both the five-tab layout
+/// and the four-tab layout in the same poses:
 /// 1. `testColdLaunchAndTabReturnLook` (closed Duo and open Duo upright):
 ///    - Cold launch directly into a chat (`-vory-test-open-chat`), attaches screenshots at arrival
 ///      and after settling, and verifies no crash and no hittable tab bar over the open chat.
@@ -14,7 +14,7 @@ import XCTest
 /// 3. `testTabBarStaysInSightOverPageLeftOpen` (closed Duo):
 ///    - Leaves Home's Settings page open, opens a chat on Chats (via row, link, and cold start),
 ///      returns to Home via `vory://home`, and verifies every tab stays visible and tappable over
-///      the page left open (auto-detecting 5 tabs on 81 vs 4 tabs on 80).
+///      the page left open (auto-detecting the five-tab or the four-tab layout).
 @MainActor
 final class DuoHideLookUITests: XCTestCase {
     private var app: XCUIApplication!

@@ -1,14 +1,15 @@
 import XCTest
 
-/// Accessibility audits for the screens changed in build 81, one launch per screen, light look only.
+/// Accessibility audits for the More and Settings pages (Gateways and Haptics too), the lock screen, the chat
+/// list beside a chat and the five-tab bar, one launch per screen, light look only.
 /// Uses seven separate per-category `performAccessibilityAudit` calls with one retry on XCTest timeout
-/// error `-56`, printing every finding (`AUDIT81 FINDING ...`) and summarizing answered parts
-/// (`AUDIT81 DONE ...`). Any category that gives up twice fails as NOT TESTED.
+/// error `-56`, printing every finding (`SCREENAUDIT FINDING ...`) and summarizing answered parts
+/// (`SCREENAUDIT DONE ...`). Any category that gives up twice fails as NOT TESTED.
 ///
-/// Includes `testProChatBackAudit`, which runs green on L6 and fails with `id 'chat.back' label ''`
-/// on the broken-back copy (`80-audits-broken-back.r1.patch`) as proof the audit can fail.
+/// Includes `testProChatBackAudit`, which fails with `id 'chat.back' label ''` when the chat's Back
+/// button loses its label, as proof the audit can fail.
 @MainActor
-final class Audit81ScreensUITests: XCTestCase {
+final class ScreenAuditsUITests: XCTestCase {
     private var app: XCUIApplication!
 
     private static let auditKinds: [(name: String, type: XCUIAccessibilityAuditType)] = [
@@ -77,7 +78,7 @@ final class Audit81ScreensUITests: XCTestCase {
             if sw.moved { movedAny = true }
         }
         if !ok() && !movedAny {
-            print("AUDIT81 SWIPE NOT MOVED: element did not appear and page did not move")
+            print("SCREENAUDIT SWIPE NOT MOVED: element did not appear and page did not move")
         }
         return ok()
     }
@@ -91,7 +92,7 @@ final class Audit81ScreensUITests: XCTestCase {
         allowContrastGiveUp: Bool = false,
         shouldFail: @escaping (_ id: String, _ label: String, _ type: XCUIElement.ElementType, _ frame: CGRect, _ desc: String) -> Bool
     ) throws {
-        let pictureOK = attach("audit81-\(screen)")
+        let pictureOK = attach("screenaudit-\(screen)")
         var seenLines = Set<String>()
         var answered: [String] = []
         var flagged: [String] = []
@@ -129,33 +130,33 @@ final class Audit81ScreensUITests: XCTestCase {
                         }
                         let mark = fails ? "FAIL" : (isContrast ? "CONTRAST" : "OTHER")
                         let line = "\(kind.name) '\(desc)' type \(elType.rawValue) id '\(id)' label '\(label)' frame \(frame)"
-                        print("AUDIT81 FINDING \(screen) [\(mark)] \(line)")
+                        print("SCREENAUDIT FINDING \(screen) [\(mark)] \(line)")
                         if fails { flagged.append(line) }
                         return true
                     }
                     done = true
-                    print(String(format: "AUDIT81 PART %@ %@ | %.1fs answered", screen, kind.name, Date().timeIntervalSince(t0)))
+                    print(String(format: "SCREENAUDIT PART %@ %@ | %.1fs answered", screen, kind.name, Date().timeIntervalSince(t0)))
                 } catch let error as NSError where error.domain == "com.apple.xcode.xctest.accessibilityAudit" && error.code == -56 {
-                    print(String(format: "AUDIT81 PART %@ %@ | %.1fs gave up (%d/%d)", screen, kind.name, Date().timeIntervalSince(t0), attempt, maxAttempts))
+                    print(String(format: "SCREENAUDIT PART %@ %@ | %.1fs gave up (%d/%d)", screen, kind.name, Date().timeIntervalSince(t0), attempt, maxAttempts))
                 }
             }
             if done {
                 answered.append(kind.name)
             } else if kind.type == .contrast && allowContrastGiveUp {
                 contrastGaveUp = true
-                print(String(format: "AUDIT81 PART %@ contrast | gave up after %.1fs (other parts kept)", screen, Date().timeIntervalSince(kindStart)))
+                print(String(format: "SCREENAUDIT PART %@ contrast | gave up after %.1fs (other parts kept)", screen, Date().timeIntervalSince(kindStart)))
             } else {
-                DuoTestHelpers.captureFailureDiagnostics(self, tag: "audit81-giveup-\(screen)-\(kind.name)", app: app)
+                DuoTestHelpers.captureFailureDiagnostics(self, tag: "screenaudit-giveup-\(screen)-\(kind.name)", app: app)
                 throw XCTSkip("NOT TESTED: \(screen) audit gave up on \(kind.name)")
             }
         }
 
         let contrastNote = contrastGaveUp ? " contrastGaveUp=yes" : ""
-        print("AUDIT81 DONE \(screen) | parts=\(answered.count)/7 findings=\(seenLines.count) contrast=\(contrastCount) flagged=\(flagged.count)\(contrastNote)")
+        print("SCREENAUDIT DONE \(screen) | parts=\(answered.count)/7 findings=\(seenLines.count) contrast=\(contrastCount) flagged=\(flagged.count)\(contrastNote)")
         if !flagged.isEmpty {
-            DuoTestHelpers.captureFailureDiagnostics(self, tag: "audit81-fail-\(screen)", app: app)
+            DuoTestHelpers.captureFailureDiagnostics(self, tag: "screenaudit-fail-\(screen)", app: app)
         }
-        XCTAssertTrue(flagged.isEmpty, "AUDIT81 \(screen) flagged: \(flagged.joined(separator: " | "))")
+        XCTAssertTrue(flagged.isEmpty, "SCREENAUDIT \(screen) flagged: \(flagged.joined(separator: " | "))")
         if !pictureOK {
             throw XCTSkip("NOT TESTED: \(screen) audit picture was flat")
         }
@@ -169,7 +170,7 @@ final class Audit81ScreensUITests: XCTestCase {
         else if f.width >= 600, f.width < 700, f.height > f.width { kind = "open-upright" }
         else if f.width > f.height, f.height < 700 { kind = "open-side" }
         else { kind = "other" }
-        print("AUDIT81 POSE \(screen) \(kind) window \(Int(f.width))x\(Int(f.height))")
+        print("SCREENAUDIT POSE \(screen) \(kind) window \(Int(f.width))x\(Int(f.height))")
     }
 
     // MARK: - 1. More (Duo or 17 Pro)
@@ -202,13 +203,13 @@ final class Audit81ScreensUITests: XCTestCase {
         if byID("more.row.settings").waitForExistence(timeout: 15) {
             let row = byID("more.row.settings")
             guard bringClear(row) else {
-                DuoTestHelpers.captureFailureDiagnostics(self, tag: "audit81-settings-no-more-row", app: app)
+                DuoTestHelpers.captureFailureDiagnostics(self, tag: "screenaudit-settings-no-more-row", app: app)
                 throw XCTSkip("NOT TESTED: more.row.settings not hittable")
             }
             row.tap()
         }
         guard byID("settings.row.gateways").waitForExistence(timeout: 20) else {
-            DuoTestHelpers.captureFailureDiagnostics(self, tag: "audit81-settings-not-open", app: app)
+            DuoTestHelpers.captureFailureDiagnostics(self, tag: "screenaudit-settings-not-open", app: app)
             throw XCTSkip("NOT TESTED: Settings page did not open")
         }
         pause(1.0)
