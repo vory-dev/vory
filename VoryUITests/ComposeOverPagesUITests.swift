@@ -100,8 +100,7 @@ final class ComposeOverPagesUITests: XCTestCase {
             .flatMap { $0.isEmpty ? nil : $0 } ?? "com.vorantx.vory.demo"
     }
 
-    /// `popProbe` adds the app's own readout of the swipe back (`debug.popprobe`), for the tests that swipe.
-    private func launchOnSettings(_ step: String, popProbe: Bool = false) throws {
+    private func launchOnSettings(_ step: String) throws {
         let env = ProcessInfo.processInfo.environment
         guard let url = env["HERMES_E2E_URL"], let token = env["HERMES_E2E_TOKEN"],
               !url.isEmpty, !token.isEmpty else {
@@ -118,7 +117,7 @@ final class ComposeOverPagesUITests: XCTestCase {
             "-launchTab", "settings",
             "-restore.openChat", "none",
             "-colorSchemePreference", "light",
-        ] + (popProbe ? ["-vory-pop-probe"] : [])
+        ]
         app.launch()
 
         guard waitUntil(15, { self.app.windows.firstMatch.exists && self.app.windows.firstMatch.frame.width > 0 }) else {
@@ -372,7 +371,6 @@ final class ComposeOverPagesUITests: XCTestCase {
             }
             back.tap()
         case .leftEdgeSwipe:
-            if number == 1 { readPopProbe(step) }
             edgeSwipe(to: 0.8)
         }
     }
@@ -384,13 +382,6 @@ final class ComposeOverPagesUITests: XCTestCase {
         let end = app.coordinate(withNormalizedOffset: CGVector(dx: share, dy: 0.5))
         start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
         pause(1.5)
-    }
-
-    /// Prints what the app says about the swipe back right before it's tried. Judges nothing.
-    private func readPopProbe(_ step: String) {
-        let probe = byID("debug.popprobe")
-        let label = probe.waitForExistence(timeout: 5) ? probe.label : "not there"
-        say(step, "READ", "pop probe before the swipe: \(label)")
     }
 
     /// Performs Back 1 from the chat and judges the settled page strictly:
@@ -454,7 +445,7 @@ final class ComposeOverPagesUITests: XCTestCase {
         method: BackMethod,
         message: String
     ) throws {
-        try launchOnSettings(step, popProbe: method == .leftEdgeSwipe)
+        try launchOnSettings(step)
         try openAbout(step)
         if twoDeep {
             try openAcknowledgements(step)
@@ -518,7 +509,7 @@ final class ComposeOverPagesUITests: XCTestCase {
     }
 
     private func runControl(step: String, method: BackMethod, message: String) throws {
-        try launchOnSettings(step, popProbe: method == .leftEdgeSwipe)
+        try launchOnSettings(step)
         let beforeCompose = frontPage()
         say(step, "READ", "before New Message: page='\(beforeCompose)'")
         guard beforeCompose == "Settings" else {
@@ -529,7 +520,7 @@ final class ComposeOverPagesUITests: XCTestCase {
         // (strip or open) keeps its plain tap, the sheet over the tab (DuoTabView.swift:342-344).
         if case .system = app.barRead(timeout: 2), !DuoTestHelpers.isOpenDuo(app) {
             try plainTapStartsABlankChat(step)
-            try launchOnSettings(step, popProbe: method == .leftEdgeSwipe)
+            try launchOnSettings(step)
             let again = frontPage()
             say(step, "READ", "before New Message, a fresh start: page='\(again)'")
             guard again == "Settings" else {
@@ -659,11 +650,10 @@ final class ComposeOverPagesUITests: XCTestCase {
     /// New Message -> chat -> Back (button) to About -> Back (button) to Settings.
     func testHalfSwipeThenNewMessage() throws {
         let step = "half_swipe"
-        try launchOnSettings(step, popProbe: true)
+        try launchOnSettings(step)
         try openAbout(step)
 
         // The swipe proves itself first: the whole way, it leads back to Settings.
-        readPopProbe(step)
         edgeSwipe(to: 0.8)
         let afterWhole = try settledFrontPage(step, after: "whole swipe")
         say(step, "READ", "after whole swipe: page='\(afterWhole)'")

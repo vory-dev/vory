@@ -359,7 +359,17 @@ final class PageOwnButtonsUITests: XCTestCase {
         let newTask = any("board.new"), options = any("board.options")
         XCTAssertTrue(newTask.waitForExistence(timeout: 10) && newTask.isHittable, "no New Task in the bar")
         XCTAssertTrue(options.exists && options.isHittable, "no Board options in the bar")
-        // One board, so no board picker (KanbanView.swift:230): a second board would add "Choose a board".
+        // One board, so no board picker (KanbanView.swift:230): a second board would add "Choose a board". The page's
+        // title is the chosen board's name only once the gateway's list of boards is read (KanbanView.swift:47; "Board"
+        // before), and an empty list shows no picker either: so the board's name first, then the picker's absence.
+        let named = NSPredicate(format: "label == 'Default' OR identifier == 'Default'")
+        func titled() -> Bool {
+            app.navigationBars.matching(named).firstMatch.exists || app.navigationBars.staticTexts["Default"].exists
+                || (any("morph.title").exists && any("morph.title").label == "Default")
+        }
+        let until = Date().addingTimeInterval(15)
+        while !titled() && Date() < until { pause(0.5) }
+        XCTAssertTrue(titled(), "the Board's title never read the mock's board name, so its list of boards wasn't shown read")
         XCTAssertFalse(app.buttons["Choose a board"].firstMatch.exists, "the board picker shows with one board")
         shot("435-iphone-settings-board-one")
         try checkBar("board.new", "Add task", page: "Board, one board")

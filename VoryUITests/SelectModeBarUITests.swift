@@ -47,23 +47,29 @@ final class SelectModeBarUITests: XCTestCase {
     }
 
     /// A selection action by its id or its words: in the bar, or else in the bar's overflow menu, which this opens.
-    /// `opened` is the overflow button when the menu was opened, for `close`.
-    private func selectionAction(_ id: String, _ word: String) -> (item: XCUIElement?, opened: XCUIElement?) {
+    /// `opened` is whether the overflow menu was opened, for `close`.
+    private func selectionAction(_ id: String, _ word: String) -> (item: XCUIElement?, opened: Bool) {
         let match = NSPredicate(format: "identifier == %@ OR label == %@", id, word)
         func reachable() -> XCUIElement? {
             app.buttons.matching(match).allElementsBoundByIndex.first { $0.exists && $0.isHittable && $0.frame.minY < 140 }
         }
-        if let inBar = reachable() { return (inBar, nil) }
-        guard let more = overflowButton() else { return (nil, nil) }
+        if let inBar = reachable() { return (inBar, false) }
+        guard let more = overflowButton() else { return (nil, false) }
         more.tap(); pause(1)
         let inMenu = app.buttons.matching(match).allElementsBoundByIndex.first { $0.exists && $0.isHittable }
-        return (inMenu, more)
+        return (inMenu, true)
     }
 
-    /// Closes the overflow menu `selectionAction` opened: a tap outside the menu, on its own button.
-    private func close(_ opened: XCUIElement?) {
-        guard let opened else { return }
-        opened.tap(); pause(1)
+    /// Closes the overflow menu `selectionAction` opened, by a tap well outside it: low in the window's trailing side,
+    /// over the detail column on an iPad, far from the bar, the menu under it and the list. Never a tap where the
+    /// overflow button stood: the open menu covers that spot, and a tap there can press one of its items. The menu is
+    /// gone when the overflow button is hittable again.
+    private func close(_ opened: Bool) {
+        guard opened else { return }
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.92)).tap(); pause(1)
+        let closed = overflowButton() != nil
+        print("SELECT-MENU closed by a tap outside it: \(closed)")
+        XCTAssertTrue(closed, "the overflow menu stayed open after a tap outside it")
     }
 
     /// The bar's visible title: `morph.title` under custom bars, else the navigation bar's title text under stock bars.

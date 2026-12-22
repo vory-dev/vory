@@ -1,12 +1,12 @@
 import XCTest
 
-/// "No chat selected" with the chat list hidden, on a wide iPad window (#972): a swipe to the right brings the list back, and
-/// with the list shown the same swipe changes nothing. Apple's split view first: no code of Vory's is behind the swipe this
-/// test makes. Then the accessibility audit, for the gate's three types, on the placeholder with the list hidden.
+/// "No chat selected" with the chat list hidden, on a wide iPad window (#972): Apple's split view edge swipe brings the list
+/// back, and with the list shown a swipe on the placeholder changes nothing. No code of Vory's is behind the swipe this test
+/// makes. Then the accessibility audit, for the gate's three types, on the placeholder with the list hidden.
 ///
-/// The swipes are drags of the test's own inside the app's window, from 10 points in from its leading edge and then across
-/// the placeholder: never a press on the system's screen edge, and no simulator setting changes. Each step prints
-/// "NOCHATSWIPE <step> …"; one whose state isn't there fails NOT TESTED, never passes.
+/// The edge swipe is a quick drag of the test's own from 1 point in from the window's leading edge, with no hold; no
+/// simulator setting changes. Each step prints "NOCHATSWIPE <step> ..."; one whose state isn't there fails NOT TESTED, never
+/// passes.
 @MainActor
 final class NoChatSwipeUITests: XCTestCase {
     private var app: XCUIApplication!
@@ -44,12 +44,13 @@ final class NoChatSwipeUITests: XCTestCase {
         return listShown() == shown
     }
 
-    /// A drag to the right from `x` (window points) at the window's middle height, 320 points long.
+    /// A quick drag to the right from `x` (window points) at the window's middle height, 320 points long, with no hold at
+    /// the start or the end.
     private func dragRight(from x: CGFloat) {
         let w = app.windows.firstMatch
         let frame = w.frame
         let start = w.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x - frame.minX, dy: frame.height / 2))
-        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 320, dy: 0)), withVelocity: .fast, thenHoldForDuration: 0)
+        start.press(forDuration: 0.01, thenDragTo: start.withOffset(CGVector(dx: 320, dy: 0)), withVelocity: .fast, thenHoldForDuration: 0)
         pause(1.2)
     }
 
@@ -82,18 +83,12 @@ final class NoChatSwipeUITests: XCTestCase {
         try hide()
         try audit()
 
-        // From 10 points in from the window's leading edge, then across the placeholder.
-        dragRight(from: win.minX + 10)
+        // Apple's edge swipe: from 1 point in from the window's leading edge.
+        dragRight(from: win.minX + 1)
         let byEdge = list(shown: true, within: 3)
         print("NOCHATSWIPE edge revealed=\(byEdge)")
-        var byContent = false
-        if !byEdge {
-            dragRight(from: win.minX + win.width * 0.3)
-            byContent = list(shown: true, within: 3)
-            print("NOCHATSWIPE content revealed=\(byContent)")
-        }
-        XCTAssertTrue(byEdge || byContent, "Neither swipe brought the hidden list back on \"No chat selected\"")
-        guard byEdge || byContent else { return }
+        XCTAssertTrue(byEdge, "The edge swipe didn't bring the hidden list back on \"No chat selected\"")
+        guard byEdge else { return }
 
         // With the list shown, the same swipe on the placeholder changes nothing.
         let shownAt = placeholder.frame

@@ -117,11 +117,14 @@ final class FormSwipeUITests: XCTestCase {
         XCTAssertTrue(any("chat.dock").waitForExistence(timeout: 20), "the chat did not open")
         pause(1.5)
         // Beside the list (a wide iPad) the list never left: the chat's own Back is the way back there (kept by design,
-        // ConversationView.swift:844). In one column, the edge swipe, as before. Beside means the row ends left of the
-        // chat's dock: on a phone the row can still read as hittable under the pushed chat.
+        // ConversationView.swift:844). In one column, the edge swipe, as before. Beside means a row with the chat's name
+        // ends left of the chat's dock: on a phone the row can still read as hittable under the pushed chat, and on an iPad
+        // the open chat's own title carries the same name in the detail column.
         let dock = any("chat.dock")
-        let beside = row.exists && row.isHittable && dock.exists && row.frame.maxX <= dock.frame.minX
-        print("FORMSWIPE chat open: list row \(beside ? "beside it" : "gone"), row \(row.exists ? "\(row.frame)" : "-"), dock \(dock.exists ? "\(dock.frame)" : "-"), chat.back \(any("chat.back").exists)")
+        let named = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup'")).allElementsBoundByIndex
+        let listRow = named.first { $0.exists && $0.isHittable && dock.exists && $0.frame.maxX <= dock.frame.minX }
+        let beside = listRow != nil
+        print("FORMSWIPE chat open: list row \(beside ? "beside it" : "gone"), named \(named.filter(\.exists).map { "\($0.frame)" }), dock \(dock.exists ? "\(dock.frame)" : "-"), chat.back \(any("chat.back").exists)")
         if beside {
             let back = any("chat.back")
             XCTAssertTrue(back.waitForExistence(timeout: 5), "a chat beside the list has no Back")
