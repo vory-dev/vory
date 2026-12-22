@@ -38,6 +38,34 @@ final class SelectModeBarUITests: XCTestCase {
             .sorted { $0.frame.minX < $1.frame.minX }
     }
 
+    /// The select bar's own overflow (Apple's "More" when the bar runs short of room): a button in Done's row.
+    private func overflowButton() -> XCUIElement? {
+        let done = app.buttons["chats.select.done"].firstMatch
+        guard done.exists else { return nil }
+        return app.buttons.matching(NSPredicate(format: "label == 'More'")).allElementsBoundByIndex
+            .first { $0.exists && $0.isHittable && $0.frame.minY < done.frame.maxY && done.frame.minY < $0.frame.maxY }
+    }
+
+    /// A selection action by its id or its words: in the bar, or else in the bar's overflow menu, which this opens.
+    /// `opened` is the overflow button when the menu was opened, for `close`.
+    private func selectionAction(_ id: String, _ word: String) -> (item: XCUIElement?, opened: XCUIElement?) {
+        let match = NSPredicate(format: "identifier == %@ OR label == %@", id, word)
+        func reachable() -> XCUIElement? {
+            app.buttons.matching(match).allElementsBoundByIndex.first { $0.exists && $0.isHittable && $0.frame.minY < 140 }
+        }
+        if let inBar = reachable() { return (inBar, nil) }
+        guard let more = overflowButton() else { return (nil, nil) }
+        more.tap(); pause(1)
+        let inMenu = app.buttons.matching(match).allElementsBoundByIndex.first { $0.exists && $0.isHittable }
+        return (inMenu, more)
+    }
+
+    /// Closes the overflow menu `selectionAction` opened: a tap outside the menu, on its own button.
+    private func close(_ opened: XCUIElement?) {
+        guard let opened else { return }
+        opened.tap(); pause(1)
+    }
+
     /// The bar's visible title: `morph.title` under custom bars, else the navigation bar's title text under stock bars.
     private func barTitle() -> String {
         let morph = app.staticTexts["morph.title"].firstMatch
@@ -82,13 +110,20 @@ final class SelectModeBarUITests: XCTestCase {
         for gone in ["New bot", "Sort", "Filters", "View"] {
             XCTAssertFalse(controls.contains { $0.label == gone }, "\(gone) is still in the bar while selecting")
         }
-        for (a, b) in zip(controls, controls.dropFirst()) {
+        // Overlap only within one row: on an iPad the tab bar stands at the top, a row above the select bar.
+        for (i, a) in controls.enumerated() {
+            guard let b = controls.dropFirst(i + 1).first(where: { $0.frame.minY < a.frame.maxY && a.frame.minY < $0.frame.maxY }) else { continue }
             XCTAssertLessThanOrEqual(a.frame.maxX, b.frame.minX + 1, "\(a.label) and \(b.label) overlap in the bar")
         }
         // VoiceOver: Done first, then the actions.
         let labels = controls.map(\.label)
         XCTAssertEqual(labels.first, "Done")
-        XCTAssertTrue(labels.contains("Archive") && labels.contains("Delete"), "missing Archive/Delete in select bar: \(labels)")
+        // Archive and Delete are in the bar, or in its overflow when the bar is short of room.
+        for (id, word) in [("chats.select.archive", "Archive"), ("chats.select.delete", "Delete")] where !labels.contains(word) {
+            let (item, opened) = selectionAction(id, word)
+            XCTAssertNotNil(item, "\(word) is neither in the select bar nor in its overflow: \(labels)")
+            close(opened)
+        }
         try app.performAccessibilityAudit(for: [.sufficientElementDescription, .hitRegion, .elementDetection]) { issue in
             print("SELECT-AUDIT '\(issue.compactDescription)' label '\(issue.element?.label ?? "")' id '\(issue.element?.identifier ?? "")'")
             // Fail on anything in the bar's band.
@@ -158,11 +193,12 @@ final class SelectModeBarUITests: XCTestCase {
         continueAfterFailure = true
         try launchOnChats()
         select(from: "Rewrite the nightly export job")
-        let archive = app.buttons["chats.select.archive"].firstMatch
 
         reveal("Backup verification").tap(); pause(1)
         XCTAssertEqual(barTitle(), "2 Selected", "a tap did not pick the row")
-        XCTAssertTrue(archive.isEnabled, "Archive is off with two picked")
+        let (archive, opened) = selectionAction("chats.select.archive", "Archive")
+        XCTAssertTrue(archive?.isEnabled == true, "Archive is off with two picked")
+        close(opened)
         reveal("Backup verification").tap(); pause(1)
         XCTAssertEqual(barTitle(), "1 Selected", "a second tap did not unpick the row")
         shot("select-tap-toggles")
@@ -179,9 +215,10 @@ final class SelectModeBarUITests: XCTestCase {
         XCTAssertTrue(["1 Selected", "2 Selected"].contains(title), "Select mode left after the long press: \(title)")
         if title == "2 Selected" { reveal("Rotate the API keys").tap(); pause(1) }
 
-        // A swipe: no Delete or Archive of the row's own (the bar's are the selection's).
+        // A swipe: no Delete or Archive of the row's own (the bar's are the selection's, in the bar or its overflow).
         reveal("Rotate the API keys").swipeLeft(); pause(1)
-        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == 'Delete'")).count, 1, "a swipe in Select mode showed the row's Delete")
+        let rowDelete = app.buttons.matching(NSPredicate(format: "label == 'Delete' AND NOT (identifier BEGINSWITH 'chats.select')"))
+        XCTAssertEqual(rowDelete.count, 0, "a swipe in Select mode showed the row's Delete")
         shot("select-swipe")
         app.buttons["chats.select.done"].firstMatch.tap(); pause(1)
     }
@@ -194,7 +231,10 @@ final class SelectModeBarUITests: XCTestCase {
         reveal("Trim the CI cache").tap(); pause(1)
         XCTAssertEqual(barTitle(), "2 Selected")
         shot("select-two-picked")
-        app.buttons["chats.select.archive"].firstMatch.tap(); pause(3)
+        guard let archive = selectionAction("chats.select.archive", "Archive").item else {
+            return XCTFail("Archive is neither in the select bar nor in its overflow")
+        }
+        archive.tap(); pause(3)
         shot("select-after-archive")
         // The picked two are archived (the list shows archived chats by default, marked
         // "Archived"); the rest are not.
@@ -217,7 +257,10 @@ final class SelectModeBarUITests: XCTestCase {
         select(from: "Standup notes")
         reveal("Trim the CI cache").tap(); pause(1)
         XCTAssertEqual(barTitle(), "2 Selected")
-        app.buttons["chats.select.delete"].firstMatch.tap()
+        guard let delete = selectionAction("chats.select.delete", "Delete").item else {
+            return XCTFail("Delete is neither in the select bar nor in its overflow")
+        }
+        delete.tap()
         let confirm = app.alerts.firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 5), "Delete did not ask first")
         confirm.buttons["Delete"].tap(); pause(3)
@@ -242,7 +285,10 @@ final class SelectModeBarUITests: XCTestCase {
         continueAfterFailure = true
         try launchOnChats()
         select(from: "Standup notes")
-        app.buttons["chats.select.delete"].firstMatch.tap()
+        guard let delete = selectionAction("chats.select.delete", "Delete").item else {
+            return XCTFail("Delete is neither in the select bar nor in its overflow")
+        }
+        delete.tap()
         let confirm = app.alerts.firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 5), "Delete did not ask first")
         confirm.buttons["Delete"].tap()

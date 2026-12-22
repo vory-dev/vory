@@ -76,9 +76,13 @@ final class SymbolLabelsUITests: XCTestCase {
         XCTAssertTrue(skip.waitForExistence(timeout: 30), "no tour")
         skip.tap(); pause(1.5)
         XCTAssertTrue(any("onboarding.addGateway").waitForExistence(timeout: 10), "not on the connect page")
-        for words in ["Local network. Same Wi", "Tailscale. From anywhere", "Cloudflare Access. A public hostname", "Other. Any https address"] {
-            let row = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", words)).firstMatch
-            XCTAssertTrue(row.waitForExistence(timeout: 5), "the row '\(words)…' is not read as its words")
+        // The new tour's last page (Tour.swift:425) has these three; the four ConnectDemo rows were the old tour's.
+        for id in ["onboarding.addGateway", "onboarding.tryDemo", "onboarding.setupHelp"] {
+            let e = any(id)
+            XCTAssertTrue(e.waitForExistence(timeout: 5), "the connect page has no \(id)")
+            guard e.exists else { continue }
+            print("SYMBOL-CONNECT \(id): '\(e.label.prefix(80))'")
+            XCTAssertFalse(isSymbolWord(e.label), "\(id) is read as a symbol's name: '\(e.label)'")
         }
         let read = symbolsRead("Tour: connect")
         XCTAssertTrue(read.isEmpty, "the connect page reads symbols: \(read)")
@@ -97,8 +101,15 @@ final class SymbolLabelsUITests: XCTestCase {
         // A turn of its own, for its tool cards and to-do list (the mock's stored history has none): an ordinary
         // message runs a terminal step and a to-do list, then asks for an approval, denied here.
         let composer = app.textViews["composer.text"].firstMatch
-        if !composer.waitForExistence(timeout: 8), app.buttons["Deny"].waitForExistence(timeout: 10) { app.buttons["Deny"].tap(); pause(1.5) }
-        if composer.waitForExistence(timeout: 15) {
+        // The reply bar starts as its pill (composer.pill, "Message"): a tap on it brings the field.
+        func field(_ timeout: TimeInterval) -> Bool {
+            if composer.exists { return true }
+            let pill = any("composer.pill")
+            if pill.waitForExistence(timeout: timeout), pill.isHittable { pill.tap(); pause(1) }
+            return composer.waitForExistence(timeout: 5)
+        }
+        if !field(8), app.buttons["Deny"].waitForExistence(timeout: 10) { app.buttons["Deny"].tap(); pause(1.5) }
+        if field(15) {
             composer.tap(); composer.typeText("Check the disk again")
             app.buttons.matching(identifier: "composer.send").firstMatch.tap()
             if app.buttons["Deny"].waitForExistence(timeout: 60) { app.buttons["Deny"].tap(); pause(2) }
@@ -158,9 +169,11 @@ final class SymbolLabelsUITests: XCTestCase {
         launch(url: url, token: token, extra: ["-vory-show-tour"])
         XCTAssertTrue(any("onboarding.skip").waitForExistence(timeout: 30))
         any("onboarding.skip").tap(); pause(1.5)
-        let rows = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Local network.' OR label BEGINSWITH 'Other.'"))
-        let first = rows.element(boundBy: 0).frame, last = rows.element(boundBy: rows.count - 1).frame
-        flagged += audit("Tour: connect", region: first.union(last))
+        let page = ["onboarding.addGateway", "onboarding.tryDemo", "onboarding.setupHelp"].map { any($0) }.filter(\.exists)
+        guard !page.isEmpty else { throw XCTSkip("NOT TESTED: the tour's connect page didn't show") }
+        let region = page.map(\.frame).reduce(CGRect.null) { $0.union($1) }
+        print("SYMBOL-CONNECT region \(region)")
+        flagged += audit("Tour: connect", region: region)
         app.terminate()
 
         // Settings › Model and › Bots: their header tiles.

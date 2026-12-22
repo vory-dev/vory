@@ -162,6 +162,11 @@ final class ConfigApprovalsAuditUITests: XCTestCase {
             let config: [String: Any] = ["command_allowlist": ["git status", "docker ps"], "model": "typed-here", "approvals": ["mode": false],
                                          "agent": ["reasoning_effort": ["effort": "medium", "budget": 3]]]
             try launch("settings", ["config": ["default": config]])
+            // The way to a page is worded by layout (SettingsPages.swift:48-51): More, then Settings, when More is the tab's root.
+            let moreIsTheTab = any("more.row.settings").waitForExistence(timeout: 10)
+            let approvalsWay = moreIsTheTab ? "More \u{203A} Settings \u{203A} Approval rules" : "Settings \u{203A} Approval rules"
+            // Config is on Settings (SettingsPages.swift:62): one level in when More is the tab.
+            guard app.goToPage(with: "config", timeout: 30) else { throw notTested("couldn't reach Settings from More") }
             let page = any("settings.row.config")
             guard page.waitForExistence(timeout: 30) else { throw notTested("no Config row in Settings") }
             try bringClear(page, "the Config row")
@@ -171,7 +176,7 @@ final class ConfigApprovalsAuditUITests: XCTestCase {
             guard rules.firstMatch.waitForExistence(timeout: 20) else { throw notTested("the Config page didn't show its list") }
             try bringClear(rules.firstMatch, "the list", clear: true)
             var rows = try find("the list", rules) + find("the list's name", labelled("label == 'command_allowlist'"))
-            rows += asText(["git status\ndocker ps", "Change this in Settings › Approval rules.", "Command Allowlist", "Max Live Sessions",
+            rows += asText(["git status\ndocker ps", "Change this in \(approvalsWay).", "Command Allowlist", "Max Live Sessions",
                             "Default model (e.g. anthropic/claude-sonnet-4.6)"])
             rows += try find("the text setting", app.textFields.matching(NSPredicate(format: "label == 'model' AND value == 'typed-here'")))
             try audit("config-list-and-text", changed: rows)

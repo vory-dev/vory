@@ -171,11 +171,15 @@ final class Compat67AuditUITests: XCTestCase {
         return e
     }
 
-    /// Settings, then its row `id`.
+    /// Settings (or More, when it's the tab's root), then its row `id`.
     private func openSettings(_ id: String) throws {
         try XCTUnwrap(app.appTab("settings", title: "Settings", timeout: 40), "no Settings tab").tap()
-        _ = app.goToPage(with: id)
-        try XCTUnwrap(scrolledTo(app.buttons.matching(identifier: "settings.row.\(id)")), "no \(id) row in Settings").tap()
+        // With More as the tab's root (five tabs), Gateways' row is more.row.gateways on More (SettingsView.swift:121), and
+        // pages placed on Settings are one level in, which goToPage opens (AppBars.swift:425). Either root's row is matched.
+        let there = app.goToPage(with: id)
+        print("COMPAT67 openSettings \(id): goToPage \(there), a More page \(XCUIApplication.pagesOnMore.contains(id)), More root \(app.descendants(matching: .any).matching(identifier: "more.row.settings").firstMatch.exists)")
+        let ids = ["settings.row.\(id)", "more.row.\(id)"]
+        try XCTUnwrap(scrolledTo(app.buttons.matching(NSPredicate(format: "identifier IN %@", ids))), "no \(id) row in Settings or More").tap()
         pause(1.5)
     }
 

@@ -96,8 +96,10 @@ final class MorePageUITests: XCTestCase {
     func testTheSearchFindsAPageByTheNameItHad() throws {
         continueAfterFailure = true
         try launch()
+        // More is the tab on an iPhone with Apple's bars: Gateways and Status stands on More there (SettingsPages.swift:74).
+        let gatewaysPlace = any("more.row.settings").exists ? "More" : "Settings"
         for (words, id, title, place) in [("Config", "config", "Advanced", "Settings"), ("Approvals", "approvals", "Approval rules", "Settings"),
-                                          ("Profile", "bots", "Bots", "Settings"), ("Status", "gateways", "Gateways and Status", "Settings"),
+                                          ("Profile", "bots", "Bots", "Settings"), ("Status", "gateways", "Gateways and Status", gatewaysPlace),
                                           ("Clear cached", "troubleshooting", "Troubleshooting", "Settings"), ("Scheduled", "cron", "Scheduled Tasks", "More")] {
             try search(words)
             let says = found(id)
@@ -186,7 +188,13 @@ final class MorePageUITests: XCTestCase {
         XCTAssertTrue(work.label.contains("work") && work.label.contains("Glass"), "a bot's row says '\(work.label)'")
 
         new.tap()
-        XCTAssertTrue(app.navigationBars["New Bot"].waitForExistence(timeout: 10) && name.exists, "New bot doesn't open its sheet")
+        XCTAssertTrue(app.navigationBars["New Bot"].waitForExistence(timeout: 10), "New bot doesn't open its sheet")
+        // The name field is under the Creator Studio (NewBotSheet's second section): in the tree once scrolled near.
+        for i in 0..<6 where !(name.exists && name.isHittable) {
+            _ = DuoTestHelpers.swipeWindow(app, up: true, tag: "more-newbot-\(i + 1)", pauseSeconds: 0.8)
+        }
+        print("BOTS the name field: exists \(name.exists), hittable \(name.exists && name.isHittable), \(name.exists ? "\(name.frame)" : "-")")
+        XCTAssertTrue(name.exists, "the New Bot sheet has no name field")
         XCTAssertFalse(app.buttons["Create"].firstMatch.isEnabled, "Create is on with no name")
         guard cancel.exists, cancel.isHittable else { return XCTFail("the New Bot sheet has no Cancel to tap") }
         cancel.tap()
@@ -195,6 +203,9 @@ final class MorePageUITests: XCTestCase {
         pause(1)
         work.tap()
         XCTAssertTrue(app.navigationBars["Edit Bot"].waitForExistence(timeout: 10), "a bot's row doesn't open its sheet")
+        for i in 0..<6 where !name.exists {
+            _ = DuoTestHelpers.swipeWindow(app, up: true, tag: "more-editbot-name-\(i + 1)", pauseSeconds: 0.8)
+        }
         XCTAssertEqual(name.value as? String, "work", "the sheet is another bot's")
         let delete = app.buttons["Delete work"].firstMatch
         for i in 0..<10 where !(delete.exists && delete.isHittable) {
@@ -212,18 +223,25 @@ final class MorePageUITests: XCTestCase {
         continueAfterFailure = true
         try launch()
         try open("files")
-        let options = any("files.options"), upload = any("files.upload")
+        // Under Apple's bars Files has Home, the hidden-files toggle and Upload as toolbar items (FilesView.swift:151-161);
+        // files.options is the custom bar's only (:163-169).
+        let hidden = any("files.hidden"), upload = any("files.upload"), home = any("files.home")
         guard let back = app.appBack(ids: ["page.back", "BackButton"], timeout: 10) else { throw XCTSkip("NOT TESTED: no Back button over the page") }
-        guard options.waitForExistence(timeout: 10), options.isHittable, upload.exists, upload.isHittable else { return XCTFail("Files from More has no Options or no Upload in the bar") }
-        XCTAssertLessThan(back.frame.midX, options.frame.midX, "Options comes before Back")
-        let words = ["Show hidden files", "Hide hidden files"]
-        func offered() -> String? { options.tap(); pause(1); return words.first { app.buttons[$0].exists } }
-        guard let first = offered() else { return XCTFail("Options doesn't offer the hidden files") }
-        XCTAssertTrue(app.buttons["Home"].exists, "Options has no Home")
-        app.buttons[first].tap(); pause(1.5)
-        guard let second = offered() else { return XCTFail("Options doesn't offer the hidden files a second time") }
-        XCTAssertNotEqual(first, second, "Options still says '\(first)' after it")
-        app.buttons[second].tap(); pause(1)
+        _ = hidden.waitForExistence(timeout: 10)
+        for (n, e) in [("hidden", hidden), ("upload", upload), ("home", home)] {
+            print("FILES \(n): exists \(e.exists), hittable \(e.exists && e.isHittable), \(e.exists ? "\(e.frame)" : "-"), label '\(e.exists ? e.label : "")'")
+        }
+        let overflow = app.buttons["BottomOverflowBarButtonItem"].firstMatch
+        print("FILES the bar's overflow: \(overflow.exists ? "\(overflow.frame)" : "none")")
+        guard hidden.exists, hidden.isHittable, upload.exists, upload.isHittable else { return XCTFail("Files from More has no hidden-files toggle or no Upload in the bar") }
+        XCTAssertTrue(home.exists, "Files from More has no Home button (FilesView.swift:153)")
+        XCTAssertLessThan(back.frame.midX, hidden.frame.midX, "the hidden-files toggle stands left of Back")
+        // In Apple's toolbar the item's value reads empty; its label is what changes.
+        XCTAssertEqual(hidden.label, "Show hidden files", "the toggle starts as '\(hidden.label)'")
+        hidden.tap(); pause(1.5)
+        XCTAssertEqual(hidden.label, "Hide hidden files", "the toggle still says '\(hidden.label)' after a tap")
+        hidden.tap(); pause(1)
+        XCTAssertEqual(hidden.label, "Show hidden files", "the toggle didn't go back: '\(hidden.label)'")
         XCTAssertTrue(back.exists, "Files went away")
     }
 

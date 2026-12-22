@@ -216,6 +216,8 @@ final class ComposeOverPagesUITests: XCTestCase {
     // MARK: Navigation steps
 
     private func openAbout(_ step: String) throws {
+        // About is on Settings (SettingsPages.swift:64): one level in when More is the tab.
+        guard app.goToPage(with: "about") else { throw nothing(step, "couldn't reach Settings from More") }
         let query = app.descendants(matching: .any).matching(identifier: "settings.row.about")
         guard let row = scrolledTo(query) else {
             throw nothing(step, "no About row on Settings")
@@ -258,8 +260,18 @@ final class ComposeOverPagesUITests: XCTestCase {
                 say(step, "READ", "opening New Message via chats.new hold (\(bar.readout))")
                 compose.press(forDuration: 1.0)
             case .strip, .system, .none:
-                say(step, "READ", "opening New Message via chats.new tap (\(bar.readout))")
-                compose.tap()
+                if case .system = bar, !onStrip, !DuoTestHelpers.isOpenDuo(app) {
+                    // Off the Duo a tap starts a blank chat in Chats (DuoTabView.swift:358-362); the sheet over the page is the
+                    // menu's "New chat with options..." (:966-970), and the menu opens on a hold (:999-1001).
+                    say(step, "READ", "opening New Message via chats.new menu, New chat with options (\(bar.readout))")
+                    compose.press(forDuration: 1.0)
+                    let options = app.buttons["New chat with options\u{2026}"].firstMatch
+                    guard options.waitForExistence(timeout: 5) else { throw nothing(step, "chats.new's menu has no New chat with options") }
+                    options.tap()
+                } else {
+                    say(step, "READ", "opening New Message via chats.new tap (\(bar.readout))")
+                    compose.tap()
+                }
             }
             guard waitUntil(15, { close.exists && msgField.exists }) else {
                 throw nothing(step, "New Message didn't open from chats.new")
@@ -486,12 +498,43 @@ final class ComposeOverPagesUITests: XCTestCase {
         try runControl(step: "control_swipe", method: .leftEdgeSwipe, message: "Control chat to swipe away")
     }
 
+    /// Off the Duo: a plain tap on chats.new starts a blank chat (DuoTabView.swift:358-362, the doc comment at :886), with no
+    /// New Message sheet over the page. A blank chat is the chat's dock with the empty thread's prompt; the reply bar starts
+    /// as its pill (composer.pill) until it's tapped. The tabs and bars are printed, not judged.
+    private func plainTapStartsABlankChat(_ step: String) throws {
+        let compose = byID("chats.new")
+        guard waitUntil(3, { compose.exists && compose.isEnabled && compose.isHittable }) else {
+            throw nothing(step, "no chats.new to tap on Settings")
+        }
+        say(step, "READ", "a plain tap on chats.new (off the Duo)")
+        compose.tap()
+        let landed = waitUntil(10, { byID("chat.dock").exists && isEmptyThreadPromptVisible })
+        let sheet = byID("newchat.close").exists
+        let tabs = app.tabBars.buttons.allElementsBoundByIndex.filter(\.exists).map { "'\($0.label)' selected \($0.isSelected)" }
+        let bars = app.navigationBars.allElementsBoundByIndex.filter(\.exists).map { "'\($0.identifier)'" }
+        say(step, "READ", "after the plain tap: tabs \(tabs), bars \(bars), composer.pill=\(byID("composer.pill").exists), composer.text=\(byID("composer.text").exists), chat.dock=\(byID("chat.dock").exists), empty prompt=\(isEmptyThreadPromptVisible), New Message sheet=\(sheet)")
+        guard landed else { throw fail(step, "a plain tap on chats.new didn't start a blank chat") }
+        guard !sheet else { throw fail(step, "a plain tap on chats.new opened the New Message sheet off the Duo") }
+    }
+
     private func runControl(step: String, method: BackMethod, message: String) throws {
         try launchOnSettings(step, popProbe: method == .leftEdgeSwipe)
         let beforeCompose = frontPage()
         say(step, "READ", "before New Message: page='\(beforeCompose)'")
         guard beforeCompose == "Settings" else {
             throw nothing(step, "expected 'Settings' in front before New Message, found '\(beforeCompose)'")
+        }
+
+        // Off the Duo both paths: the plain tap's own result first, then a fresh start for the sheet over the page. The Duo
+        // (strip or open) keeps its plain tap, the sheet over the tab (DuoTabView.swift:342-344).
+        if case .system = app.barRead(timeout: 2), !DuoTestHelpers.isOpenDuo(app) {
+            try plainTapStartsABlankChat(step)
+            try launchOnSettings(step, popProbe: method == .leftEdgeSwipe)
+            let again = frontPage()
+            say(step, "READ", "before New Message, a fresh start: page='\(again)'")
+            guard again == "Settings" else {
+                throw nothing(step, "expected 'Settings' in front on the fresh start, found '\(again)'")
+            }
         }
 
         try openNewMessageAndStartChat(step, expectedUnder: "Settings", message: message)

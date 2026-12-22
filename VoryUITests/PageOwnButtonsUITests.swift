@@ -359,6 +359,8 @@ final class PageOwnButtonsUITests: XCTestCase {
         let newTask = any("board.new"), options = any("board.options")
         XCTAssertTrue(newTask.waitForExistence(timeout: 10) && newTask.isHittable, "no New Task in the bar")
         XCTAssertTrue(options.exists && options.isHittable, "no Board options in the bar")
+        // One board, so no board picker (KanbanView.swift:230): a second board would add "Choose a board".
+        XCTAssertFalse(app.buttons["Choose a board"].firstMatch.exists, "the board picker shows with one board")
         shot("435-iphone-settings-board-one")
         try checkBar("board.new", "Add task", page: "Board, one board")
         XCTAssertLessThan(options.frame.midX, newTask.frame.midX, "Board options comes after New Task")
