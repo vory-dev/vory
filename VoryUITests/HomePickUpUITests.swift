@@ -47,10 +47,10 @@ final class HomePickUpUITests: XCTestCase {
             let wait = at - Date().timeIntervalSince(opened)
             if wait > 0 { Thread.sleep(forTimeInterval: wait) }
             let seen = ["chat.header", "chat.titlePill", "morph.bar", "page.back", "chat.back", "BackButton", "chat.dock"].filter { any($0).exists }
-            // The pill reads "Chat info: <title>, <subtitle>".
+            // The pill reads "Chat info: <title>, <subtitle>", or "Chat info: <bot>, <title>" on a Duo with its bars at the side.
             let pill = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Chat info: '")).firstMatch
             let label = pill.exists ? pill.label : ""
-            let stand = label.hasPrefix("Chat info: New chat")
+            let stand = label.hasPrefix("Chat info: New chat") || label.contains(", New chat")
             mark("\(name) +\(at) s: \(seen.joined(separator: " ")) [\(label)]")
             shot("c378-\(name)-\(at)")
             XCTAssertFalse(stand, "\(name): the header read New chat at +\(at) s")

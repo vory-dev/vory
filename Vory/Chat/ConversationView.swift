@@ -776,6 +776,13 @@ struct ConversationView: View {
     /// height (#669).
     static func keepsDockHeight(_ height: CGFloat, window: CGFloat) -> Bool { height > 0 && (window <= 0 || height < window) }
 
+    /// A name or a status on one line, its line breaks and runs of spaces each one space; nil when it's blank, so a blank one
+    /// draws no empty line in the title pill and leaves no comma in what it says.
+    nonisolated static func pillLine(_ words: String?) -> String? {
+        let parts = (words ?? "").split(whereSeparator: \.isWhitespace)
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
     #if os(iOS)
     /// #777: the dock in a frame that keeps the keyboard's region and not the home indicator's, so it ends at the keyboard's
     /// top with a keyboard and at the window's bottom edge without one. The keyboard's height above that edge is read from
@@ -1709,16 +1716,20 @@ private struct DuoOpenPillTopBar<Bar: View>: ViewModifier {
 }
 
 /// The chat's name on the Duo with its bars in the side strip (closed, on its side or as a book): a glass pill centered
-/// over the thread with the bot's face on its top edge, one Chat info button like the other headers' names. A tap opens Bot
-/// info and the face reacts; a long press offers Rename chat and Bot info (the Large Content Viewer at the accessibility
-/// sizes), and VoiceOver has both as actions. The pill is as tall as its text.
+/// over the thread with the bot's face on its top edge, one Chat info button like the other headers' names. The bot's name
+/// and the chat's under it, or the other way around (Settings, Appearance). A tap opens Bot info and the face reacts; a
+/// long press offers Rename chat and Bot info (the Large Content Viewer at the accessibility sizes), and VoiceOver has both
+/// as actions. The pill is as tall as its text.
 private struct DuoStripTitlePill: View {
     @Bindable var chat: ChatSession
     var onProfile: () -> Void
     var onRename: () -> Void
+    /// False shows the bot's name alone: no chat name, and no status while it works.
+    var showsChatName = true
 
     nonisolated private static let space = "duoStripHeader"
-    @Environment(\.wideLayout) private var wide
+    /// The bar's own, each side of the pill.
+    private static let margin: CGFloat = 16
     @Environment(\.windowGeometry) private var windowGeometry
     @Environment(\.reservedRegions) private var regions
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -1739,13 +1750,29 @@ private struct DuoStripTitlePill: View {
         _ = namesRaw
         return chat.runtime.profiles.first { $0.name == chat.profileName }?.label ?? chat.profileName
     }
-    private var headline: String { headerShowsTitle ? chat.title : botLabel }
-    /// While it works, the goal the on-device model wrote, else the step it is on.
-    private var statusLine: String {
-        if chat.isRunning { return ChatGoals.shared.goal(for: chat.storedID) ?? chat.statusLine ?? "Thinking…" }
-        if chat.showsSyncing { return "Syncing…" }
-        return headerShowsTitle ? chat.subtitle : chat.title
+    /// The bot's name and the chat's, the one that leads first.
+    private var names: [String] {
+        let bot = ConversationView.pillLine(botLabel) ?? chat.profileName
+        guard showsChatName, let title = ConversationView.pillLine(chat.title) else { return [bot] }
+        return headerShowsTitle ? [title, bot] : [bot, title]
     }
+    /// A card waiting for an answer, as the face's "!" has it (`ChatSession.botState`). While the bot works, the goal the
+    /// on-device model wrote, else the step it is on.
+    private var status: String? {
+        guard showsChatName else { return nil }
+        if !chat.cards.isEmpty { return "Waiting for you" }
+        if chat.isRunning {
+            return ConversationView.pillLine(ChatGoals.shared.goal(for: chat.storedID)) ?? ConversationView.pillLine(chat.statusLine) ?? "Thinking…"
+        }
+        return chat.showsSyncing ? "Syncing…" : nil
+    }
+    private var headline: String { names.first ?? chat.profileName }
+    /// The name that doesn't lead: the second line at rest.
+    private var restingLine: String? { names.dropFirst().first }
+    private var secondLine: String? { status ?? restingLine }
+    /// Both names whole, then the status: the pill cuts them short, has the status in a name's place, and at the largest text
+    /// sizes leaves the second line out.
+    private var spoken: String { "Chat info: " + (names + [status].compactMap { $0 }).joined(separator: ", ") }
     /// The fold of a Duo held as a book, where it crosses this bar: the pill keeps off it.
     private var fold: CGRect? {
         guard barFrame.width > 0, let fold = regions.verticalFold else { return nil }
@@ -1764,23 +1791,27 @@ private struct DuoStripTitlePill: View {
             Spacer(minLength: 0)
             Button(action: open) { label }
                 .buttonStyle(.plain)
-                .offset(x: FoldAvoidance.offset(for: pillFrame, fold: fold, in: barFrame.width))
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { pillFrame = $0 }
-                // Offered the room before the spacers beside it.
-                .layoutPriority(1)
                 .modifier(PillMenu(on: !typeSize.isAccessibilitySize, onRename: onRename, onProfile: onProfile))
-                .accessibilityShowsLargeContentViewer { Label(chat.title, systemImage: "person.text.rectangle") }
+                .accessibilityShowsLargeContentViewer { Label(names.joined(separator: ", "), systemImage: "person.text.rectangle") }
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Chat info: \(chat.title), \(chat.subtitle)")
+                .accessibilityLabel(spoken)
                 .accessibilityAddTraits([.isButton, .isHeader])
                 .accessibilityAction { open() }
                 .modifier(ChatInfoActions(on: true, onRename: onRename, onProfile: onProfile))
                 .accessibilitySortPriority(2)
                 .accessibilityIdentifier("chat.titlePill")
                 .accessibilityFocused($infoFocused)
+                // Off the fold with everything on it: the menu, the large name and VoiceOver's frame move too. Measured outside
+                // the shift, where the pill would stand without it.
+                .offset(x: FoldAvoidance.offset(for: pillFrame, fold: fold, in: barFrame.width))
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { pillFrame = $0 }
+                // As a book the pill has one side of the fold: its lines are cut to that side's room.
+                .frame(maxWidth: FoldAvoidance.room(beside: fold, in: barFrame.width, margin: Self.margin))
+                // Offered the room before the spacers beside it.
+                .layoutPriority(1)
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, Self.margin)
         .padding(.vertical, 8)
         .coordinateSpace(.named(Self.space))
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { barFrame = $0 }
@@ -1802,10 +1833,18 @@ private struct DuoStripTitlePill: View {
                     .allowsHitTesting(false)
             }
             VStack(spacing: 1) {
-                Text(headline).font(.subheadline.weight(.semibold)).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                // Not on the closed Duo (not wide): there the caption over the scrolled thread fails the contrast audit.
-                if wide, typeSize < .xxxLarge, !statusLine.isEmpty {
-                    Text(statusLine).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Group {
+                    if typeSize.isAccessibilitySize { Text(headline).lineLimit(2) } else { Self.fitted(headline) }
+                }
+                .font(.subheadline.weight(.semibold))
+                // Primary, as the name is: the thread scrolls under the glass, and secondary is too faint over it.
+                if typeSize < .xxxLarge, let secondLine {
+                    ZStack {
+                        // Under a status the resting line keeps its room: a reply never makes the pill narrower.
+                        if status != nil, let restingLine { Self.fitted(restingLine).hidden() }
+                        Self.fitted(secondLine)
+                    }
+                    .font(.caption)
                 }
             }
             .multilineTextAlignment(.center)
@@ -1818,6 +1857,16 @@ private struct DuoStripTitlePill: View {
         }
         .frame(minWidth: 44, minHeight: 44)
         .contentShape(.rect)
+    }
+
+    /// One line at the longest cut that fits whole: a line cut by its frame is clipped text to VoiceOver's audit.
+    private static func fitted(_ words: String) -> some View {
+        let cut = { (n: Int) in words.count > n ? words.prefix(n - 1).trimmingCharacters(in: .whitespaces) + "…" : words }
+        return ViewThatFits(in: .horizontal) {
+            Text(cut(42)).fixedSize(); Text(cut(34)).fixedSize(); Text(cut(28)).fixedSize()
+            Text(cut(22)).fixedSize(); Text(cut(16))
+        }
+        .lineLimit(1)
     }
 
     private static let faceSize: CGFloat = 44

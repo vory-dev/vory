@@ -212,6 +212,13 @@ enum FoldAvoidance {
         if rightRoom >= leftRoom { return fold.maxX - frame.minX }
         return fold.minX - frame.maxX
     }
+
+    /// How wide a piece may be to stand whole on the side of `fold` that `offset` picks, `margin` clear of the edge of
+    /// `width`; nil with no fold.
+    static func room(beside fold: CGRect?, in width: CGFloat, margin: CGFloat) -> CGFloat? {
+        guard let fold else { return nil }
+        return max(0, max(fold.minX, width - fold.maxX) - margin)
+    }
 }
 
 /// The window's reserved regions (iOS 27.1): the fold of a partly open iPhone Duo (`divisions`)

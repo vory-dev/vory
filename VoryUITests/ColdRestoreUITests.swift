@@ -131,7 +131,8 @@ final class ColdRestoreUITests: XCTestCase {
         for time in ["first", "second"] {
             app.open(link)
             XCTAssertTrue(dock.waitForExistence(timeout: 20), "the \(time) link didn't open a chat")
-            let pill = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Chat info: Disk cleanup'")).firstMatch
+            // The chat's name first, or the bot's and then the chat's.
+            let pill = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Chat info: ' AND label CONTAINS 'Disk cleanup'")).firstMatch
             XCTAssertTrue(pill.waitForExistence(timeout: 10), "the \(time) link's chat isn't the one it names")
             sleep(2)
             let back = try XCTUnwrap(app.appBack(timeout: 10), "no Back")
