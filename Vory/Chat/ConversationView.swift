@@ -554,6 +554,8 @@ struct ConversationView: View {
             // as the fallback (`keyboardOverlap`, the window's number, unanimated).
             thread(chat)
                 .ignoresSafeArea(.keyboard, edges: .bottom)
+                // Under the pill's bar the text fades out: the system's own choice there is a hard edge with a line.
+                .scrollEdgeEffectStyle(duoOpenPillBar ? .soft : nil, for: .top)
             // The dock is a sibling, not an overlay of the thread: it sits in the keyboard's own
             // safe area and rides the keyboard's animation (2026-10-11: the bar "lags
             // behind the keyboard opening and closing", "the keyboard collapses completely
