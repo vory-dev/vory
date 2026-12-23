@@ -589,10 +589,16 @@ struct ConversationView: View {
     /// attach panel's cap, the Voice Mode pill).
     private func duoStripTitleBar(_ chat: ChatSession) -> some View {
         DuoStripTitlePill(chat: chat, onProfile: { showProfile = true }, onRename: { renaming = true })
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if $0 < 200 { headerHeight = $0 } }
+            // Kept as the dock's height is: a fixed cap would be passed at the largest text sizes.
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                if Self.keepsDockHeight($0, window: windowGeometry.bounds.height) { headerHeight = $0 }
+            }
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { headerBottom = $0 }
+            // One group, after the thread and the dock, as `header` has it: the thread runs up under the pill too, and the
+            // accessibility hit test tries the last group first.
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("chat.header")
+            .accessibilitySortPriority(-1)
     }
     #endif
 
@@ -1703,9 +1709,9 @@ private struct DuoOpenPillTopBar<Bar: View>: ViewModifier {
 }
 
 /// The chat's name on the Duo with its bars in the side strip (closed, on its side or as a book): a glass pill centered
-/// over the thread, one Chat info button like the other headers' names. A tap opens Bot info and the face reacts; a long
-/// press offers Rename chat and Bot info (the Large Content Viewer at the accessibility sizes), and VoiceOver has both as
-/// actions. As tall as its text.
+/// over the thread with the bot's face on its top edge, one Chat info button like the other headers' names. A tap opens Bot
+/// info and the face reacts; a long press offers Rename chat and Bot info (the Large Content Viewer at the accessibility
+/// sizes), and VoiceOver has both as actions. The pill is as tall as its text.
 private struct DuoStripTitlePill: View {
     @Bindable var chat: ChatSession
     var onProfile: () -> Void
@@ -1719,6 +1725,8 @@ private struct DuoStripTitlePill: View {
     @AppStorage(ChatStyle.headerShowsTitle) private var headerShowsTitle = false
     /// Read here so a bot's new name shows at once.
     @AppStorage(BotNames.storageKey) private var namesRaw = ""
+    /// Read here so a new shape seats the face at once.
+    @AppStorage(BotAvatarStore.storageKey) private var avatarsRaw = ""
     /// The bar in the window, and the pill in the bar.
     @State private var barFrame: CGRect = .zero
     @State private var pillFrame: CGRect = .zero
@@ -1785,29 +1793,41 @@ private struct DuoStripTitlePill: View {
     }
 
     private var label: some View {
-        HStack(spacing: 8) {
-            if !typeSize.isAccessibilitySize {
-                BotAvatar(profile: chat.profileName, size: 28, active: chat.isRunning,
+        VStack(spacing: showsFace ? -faceOverlap : 0) {
+            if showsFace {
+                BotAvatar(profile: chat.profileName, size: Self.faceSize, active: chat.isRunning,
                           mood: BotFaceView.Mood(session: chat.storedID, state: chat.botState))
+                    // Over the glass, and no target of its own: the button is face and pill together.
+                    .zIndex(1)
                     .allowsHitTesting(false)
             }
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 3) {
-                    Text(headline).font(.subheadline.weight(.semibold)).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                    Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
-                }
+            VStack(spacing: 1) {
+                Text(headline).font(.subheadline.weight(.semibold)).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                 // Not on the closed Duo (not wide): there the caption over the scrolled thread fails the contrast audit.
                 if wide, typeSize < .xxxLarge, !statusLine.isEmpty {
                     Text(statusLine).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 14)
+            .padding(.top, showsFace ? 11 : 7)
+            .padding(.bottom, 7)
+            .frame(minHeight: showsFace ? nil : 44)
+            .fixedSize(horizontal: false, vertical: true)
+            .glassEffect(.regular.interactive(), in: .capsule)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
-        .frame(minHeight: 44)
-        .fixedSize(horizontal: false, vertical: true)
-        .contentShape(.capsule)
-        .glassEffect(.regular.interactive(), in: .capsule)
+        .frame(minWidth: 44, minHeight: 44)
+        .contentShape(.rect)
+    }
+
+    private static let faceSize: CGFloat = 44
+    /// No face at the accessibility sizes: the name needs the room.
+    private var showsFace: Bool { !typeSize.isAccessibilitySize }
+    /// How far the face's frame reaches into the pill: its base stands about 6 pt under the pill's top edge, whatever the
+    /// bot's shape.
+    private var faceOverlap: CGFloat {
+        let look = BotAvatarStore.choice(for: chat.profileName, overrides: BotLookMaps.map(avatarsRaw)).spec(hex: "")
+        return 7 + Self.faceSize * BotFace.seatDrop(look.shape)
     }
 }
 

@@ -505,9 +505,11 @@ final class DuoStockCodeUITests: XCTestCase {
         XCTAssertTrue(byID("chat.more").exists, "no chat.more on the strip")
         attachStill("duostock-code-pillbar-closed-\(look)")
 
-        // A tap on the pill opens Bot info, judged as FaceTap judges it (its Close button within 3 s).
+        // A tap on the pill opens Bot info, judged as FaceTap judges it (its Close button within 3 s). At the middle of the bot's
+        // face, 44 pt tall: XCTest's own point may be at the top of the pill, where a touch doesn't reach it.
         let closeBefore = app.buttons["Close"].exists
-        pill.tap()
+        app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: pill.frame.midX, dy: pill.frame.minY + 22)).tap()
         let botInfo = app.buttons["Close"].waitForExistence(timeout: 3)
         print("DUOSTOCK_CODE PILLTAP closed-\(look) closeBefore \(closeBefore) botInfo \(botInfo)")
         XCTAssertFalse(closeBefore, "a Close button stood before the tap, so the tap can't be judged")
