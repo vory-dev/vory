@@ -51,7 +51,7 @@ final class KeyboardCloseUITests: XCTestCase {
         XCTAssertTrue(newChat.waitForExistence(timeout: 40), "no New Chat")
         wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: newChat)], timeout: 60)
         newChat.tap()
-        XCTAssertTrue(field.waitForExistence(timeout: 30), "no message bar")
+        XCTAssertTrue(app.focusComposer(timeout: 30).waitForExistence(timeout: 5), "no message bar")
         field.tap(); field.typeText(prompt)
         send()
         if !app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", done)).firstMatch.waitForExistence(timeout: 90) {
@@ -61,7 +61,7 @@ final class KeyboardCloseUITests: XCTestCase {
             XCTFail("the turn did not finish")
         }
         pause(1.5)
-        if app.keyboards.count == 0 { field.tap() }
+        if app.keyboards.count == 0 { app.focusComposer(timeout: 5).tap() }
         XCTAssertTrue(keyboard(up: true), "no keyboard for the message bar")
         pause(0.8)
     }
@@ -262,7 +262,7 @@ final class KeyboardCloseUITests: XCTestCase {
         XCTAssertTrue(newChat.waitForExistence(timeout: 40), "no New Chat")
         wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: newChat)], timeout: 60)
         newChat.tap()
-        XCTAssertTrue(field.waitForExistence(timeout: 30), "no message bar")
+        XCTAssertTrue(app.focusComposer(timeout: 30).waitForExistence(timeout: 5), "no message bar")
         field.tap()
         XCTAssertTrue(keyboard(up: true), "no keyboard for the message bar")
         field.typeText("hello")
@@ -317,7 +317,7 @@ final class KeyboardCloseUITests: XCTestCase {
             let chat = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", chatTitle)).firstMatch
             XCTAssertTrue(chat.waitForExistence(timeout: 30), "no demo chat '\(chatTitle)'")
             chat.tap(); pause(1.5)
-            XCTAssertTrue(field.waitForExistence(timeout: 20), "no message bar in '\(chatTitle)'")
+            XCTAssertTrue(app.focusComposer(timeout: 20).waitForExistence(timeout: 5), "no message bar in '\(chatTitle)'")
             field.tap()
             XCTAssertTrue(keyboard(up: true), "no keyboard in '\(chatTitle)'")
             pause(0.8)
