@@ -19,7 +19,7 @@ final class HeaderHittableUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = true
         app = XCUIApplication()
-        app.launchArguments = ["-launchTab", "chats"]
+        app.launchArguments = ["-launchTab", "chats", "-companionPromptShown", "YES"]
         app.launch()
     }
 
