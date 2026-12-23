@@ -17,16 +17,18 @@ final class TabBarDragUITests: XCTestCase {
 
     private func launch(_ extra: [String] = []) throws {
         let e = ProcessInfo.processInfo.environment
-        guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = false
         if let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty {
             app = XCUIApplication(bundleIdentifier: bundle)
-            app.launchArguments = ["-vory-demo-gateway", url, token, "Workshop", "-companionPromptShown", "YES", "-launchTab", "chats"] + extra
+            app.launchArguments = ["-vory-custom-bars", "-vory-demo-gateway", url, token, "Workshop", "-companionPromptShown", "YES", "-launchTab", "chats"] + extra
         } else {
             app = XCUIApplication()
-            app.launchArguments = ["-launchTab", "chats"] + extra
+            app.launchArguments = ["-vory-custom-bars", "-launchTab", "chats"] + extra
         }
         app.launch()
+        // The page in front is read off the morph bar's title (state()): NOT TESTED by name where the system draws the bars.
+        try app.requireMorphBar()
         XCTAssertTrue(any("tab.bots").waitForExistence(timeout: 40), "no tab bar")
         pause(2)
     }

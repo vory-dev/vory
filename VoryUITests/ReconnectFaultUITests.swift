@@ -176,7 +176,7 @@ final class ReconnectFaultUITests: XCTestCase {
 
     /// A message in a chat, and its reply's approval answered: the app works.
     private func sendAndAnswer(_ words: String, in title: String) -> Bool {
-        if app.buttons["chat.back"].exists { app.buttons["chat.back"].tap(); pause(1) }
+        if let b = app.appBack(timeout: 1) { b.tap(); pause(1) }
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", title)).firstMatch
         guard row.waitForExistence(timeout: 15) else { log("no row \(title)"); return false }
         row.tap()
@@ -197,7 +197,7 @@ final class ReconnectFaultUITests: XCTestCase {
     // MARK: Cloudflare's pages, named and recovered from without a quit
 
     func testCloudflarePagesAreNamedAndTheAppRecoversWithoutAQuit() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = true
         fault("none")
         launch(url: url, token: token)
@@ -219,7 +219,7 @@ final class ReconnectFaultUITests: XCTestCase {
         shot("4-working-after")
 
         // A ticket that ran out between its minting and its use: renewed, not a sign-in. Read from the list.
-        if app.buttons["chat.back"].exists { app.buttons["chat.back"].tap(); pause(1) }
+        if let b = app.appBack(timeout: 1) { b.tap(); pause(1) }
         fault("ticket-expired")
         pause(2)
         let renewed = waitForLine(seconds: 20) { $0 == "Connected" || $0 == "Sign in required" }
@@ -231,7 +231,7 @@ final class ReconnectFaultUITests: XCTestCase {
     /// The Chats menu open while Cloudflare's 523 is named (the new line, its symbol and Reconnect): nothing in the menu
     /// is flagged by the accessibility audit.
     func testTheMenuWithAProblemNamedPassesTheAudit() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = true
         fault("none")
         launch(url: url, token: token)
@@ -260,7 +260,7 @@ final class ReconnectFaultUITests: XCTestCase {
     // MARK: A gateway gone quiet
 
     func testAGatewayThatGoesQuietIsFoundAndTheAppRecovers() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = true
         fault("none")
         launch(url: url, token: token)
@@ -277,7 +277,7 @@ final class ReconnectFaultUITests: XCTestCase {
     // MARK: A reset in the middle of a turn, and a long time away
 
     func testAReconnectMidTurnLosesNeitherTheMessageNorItsApproval() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = true
         fault("none")
         launch(url: url, token: token)
@@ -291,7 +291,7 @@ final class ReconnectFaultUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Allow once"].waitForExistence(timeout: 40), "no approval came")
         shot("6-approval-before")
         // Back to the list, Reconnect from the Chats menu (the REST session and the socket made afresh), and back.
-        app.buttons["chat.back"].tap(); pause(1)
+        try XCTUnwrap(app.appBack(), "no Back button").tap(); pause(1)
         _ = connectionLine(then: true)
         log("reconnect tapped")
         XCTAssertEqual(waitForLine(seconds: 30) { $0 == "Connected" }, "Connected")
@@ -313,7 +313,7 @@ final class ReconnectFaultUITests: XCTestCase {
     /// open chat and the chat list are current, not merely working: the turn's report is in the chat, and the other
     /// chat's row shows what changed, without being asked.
     func testALongTimeAwayComesBackCurrent() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = true
         fault("none")
         launch(url: url, token: token)
@@ -331,7 +331,7 @@ final class ReconnectFaultUITests: XCTestCase {
         log("away")
         pause(40)
         dropSockets()
-        touch(title: "Weekly dependency audit", preview: "Moved on while you were away")
+        touch(title: "Disk cleanup on the log host", preview: "Moved on while you were away")
         pause(25)
         app.activate()
         log("back")
@@ -340,7 +340,7 @@ final class ReconnectFaultUITests: XCTestCase {
         XCTAssertTrue(report.firstMatch.waitForExistence(timeout: 30), "the open chat is not current: no end of the turn")
         shot("9-away-chat-current")
         // The list: the chat changed on the gateway while away shows its change.
-        app.buttons["chat.back"].tap(); pause(2)
+        try XCTUnwrap(app.appBack(), "no Back button").tap(); pause(2)
         let changed = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Moved on while you were away")).firstMatch
         XCTAssertTrue(changed.waitForExistence(timeout: 20), "the chat list is not current: the change made while away is not shown")
         log("row: \(changed.exists ? changed.label : "not changed")")
@@ -379,7 +379,7 @@ final class ReconnectFaultUITests: XCTestCase {
 
     /// Opens a stored chat from the list (back to the list first when a chat is open).
     private func open(_ title: String) {
-        if app.buttons["chat.back"].exists { app.buttons["chat.back"].tap(); pause(1) }
+        if let b = app.appBack(timeout: 1) { b.tap(); pause(1) }
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", title)).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 15), "no row \(title)")
         row.tap()
@@ -387,7 +387,7 @@ final class ReconnectFaultUITests: XCTestCase {
     }
 
     private func launchConnected() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = true
         fault("none")
         launch(url: url, token: token)

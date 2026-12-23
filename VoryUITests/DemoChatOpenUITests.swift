@@ -27,19 +27,29 @@ final class DemoChatOpenUITests: XCTestCase {
 
     /// The row's tap point (its middle) in view between the list's header and a tab bar at the bottom (a row under the
     /// floating tab bar reads as hittable, and the tap goes to the tab; at the largest text sizes a row is taller than
-    /// the gap), the list dragged a fifth of a screen at a time: down the list first, then back up. The bar is a limit
-    /// only when it runs along the bottom, its tabs side by side: on the closed Duo it stands up the right side, beside
-    /// the list, and the rows next to it are in view (the last three, at the list's end, were never in the band above
-    /// its Chats tab). With no Bots tab to tell by (the tabs can be chosen), it is taken for a bar along the bottom.
+    /// the gap), the list dragged a fifth of a screen at a time: down the list first, then back up. The bar (the app's
+    /// own or the system's tab bar) is a limit only when it runs along the bottom across the row: the Duo's side strip
+    /// stands beside the list, and the rows next to it are in view (the last three, at the list's end, were never in
+    /// the band above its Chats tab). With no bar read at all, the reveal fails rather than guess.
     private func reveal(_ row: XCUIElement, in app: XCUIApplication) -> Bool {
         let window = app.windows.firstMatch
-        let bar = app.buttons["tab.chats"].firstMatch
-        let neighbour = app.buttons["tab.bots"].firstMatch
+        var noBar = false
         func clear() -> Bool {
-            guard row.exists, row.isHittable else { return false }
+            guard !noBar, row.exists, row.isHittable else { return false }
             let w = window.frame
-            let alongBottom = bar.exists && bar.frame.minY > w.midY && (!neighbour.exists || abs(neighbour.frame.midY - bar.frame.midY) < 10)
-            let bottom = alongBottom ? bar.frame.minY - 12 : w.maxY - 24
+            var bottom = w.maxY - 24
+            let read = app.barRead()
+            print("BARFRAME DemoChatOpen \(read.readout)")
+            switch read {
+            case .own(let f), .system(let f):
+                if f.minY > w.midY, f.minX < row.frame.maxX, f.maxX > row.frame.minX { bottom = f.minY - 12 }
+            case .strip:
+                break
+            case .none:
+                noBar = true
+                XCTFail("DemoChatOpen: no tab bar, system tab bar or side strip read (BARFRAME DemoChatOpen none)")
+                return false
+            }
             return row.frame.midY >= w.minY + 160 && row.frame.midY <= bottom - 20
         }
         func drag(_ from: CGFloat, _ to: CGFloat) {
@@ -49,9 +59,9 @@ final class DemoChatOpenUITests: XCTestCase {
                 .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: x, dy: to)))
             pause(0.6)
         }
-        for _ in 0..<8 where !clear() { drag(0.65, 0.45) }
-        for _ in 0..<8 where !clear() { drag(0.35, 0.55) }
-        return clear()
+        for _ in 0..<8 where !noBar && !clear() { drag(0.65, 0.45) }
+        for _ in 0..<8 where !noBar && !clear() { drag(0.35, 0.55) }
+        return !noBar && clear()
     }
 
     func testEveryDemoChatOpensAtItsEndWithoutAJump() throws {
@@ -64,13 +74,11 @@ final class DemoChatOpenUITests: XCTestCase {
                               // Two of the demo's chats are scheduled (#673): their section open, so their rows are in the list.
                               "-chats.scheduled.open", "YES"]
             + (e["HERMES_E2E_GEOMETRY"] == "1" ? ["-vory-geometry-log"] : [])
-        let back = app.buttons["chat.back"].firstMatch
         for c in 1...cycles {
             app.launch()
             for title in titles {
                 let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND NOT (identifier BEGINSWITH 'chat.')", title)).firstMatch
-                let chats = app.buttons["tab.chats"].firstMatch
-                if chats.exists, !chats.isSelected { chats.tap(); pause(1) }
+                if let chats = app.appTab("chats", title: "Chats", timeout: 3), !chats.isSelected { chats.tap(); pause(1) }
                 // The list keeps a row out of the tree until it's near the screen (on the closed Duo, back from the
                 // list's last row, its third never came in): wait out the launch on the first title, briefly after
                 // that, then reveal, which drags to a row that isn't in the tree yet.
@@ -87,7 +95,7 @@ final class DemoChatOpenUITests: XCTestCase {
                 XCTAssertTrue((0...800).contains(r.shown), "\(title) \(c): shown at \(r.shown) ms (-1: never in sight)")
                 XCTAssertEqual(r.moves, 0, "\(title) \(c): \(r.moves) moves of 80 pt or more in sight as it opened")
                 XCTAssertLessThanOrEqual(r.thrown, 10, "\(title) \(c): thrown \(r.thrown) pt up the thread as it opened")
-                if back.waitForExistence(timeout: 5) { back.tap() }
+                app.appBack(timeout: 5)?.tap()
                 pause(1)
             }
             app.terminate()

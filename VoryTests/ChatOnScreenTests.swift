@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Vory
 @testable import VoryCore
@@ -57,6 +58,78 @@ import Testing
         #expect(m.visibleChat == nil && m.visibleChatID == nil)
     }
 
+    /// #945, the order seen as one column turns to two with a chat over another: the one in front comes up, then the one
+    /// underneath, which goes again. The old page of the one in front goes before all that, or last but one.
+    @Test(arguments: [true, false]) func aPageUnderneathComingAndGoingLeavesTheOneInFront(oldPageGoesFirst: Bool) throws {
+        let under = try chat("s1"), front = try chat("s2")
+        let m = AppModel()
+        let old = UUID(), new = UUID(), covered = UUID()
+        m.chatAppeared(front, page: old)
+        if oldPageGoesFirst { #expect(!m.chatGone(front, page: old)) }
+        m.chatAppeared(front, page: new)
+        m.chatAppeared(under, page: covered)
+        if !oldPageGoesFirst { #expect(m.chatGone(front, page: old)) }
+        #expect(!m.chatGone(under, page: covered), "another page shows the chat underneath")
+        #expect(m.visibleChat === front && m.visibleChatID == "s2", "the chat in front isn't the one on screen, with its page still up")
+        #expect(!m.chatGone(front, page: new))
+        #expect(m.visibleChat == nil && m.visibleChatID == nil, "a chat is on screen without a page")
+    }
+
+    /// Back from a chat to the one underneath: that one is on screen once its page is, not before.
+    @Test(arguments: [true, false]) func backToTheChatUnderneathWaitsForItsPage(itsPageComesFirst: Bool) throws {
+        let under = try chat("s1"), front = try chat("s2")
+        let m = AppModel()
+        let below = UUID(), above = UUID()
+        m.chatAppeared(under, page: below)
+        m.chatAppeared(front, page: above)
+        #expect(!m.chatGone(under, page: below))
+        if itsPageComesFirst {
+            m.chatAppeared(under, page: below)
+            #expect(!m.chatGone(front, page: above))
+        } else {
+            #expect(!m.chatGone(front, page: above))
+            #expect(m.visibleChat == nil && m.visibleChatID == nil, "the chat underneath is on screen before its page")
+            m.chatAppeared(under, page: below)
+        }
+        #expect(m.visibleChat === under && m.visibleChatID == "s1")
+    }
+
+    /// #945, where a tab's pages stay up while another tab is in front (everywhere but on the Duo): a chat left open on Home
+    /// isn't on screen once a chat on Chats went, nor while the next one there can't be opened. The other way round too.
+    @Test(arguments: [true, false]) func aChatLeftOpenOnAnotherTabDoesntTakeOver(leftOnHome: Bool) throws {
+        let left = try chat("s1"), here = try chat("s2")
+        let m = AppModel()
+        let p = UUID(), q = UUID()
+        m.selectedTab = leftOnHome ? .dashboard : .chats
+        m.chatAppeared(left, page: p)
+        m.selectedTab = leftOnHome ? .chats : .dashboard
+        m.chatAppeared(here, page: q)
+        #expect(m.visibleChat === here && m.visibleChatID == "s2", "the chat left open on the other tab is the one on screen")
+        #expect(!m.chatGone(here, page: q))
+        #expect(m.visibleChat == nil && m.visibleChatID == nil, "the chat left open on the other tab is on screen after Back")
+        // The next chat is asked for and can't be opened: it has its place in the path, and no page says it appeared.
+        if leftOnHome { m.chatPath = NavigationPath([ChatRoute(storedID: "s3")]) }
+        #expect(m.visibleChat == nil && m.visibleChatID == nil, "… while the next one can't be opened")
+        // Back on the other tab, the one left open goes.
+        m.selectedTab = leftOnHome ? .dashboard : .chats
+        #expect(!m.chatGone(left, page: p))
+        #expect(m.visibleChat == nil && m.visibleChatID == nil, "a chat is on screen without a page")
+    }
+
+    /// #945: a chat opened on Home takes a while, and Chats is in front as its page reports it. It's still Home's: as a chat on
+    /// Chats goes, it isn't on screen.
+    @Test func aChatThatOpensBehindAnotherTabIsItsOwnTabs() throws {
+        let late = try chat("s1"), here = try chat("s2")
+        let m = AppModel()
+        let p = UUID(), q = UUID()
+        m.selectedTab = .chats
+        m.chatAppeared(late, page: p, tab: .dashboard)
+        m.chatAppeared(here, page: q, tab: .chats)
+        #expect(m.visibleChat === here && m.visibleChatID == "s2")
+        #expect(!m.chatGone(here, page: q))
+        #expect(m.visibleChat == nil && m.visibleChatID == nil, "the chat that opened behind Chats is on screen after Back")
+    }
+
     /// A page appearing again (back from a page pushed over it) counts once.
     @Test func aPageAppearingAgainCountsOnce() throws {
         let c = try chat("s1")
@@ -68,5 +141,12 @@ import Testing
         #expect(m.visibleChat == nil && m.visibleChatID == nil)
         m.chatAppeared(c, page: p)
         #expect(m.visibleChat === c)
+    }
+}
+
+extension AppModel {
+    /// For the tests: a page on the tab in front.
+    func chatAppeared(_ chat: ChatSession, page: UUID, chatsRoute: ChatRoute? = nil) {
+        chatAppeared(chat, page: page, tab: selectedTab, chatsRoute: chatsRoute)
     }
 }

@@ -4,6 +4,11 @@ import VoryCore
 
 @main
 struct VoryMacApp: App {
+    #if DEBUG
+    /// #708: the first stored property, so the test-host check runs before every other one (the delegate adaptor, the
+    /// shared boards at 9, 34-36) and before init's Keychain work (18-19).
+    private let testHostChecked: Void = VoryMacApp.checkTestHost()
+    #endif
     @NSApplicationDelegateAdaptor(MacAppDelegate.self) private var delegate
     @State private var model: AppModel
     @State private var board = TurnBoard.shared
@@ -29,23 +34,28 @@ struct VoryMacApp: App {
         MacBotMotion.migrateAnimateSwitch()
         MacBotMotion.apply()
         _model = State(initialValue: AppModel.shared)
+        _voiceAtTheLock = State(initialValue: VoiceAtTheLock(lock: AppModel.shared.lock, session: HandsFreeSession.shared) {
+            if VoiceCoordinator.shared.isSpeaking { VoiceCoordinator.shared.stop() }
+        })
     }
+
+    @State private var voiceAtTheLock: VoiceAtTheLock
 
     @State private var boardCommands = BoardCommands.shared
     @State private var voice = VoiceCoordinator.shared
     @State private var voiceSession = HandsFreeSession.shared
     @Environment(\.openWindow) private var openWindow
 
-    /// The chat in front: the open chat while the Chats page shows. The Chats page stays
-    /// mounted behind the other pages (MacRootView), so `visibleChat` keeps its chat there;
-    /// the Chat menu acts only on the one on screen, as it did when the page was torn down.
-    private var frontChat: ChatSession? { model.selectedTab == .chats ? model.visibleChat : nil }
+    private var menus: MacMenus { MacMenus(model: model) }
+    private var chatMenu: MacChatMenu { MacChatMenu(model: model) }
+    private var frontChat: ChatSession? { chatMenu.chat }
 
     /// Voice mode on the open chat; with none open, a new chat with the default bot, and the
     /// loop starts on it as soon as it is in front. The main window may be closed (the app
     /// lives on in the menu bar): it comes back first, or the new chat would have no list to open in.
     private func toggleVoiceMode() {
         if voiceSession.isActive { voiceSession.end(); return }
+        guard chatMenu.startsVoice else { return }
         if let chat = frontChat { voiceSession.start(chat: chat); return }
         openWindow(id: MacWindow.main)
         NSApp.activate()
@@ -64,16 +74,6 @@ struct VoryMacApp: App {
     }
     /// The last finished reply read for each chat, for `lastReply` while a turn runs.
     @MainActor private static var keptReply: [ObjectIdentifier: String] = [:]
-    /// The Board page is the one showing: its menu's keys apply, the Chat menu's ⌘N and ⌘R do not.
-    private var boardInFront: Bool { model.selectedTab == .kanban }
-
-    /// The approval the open chat waits on, if any.
-    private var pendingApproval: PendingCard? { frontChat?.cards.first { $0.method == "approval" } }
-
-    private func answerApproval(_ choice: String) {
-        guard let chat = frontChat, let card = pendingApproval else { return }
-        Task { await chat.respond(card: card, result: ["choice": .string(choice)]) }
-    }
 
     var body: some Scene {
         // One window: the app has one gateway, one selection, one open chat. Closing it leaves
@@ -91,9 +91,7 @@ struct VoryMacApp: App {
                     await model.refreshCompanionUpdateFlag()
                     ActivationRecheck.companion.noteRun()
                 }
-                // Foreground on the Mac is "the frontmost app": local notifications only while not.
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                    LocalNotifier.isForeground = true
                     Task { await model.push.refreshAuthorization() }
                     // Anything changed on another device since: take it.
                     CloudSync.shared.syncNow()
@@ -109,16 +107,8 @@ struct VoryMacApp: App {
                     ActivationRecheck.companion.runIfDue { await model.refreshCompanionUpdateFlag() }
                 }
                 .onChange(of: model.lock.isLocked) { _, locked in
-                    if !locked { Task { await model.signInAgainIfExpired() } }
+                    if !locked { model.lockOpened(); Task { await model.signInAgainIfExpired() } }
                 }
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
-                    LocalNotifier.isForeground = false
-                }
-                // The lock arms when the Mac sleeps or the screen locks, not on every app switch.
-                .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in model.lock.didEnterBackground() }
-                .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidSleepNotification)) { _ in model.lock.didEnterBackground(); BotAmbient.shared.displayAsleep = true }
-                .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in model.lock.willEnterForeground() }
-                .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidWakeNotification)) { _ in model.lock.willEnterForeground(); BotAmbient.shared.displayAsleep = false }
         }
         .defaultSize(width: 980, height: 700)
         // Opening Vory always shows its window (#328: a window closed before quitting meant a
@@ -129,44 +119,52 @@ struct VoryMacApp: App {
         .commands {
             // Settings… (⌘,) is the Settings tab of the window; the app has one state, not two windows.
             CommandGroup(replacing: .appSettings) {
-                Button("Settings…") { model.selectedTab = .settings }.keyboardShortcut(",", modifiers: .command)
+                Button("Settings…") { menus.ask { model.selectedTab = .settings } }.keyboardShortcut(",", modifiers: .command)
+                    .disabled(!menus.isOpen)
                 // In the demo (#392), the way out is in the app's menu too, as Settings' Leave demo.
-                if model.isInDemo { Button("Leave Demo") { Task { await model.endDemo() } } }
+                if model.isInDemo { Button("Leave Demo") { menus.ask { Task { await model.endDemo() } } }.disabled(!menus.isOpen) }
             }
             // File › Import from iPhone or iPad: Continuity Camera into the composer.
             ImportFromDevicesCommands()
             CommandMenu("Chat") {
-                // ⌘N is New Task while the Board is in front (the Board menu has it there).
-                Button("New Chat") { model.selectedTab = .chats; model.newChatRequest = UUID() }
+                // ⌘N is New Task while the Board is in front (the Board menu has it there). On a bot's page it's a chat with it.
+                Button("New Chat") {
+                    menus.ask {
+                        let bot = model.botInFront
+                        model.selectedTab = .chats
+                        model.newChatRequest = .init(profile: bot)
+                    }
+                }
                     .keyboardShortcut("n", modifiers: .command)
-                    .disabled(model.runtime == nil || boardInFront)
-                Button("New Chat With…") { model.selectedTab = .chats; model.newChatSheetRequest = UUID() }
+                    .disabled(menus.runtime == nil || menus.boardInFront)
+                Button("New Chat With…") { menus.ask { model.selectedTab = .chats; model.newChatSheetRequest = UUID() } }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
-                    .disabled(model.runtime == nil)
+                    .disabled(menus.runtime == nil)
                 Divider()
-                Button("Next Chat") { model.selectedTab = .chats; model.chatStepRequest = .init(direction: 1) }
+                Button("Next Chat") { menus.ask { model.selectedTab = .chats; model.chatStepRequest = .init(direction: 1) } }
                     .keyboardShortcut(.downArrow, modifiers: [.command, .option])
-                    .disabled(model.runtime == nil)
-                Button("Previous Chat") { model.selectedTab = .chats; model.chatStepRequest = .init(direction: -1) }
+                    .disabled(menus.runtime == nil)
+                Button("Previous Chat") { menus.ask { model.selectedTab = .chats; model.chatStepRequest = .init(direction: -1) } }
                     .keyboardShortcut(.upArrow, modifiers: [.command, .option])
-                    .disabled(model.runtime == nil)
-                Button("Refresh Chats") { NotificationCenter.default.post(name: .refreshChats, object: nil) }
+                    .disabled(menus.runtime == nil)
+                Button("Refresh Chats") { menus.ask { NotificationCenter.default.post(name: .refreshChats, object: nil) } }
                     .keyboardShortcut("r", modifiers: .command)
-                    .disabled(model.runtime == nil || boardInFront)
-                Button("Find Chats") { model.selectedTab = .chats; model.focusSearchRequest = UUID() }
+                    .disabled(menus.runtime == nil || menus.boardInFront)
+                Button("Find Chats") { menus.ask { model.selectedTab = .chats; model.focusSearchRequest = UUID() } }
                     .keyboardShortcut("f", modifiers: .command)
-                    .disabled(model.runtime == nil)
+                    .disabled(menus.runtime == nil)
                 Divider()
                 // The open chat's turn: stop it, or answer the approval it waits on.
-                Button("Stop") { if let c = frontChat { Task { await c.stop() } } }
+                Button("Stop") { if let c = chatMenu.ownChat { Task { await c.stop() } } }
                     .keyboardShortcut(".", modifiers: .command)
-                    .disabled(frontChat?.isRunning != true)
-                Button("Allow Once") { answerApproval("once") }
+                    .disabled(chatMenu.ownChat?.isRunning != true)
+                let asked = chatMenu.approval
+                Button("Allow Once") { Task { await chatMenu.answer(asked, "once") } }
                     .keyboardShortcut("y", modifiers: [.command, .shift])
-                    .disabled(pendingApproval == nil)
-                Button("Deny") { answerApproval("deny") }
+                    .disabled(asked == nil)
+                Button("Deny") { Task { await chatMenu.answer(asked, "deny") } }
                     .keyboardShortcut("d", modifiers: [.command, .shift])
-                    .disabled(pendingApproval == nil)
+                    .disabled(asked == nil)
                 Divider()
                 // The open chat's newest reply as markdown on the pasteboard (#255): the keyboard and
                 // VoiceOver way to the hover button's Copy.
@@ -183,29 +181,29 @@ struct VoryMacApp: App {
                 // Voice mode: the open chat by voice, in the floating window; ⇧⌘V again ends it.
                 Button(voiceSession.isActive ? "End Voice Mode" : "Voice Mode") { toggleVoiceMode() }
                     .keyboardShortcut("v", modifiers: [.command, .shift])
-                    .disabled(model.runtime == nil)
+                    .disabled(!voiceSession.isActive && (menus.runtime == nil || !chatMenu.startsVoice))
             }
             // The Board page's commands; they do nothing unless it is in front.
             CommandMenu("Board") {
-                Button("New Task") { boardCommands.newTaskRequest = UUID() }
+                Button("New Task") { menus.ask { boardCommands.newTaskRequest = UUID() } }
                     .keyboardShortcut("n", modifiers: .command)
-                    .disabled(!boardInFront || model.runtime?.kanban.isPresent != true)
-                Button("Open Card") { boardCommands.openRequest = UUID() }
+                    .disabled(menus.board == nil)
+                Button("Open Card") { menus.ask { boardCommands.openRequest = UUID() } }
                     .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(!boardInFront || boardCommands.selectedID == nil)
+                    .disabled(!menus.boardInFront || boardCommands.selectedID == nil)
                 Divider()
-                Button("Move Card Left") { boardCommands.move(-1) }
+                Button("Move Card Left") { menus.ask { boardCommands.move(-1) } }
                     .keyboardShortcut("[", modifiers: .command)
-                    .disabled(!boardInFront || boardCommands.selectedID == nil)
-                Button("Move Card Right") { boardCommands.move(1) }
+                    .disabled(!menus.boardInFront || boardCommands.selectedID == nil)
+                Button("Move Card Right") { menus.ask { boardCommands.move(1) } }
                     .keyboardShortcut("]", modifiers: .command)
-                    .disabled(!boardInFront || boardCommands.selectedID == nil)
+                    .disabled(!menus.boardInFront || boardCommands.selectedID == nil)
                 Divider()
-                Button("Nudge Dispatcher") { Task { await model.runtime?.kanban.nudge() } }
-                    .disabled(!boardInFront || model.runtime?.kanban.isPresent != true)
-                Button("Refresh Board") { Task { await model.runtime?.kanban.refresh() } }
+                Button("Nudge Dispatcher") { let board = menus.board; Task { await board?.nudge() } }
+                    .disabled(menus.board == nil)
+                Button("Refresh Board") { let board = menus.board; Task { await board?.refresh() } }
                     .keyboardShortcut("r", modifiers: .command)
-                    .disabled(!boardInFront || model.runtime?.kanban.isPresent != true)
+                    .disabled(menus.board == nil)
             }
         }
 
@@ -214,6 +212,8 @@ struct VoryMacApp: App {
         MenuBarExtra {
             TurnMenu().environment(model)
                 .botWindowLiveness(needsKey: false)
+                // It says nothing of the chats while the app is locked, and stays in sight.
+                .sparedAtTheLock()
         } label: {
             // A waveform while a voice session is live, else the turns and approvals.
             Image(systemName: voiceSession.isActive ? "waveform.badge.mic" : board.attention > 0 ? "exclamationmark.bubble.fill" : (board.running > 0 ? "ellipsis.message.fill" : "cloud.fill"))
@@ -229,6 +229,8 @@ struct VoryMacApp: App {
         Window("Voice Mode", id: MacWindow.voice) {
             MacVoiceHUD()
                 .botWindowLiveness(needsKey: false)
+                // Paused while the app is locked, with End still there.
+                .sparedAtTheLock()
                 .environment(model)
                 .preferredColorScheme(.dark)
         }
@@ -238,6 +240,61 @@ struct VoryMacApp: App {
         .windowBackgroundDragBehavior(.enabled)
         .restorationBehavior(.disabled)
         .defaultSize(width: MacVoiceHUD.size.width, height: MacVoiceHUD.size.height)
+    }
+}
+
+/// What the menus and their keys may act on. While the app is locked that is nothing: its pages stay mounted behind the lock
+/// (MacRootView). Each item asks as it's chosen too, not only as it's drawn.
+@MainActor struct MacMenus {
+    let model: AppModel
+    /// The gateway in use (tests give their own).
+    private let gateway: GatewayRuntime?
+
+    init(model: AppModel, gateway: GatewayRuntime? = nil) {
+        self.model = model
+        self.gateway = gateway ?? model.runtime
+    }
+
+    var isOpen: Bool { !model.lock.isLocked }
+    var runtime: GatewayRuntime? { isOpen ? gateway : nil }
+    /// The Board page is the one showing: its menu's keys apply, the Chat menu's ⌘N and ⌘R do not.
+    var boardInFront: Bool { isOpen && model.selectedTab == .kanban }
+    /// That page's board, when the gateway has one.
+    var board: KanbanStore? {
+        guard boardInFront, let board = runtime?.kanban, board.isPresent else { return nil }
+        return board
+    }
+
+    func ask(_ request: () -> Void) { if isOpen { request() } }
+}
+
+/// What the Chat menu acts on: the chat beside the list, and the approval it waits on. The window's pages stay mounted behind
+/// the one on show (MacRootView), so a chat left open on another page is still up, and the menu leaves it alone.
+@MainActor struct MacChatMenu {
+    struct Approval {
+        let chat: ChatSession
+        let card: PendingCard
+    }
+
+    let model: AppModel
+
+    var chat: ChatSession? { !model.lock.isLocked && model.selectedTab == .chats ? model.chatInFront : nil }
+    /// The same chat, unless its page is there only to be read: another bot's is left to its owner.
+    var ownChat: ChatSession? { model.chatInFrontIsReadOnly ? nil : chat }
+    /// Voice mode may start: on the open chat, or on a new one when none is open.
+    var startsVoice: Bool { !model.lock.isLocked && (chat == nil || ownChat != nil) }
+
+    /// Only the card that's on screen, which is the first. One behind it waits its turn.
+    var approval: Approval? {
+        guard let chat = ownChat, let card = chat.firstCard, card.method == "approval" else { return nil }
+        return Approval(chat: chat, card: card)
+    }
+
+    /// Answers the approval the menu was showing. With the app locked by now, another chat in front or that card no longer up,
+    /// nothing is sent.
+    func answer(_ asked: Approval?, _ choice: String) async {
+        guard let asked, let now = approval, asked.chat === now.chat, asked.card.id == now.card.id else { return }
+        await asked.chat.respond(card: asked.card, result: ["choice": .string(choice)])
     }
 }
 

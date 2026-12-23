@@ -14,16 +14,65 @@ private var activitiesEnabled: Bool {
     #endif
 }
 
-/// Settings › Status: one page that says, in plain words, whether each part of Vory is working:
-/// the gateway, the sign-in, the Companion, notifications, the Live Activity and approval
-/// requests. Green is fine, orange needs a look, red is broken. Each row opens the page that
-/// fixes it.
+/// The Status tab and the Mac's Status page: whether each part of Vory is working. In Settings the same rows stand under
+/// the gateways (`GatewaysAndStatusView`).
 struct StatusView: View {
-    @Environment(AppModel.self) private var model
-    @State private var setup = PushSetupModel()
-    @State private var activitiesAllowed = activitiesEnabled
+    @State private var status = StatusReading()
+
+    var body: some View {
+        SettingsList {
+            SettingsHeaderSection(title: "Status", symbol: "waveform.path.ecg", color: .green, description: "Whether each part of Vory is working right now. \(DeviceWords.Tap) a row for the page that fixes it.")
+            StatusSections(status: status)
+        }
+        .untitledPage()
+        .readsStatus(status)
+    }
+}
+
+/// What Status reads for its page, which keeps it while rows scroll in and out.
+@MainActor
+@Observable
+final class StatusReading {
+    fileprivate(set) var setup = PushSetupModel()
+    fileprivate(set) var activitiesAllowed = activitiesEnabled
     /// The gateway form for signing in, as a sheet on the Mac.
-    @State private var signingIn = false
+    fileprivate var signingIn = false
+}
+
+extension View {
+    /// For the page `StatusSections` stands on: reads what it shows, as the page comes up and for each new connection.
+    @ViewBuilder func readsStatus(_ status: StatusReading?) -> some View {
+        if let status { modifier(ReadsStatus(status: status)) } else { self }
+    }
+}
+
+private struct ReadsStatus: ViewModifier {
+    @Environment(AppModel.self) private var model
+    let status: StatusReading
+
+    func body(content: Content) -> some View {
+        content
+            .task { await model.push.refreshAuthorization(); status.activitiesAllowed = activitiesEnabled }
+            // Read anew for each connection, while the page and what is open on top of it stay. A check still on its way for the
+            // last one answers into the setup that is gone.
+            .onChange(of: InUse(runtime: model.runtime)) { _, _ in status.setup = PushSetupModel() }
+            .reads(status.setup, from: model.runtime, onlyChecks: true)
+            .reloadable { if let rt = model.runtime { await status.setup.checkCompanion(runtime: rt) }; await model.push.refreshAuthorization() }
+            #if os(macOS)
+            .onChange(of: model.store.activeConnectionID) { _, _ in status.signingIn = false }
+            #endif
+    }
+}
+
+/// In plain words, whether each part of Vory is working: the gateway, the sign-in, the Companion, notifications, the Live
+/// Activity and approval requests. Green is fine, orange needs a look, red is broken. Each row opens the page that fixes it.
+struct StatusSections: View {
+    @Environment(AppModel.self) private var model
+    let status: StatusReading
+    /// Under the list of gateways, the gateway's row has nowhere else to go.
+    var underGateways = false
+    private var setup: PushSetupModel { status.setup }
+    private var activitiesAllowed: Bool { status.activitiesAllowed }
 
     enum Light { case good, warn, bad, off
         var color: Color { switch self { case .good: .green; case .warn: .orange; case .bad: .red; case .off: .secondary } }
@@ -31,57 +80,60 @@ struct StatusView: View {
 
     var body: some View {
         let push = model.push
-        SettingsList {
-            SettingsHeaderSection(title: "Status", symbol: "waveform.path.ecg", color: .green, description: "Whether each part of Vory is working right now. \(DeviceWords.Tap) a row for the page that fixes it.")
-            Section {
-                if let rt = model.runtime {
-                    let s = rt.socketState
-                    row("Gateway", light: s.isOpen ? .good : (isFailed(s) ? .bad : .warn),
-                        detail: s.isOpen ? "Connected to \(rt.connection.name)" : gatewayDetail(s, rt)) { GatewaysView() }
-                    // No sign-in for the demo (#494): it has none, and its form could remember one under the demo's id.
-                    if !rt.isEphemeral {
-                    #if os(macOS)
-                    // A sheet on the Mac, as the sidebar's gateway opens it.
-                    Button { signingIn = true } label: { HStack { rowLabel("Sign-in", light: signInLight(s), detail: signInDetail(s, rt)); Spacer(); Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary) }.contentShape(.rect) }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Sign-in: \(signInDetail(s, rt))").accessibilityIdentifier("status.signIn")
-                        .sheet(isPresented: $signingIn) { GatewayFormSheet(existing: rt.connection).withAppModel() }
-                    #else
-                    row("Sign-in", light: signInLight(s), detail: signInDetail(s, rt)) { GatewayFormView(existing: rt.connection).pushedPage(keepsOwnBar: true) }
-                    #endif
-                    }
-                } else {
-                    row("Gateway", light: .off, detail: model.activationError ?? "No gateway connected") { GatewaysView() }
-                }
-            } header: { Text("Connection") }
-
-            Section {
-                if model.runtime != nil {
-                    row("Companion", light: companionLight, detail: companionDetail) { CompanionView() }
-                    row("Approval requests", light: approvalsLight, detail: approvalsDetail) { CompanionView() }
-                } else {
-                    row("Companion", light: .off, detail: "Connect a gateway first") { CompanionView() }
-                }
-            } header: { Text("On the gateway") } footer: {
-                Text("The Companion is the plugin on your gateway that sends notifications\(DeviceWords.isMac ? " and approval cards" : ", approval cards and the Live Activity") while Vory is closed.")
-            }
-
-            Section {
-                row("Notifications", light: notificationsLight(push), detail: notificationsDetail(push)) { NotificationsView() }
-                #if os(iOS)
-                row("Live Activity", light: liveActivityLight(push), detail: liveActivityDetail(push)) { NotificationsView() }
+        Section {
+            if let rt = model.runtime {
+                let s = rt.socketState
+                gatewayRow(light: s.isOpen ? .good : (isFailed(s) ? .bad : .warn),
+                           detail: s.isOpen ? "Connected to \(rt.connection.name)" : gatewayDetail(s, rt))
+                // No sign-in for the demo (#494): it has none, and its form could remember one under the demo's id.
+                if !rt.isEphemeral {
+                #if os(macOS)
+                // A sheet on the Mac, as the sidebar's gateway opens it.
+                Button { status.signingIn = true } label: { HStack { rowLabel("Sign-in", light: signInLight(s), detail: signInDetail(s, rt)); Spacer(); Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary) }.contentShape(.rect) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Sign-in: \(signInDetail(s, rt))").accessibilityIdentifier("status.signIn")
+                    .sheet(isPresented: Bindable(status).signingIn) { GatewayFormSheet(existing: rt.connection).withAppModel() }
+                #else
+                row("Sign-in", light: signInLight(s), detail: signInDetail(s, rt)) { GatewayFormView(existing: rt.connection).id(rt.connection.id).pushedPage(keepsOwnBar: true) }
                 #endif
-            } header: { Text("On \(DeviceWords.this)") }
+                }
+            } else {
+                gatewayRow(light: .off, detail: model.activationError ?? "No gateway connected")
+            }
+        } header: { Text("Connection") }
 
-            Section {
-                LabeledContent("Vory", value: "\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?") (\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"))")
-                LabeledContent("Companion this build ships", value: PushSetupModel.bundledPluginVersion)
-                if let v = setup.installedVersion { LabeledContent("Companion on the gateway", value: v) }
-            } header: { Text("Versions") }
+        Section {
+            if model.runtime != nil {
+                row("Companion", light: companionLight, detail: companionDetail) { CompanionView() }
+                row("Approval requests", light: approvalsLight, detail: approvalsDetail) { CompanionView() }
+            } else {
+                row("Companion", light: .off, detail: "Connect a gateway first") { CompanionView() }
+            }
+        } header: { Text("On the gateway") } footer: {
+            Text("The Companion is the plugin on your gateway that sends notifications\(DeviceWords.isMac ? " and approval cards" : ", approval cards and the Live Activity") while Vory is closed.")
         }
-        .untitledPage()
-        .task { if let rt = model.runtime { await setup.checkCompanion(runtime: rt) }; await model.push.refreshAuthorization(); activitiesAllowed = activitiesEnabled }
-        .reloadable { if let rt = model.runtime { await setup.checkCompanion(runtime: rt) }; await model.push.refreshAuthorization() }
+
+        Section {
+            row("Notifications", light: notificationsLight(push), detail: notificationsDetail(push)) { NotificationsView() }
+            #if os(iOS)
+            row("Live Activity", light: liveActivityLight(push), detail: liveActivityDetail(push)) { NotificationsView() }
+            #endif
+        } header: { Text("On \(DeviceWords.this)") }
+
+        Section {
+            LabeledContent("Vory", value: "\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?") (\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"))")
+            LabeledContent("Companion this build ships", value: PushSetupModel.bundledPluginVersion)
+            if let v = setup.installedVersion { LabeledContent("Companion on the gateway", value: v) }
+        } header: { Text("Versions") }
+    }
+
+    @ViewBuilder private func gatewayRow(light: Light, detail: String) -> some View {
+        if underGateways {
+            rowLabel("Gateway", light: light, detail: detail)
+                .accessibilityElement(children: .ignore).accessibilityLabel("Gateway: \(detail)")
+        } else {
+            row("Gateway", light: light, detail: detail) { GatewaysView() }
+        }
     }
 
     private func row<D: View>(_ title: String, light: Light, detail: String, @ViewBuilder destination: () -> D) -> some View {
@@ -139,13 +191,16 @@ struct StatusView: View {
 
     // MARK: Gateway side
 
+    /// Nothing is known yet, which isn't "not installed".
+    private var checkingCompanion: Bool { setup.companionCheckedAt == nil }
     private var companionLight: Light {
+        if checkingCompanion { return .off }
         if setup.companionCheckError != nil { return .warn }
         guard setup.installedVersion != nil else { return .bad }
         if setup.companionHealthy { return .good }
         return .warn
     }
-    private var companionDetail: String { CompanionStatusLine.of(setup) }
+    private var companionDetail: String { checkingCompanion ? "Checking…" : CompanionStatusLine.of(setup) }
     private var approvalsLight: Light {
         guard let rt = model.runtime else { return .off }
         if rt.serverRequestsAdvertised.isEmpty { return .warn }
@@ -167,7 +222,7 @@ struct StatusView: View {
         return .good
     }
     private func notificationsDetail(_ push: PushRegistrar) -> String {
-        if !push.notificationsEnabled { return "Turned off in Settings › Notifications" }
+        if !push.notificationsEnabled { return "Turned off in \(SettingsPage.notifications.path)" }
         switch push.authorization {
         case .denied: return "Not allowed in \(DeviceWords.settings)"
         case .notDetermined: return "Not asked yet"
@@ -183,7 +238,7 @@ struct StatusView: View {
         return push.pushToStartToken == nil ? .warn : .good
     }
     private func liveActivityDetail(_ push: PushRegistrar) -> String {
-        if !LiveActivityController.isEnabled { return "Turned off in Settings › Notifications" }
+        if !LiveActivityController.isEnabled { return "Turned off in \(SettingsPage.notifications.path)" }
         if !activitiesAllowed { return "Not allowed for Vory in Settings" }
         return push.pushToStartToken == nil ? "On. The gateway can update a running one; starting one while Vory is closed is not set up yet on \(DeviceWords.this)" : "On, and the gateway can start one while Vory is closed"
     }
@@ -191,12 +246,12 @@ struct StatusView: View {
 
 /// The Companion row's detail on Status: the first line that holds, read from the setup model.
 @MainActor enum CompanionStatusLine {
-    static func of(_ setup: PushSetupModel) -> String {
+    static func of(_ setup: PushSetupModel, isDuo: Bool = DuoState.isDuoCurrent) -> String {
         if let e = setup.companionCheckError { return "Could not check: \(e)" }
-        guard let v = setup.installedVersion else { return "Not installed. Settings › Companion installs it in one \(DeviceWords.tap)." }
+        guard let v = setup.installedVersion else { return "Not installed. \(SettingsPage.companion.path(isDuo: isDuo)) installs it in one \(DeviceWords.tap)." }
         if setup.companionHealthy { return "Running, version \(v)" }
         // An older script on the gateway's disk is updated first: a restart would only start the old code again.
-        if !setup.installedScriptMatches { return "Running an older version than this build ships. Update it from Settings › Companion." }
+        if !setup.installedScriptMatches { return "Running an older version than this build ships. Update it from \(SettingsPage.companion.path(isDuo: isDuo))." }
         if setup.needsRestart { return "Installed (\(v)) but the gateway has not restarted with it yet. If this stays, restart the gateway." }
         if setup.heartbeat == nil { return "Installed (\(v)) but it has not reported in. Restart the gateway." }
         return "Installed (\(v)) but its last report is old. Is the gateway running?"

@@ -1,7 +1,7 @@
 import UIKit
 import XCTest
 
-/// Production UI tests for CODE-STOCKTABS:
+/// Production UI tests for the Duo's stock tabs:
 ///   1. `testClosedDuoStockTabsLayout` (closed Duo, light & dark via `HERMES_E2E_LOOK` -> `-colorSchemePreference`):
 ///      - Verifies vertical strip order top-to-bottom: Search (`chats.search`) -> Bot (`chats.profile`, label `"Bot: <name>"`,
 ///        rendering build 72's bot avatar image, NOT a system symbol) -> Compose (`chats.new`) -> Apple's stock `TabView`
@@ -14,12 +14,19 @@ import XCTest
 ///      - Verifies Compose long-press menu (`New chat with ...`, `Voice mode`, `New chat with options…`, `Tap Default`)
 ///        and toggles Tap Default cleanly.
 ///      - Exercises Search from the strip and dismisses it via case-insensitive `'close'` / `'cancel'` (verifying keyboard
-///        dismissal before tapping tabs — fixing the probe test's `StockTabsProbeUITests:292` failure), then switches
+///        dismissal before tapping tabs, fixing the probe test's `StockTabsProbeUITests:292` failure), then switches
 ///        through Home, Bots, Settings and back to Chats.
 ///      - Checks VoiceOver order (`-vory-ax-oracle` -> `debug.voiceover`): Search, Bot, Compose, Filter and all 4 tabs
 ///        each reachable once.
 ///      - Opens a demo chat, verifies build 72's stock Back + More stay intact (keyboard down & up via `app.focusComposer`
 ///        then wait for `composer.text` hittable) and tab bar hides on push and returns on Back.
+///   1b. `testClosedDuoPolishLaunchHomeOneTapBotAndPopReturn` (closed Duo, light & dark):
+///      - Verifies Home launch tab, one-tap Bot menu, open-chat strip stills, and Back/swipe pop return.
+///   1c. `testClosedDuoMotionComposeAndReplyBar` (closed Duo, light & dark):
+///      - Verifies push and pop timing, the reply bar expanding in sync with the keyboard, transcript tap-out, and
+///        Compose pushing the new chat on the current tab.
+///   1d. `testClosedDuoMotionUsageLandsMidPush` (closed Duo, light & dark):
+///      - Verifies mid-push usage updates and arrivals do not shift Search or Compose in the vertical strip.
 ///   2. `testClosedDuoLiveActivityKeyboardUp` (closed Duo, light & dark via `HERMES_E2E_LOOK` -> `-colorSchemePreference`):
 ///      - Launches full host app with `-vory-demo-slow`, `-liveActivitiesEnabled YES`, and `-vory-live-activity-count`
 ///        (DEBUG count probe; VOID if not live within 15 s).
@@ -31,21 +38,24 @@ import XCTest
 ///   3. `testStandardPhoneUnchanged` (iPhone 17 Pro, light & dark):
 ///      - Verifies `VoryTabBar` (`tab.*`, `chats.voice`, `chats.new`) and `MorphTopBar` (`morph.bar`, `chats.sort`,
 ///        `chats.filters`, chat Back/titlePill/More) remain 100% unchanged.
-///   4. `testStockTabsAccessibilityAudit` (closed Duo light & dark, and iPhone 17 Pro):
+///   4. `testStockTabsAccessibilityAudit` (closed Duo, open Duo upright and on its side/book from Device Hub, and
+///      iPhone 17 Pro, light & dark):
 ///      - Launched WITHOUT `-vory-geometry-probe` (asserts geometry readouts are absent).
 ///      - Runs `performAccessibilityAudit` on Chats root and open chat, failing ONLY on touched bar/strip elements.
 ///
-/// Note: Open Duo upright (`669×951`) and open Duo side/book (`951×669`) poses are NOT tested here because posture does
-/// not survive a fresh simulator boot; these checks need a real device.
+/// Note: Open Duo upright (669x951) and open Duo side/book (951x669) poses come from Device Hub before the run;
+/// the two accessibility audits (in this suite and `DuoStockCodeUITests`) hold in them.
 @MainActor
 final class DuoStockTabsUITests: XCTestCase {
     private var app: XCUIApplication!
+    private var composedMidPush = (landed: 0, steps: 0)
 
     private let tabTitles: [(id: String, title: String)] = [
-        ("dashboard", "Home"),
-        ("chats", "Chats"),
         ("bots", "Bots"),
-        ("settings", "Settings"),
+        ("chats", "Chats"),
+        ("cron", "Tasks"),
+        ("dashboard", "Home"),
+        ("settings", "More"),
     ]
 
     private func pause(_ seconds: Double) {
@@ -61,11 +71,63 @@ final class DuoStockTabsUITests: XCTestCase {
         app.buttons.matching(identifier: "BackButton").firstMatch
     }
 
+    /// System sidebar toggle in the Chats split view ("Show Sidebar" or "Hide Sidebar").
+    private var sidebarToggle: XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label IN %@", ["Show Sidebar", "Hide Sidebar"])).firstMatch
+    }
+
     private func assertStockBackXCUIElementLabel(_ back: XCUIElement, stage: String, allowedLabels: Set<String> = ["Back", "Chats"]) {
         let label = back.label.trimmingCharacters(in: .whitespacesAndNewlines)
         XCTAssertFalse(label.isEmpty, "\(stage): XCUITest BackButton.label must be non-empty")
         XCTAssertTrue(allowedLabels.contains(label),
                       "\(stage): XCUITest BackButton.label must be one of \(allowedLabels.sorted()), got '\(label)'")
+    }
+
+    /// The pose a chat opens in, read on the Chats list (no chat shown yet) with no DEBUG geometry readout (the audits
+    /// run without it): morph.bar is the standard iPhone's top bar while no chat is shown (the Duo has none); on the
+    /// Duo, the window's shape decides: closed only under 550 pt with UIKit strip items read on the list, open upright
+    /// 600 to 699 pt wide and taller than wide, on its side wider than tall and under 700 pt high. Nil for anything
+    /// else (a narrow window with no strip, an iPad either way up), which the caller VOIDs.
+    private enum ChatPose: String { case closed, openUpright = "open-upright", openSide = "open-side", phone }
+
+    private func readChatPose(stripItems: Int) -> ChatPose? {
+        let f = app.windows.firstMatch.frame
+        if byID("morph.bar").exists { return f.width < 550 ? .phone : nil }
+        if f.width < 550 {
+            if stripItems > 0 { return .closed }
+            if app.tabBars.firstMatch.exists { return .phone }
+            return nil
+        }
+        if f.width >= 600, f.width < 700, f.height > f.width { return .openUpright }
+        if f.width > f.height, f.height < 700 { return .openSide }
+        return nil
+    }
+
+    /// A chat's way back in each pose.
+    /// Single column on the closed Duo: UIKit's BackButton, no custom chat.back.
+    /// Open Duo (upright or on its side): Chats split detail column, where a chat is selected rather than pushed
+    /// (no BackButton and no chat.back) and the split's system sidebar toggle returns to the list.
+    /// Standard iPhone: MorphTopBar's chat.back.
+    private func assertWayBack(_ pose: ChatPose, look: String, stage: String, listRow: XCUIElement? = nil, timeout: TimeInterval = 15) {
+        let tag = "\(stage) \(pose.rawValue)-\(look)"
+        switch pose {
+        case .closed:
+            XCTAssertTrue(stockChatBack.waitForExistence(timeout: timeout), "\(tag): stock BackButton missing")
+            XCTAssertFalse(byID("chat.back").exists, "\(tag): custom chat.back must be absent in one column on the Duo")
+        case .openUpright, .openSide:
+            XCTAssertTrue(byID("chat.more").waitForExistence(timeout: timeout), "\(tag): the chat didn't open in the detail column")
+            if pose == .openSide, let listRow {
+                XCTAssertTrue(listRow.exists && listRow.isHittable, "\(tag): the list isn't beside the chat")
+            }
+            XCTAssertFalse(stockChatBack.exists, "\(tag): no BackButton in the split's detail column")
+            XCTAssertFalse(byID("chat.back").exists, "\(tag): no chat.back in the split's detail column")
+            if pose == .openUpright, !sidebarToggle.waitForExistence(timeout: 5) {
+                print("STOCKTABS_CODE WAYBACK NOT TESTED \(tag): no Show Sidebar or Hide Sidebar label")
+                XCTFail("NOT TESTED: \(tag): no Show Sidebar or Hide Sidebar label")
+            }
+        case .phone:
+            XCTAssertNotNil(app.appBack(ids: ["chat.back", "BackButton"], timeout: timeout), "\(tag): chat Back button missing")
+        }
     }
 
     private func elementText(_ id: String) -> String? {
@@ -85,14 +147,11 @@ final class DuoStockTabsUITests: XCTestCase {
     }
 
     private func attachStill(_ name: String) {
-        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        shot.name = name
-        shot.lifetime = .keepAlways
-        add(shot)
+        _ = DuoTestHelpers.capturePicture(self, name: name, app: app)
     }
 
     private func attachStripCropStill(_ name: String, strip: (minX: CGFloat, maxX: CGFloat), windowFrame: CGRect) {
-        let full = XCUIScreen.main.screenshot()
+        let full = app.windows.firstMatch.screenshot()
         let img = full.image
         if let cg = img.cgImage {
             let scale = img.scale > 0 ? img.scale : 1
@@ -121,7 +180,7 @@ final class DuoStockTabsUITests: XCTestCase {
     }
 
     private func attachTabBarCropStill(_ name: String, strip: (minX: CGFloat, maxX: CGFloat), tabFrames: [CGRect], windowFrame: CGRect) {
-        let full = XCUIScreen.main.screenshot()
+        let full = app.windows.firstMatch.screenshot()
         let img = full.image
         let validFrames = tabFrames.filter { !$0.isEmpty }
         if let cg = img.cgImage, let first = validFrames.first {
@@ -155,10 +214,10 @@ final class DuoStockTabsUITests: XCTestCase {
 
     private func voidAndSkip(_ reason: String) throws -> Never {
         print("STOCKTABS_CODE VOID: \(reason)")
-        throw XCTSkip("VOID: \(reason)")
+        throw XCTSkip("NOT TESTED: VOID: \(reason)")
     }
 
-    private func launchDemo(look: String, launchTab: String = "chats", tabLayout: String = "dashboard,chats,bots,settings", geometryProbe: Bool = true, stripImageProbe: Bool = false, popProbe: Bool = false, motionProbe: Bool = false) {
+    private func launchDemo(look: String, launchTab: String = "chats", tabLayout: String? = nil, geometryProbe: Bool = true, stripImageProbe: Bool = false, popProbe: Bool = false, motionProbe: Bool = false, usageMidPushDelay: String? = nil) {
         let env = ProcessInfo.processInfo.environment
         let bundle = (env["HERMES_E2E_BUNDLE"] ?? env["VORY_E2E_BUNDLE"]).flatMap { $0.isEmpty ? nil : $0 }
         app = bundle.map { XCUIApplication(bundleIdentifier: $0) } ?? XCUIApplication()
@@ -168,7 +227,8 @@ final class DuoStockTabsUITests: XCTestCase {
             "-launchTab", launchTab,
             "-restore.openChat", "none",
             "-colorSchemePreference", look,
-            "-tabLayout", tabLayout,
+            "-tabLayout", tabLayout ?? "",
+            "-tabLayout.duo", tabLayout ?? "",
             "-tabLayout.homeFirstApplied", "YES",
             "-vory-strip-finder",
             "-vory-ax-oracle",
@@ -184,6 +244,9 @@ final class DuoStockTabsUITests: XCTestCase {
         }
         if motionProbe {
             args.append("-vory-motion-probe")
+        }
+        if let usageMidPushDelay, !usageMidPushDelay.isEmpty {
+            args.append(contentsOf: ["-vory-usage-mid-push", usageMidPushDelay])
         }
         app.launchArguments = args
         app.launch()
@@ -226,6 +289,7 @@ final class DuoStockTabsUITests: XCTestCase {
         XCTAssertEqual(uikitCompose.count, 1, "\(stage): UIKit strip Compose must be present once, got \(uikitCompose)")
         XCTAssertFalse(stockChatBack.exists, "\(stage): stock BackButton must be absent after returning to Chats")
         XCTAssertFalse(byID("chat.back").exists, "\(stage): chat.back must be absent after returning to Chats")
+        XCTAssertFalse(byID("chat.context").exists, "\(stage): chat.context must be absent after returning to Chats")
         XCTAssertFalse(byID("chat.more").exists, "\(stage): chat.more must be absent after returning to Chats")
     }
 
@@ -326,6 +390,66 @@ final class DuoStockTabsUITests: XCTestCase {
         return out
     }
 
+    private enum DeviceKind: String {
+        case duo
+        case phone
+    }
+
+    private struct StripLayoutReadout {
+        var raw: String
+        var device: DeviceKind?
+        var columnListFrame: CGRect?
+    }
+
+    private struct GeometrySplitState {
+        var split: String?
+        var overlay: String?
+        var columns: String?
+    }
+
+    private func parseRect(_ raw: String) -> CGRect? {
+        let nums = raw.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+        guard nums.count == 4 else { return nil }
+        return CGRect(x: nums[0], y: nums[1], width: nums[2], height: nums[3])
+    }
+
+    private func readStripLayoutReadout(stage: String) -> StripLayoutReadout {
+        let el = byID("debug.striplayout")
+        let raw = el.exists ? ((el.value as? String) ?? "none: nil value") : "missing"
+        print("STOCKTABS_CODE STRIPLAYOUT \(stage) | \(raw.replacingOccurrences(of: "\n", with: " / "))")
+        var result = StripLayoutReadout(raw: raw, device: nil, columnListFrame: nil)
+        guard raw != "missing", !raw.hasPrefix("none") else { return result }
+        for line in raw.split(separator: "\n") {
+            let parts = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            guard parts.count == 2 else { continue }
+            switch parts[0] {
+            case "device":
+                result.device = DeviceKind(rawValue: parts[1].trimmingCharacters(in: .whitespaces))
+            case "column list":
+                result.columnListFrame = parseRect(parts[1])
+            default:
+                continue
+            }
+        }
+        return result
+    }
+
+    private func readGeometrySplitState() -> GeometrySplitState {
+        guard let text = elementText("geometry.window") else {
+            return GeometrySplitState(split: nil, overlay: nil, columns: nil)
+        }
+        let tokens = text.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        func value(after key: String) -> String? {
+            guard let idx = tokens.lastIndex(of: key), idx + 1 < tokens.count else { return nil }
+            return tokens[idx + 1]
+        }
+        return GeometrySplitState(
+            split: value(after: "split"),
+            overlay: value(after: "overlay"),
+            columns: value(after: "columns")
+        )
+    }
+
     private func readStripImageKinds(stage: String) -> (items: [(id: String, label: String, kind: String, width: Double, height: Double)], raw: String) {
         let el = byID("debug.stripitems.images")
         let raw = el.exists ? ((el.value as? String) ?? "none: nil value") : "missing"
@@ -349,11 +473,16 @@ final class DuoStockTabsUITests: XCTestCase {
         return (out, raw)
     }
 
-    private func isOverflowButton(id: String, label: String) -> Bool {
+    private func isOverflowButton(id: String, label: String, frame: CGRect? = nil) -> Bool {
         if id == "chat.more" { return false }
         let lowLabel = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let lowID = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if lowLabel == "chat options" { return false }
+        if lowID == "bottomoverflowbarbuttonitem" { return true }
+        // On the Duo, the fifth stock tab is titled "More" (no identifier, taller than UIKit's 38x38 overflow button).
+        if lowLabel == "more", lowID.isEmpty, let frame, frame.height >= 48 {
+            return false
+        }
         if lowLabel == "more" || lowLabel == "..." || lowLabel == "…" || lowLabel == "⋯" || lowLabel == "ellipsis" || lowLabel == "ellipsis.circle" {
             return true
         }
@@ -375,6 +504,23 @@ final class DuoStockTabsUITests: XCTestCase {
             }
         }
         return out
+    }
+
+    /// Chats list row cells matching `label`.
+    private func rowQuery(_ label: NSPredicate) -> XCUIElementQuery {
+        app.chatListRows(label)
+    }
+
+    /// The hittable row cell matching `label`, read again at each call: a closed overlay column can keep a non-hittable
+    /// copy with the same title out of sight. Falls back to the first match when none is hittable.
+    private func hittableRow(_ label: NSPredicate) -> XCUIElement {
+        let query = rowQuery(label)
+        return query.allElementsBoundByIndex.first(where: { $0.isHittable }) ?? query.firstMatch
+    }
+
+    /// Whether any row cell matching `label` is currently hittable.
+    private func anyRowHittable(_ label: NSPredicate) -> Bool {
+        rowQuery(label).allElementsBoundByIndex.contains(where: { $0.isHittable })
     }
 
     /// Finds a stock `TabView` tab button by its title (matching UIKit's tabBar buttons first).
@@ -430,7 +576,7 @@ final class DuoStockTabsUITests: XCTestCase {
         return nil
     }
 
-    /// Uses `app.focusComposer(timeout:)` then waits for `composer.text` to settle as hittable (CODE-DUOSTOCK lesson).
+    /// Uses `app.focusComposer(timeout:)` then waits for `composer.text` to settle as hittable.
     private func focusComposerField(timeout: TimeInterval = 20) -> XCUIElement? {
         let deadline = Date().addingTimeInterval(timeout)
         let query = app.textViews.matching(identifier: "composer.text")
@@ -513,11 +659,12 @@ final class DuoStockTabsUITests: XCTestCase {
         XCTAssertTrue(compose.waitForExistence(timeout: 10), "Strip Compose (chats.new) missing")
         XCTAssertTrue(filter.waitForExistence(timeout: 10), "Chats top-right Filter (chats.view) missing")
 
-        let homeTab = stockTabButton("Home")
-        let chatsTab = stockTabButton("Chats")
         let botsTab = stockTabButton("Bots")
-        let settingsTab = stockTabButton("Settings")
-        for (name, tabEl) in [("Home", homeTab), ("Chats", chatsTab), ("Bots", botsTab), ("Settings", settingsTab)] {
+        let chatsTab = stockTabButton("Chats")
+        let tasksTab = stockTabButton("Tasks")
+        let homeTab = stockTabButton("Home")
+        let moreTab = stockTabButton("More")
+        for (name, tabEl) in [("Bots", botsTab), ("Chats", chatsTab), ("Tasks", tasksTab), ("Home", homeTab), ("More", moreTab)] {
             XCTAssertTrue(tabEl.exists && tabEl.isHittable, "Stock tab '\(name)' must exist and be hittable")
             XCTAssertGreaterThanOrEqual(tabEl.frame.midX, strip.minX - 2, "Stock tab '\(name)' \(formatRect(tabEl.frame)) must stand in the strip")
         }
@@ -526,23 +673,24 @@ final class DuoStockTabsUITests: XCTestCase {
         attachTabBarCropStill(
             "duo-stocktabs-tabbar-crop-\(look)",
             strip: strip,
-            tabFrames: [homeTab.frame, chatsTab.frame, botsTab.frame, settingsTab.frame],
+            tabFrames: [botsTab.frame, chatsTab.frame, tasksTab.frame, homeTab.frame, moreTab.frame],
             windowFrame: winFrame
         )
-        print("STOCKTABS_CODE TABSET \(look) dashboard,chats,bots,settings")
+        print("STOCKTABS_CODE TABSET \(look) bots,chats,cron,dashboard,settings")
 
-        print("STOCKTABS_CODE CHATS-\(look) | search=\(formatRect(search.frame)) bot=\(formatRect(bot.frame))('\(bot.label)') compose=\(formatRect(compose.frame)) filter=\(formatRect(filter.frame)) tabs=\(formatRect(homeTab.frame))..\(formatRect(settingsTab.frame))")
+        print("STOCKTABS_CODE CHATS-\(look) | search=\(formatRect(search.frame)) bot=\(formatRect(bot.frame))('\(bot.label)') compose=\(formatRect(compose.frame)) filter=\(formatRect(filter.frame)) tabs=\(formatRect(botsTab.frame))..\(formatRect(moreTab.frame))")
 
-        // Strip x-containment & top-to-bottom order: Search < Bot < Compose < Home tab < Chats < Bots < Settings.
+        // Strip x-containment & top-to-bottom order: Search < Bot < Compose < Bots < Chats < Tasks < Home < More.
         XCTAssertGreaterThanOrEqual(search.frame.midX, strip.minX - 2, "Search must stand in vertical strip")
         XCTAssertGreaterThanOrEqual(bot.frame.midX, strip.minX - 2, "Bot must stand in vertical strip")
         XCTAssertGreaterThanOrEqual(compose.frame.midX, strip.minX - 2, "Compose must stand in vertical strip")
         XCTAssertLessThan(search.frame.midY, bot.frame.midY, "Strip order: Search must stand above Bot")
         XCTAssertLessThan(bot.frame.midY, compose.frame.midY, "Strip order: Bot must stand above Compose")
-        XCTAssertLessThan(compose.frame.midY, homeTab.frame.midY, "Strip order: Compose must stand above Apple's stock TabView")
-        XCTAssertLessThan(homeTab.frame.midY, chatsTab.frame.midY, "Stock tab order: Home above Chats")
-        XCTAssertLessThan(chatsTab.frame.midY, botsTab.frame.midY, "Stock tab order: Chats above Bots")
-        XCTAssertLessThan(botsTab.frame.midY, settingsTab.frame.midY, "Stock tab order: Bots above Settings")
+        XCTAssertLessThan(compose.frame.midY, botsTab.frame.midY, "Strip order: Compose must stand above Apple's stock TabView")
+        XCTAssertLessThan(botsTab.frame.midY, chatsTab.frame.midY, "Stock tab order: Bots above Chats")
+        XCTAssertLessThan(chatsTab.frame.midY, tasksTab.frame.midY, "Stock tab order: Chats above Tasks")
+        XCTAssertLessThan(tasksTab.frame.midY, homeTab.frame.midY, "Stock tab order: Tasks above Home")
+        XCTAssertLessThan(homeTab.frame.midY, moreTab.frame.midY, "Stock tab order: Home above More")
 
         // Strip bot picker announces "Bot: <name>" and renders the bot's avatar image (not a system symbol).
         XCTAssertTrue(bot.label.hasPrefix("Bot: "), "Bot picker must announce 'Bot: <name>', got '\(bot.label)'")
@@ -587,7 +735,7 @@ final class DuoStockTabsUITests: XCTestCase {
         XCTAssertEqual(botStops.count, 1, "Bot picker must be reachable once by VoiceOver")
         XCTAssertEqual(composeStops.count, 1, "Compose must be reachable once by VoiceOver")
         XCTAssertEqual(filterStops.count, 1, "Filter must be reachable once by VoiceOver")
-        for title in ["Home", "Chats", "Bots", "Settings"] {
+        for title in ["Bots", "Chats", "Tasks", "Home", "More"] {
             let matching = stops.filter { $0.label == title && $0.frame.midX >= strip.minX - 2 }
             XCTAssertEqual(matching.count, 1, "Stock tab '\(title)' must be reachable once in strip by VoiceOver, got \(matching.count)")
         }
@@ -648,8 +796,8 @@ final class DuoStockTabsUITests: XCTestCase {
         XCTAssertTrue(dismissActiveSearch(timeout: 8), "Active search and keyboard must dismiss before switching tabs")
         pause(0.6)
 
-        // Switch through Home, Bots, Settings, and back to Chats.
-        for title in ["Home", "Bots", "Settings", "Chats"] {
+        // Switch through Bots, Tasks, Home, More, and back to Chats.
+        for title in ["Bots", "Tasks", "Home", "More", "Chats"] {
             let tab = stockTabButton(title)
             XCTAssertTrue(tab.waitForExistence(timeout: 5) && tab.isHittable, "Could not reach \(title) tab after search dismissal")
             tab.tap()
@@ -679,14 +827,31 @@ final class DuoStockTabsUITests: XCTestCase {
         XCTAssertLessThanOrEqual(pill.frame.maxX, strip.minX + 1, "chat.titlePill must stay clear of strip")
         XCTAssertFalse(app.tabBars.buttons["Home"].firstMatch.isHittable, "Stock tab bar must hide while chat is pushed on closed Duo")
 
-        if let field = focusComposerField(timeout: 15) {
-            field.tap()
-            pause(1.0)
-            XCTAssertTrue(back.exists, "stock BackButton must remain with keyboard up")
-            XCTAssertTrue(more.exists, "chat.more must remain with keyboard up")
-            _ = dismissKeyboard(timeout: 8)
-            pause(0.6)
+        guard let field = focusComposerField(timeout: 15) else {
+            try voidAndSkip("the open chat's composer never focused (\(composerDiagnostics()))")
         }
+        field.tap()
+        guard waitForKeyboardSettled(timeout: 10) else {
+            try voidAndSkip("keyboard never settled in the open chat (keyboards=\(app.keyboards.count) overlap=\(keyboardOverlap() ?? -1))")
+        }
+        pause(1.0)
+        let kbStage = "stocktabs-open-chat-kbup-\(look)"
+        let uikitItems = readUIKitStripItems(stage: kbStage)
+        let snapButtons = stripButtons(stripRange: strip, windowWidth: winFrame.width)
+        let directMore = dedupFrames(
+            snapButtons.filter { $0.id == "chat.more" } + uikitItems.filter { $0.id == "chat.more" }.map { (id: $0.id, label: $0.label, frame: $0.frame) },
+            frame: \.frame
+        )
+        let overflow = dedupFrames(
+            snapButtons.filter { isOverflowButton(id: $0.id, label: $0.label, frame: $0.frame) }
+                + uikitItems.filter { isOverflowButton(id: $0.id, label: $0.label, frame: $0.frame) }.map { (id: $0.id, label: $0.label, frame: $0.frame) },
+            frame: \.frame
+        )
+        print("STOCKTABS_CODE CHAT-KBUP \(kbStage) | back=\(back.exists ? 1 : 0) more=\(directMore.count) overflow=\(overflow.count) kb=\(String(format: "%.1f", app.keyboards.firstMatch.frame.height)) ov=\(keyboardOverlap() ?? -1)")
+        XCTAssertTrue(back.waitForExistence(timeout: 3), "stock BackButton must remain with keyboard up")
+        XCTAssertTrue(more.waitForExistence(timeout: 3), "chat.more must remain with keyboard up")
+        _ = dismissKeyboard(timeout: 8)
+        pause(0.6)
         back.tap()
         XCTAssertTrue(back.waitForNonExistence(timeout: 10), "Stock BackButton did not dismiss chat")
         XCTAssertTrue(row.waitForExistence(timeout: 10), "Stock Back did not pop to Chats list")
@@ -700,10 +865,10 @@ final class DuoStockTabsUITests: XCTestCase {
 
     private func captureAdditionalTabSets(look: String) throws {
         let extraSets: [(slug: String, tabs: [(id: String, title: String)])] = [
-            ("files-sessions", [("files", "Files"), ("chats", "Chats"), ("sessions", "Sessions"), ("settings", "Settings")]),
-            ("cron-kanban", [("cron", "Tasks"), ("chats", "Chats"), ("kanban", "Board"), ("settings", "Settings")]),
-            ("approvals-system", [("approvals", "Approvals"), ("chats", "Chats"), ("system", "System"), ("settings", "Settings")]),
-            ("projects-status", [("projects", "Projects"), ("chats", "Chats"), ("status", "Status"), ("settings", "Settings")]),
+            ("files-sessions", [("files", "Files"), ("chats", "Chats"), ("sessions", "Sessions"), ("settings", "More")]),
+            ("cron-kanban", [("cron", "Tasks"), ("chats", "Chats"), ("kanban", "Board"), ("settings", "More")]),
+            ("approvals-system", [("approvals", "Approvals"), ("chats", "Chats"), ("system", "System"), ("settings", "More")]),
+            ("projects-status", [("projects", "Projects"), ("chats", "Chats"), ("status", "Status"), ("settings", "More")]),
         ]
 
         for set in extraSets {
@@ -834,8 +999,7 @@ final class DuoStockTabsUITests: XCTestCase {
         row.tap()
         let back = stockChatBack
         let more = byID("chat.more")
-        XCTAssertTrue(back.waitForExistence(timeout: 15), "stock BackButton missing in open chat")
-        XCTAssertFalse(byID("chat.back").exists, "Closed Duo must use UIKit's stock BackButton, not custom chat.back")
+        assertWayBack(.closed, look: look, stage: "polish-open-chat")
         XCTAssertTrue(more.waitForExistence(timeout: 10), "chat.more missing in open chat")
         pause(0.8)
         XCTAssertGreaterThanOrEqual(more.frame.midX, strip.minX - 2, "chat.more must sit in closed-Duo strip")
@@ -853,8 +1017,7 @@ final class DuoStockTabsUITests: XCTestCase {
         // Interactive swipe back: open the chat again, log POPPROBE before/after, swipe back,
         // and verify Search/Bot/Compose once each.
         row.tap()
-        XCTAssertTrue(back.waitForExistence(timeout: 15), "stock BackButton missing on second chat open")
-        XCTAssertFalse(byID("chat.back").exists, "Closed Duo must use UIKit's stock BackButton on second chat open")
+        assertWayBack(.closed, look: look, stage: "polish-second-open")
         XCTAssertTrue(more.waitForExistence(timeout: 10), "chat.more missing on second chat open")
         pause(0.8)
 
@@ -917,12 +1080,13 @@ final class DuoStockTabsUITests: XCTestCase {
         return out
     }
 
+    @discardableResult
     private func assertMotionRecord(
         caseName: String,
         logLabel: String,
         look: String,
         expectTabBar: Bool
-    ) throws {
+    ) throws -> (end: Double, barLayout: Double?) {
         var rec: [String: String]?
         var allRecords: [String: [String: String]] = [:]
         let deadline = Date().addingTimeInterval(2.0)
@@ -942,10 +1106,12 @@ final class DuoStockTabsUITests: XCTestCase {
         let tabBarStr = found["tabbar"] ?? (expectTabBar ? "missing" : "hidden")
         let startEpochPart = found["startEpoch"].map { " startEpoch=\($0)" } ?? ""
         print("STOCKTABS_CODE MOTION \(look) \(logLabel) start=\(startStr) end=\(endStr) items=\(itemsStr) tabbar=\(tabBarStr)\(startEpochPart)")
+        var barLayoutVal: Double? = nil
         if caseName == "push" {
             let detail = allRecords["push-detail"]
             let navItemSetStr = detail?["navItemSet"] ?? "missing"
             let barLayoutStr = detail?["barLayout"] ?? "missing"
+            barLayoutVal = Double(barLayoutStr)
             let pickerGoneStr = detail?["pickerGone"] ?? "missing"
             let pickerSeenStr = detail?["pickerSeen"] ?? "missing"
             let pickerFoundStr = detail?["pickerFound"] ?? "missing"
@@ -1001,6 +1167,7 @@ final class DuoStockTabsUITests: XCTestCase {
             let tabBarVal = try XCTUnwrap(Double(tabBarStr), "\(logLabel) tab bar never arrived: \(found)")
             XCTAssertLessThanOrEqual(tabBarVal, endVal + 0.001, "\(logLabel) tab bar arrived after transition end (\(tabBarVal) > \(endVal))")
         }
+        return (end: endVal, barLayout: barLayoutVal)
     }
 
     private func assertKeyboardExpand(
@@ -1147,6 +1314,7 @@ final class DuoStockTabsUITests: XCTestCase {
         XCTAssertTrue(tabProbe.waitForExistence(timeout: 5), "\(stage): debug.motionprobe.tab missing after pop")
         XCTAssertEqual(tabProbe.value as? String, rawID, "\(stage): model.selectedTab must remain \(rawID)")
         XCTAssertFalse(stockChatBack.exists, "\(stage): stock BackButton must be absent at \(title) root")
+        XCTAssertFalse(byID("chat.context").exists, "\(stage): chat.context must be absent at \(title) root")
         XCTAssertFalse(byID("chat.more").exists, "\(stage): chat.more must be absent at \(title) root")
         XCTAssertFalse(byID("chat.titlePill").exists, "\(stage): chat.titlePill must be absent at \(title) root")
         assertRootStripItemsOnceEach(stage: stage, strip: strip, windowWidth: windowWidth)
@@ -1158,8 +1326,10 @@ final class DuoStockTabsUITests: XCTestCase {
         case "Bots":
             let botCard = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'bots.card.'")).firstMatch
             XCTAssertTrue(botCard.waitForExistence(timeout: 8), "\(stage): Back/swipe did not return to Bots root")
-        case "Settings":
-            XCTAssertTrue(byID("settings.row.gateways").waitForExistence(timeout: 8), "\(stage): Back/swipe did not return to Settings root")
+        case "Tasks":
+            XCTAssertTrue(byID("cron.add").waitForExistence(timeout: 8), "\(stage): Back/swipe did not return to Tasks root")
+        case "More":
+            XCTAssertTrue(byID("more.row.gateways").waitForExistence(timeout: 8), "\(stage): Back/swipe did not return to More root")
         default:
             break
         }
@@ -1237,11 +1407,105 @@ final class DuoStockTabsUITests: XCTestCase {
         XCTAssertTrue(more.waitForExistence(timeout: 10), "Composed chat on \(tabTitle) missing chat.more")
         XCTAssertTrue(pill.waitForExistence(timeout: 10), "Composed chat on \(tabTitle) missing chat.titlePill")
         pause(0.6)
-        assertStockBackXCUIElementLabel(back, stage: "compose-open-\(tabTitle)-\(look)", allowedLabels: ["Back", tabTitle])
+        let allowedBackLabels: Set<String> = tabTitle == "Tasks" ? ["Back", "Tasks", "Scheduled Tasks"] : ["Back", tabTitle]
+        assertStockBackXCUIElementLabel(back, stage: "compose-open-\(tabTitle)-\(look)", allowedLabels: allowedBackLabels)
         let tabProbeAfterPush = byID("debug.motionprobe.tab")
         XCTAssertTrue(tabProbeAfterPush.waitForExistence(timeout: 5), "debug.motionprobe.tab missing while composed chat is open on \(tabTitle)")
         XCTAssertEqual(tabProbeAfterPush.value as? String, rawID, "Selected tab changed when composed chat pushed on \(tabTitle)")
         XCTAssertFalse(app.tabBars.buttons["Home"].firstMatch.isHittable, "Stock tab bar must hide while composed chat is pushed on \(tabTitle)")
+    }
+
+    private func isContextPercentLabel(_ label: String) -> Bool {
+        guard label.hasPrefix("Context "), label.hasSuffix(" percent used") else { return false }
+        let middle = label.dropFirst("Context ".count).dropLast(" percent used".count)
+        return !middle.isEmpty && Int(middle) != nil
+    }
+
+    private func assertComposedContextRingJoined(tabTitle: String, stage: String, look: String, expectedPercent: Int? = nil) {
+        let ring = byID("chat.context")
+        let start = Date()
+        let deadline = start.addingTimeInterval(1.5)
+        let joined = ring.waitForExistence(timeout: 1.5)
+        var label = joined ? ring.label : ""
+        if joined {
+            if let expectedPercent {
+                let targetLabel = "Context \(expectedPercent) percent used"
+                while label != targetLabel, Date() < deadline {
+                    pause(0.05)
+                    label = ring.exists ? ring.label : ""
+                }
+            } else {
+                while !isContextPercentLabel(label), Date() < deadline {
+                    pause(0.05)
+                    label = ring.exists ? ring.label : ""
+                }
+            }
+        }
+        let elapsed = Date().timeIntervalSince(start)
+        print("STOCKTABS_CODE COMPOSE-CONTEXT \(look) \(stage) joined=\(joined) elapsed=\(String(format: "%.3f", elapsed)) label='\(label)'")
+        XCTAssertTrue(
+            joined,
+            "Chat on \(tabTitle) (\(stage)) missing chat.context within 1.5 s after push settled"
+        )
+        if let expectedPercent {
+            let targetLabel = "Context \(expectedPercent) percent used"
+            XCTAssertEqual(
+                label,
+                targetLabel,
+                "Chat on \(tabTitle) (\(stage)) expected chat.context label '\(targetLabel)', got '\(label)'"
+            )
+        } else {
+            XCTAssertTrue(
+                isContextPercentLabel(label),
+                "Chat on \(tabTitle) (\(stage)) unexpected chat.context label '\(label)'"
+            )
+        }
+    }
+
+    private func assertUsageMidPushLanding(
+        stage: String,
+        expectedPush: String,
+        look: String,
+        previousSeq: Int,
+        pushEnd: Double,
+        barLayout: Double?
+    ) throws -> (seq: Int, newPercent: Int, midPush: Bool) {
+        let el = byID("debug.usagemidpush")
+        XCTAssertTrue(el.waitForExistence(timeout: 5), "\(stage): debug.usagemidpush missing (-vory-usage-mid-push)")
+        let raw = (el.value as? String) ?? "none"
+        let kv = parseKeyValues(raw)
+        let seq = Int(kv["seq"] ?? "0") ?? 0
+        let push = kv["push"] ?? "missing"
+        let atStr = kv["at"] ?? "missing"
+        let chatAtStr = kv["chatAt"] ?? "missing"
+        let oldStr = kv["old"] ?? "missing"
+        let newStr = kv["new"] ?? "missing"
+        let barLayoutStr = barLayout.map { String(format: "%.3f", $0) } ?? "missing"
+        print("USAGE_MID_PUSH landed push=\(stage) at=\(atStr) chatAt=\(chatAtStr) old=\(oldStr) new=\(newStr)")
+        print("STOCKTABS_CODE USAGE_MID_PUSH \(look) \(stage) seq=\(seq) push=\(push) at=\(atStr) chatAt=\(chatAtStr) old=\(oldStr) new=\(newStr) end=\(String(format: "%.3f", pushEnd)) barLayout=\(barLayoutStr)")
+
+        XCTAssertGreaterThan(seq, previousSeq, "\(stage): usage-mid-push hook did not fire for this push (prevSeq=\(previousSeq), raw='\(raw)')")
+        XCTAssertEqual(push, expectedPush, "\(stage): unexpected push name in usage-mid-push readout (raw='\(raw)')")
+        let atVal = try XCTUnwrap(Double(atStr), "\(stage): invalid landing timestamp '\(atStr)' (raw='\(raw)')")
+        let newPct = try XCTUnwrap(Int(newStr), "\(stage): invalid new percent '\(newStr)' (raw='\(raw)')")
+        XCTAssertGreaterThan(atVal, 0, "\(stage): usage-mid-push landed before push start (\(atVal) <= 0)")
+        XCTAssertLessThan(atVal, pushEnd, "\(stage): usage-mid-push landed after push end (\(atVal) >= \(pushEnd))")
+        let barLayoutVal = try XCTUnwrap(barLayout, "\(stage): missing barLayout in push-detail")
+        let midPush = atVal < barLayoutVal
+        if !midPush {
+            // A precondition miss, not a failure: the landing and More's layout race (NOT TESTED for this step).
+            print("STOCKTABS_CODE USAGE_MID_PUSH NOT TESTED \(look) \(stage): landed at or after barLayout (\(atVal) >= \(barLayoutVal))")
+        }
+        if oldStr != "nil" {
+            let oldPct = try XCTUnwrap(Int(oldStr), "\(stage): invalid old percent '\(oldStr)' (raw='\(raw)')")
+            XCTAssertNotEqual(oldPct, newPct, "\(stage): usage-mid-push did not change percent (\(oldPct) -> \(newPct))")
+            XCTAssertNotEqual(
+                String(oldPct).count,
+                String(newPct).count,
+                "\(stage): usage-mid-push new percent (\(newPct)) must differ in digit count from old (\(oldPct))"
+            )
+        }
+        return (seq: seq, newPercent: newPct, midPush: midPush)
     }
 
     /// Verifies closed-Duo transition timing, keyboard-locked reply bar expansion, transcript tap-out, and Compose push-on-current-tab:
@@ -1285,7 +1549,7 @@ final class DuoStockTabsUITests: XCTestCase {
         row.tap()
         let back = stockChatBack
         let more = byID("chat.more")
-        XCTAssertTrue(back.waitForExistence(timeout: 15), "Push: stock BackButton missing")
+        assertWayBack(.closed, look: look, stage: "motion-push")
         XCTAssertTrue(more.waitForExistence(timeout: 10), "Push: chat.more missing")
         pause(0.6)
         try assertMotionRecord(caseName: "push", logLabel: "push", look: look, expectTabBar: false)
@@ -1304,7 +1568,7 @@ final class DuoStockTabsUITests: XCTestCase {
 
         // 3. Existing Chats interactive swipe-back pop timing.
         row.tap()
-        XCTAssertTrue(back.waitForExistence(timeout: 15), "Swipe prep: stock BackButton missing")
+        assertWayBack(.closed, look: look, stage: "motion-swipe-prep")
         pause(0.7)
         XCTAssertTrue(performSwipeBack(back: back, stage: "chats-swipe-\(look)"), "Interactive swipe back did not dismiss chat on closed Duo (\(look))")
         XCTAssertTrue(row.waitForExistence(timeout: 10), "Interactive swipe back did not return to Chats")
@@ -1319,7 +1583,8 @@ final class DuoStockTabsUITests: XCTestCase {
         let composeTabs: [(title: String, rawID: String)] = [
             ("Home", "dashboard"),
             ("Bots", "bots"),
-            ("Settings", "settings"),
+            ("Tasks", "cron"),
+            ("More", "settings"),
             ("Chats", "chats"),
         ]
         for entry in composeTabs {
@@ -1366,6 +1631,7 @@ final class DuoStockTabsUITests: XCTestCase {
                 look: look
             )
             try assertMotionRecord(caseName: "push", logLabel: "push-\(entry.title)", look: look, expectTabBar: false)
+            assertComposedContextRingJoined(tabTitle: entry.title, stage: "push-\(entry.title)", look: look)
             lastKBSeq = try assertKeyboardExpand(label: entry.title, look: look, previousSeq: lastKBSeq)
 
             stockChatBack.tap()
@@ -1392,6 +1658,7 @@ final class DuoStockTabsUITests: XCTestCase {
                 look: look
             )
             try assertMotionRecord(caseName: "push", logLabel: "push-swipe-\(entry.title)", look: look, expectTabBar: false)
+            assertComposedContextRingJoined(tabTitle: entry.title, stage: "push-swipe-\(entry.title)", look: look)
 
             XCTAssertTrue(
                 performSwipeBack(back: stockChatBack, stage: "compose-swipe-\(entry.title)-\(look)"),
@@ -1439,6 +1706,245 @@ final class DuoStockTabsUITests: XCTestCase {
         XCTAssertTrue(composedRow.waitForExistence(timeout: 10), "New chat composed from another tab did not appear in Chats")
     }
 
+    // MARK: - 1d. Closed Duo Usage Landing Mid-Push Stress Test
+
+    private func launchClosedDuoForUsageMidPush(look: String, delay: String, passTag: String) throws {
+        launchDemo(
+            look: look,
+            launchTab: "chats",
+            geometryProbe: true,
+            motionProbe: true,
+            usageMidPushDelay: delay
+        )
+
+        guard byID("geometry.window").waitForExistence(timeout: 30) else {
+            try voidAndSkip("no geometry.window readout")
+        }
+        let packingRow = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Packing list' AND NOT (identifier BEGINSWITH 'chat.')")).firstMatch
+        guard packingRow.waitForExistence(timeout: 30) else {
+            try voidAndSkip("no demo chat row")
+        }
+        XCTAssertTrue(byID("debug.motionprobe").waitForExistence(timeout: 5), "debug.motionprobe missing (-vory-motion-probe)")
+        XCTAssertTrue(byID("debug.usagemidpush").waitForExistence(timeout: 5), "debug.usagemidpush missing (-vory-usage-mid-push)")
+        pause(0.8)
+
+        let winFrame = app.windows.firstMatch.frame
+        let geoText = elementText("geometry.window") ?? ""
+        print("STOCKTABS_CODE POSE closed-usage-mid-push-\(passTag)-\(delay)-\(look) window \(Int(winFrame.width))x\(Int(winFrame.height)) delay=\(delay) geo '\(geoText)'")
+        guard winFrame.width < 550, parseStripRange(geometry: geoText, windowFrame: winFrame) != nil else {
+            try voidAndSkip("not closed Duo pose (\(Int(winFrame.width))x\(Int(winFrame.height)), \(geoText))")
+        }
+    }
+
+    private func runUsageMidPushSequence(look: String, delay: String) throws {
+        defer { app?.terminate() }
+        try launchClosedDuoForUsageMidPush(look: look, delay: delay, passTag: "seq")
+
+        var lastLandingSeq = 0
+
+        // 1. Composed pushes on Home and Bots (keep landing + shift asserts; check 'Context N percent used').
+        let composedTabs: [(title: String, rawID: String, message: String)] = [
+            ("Home", "dashboard", "Usage mid push Home"),
+            ("Bots", "bots", "Usage mid push Bots"),
+        ]
+        for entry in composedTabs {
+            let stage = "usage-mid-push-\(delay)-\(entry.title)"
+            let tabBtn = stockTabButton(entry.title)
+            XCTAssertTrue(tabBtn.waitForExistence(timeout: 5) && tabBtn.isHittable, "\(stage): tab missing")
+            if selectedStockTabTitles() != [entry.title] {
+                tabBtn.tap()
+                pause(0.6)
+            }
+            XCTAssertEqual(selectedStockTabTitles(), [entry.title], "\(stage): failed to select tab")
+
+            openAndSendFromComposeSheet(
+                tabTitle: entry.title,
+                rawID: entry.rawID,
+                message: entry.message,
+                look: look
+            )
+            let timing = try assertMotionRecord(
+                caseName: "push",
+                logLabel: stage,
+                look: look,
+                expectTabBar: false
+            )
+            let landing = try assertUsageMidPushLanding(
+                stage: stage,
+                expectedPush: entry.title,
+                look: look,
+                previousSeq: lastLandingSeq,
+                pushEnd: timing.end,
+                barLayout: timing.barLayout
+            )
+            lastLandingSeq = landing.seq
+            composedMidPush.steps += 1; if landing.midPush { composedMidPush.landed += 1 }
+            assertComposedContextRingJoined(
+                tabTitle: entry.title,
+                stage: stage,
+                look: look,
+                expectedPercent: nil
+            )
+
+            stockChatBack.tap()
+            XCTAssertTrue(stockChatBack.waitForNonExistence(timeout: 10), "\(stage): Back did not pop chat")
+            pause(0.6)
+        }
+
+        // 2. Push of an existing warm chat from Chats (already in runtime registry with usage, and the
+        //    usage lands mid-push with a different digit count). On the closed strip the ring joins once
+        //    the push settles, so this checks the landed percent on the ring after it joins; keep the
+        //    exact new-percent label assert here only.
+        let chatsStage = "usage-mid-push-\(delay)-Chats"
+        let chatsTab = stockTabButton("Chats")
+        XCTAssertTrue(chatsTab.waitForExistence(timeout: 5) && chatsTab.isHittable, "\(chatsStage): Chats tab missing")
+        chatsTab.tap()
+        pause(0.6)
+        XCTAssertEqual(selectedStockTabTitles(), ["Chats"], "\(chatsStage): failed to select Chats tab")
+
+        let warmRow = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Usage mid push Home' AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'chats.')")).firstMatch
+        XCTAssertTrue(warmRow.waitForExistence(timeout: 15), "\(chatsStage): warm chat 'Usage mid push Home' did not appear in Chats")
+        pause(0.6)
+
+        warmRow.tap()
+        let back = stockChatBack
+        let more = byID("chat.more")
+        let pill = byID("chat.titlePill")
+        assertWayBack(.closed, look: look, stage: chatsStage)
+        XCTAssertTrue(more.waitForExistence(timeout: 10), "\(chatsStage): chat.more missing")
+        XCTAssertTrue(pill.waitForExistence(timeout: 10), "\(chatsStage): chat.titlePill missing")
+        pause(0.6)
+
+        let chatsTiming = try assertMotionRecord(
+            caseName: "push",
+            logLabel: chatsStage,
+            look: look,
+            expectTabBar: false
+        )
+        let chatsLanding = try assertUsageMidPushLanding(
+            stage: chatsStage,
+            expectedPush: "Chats",
+            look: look,
+            previousSeq: lastLandingSeq,
+            pushEnd: chatsTiming.end,
+            barLayout: chatsTiming.barLayout
+        )
+        assertComposedContextRingJoined(
+            tabTitle: "Chats",
+            stage: chatsStage,
+            look: look,
+            expectedPercent: chatsLanding.newPercent
+        )
+
+        back.tap()
+        XCTAssertTrue(back.waitForNonExistence(timeout: 10), "\(chatsStage): Back did not pop chat")
+    }
+
+    private func runUsageMidPushArrival(
+        look: String,
+        delay: String,
+        rowMatch: String,
+        rowName: String
+    ) throws {
+        defer { app?.terminate() }
+        try launchClosedDuoForUsageMidPush(look: look, delay: delay, passTag: "arrival")
+
+        let stage = "usage-mid-push-\(delay)-Arrival"
+        XCTAssertEqual(selectedStockTabTitles(), ["Chats"], "\(stage): expected Chats tab right after relaunch")
+        print("STOCKTABS_CODE ARRIVAL-ROW \(look) \(stage) row='\(rowName)'")
+        let arrivalRow = app.buttons.matching(
+            NSPredicate(
+                format: "label CONTAINS[c] %@ AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'chats.')",
+                rowMatch
+            )
+        ).firstMatch
+        XCTAssertTrue(arrivalRow.waitForExistence(timeout: 15), "\(stage): unopened stored demo chat '\(rowName)' missing in Chats")
+        pause(0.4)
+
+        arrivalRow.tap()
+        let back = stockChatBack
+        let more = byID("chat.more")
+        let pill = byID("chat.titlePill")
+        assertWayBack(.closed, look: look, stage: stage)
+        XCTAssertTrue(more.waitForExistence(timeout: 10), "\(stage): chat.more missing")
+        XCTAssertTrue(pill.waitForExistence(timeout: 10), "\(stage): chat.titlePill missing")
+        pause(0.6)
+
+        let timing = try assertMotionRecord(
+            caseName: "push",
+            logLabel: stage,
+            look: look,
+            expectTabBar: false
+        )
+        _ = try assertUsageMidPushLanding(
+            stage: stage,
+            expectedPush: "Chats",
+            look: look,
+            previousSeq: 0,
+            pushEnd: timing.end,
+            barLayout: timing.barLayout
+        )
+        assertComposedContextRingJoined(
+            tabTitle: "Chats",
+            stage: stage,
+            look: look,
+            expectedPercent: nil
+        )
+
+        back.tap()
+        XCTAssertTrue(back.waitForNonExistence(timeout: 10), "\(stage): Back did not pop chat")
+    }
+
+    /// Verifies that a `ChatSession.usage` change or arrival landing mid-push (before `barLayout`)
+    /// never shifts Search or Compose on the closed Duo vertical strip:
+    /// - Defaults to two delays (`0.02`, `0.05`), relaunching per pass; overridable via
+    ///   `VORY_USAGE_MID_PUSH_DELAY` (single value or comma-separated list).
+    /// - Sequence passes (`Home` composed, `Bots` composed, `Chats` warm existing) keep landing and
+    ///   shift asserts on all pushes, exact new-percent label assert on the warm `Chats` push only,
+    ///   and `'Context N percent used'` within 1.5 s on composed pushes.
+    /// - Arrival passes (relaunch per delay) push an unopened stored demo chat from `Chats` right
+    ///   after relaunch (`Soil for the raised beds` at `0.02`, `Packing list for the lake weekend`
+    ///   at `0.05`, neither opened in the sequence passes) so frame 0 has no `ChatSession` and no
+    ///   usage, asserting shifts, landing timing, and `'Context N percent used'` within 1.5 s.
+    /// - Prints `chatAt=<seconds from push start>` on both `USAGE_MID_PUSH` lines for every push.
+    func testClosedDuoMotionUsageLandsMidPush() throws {
+        composedMidPush = (landed: 0, steps: 0)
+        let look = ProcessInfo.processInfo.environment["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"
+        let delays: [String] = {
+            if let raw = ProcessInfo.processInfo.environment["VORY_USAGE_MID_PUSH_DELAY"] {
+                let parts = raw.split(separator: ",")
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                if !parts.isEmpty {
+                    return parts
+                }
+            }
+            return ["0.02", "0.05"]
+        }()
+
+        for delay in delays {
+            try runUsageMidPushSequence(look: look, delay: delay)
+        }
+
+        let arrivalRows: [(match: String, name: String)] = [
+            ("Soil for the raised beds", "Soil for the raised beds"),
+            ("Packing list", "Packing list for the lake weekend"),
+        ]
+        for (idx, delay) in delays.enumerated() {
+            let row = arrivalRows[idx % arrivalRows.count]
+            try runUsageMidPushArrival(
+                look: look,
+                delay: delay,
+                rowMatch: row.match,
+                rowName: row.name
+            )
+        }
+        print("STOCKTABS_CODE USAGE_MID_PUSH SUMMARY \(look) composed landed mid-push \(composedMidPush.landed) of \(composedMidPush.steps)")
+        guard composedMidPush.landed >= 1 else {
+            try voidAndSkip("no composed push landed before barLayout (0 of \(composedMidPush.steps)): the mid-push case never happened")
+        }
+    }
+
     // MARK: - 2. Closed Duo with Real Live Activity and Keyboard Up (DEBUG count probe)
 
     /// Closed Duo with a real demo Live Activity running (`-vory-demo-slow`, `-liveActivitiesEnabled YES`,
@@ -1457,7 +1963,8 @@ final class DuoStockTabsUITests: XCTestCase {
             "-launchTab", "chats",
             "-restore.openChat", "none",
             "-colorSchemePreference", look,
-            "-tabLayout", "dashboard,chats,bots,settings",
+            "-tabLayout", "",
+            "-tabLayout.duo", "",
             "-tabLayout.homeFirstApplied", "YES",
             "-vory-geometry-probe",
             "-vory-strip-finder",
@@ -1574,9 +2081,15 @@ final class DuoStockTabsUITests: XCTestCase {
                 + uikitItems.filter { $0.id == "chats.new" || $0.label == "New Chat" }.map { (id: $0.id, label: $0.label, frame: $0.frame) },
             frame: \.frame
         )
+        let tabBarMoreFrames = app.tabBars.buttons.matching(NSPredicate(format: "label == 'More'")).allElementsBoundByIndex
+            .filter { $0.exists && inStrip($0.frame) }
+            .map(\.frame)
+        let isTabBarMore: (String, String, CGRect) -> Bool = { id, label, frame in
+            id.isEmpty && label == "More" && tabBarMoreFrames.contains(where: { self.nearFrame($0, frame) })
+        }
         let overflowButtons = dedupFrames(
-            snapButtons.filter { isOverflowButton(id: $0.id, label: $0.label) }
-                + uikitItems.filter { isOverflowButton(id: $0.id, label: $0.label) }.map { (id: $0.id, label: $0.label, frame: $0.frame) },
+            snapButtons.filter { !isTabBarMore($0.id, $0.label, $0.frame) && isOverflowButton(id: $0.id, label: $0.label, frame: $0.frame) }
+                + uikitItems.filter { !isTabBarMore($0.id, $0.label, $0.frame) && isOverflowButton(id: $0.id, label: $0.label, frame: $0.frame) }.map { (id: $0.id, label: $0.label, frame: $0.frame) },
             frame: \.frame
         )
 
@@ -1634,7 +2147,7 @@ final class DuoStockTabsUITests: XCTestCase {
         if !missingFromDirect.isEmpty {
             XCTAssertEqual(overflowButtons.count, 1, "\(stage): items \(missingFromDirect) missing from strip require 1 UIKit overflow button, got \(overflowButtons)")
             let ov = try XCTUnwrap(overflowButtons.first, "\(stage): UIKit overflow button missing for \(missingFromDirect)")
-            let ovStops = stops.filter { inStrip($0.frame) && (isOverflowButton(id: "", label: $0.label) || nearFrame($0.frame, ov.frame)) }
+            let ovStops = stops.filter { inStrip($0.frame) && ((!isTabBarMore("", $0.label, $0.frame) && isOverflowButton(id: "", label: $0.label, frame: $0.frame)) || nearFrame($0.frame, ov.frame)) }
             XCTAssertEqual(ovStops.count, 1, "\(stage): UIKit overflow button must be reachable once in VoiceOver, got \(ovStops)")
 
             let win = app.windows.firstMatch
@@ -1650,7 +2163,8 @@ final class DuoStockTabsUITests: XCTestCase {
                 case "Bot":
                     pred = NSPredicate(format: "label BEGINSWITH 'Bot:' OR identifier == 'chats.profile'")
                 case "Compose":
-                    pred = NSPredicate(format: "label == 'New Chat' OR identifier == 'chats.new'")
+                    // The overflow menu's compose, never a hidden key holder (keys.*, #818).
+                    pred = NSPredicate(format: "(label == 'New Chat' OR identifier == 'chats.new') AND NOT (identifier BEGINSWITH 'keys.')")
                 default:
                     pred = NSPredicate(format: "label == %@", missing)
                 }
@@ -1659,6 +2173,9 @@ final class DuoStockTabsUITests: XCTestCase {
                     frame: \.frame
                 )
                 XCTAssertEqual(matches.count, 1, "\(stage): '\(missing)' must appear once and be reachable inside UIKit's overflow menu, got \(matches.count)")
+                for match in matches {
+                    XCTAssertGreaterThan(match.frame.width, 1, "\(stage): the '\(missing)' picked has no size: \(formatRect(match.frame))")
+                }
             }
             dismissMenuByTappingPage()
         }
@@ -1694,8 +2211,11 @@ final class DuoStockTabsUITests: XCTestCase {
         let winFrame = app.windows.firstMatch.frame
         let geoText = elementText("geometry.window") ?? ""
         print("STOCKTABS_CODE POSE phone-\(look) window \(Int(winFrame.width))x\(Int(winFrame.height)) geo '\(geoText)'")
-        guard geoText.contains("bar bottom") else {
-            try voidAndSkip("expected horizontal bar bottom on standard iPhone, got '\(geoText)'")
+        // The standard phone's check: requireMorphBar skips, by name, only where the system draws the bars, and fails on
+        // a phone window with no morph bar.
+        try app.requireMorphBar()
+        guard geoText.contains("bar bottom"), winFrame.width < 550 else {
+            try voidAndSkip("expected horizontal bar bottom on standard iPhone (\(Int(winFrame.width))x\(Int(winFrame.height)), '\(geoText)')")
         }
 
         // VoryTabBar at bottom (including voice & compose circles) and MorphTopBar at top remain 100% unchanged.
@@ -1730,8 +2250,9 @@ final class DuoStockTabsUITests: XCTestCase {
         launchDemo(look: look, geometryProbe: false)
         defer { app.terminate() }
 
-        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Packing list' AND NOT (identifier BEGINSWITH 'chat.')")).firstMatch
-        guard row.waitForExistence(timeout: 30) else {
+        let rowLabel = NSPredicate(format: "label CONTAINS[c] 'Packing list'")
+        var row: XCUIElement { hittableRow(rowLabel) }
+        guard rowQuery(rowLabel).firstMatch.waitForExistence(timeout: 30) else {
             try voidAndSkip("no demo chat row")
         }
         XCTAssertFalse(byID("geometry.window").exists, "DEBUG geometry.window must be absent during audit")
@@ -1741,6 +2262,7 @@ final class DuoStockTabsUITests: XCTestCase {
         XCTAssertFalse(byID("debug.motionprobe").exists, "DEBUG debug.motionprobe must be absent during audit")
         XCTAssertFalse(byID("debug.motionprobe.tab").exists, "DEBUG debug.motionprobe.tab must be absent during audit")
         XCTAssertFalse(byID("debug.kbexpand").exists, "DEBUG debug.kbexpand must be absent during audit")
+        XCTAssertFalse(byID("debug.usagemidpush").exists, "DEBUG debug.usagemidpush must be absent during audit")
         guard byID("debug.stripitems").waitForExistence(timeout: 5) else {
             try voidAndSkip("no debug.stripitems readout (-vory-strip-finder)")
         }
@@ -1748,22 +2270,44 @@ final class DuoStockTabsUITests: XCTestCase {
 
         let winFrame = app.windows.firstMatch.frame
         let uikitChats = readUIKitStripItems(stage: "audit-chats-\(look)")
-        let isDuo = !uikitChats.isEmpty || (byID("chats.search").exists && !byID("morph.bar").exists)
+        guard let pose = readChatPose(stripItems: uikitChats.count) else {
+            try voidAndSkip("pose not known (\(Int(winFrame.width))x\(Int(winFrame.height)), morph.bar \(byID("morph.bar").exists), strip items \(uikitChats.count))")
+        }
+        let isDuo = pose != .phone
+        // The pose decides the stage; the app's device line, when present, must agree with it.
+        let chatsLayout = readStripLayoutReadout(stage: "audit-chats-\(look)")
+        let deviceLinePresent = chatsLayout.device != nil
+        if let device = chatsLayout.device {
+            if (device == .duo) != isDuo {
+                print("STOCKTABS_CODE AUDIT-DEVICE \(look) | device \(device.rawValue) against pose \(pose.rawValue)")
+                XCTFail("device line \(device.rawValue) disagrees with the pose \(pose.rawValue)")
+            }
+        } else {
+            print("STOCKTABS_CODE AUDIT-DEVICE \(look) | device line missing")
+            print("STOCKTABS_CODE AUDIT-STAGE upright-\(look) NOT TESTED: device line missing")
+        }
+        let isUprightWindow = pose == .openUpright
+        let isUprightDuo = deviceLinePresent && isUprightWindow
         let tag = isDuo ? "duo" : "17pro"
-        print("STOCKTABS_CODE AUDIT-POSE \(tag)-\(look) window \(Int(winFrame.width))x\(Int(winFrame.height)) uikitItems=\(uikitChats.count) geometryProbe=off")
+        print("STOCKTABS_CODE AUDIT-POSE \(tag)-\(look) window \(Int(winFrame.width))x\(Int(winFrame.height)) uikitItems=\(uikitChats.count) geometryProbe=off pose=\(pose.rawValue)")
         attachStill("duo-stocktabs-audit-chats-\(tag)-\(look)")
 
-        let touchedIDs: Set<String> = [
+        // Include Duo split bar controls, placeholder, and stock chat title pill (custom morph bar title and the Chats list's Scheduled section header are [OTHER]).
+        let usesStockPhoneBars = !isDuo && app.hasStockBars
+        let touchedIDs: Set<String> = Set([
             "chats.search", "chats.profile", "chats.new", "chats.view",
-            "BackButton", "chat.back", "chat.more", "bots.newBot",
+            "chats.noChat",
+            "BackButton", "chat.back", "chat.context", "chat.more", "bots.newBot",
             "settings.duoComposeTap", "settings.duoComposeMenu",
             "debug.liveactivity.count",
-        ]
-        let tabNames: Set<String> = ["Home", "Chats", "Bots", "Settings"]
+        ]).union((isDuo || usesStockPhoneBars) ? ["chat.titlePill"] : [])
+        let tabNames: Set<String> = (isDuo || usesStockPhoneBars) ? ["Bots", "Chats", "Tasks", "Home", "More"] : ["Home", "Chats", "Bots", "Settings"]
+        let sidebarToggleLabels: Set<String> = ["Show Sidebar", "Hide Sidebar"]
         let buttonTypes: Set<XCUIElement.ElementType> = [.button, .menuButton, .popUpButton]
 
         func computeStripBand(from uikitItems: [(label: String, id: String, frame: CGRect)]) -> (minX: CGFloat, maxX: CGFloat)? {
-            guard isDuo else { return nil }
+            // The open Duo upright has no strip, so no band (with no items read, the fallback below would invent one).
+            guard isDuo, pose != .openUpright else { return nil }
             let frames = uikitItems.map(\.frame)
             if let first = frames.first {
                 if first.midX > winFrame.midX {
@@ -1777,10 +2321,21 @@ final class DuoStockTabsUITests: XCTestCase {
             return (winFrame.maxX - 86, winFrame.maxX)
         }
 
-        func runAudit(stage: String, uikitItems: [(label: String, id: String, frame: CGRect)]) throws {
+        func runAudit(stage: String, uikitItems: [(label: String, id: String, frame: CGRect)], columnListFrame: CGRect? = nil) throws {
             let uikitFrames = uikitItems.map(\.frame)
             let uikitIDs = Set(uikitItems.map(\.id).filter { !$0.isEmpty })
             let stripBand = computeStripBand(from: uikitItems)
+            let stockTabBar = app.tabBars.firstMatch
+            let stockTabBarFrame: CGRect? = (usesStockPhoneBars && stockTabBar.exists && !stockTabBar.frame.isEmpty) ? stockTabBar.frame : nil
+            let toggleFrame: CGRect? = sidebarToggle.exists ? sidebarToggle.frame : nil
+            let scheduledEl = byID("chats.scheduled")
+            let scheduledFrame: CGRect? = (scheduledEl.exists && !scheduledEl.frame.isEmpty) ? scheduledEl.frame : nil
+            // The chats' own cells in the list's column: each is a button as a whole, which makes it no bar control.
+            let chatCells: [CGRect] = columnListFrame.map { col in
+                app.collectionViews.cells.allElementsBoundByIndex.map(\.frame).filter { cell in
+                    !cell.isEmpty && cell.intersects(col) && !(scheduledFrame.map { cell.insetBy(dx: -2, dy: -2).contains($0) } ?? false)
+                }
+            } ?? []
             var total = 0
             var flagged: [String] = []
             try app.performAccessibilityAudit { issue in
@@ -1794,10 +2349,30 @@ final class DuoStockTabsUITests: XCTestCase {
                 let isButtonLike = elType.map { buttonTypes.contains($0) } ?? false
                 let inUIKitItem = f.map { rect in !rect.isEmpty && uikitFrames.contains(where: { $0.insetBy(dx: -2, dy: -2).contains(rect) }) } ?? false
                 let inStrip = (stripBand != nil && f != nil && !f!.isEmpty && f!.midX >= stripBand!.minX && f!.midX <= stripBand!.maxX)
+                // System sidebar toggle findings are logged as NOT TESTED rather than counted as touched app controls.
+                let isSidebarToggle = sidebarToggleLabels.contains(label)
+                    || (toggleFrame != nil && f != nil && !f!.isEmpty && toggleFrame!.insetBy(dx: -2, dy: -2).contains(f!))
+                if isSidebarToggle {
+                    print("STOCKTABS_CODE AUDIT \(stage)-\(tag)-\(look) [TOGGLE] | \(line)")
+                    print("STOCKTABS_CODE AUDIT-TOGGLE NOT TESTED \(stage)-\(tag)-\(look) | \(line)")
+                    return true
+                }
+                // Inside the upright sidebar column, audit top-bar/navigation chrome (including the "Chats" title and
+                // search bar) and bar buttons, while leaving chat preview cells and the list's Scheduled section header
+                // logged as [OTHER] (matching ScreenAuditsUITests).
+                let inChatCell = f.map { rect in !rect.isEmpty && chatCells.contains(where: { $0.insetBy(dx: -2, dy: -2).contains(rect) }) } ?? false
+                let inScheduledRow = (scheduledFrame != nil && f != nil && !f!.isEmpty
+                    && scheduledFrame!.insetBy(dx: -2, dy: -2).contains(f!))
+                let inColumnListChrome = (!inScheduledRow && columnListFrame != nil && f != nil && !f!.isEmpty
+                    && columnListFrame!.insetBy(dx: -2, dy: -2).contains(f!)
+                    && (f!.maxY <= columnListFrame!.minY + 160 || (isButtonLike && !inChatCell)))
+                let inStockTabBar = (stockTabBarFrame != nil && f != nil && !f!.isEmpty && stockTabBarFrame!.insetBy(dx: -2, dy: -2).contains(f!))
                 let touched = touchedIDs.contains(id)
                     || uikitIDs.contains(id)
                     || inUIKitItem
-                    || (isDuo && isButtonLike && (inStrip || tabNames.contains(label) || self.isOverflowButton(id: id, label: label)))
+                    || inColumnListChrome
+                    || (isDuo && isButtonLike && (inStrip || tabNames.contains(label) || self.isOverflowButton(id: id, label: label, frame: f)))
+                    || (usesStockPhoneBars && isButtonLike && (inStockTabBar || tabNames.contains(label)))
                 print("STOCKTABS_CODE AUDIT \(stage)-\(tag)-\(look) [\(touched ? "TOUCHED" : "OTHER")] | \(line)")
                 if touched {
                     flagged.append(line)
@@ -1808,19 +2383,349 @@ final class DuoStockTabsUITests: XCTestCase {
             XCTAssertTrue(flagged.isEmpty, "Accessibility audit flagged touched controls on \(stage)-\(tag)-\(look): \(flagged)")
         }
 
+        if isUprightDuo {
+            guard let col = chatsLayout.columnListFrame else {
+                print("STOCKTABS_CODE AUDIT-STAGE upright-chats-\(look) NOT TESTED: column list line missing")
+                throw XCTSkip("NOT TESTED: upright chats audit (column list line missing)")
+            }
+            try assertNewChatState(.listOverNoChat, layout: chatsLayout, winFrame: winFrame, look: look)
+            try runAudit(stage: "chats", uikitItems: uikitChats, columnListFrame: col)
+
+            // State 2: no chat open, list overlay closed. Under `.prominentDetail` (`UISplitViewController` `.overlay`
+            // mode), UIKit places `Hide Sidebar` in the detail navigation bar underneath the open primary overlay, so
+            // only tap `Hide Sidebar` when it is uncovered; otherwise dismiss the overlay via the dimmed detail backdrop
+            // outside `columnListFrame` (or a leftward edge drag across the overlay's trailing edge).
+            let win = app.windows.firstMatch
+            let hideSidebar = app.buttons["Hide Sidebar"].firstMatch
+            if hideSidebar.exists && hideSidebar.isHittable {
+                hideSidebar.tap()
+            } else {
+                let backdropX = min(0.92, max(0.55, (((col.maxX + winFrame.maxX) * 0.5) - winFrame.minX) / winFrame.width))
+                win.coordinate(withNormalizedOffset: CGVector(dx: backdropX, dy: 0.50)).tap()
+            }
+            pause(0.8)
+            var noChatLayout = readStripLayoutReadout(stage: "audit-upright-nochat-check-\(look)")
+            if noChatLayout.columnListFrame != nil {
+                let dragFromX = min(0.90, max(0.20, (col.maxX - 16 - winFrame.minX) / winFrame.width))
+                let dragToX = max(0.04, (winFrame.minX + 24) / winFrame.width)
+                win.coordinate(withNormalizedOffset: CGVector(dx: dragFromX, dy: 0.50))
+                    .press(forDuration: 0.05, thenDragTo: win.coordinate(withNormalizedOffset: CGVector(dx: dragToX, dy: 0.50)))
+                pause(0.8)
+                noChatLayout = readStripLayoutReadout(stage: "audit-upright-nochat-\(look)")
+            }
+
+            let showSidebar = app.buttons["Show Sidebar"].firstMatch
+            if noChatLayout.columnListFrame == nil {
+                XCTAssertTrue(byID("chats.noChat").waitForExistence(timeout: 10), "upright-\(look): chats.noChat missing in State 2")
+                let uikitNoChat = readUIKitStripItems(stage: "audit-upright-nochat-\(look)")
+                try assertNewChatState(.closedNoChat, layout: noChatLayout, winFrame: winFrame, look: look)
+                attachStill("duo-stocktabs-audit-nochat-\(tag)-\(look)")
+                try runAudit(stage: "upright-nochat", uikitItems: uikitNoChat)
+
+                guard showSidebar.waitForExistence(timeout: 10) else {
+                    print("STOCKTABS_CODE AUDIT-STAGE upright-\(look) NOT TESTED: Show Sidebar label missing in State 2")
+                    XCTFail("NOT TESTED: upright-\(look): Show Sidebar label missing in State 2")
+                    return
+                }
+                XCTAssertTrue(showSidebar.isHittable, "upright-\(look): Show Sidebar not hittable in State 2")
+                showSidebar.tap()
+                let showListDeadline = Date().addingTimeInterval(6)
+                while Date() < showListDeadline, !(row.exists && row.isHittable) { pause(0.2) }
+            } else {
+                print("STOCKTABS_CODE AUDIT-STAGE upright-nochat-\(look) NOT TESTED: overlay did not dismiss without selecting a row")
+                XCTFail("NOT TESTED: upright-\(look): State 2 (closedNoChat) could not be reached without selecting a row")
+            }
+
+            // Select the first chat -> State 4: list closed over an open chat.
+            XCTAssertTrue(row.exists && row.isHittable, "upright-\(look): demo chat row not hittable before opening chat")
+            row.tap()
+            XCTAssertTrue(byID("chat.titlePill").waitForExistence(timeout: 15), "upright-\(look): chat.titlePill missing after selecting chat")
+            XCTAssertFalse(stockChatBack.exists, "upright-\(look): stock BackButton must not exist on split select")
+            XCTAssertFalse(byID("chat.back").exists, "upright-\(look): chat.back must not exist on split select")
+            pause(1.0)
+            let chatLayout = readStripLayoutReadout(stage: "audit-chat-\(look)")
+            let uikitChat = readUIKitStripItems(stage: "audit-chat-\(look)")
+            noteOnePageCountsNotTested(stage: "upright-chat-1-\(look)")
+            try assertNewChatState(.closedOverChat, layout: chatLayout, winFrame: winFrame, look: look)
+            attachStill("duo-stocktabs-audit-chat-\(tag)-\(look)")
+            try runAudit(stage: "chat", uikitItems: uikitChat)
+
+            // State 3: list overlay open over an open chat.
+            guard showSidebar.waitForExistence(timeout: 10) else {
+                print("STOCKTABS_CODE AUDIT-STAGE upright-\(look) NOT TESTED: Show Sidebar label missing over open chat")
+                XCTFail("NOT TESTED: upright-\(look): Show Sidebar label missing over open chat")
+                return
+            }
+            XCTAssertTrue(showSidebar.isHittable, "upright-\(look): Show Sidebar not hittable over open chat")
+            showSidebar.tap()
+            let overlayDeadline = Date().addingTimeInterval(6)
+            while Date() < overlayDeadline, !(row.exists && row.isHittable) { pause(0.2) }
+            XCTAssertTrue(row.exists && row.isHittable, "upright-\(look): list did not come back over open chat")
+            pause(0.8)
+            let overlayLayout = readStripLayoutReadout(stage: "audit-upright-chat-overlay-\(look)")
+            let uikitOverlay = readUIKitStripItems(stage: "audit-upright-chat-overlay-\(look)")
+            guard overlayLayout.columnListFrame != nil else {
+                print("STOCKTABS_CODE AUDIT-STAGE upright-chat-overlay-\(look) NOT TESTED: column list line missing")
+                throw XCTSkip("NOT TESTED: upright chat overlay audit (column list line missing)")
+            }
+            try assertNewChatState(.listOverChat, layout: overlayLayout, winFrame: winFrame, look: look)
+            attachStill("duo-stocktabs-audit-chat-overlay-\(tag)-\(look)")
+            try runAudit(stage: "upright-chat-overlay", uikitItems: uikitOverlay, columnListFrame: overlayLayout.columnListFrame)
+
+            // Re-tap the already-open chat row in State 3: closes the overlay and returns to State 4 with the same chat open.
+            row.tap()
+            let retapCloseDeadline = Date().addingTimeInterval(6)
+            while Date() < retapCloseDeadline, anyRowHittable(rowLabel) { pause(0.2) }
+            pause(0.6)
+            let retapLayout = readStripLayoutReadout(stage: "audit-upright-chat-retap-\(look)")
+            XCTAssertNil(retapLayout.columnListFrame, "upright-\(look): re-tapping the open chat row did not close the list overlay")
+            XCTAssertFalse(anyRowHittable(rowLabel), "upright-\(look): list row remained hittable after re-tap dismiss")
+            try assertNewChatState(.closedOverChat, layout: retapLayout, winFrame: winFrame, look: look)
+
+            // Reopen the overlay and select a second chat: replaces the open chat without pushing Back and closes the overlay.
+            XCTAssertTrue(showSidebar.waitForExistence(timeout: 10) && showSidebar.isHittable, "upright-\(look): Show Sidebar not hittable after re-tap dismiss")
+            showSidebar.tap()
+            let secondLabel = NSPredicate(format: "label CONTAINS[c] 'Soil for the raised beds'")
+            let secondOpenDeadline = Date().addingTimeInterval(6)
+            while Date() < secondOpenDeadline, !anyRowHittable(secondLabel) { pause(0.2) }
+            let secondRow = hittableRow(secondLabel)
+            XCTAssertTrue(secondRow.exists && secondRow.isHittable, "upright-\(look): second demo chat row missing in State 3 overlay")
+            secondRow.tap()
+            let secondPill = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'chat.titlePill' AND label CONTAINS[c] 'Soil for the raised beds'")).firstMatch
+            XCTAssertTrue(secondPill.waitForExistence(timeout: 15), "upright-\(look): second chat did not replace first chat")
+            XCTAssertFalse(stockChatBack.exists, "upright-\(look): stock BackButton appeared on second split select")
+            XCTAssertFalse(byID("chat.back").exists, "upright-\(look): chat.back appeared on second split select")
+            pause(0.8)
+            let secondChatLayout = readStripLayoutReadout(stage: "audit-upright-chat-2-\(look)")
+            noteOnePageCountsNotTested(stage: "upright-chat-2-\(look)")
+            try assertNewChatState(.closedOverChat, layout: secondChatLayout, winFrame: winFrame, look: look)
+            return
+        }
         try runAudit(stage: "chats", uikitItems: uikitChats)
+        if !deviceLinePresent && isUprightWindow {
+            throw XCTSkip("NOT TESTED: upright stage (device line missing)")
+        }
 
         // Also audit an open chat.
         row.tap()
-        if isDuo {
-            XCTAssertTrue(stockChatBack.waitForExistence(timeout: 15), "stock BackButton missing in audit")
-            XCTAssertFalse(byID("chat.back").exists, "Closed Duo must not mount custom chat.back in audit")
-        } else {
-            XCTAssertTrue(byID("chat.back").waitForExistence(timeout: 15), "chat.back missing in audit")
-        }
+        assertWayBack(pose, look: look, stage: "audit", listRow: row)
         pause(1.0)
         let uikitChat = readUIKitStripItems(stage: "audit-chat-\(look)")
         attachStill("duo-stocktabs-audit-chat-\(tag)-\(look)")
         try runAudit(stage: "chat", uikitItems: uikitChat)
+    }
+
+    private enum UprightNewChatState: String {
+        case listOverNoChat = "state1-list-nochat"
+        case closedNoChat = "state2-closed-nochat"
+        case listOverChat = "state3-list-chat"
+        case closedOverChat = "state4-closed-chat"
+    }
+
+    private func assertNewChatState(
+        _ state: UprightNewChatState,
+        layout: StripLayoutReadout,
+        winFrame: CGRect,
+        look: String
+    ) throws {
+        let hits = dedupFrames(
+            app.descendants(matching: .any)
+                .matching(identifier: "chats.new")
+                .allElementsBoundByIndex
+                .compactMap { el -> CGRect? in
+                    guard el.exists, el.isHittable else { return nil }
+                    let f = el.frame
+                    return f.isEmpty ? nil : f
+                },
+            frame: { $0 }
+        )
+        let geo = readGeometrySplitState()
+        let splitDesc = geo.split ?? "unavailable"
+        let overlayDesc = geo.overlay ?? "unavailable"
+        let colsDesc = geo.columns ?? "unavailable"
+        let framesDesc = hits.isEmpty ? "none" : hits.map(formatRect).joined(separator: ",")
+        let colDesc = layout.columnListFrame.map(formatRect) ?? "none"
+        print("STOCKTABS_CODE NEWCHAT \(state.rawValue)-\(look) | split=\(splitDesc) overlay=\(overlayDesc) columns=\(colsDesc) columnList=\(colDesc) count=\(hits.count) frame=\(framesDesc)")
+        if let cols = geo.columns {
+            XCTAssertNotEqual(cols, "automatic", "\(state.rawValue)-\(look): split columns must not be automatic")
+        }
+
+        switch state {
+        case .listOverNoChat, .listOverChat:
+            guard let col = layout.columnListFrame else {
+                print("STOCKTABS_CODE NEWCHAT NOT TESTED \(state.rawValue)-\(look): column list line missing")
+                throw XCTSkip("NOT TESTED: \(state.rawValue)-\(look) (column list line missing)")
+            }
+            XCTAssertEqual(hits.count, 1, "\(state.rawValue)-\(look): expected 1 hittable chats.new, got \(hits.count) (\(framesDesc))")
+            let f = try XCTUnwrap(hits.first)
+            XCTAssertTrue(
+                col.insetBy(dx: -2, dy: -2).contains(f),
+                "\(state.rawValue)-\(look): chats.new \(formatRect(f)) must lie inside column list \(formatRect(col))"
+            )
+            // Stock `.topBarTrailing` placement puts New Chat in the sidebar's top navigation bar band.
+            XCTAssertLessThanOrEqual(
+                f.maxY,
+                col.minY + 140,
+                "\(state.rawValue)-\(look): chats.new \(formatRect(f)) must sit in the list's top navigation bar band of \(formatRect(col))"
+            )
+        case .closedNoChat:
+            XCTAssertNil(layout.columnListFrame, "\(state.rawValue)-\(look): columnListFrame must be nil when list overlay is closed")
+            let noChat = byID("chats.noChat")
+            XCTAssertTrue(noChat.waitForExistence(timeout: 10), "\(state.rawValue)-\(look): chats.noChat placeholder missing")
+            XCTAssertEqual(hits.count, 1, "\(state.rawValue)-\(look): expected 1 hittable chats.new, got \(hits.count) (\(framesDesc))")
+            let f = try XCTUnwrap(hits.first)
+            // Stock `.topBarTrailing` placement on `NoChatPlaceholder` puts New Chat in the detail navigation bar when the overlay is closed.
+            XCTAssertLessThanOrEqual(
+                f.maxY,
+                winFrame.minY + 140,
+                "\(state.rawValue)-\(look): chats.new \(formatRect(f)) must sit in the top navigation bar band of \(formatRect(winFrame))"
+            )
+            XCTAssertGreaterThanOrEqual(f.minX, winFrame.minX - 1, "\(state.rawValue)-\(look): chats.new \(formatRect(f)) must lie inside window \(formatRect(winFrame))")
+            XCTAssertLessThanOrEqual(f.maxX, winFrame.maxX + 1, "\(state.rawValue)-\(look): chats.new \(formatRect(f)) must lie inside window \(formatRect(winFrame))")
+        case .closedOverChat:
+            XCTAssertNil(layout.columnListFrame, "\(state.rawValue)-\(look): columnListFrame must be nil over an open chat with list closed")
+            XCTAssertEqual(hits.count, 0, "\(state.rawValue)-\(look): expected 0 hittable chats.new over a chat with list closed, got \(hits.count) (\(framesDesc))")
+        }
+    }
+
+    private func noteOnePageCountsNotTested(stage: String) {
+        print("STOCKTABS_CODE ONE-PAGE NOT TESTED \(stage): audit runs without -vory-path-probe")
+    }
+
+    private func hittableStockTabTitles() -> [String] {
+        tabTitles.compactMap { entry in
+            let tab = app.tabBars.buttons[entry.title].firstMatch
+            return (tab.exists && tab.isHittable) ? entry.title : nil
+        }
+    }
+
+    // MARK: - 5. Deep Link vory://home (Duo upright)
+
+    /// Verifies vory://home switches from an open upright chat (bar hidden) to Home
+    /// and back to Chats with the open chat and closed list preserved.
+    func testDuoHomeDeepLink() throws {
+        let look = ProcessInfo.processInfo.environment["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"
+        launchDemo(
+            look: look,
+            launchTab: "chats",
+            geometryProbe: true
+        )
+        defer { app.terminate() }
+
+        let rowLabel = NSPredicate(format: "label CONTAINS[c] 'Packing list'")
+        var row: XCUIElement { hittableRow(rowLabel) }
+        guard rowQuery(rowLabel).firstMatch.waitForExistence(timeout: 30) else {
+            try voidAndSkip("no demo chat row")
+        }
+        guard byID("debug.stripitems").waitForExistence(timeout: 5) else {
+            try voidAndSkip("no debug.stripitems readout (-vory-strip-finder)")
+        }
+        pause(0.8)
+
+        let startLayout = readStripLayoutReadout(stage: "deeplink-home-start-\(look)")
+        guard let device = startLayout.device else {
+            print("STOCKTABS_CODE DEEPLINK-HOME \(look) | device line missing")
+            throw XCTSkip("NOT TESTED: vory://home step (device line missing)")
+        }
+        guard device == .duo else {
+            throw XCTSkip("NOT TESTED: vory://home step on non-Duo device (\(device.rawValue))")
+        }
+
+        let winFrame = app.windows.firstMatch.frame
+        let isUprightWindow = readChatPose(stripItems: 0) == .openUpright
+        guard isUprightWindow else {
+            throw XCTSkip("NOT TESTED: vory://home step requires upright Duo pose (\(Int(winFrame.width))x\(Int(winFrame.height)))")
+        }
+
+        let homeTabAtLaunch = app.tabBars.buttons["Home"].firstMatch
+        guard homeTabAtLaunch.waitForExistence(timeout: 10), homeTabAtLaunch.isHittable else {
+            print("STOCKTABS_CODE DEEPLINK-HOME NOT TESTED \(look): Home not on the bar at launch")
+            throw XCTSkip("NOT TESTED: vory://home step (Home not on the bar at launch)")
+        }
+
+        let beforeTabs = selectedStockTabTitles()
+        print("STOCKTABS_CODE DEEPLINK-HOME \(look) | before=\(beforeTabs)")
+        XCTAssertEqual(beforeTabs, ["Chats"], "Expected launch on Chats before vory://home, got \(beforeTabs)")
+
+        // Control: upright, a chat open, the list closed, no tab hittable.
+        let rowDeadline = Date().addingTimeInterval(6)
+        while Date() < rowDeadline, !(row.exists && row.isHittable) { pause(0.2) }
+        XCTAssertTrue(row.exists && row.isHittable, "vory://home control: demo chat row not hittable at launch")
+        row.tap()
+        let packingPill = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'chat.titlePill' AND label CONTAINS[c] 'Packing list'")).firstMatch
+        XCTAssertTrue(packingPill.waitForExistence(timeout: 15), "vory://home control: Packing list chat did not open")
+        let controlTabsDeadline = Date().addingTimeInterval(5)
+        while Date() < controlTabsDeadline, !hittableStockTabTitles().isEmpty { pause(0.2) }
+        pause(0.6)
+
+        let controlLayout = readStripLayoutReadout(stage: "deeplink-home-control-\(look)")
+        let controlGeo = readGeometrySplitState()
+        let controlTabs = hittableStockTabTitles()
+        print("STOCKTABS_CODE DEEPLINK-HOME CONTROL \(look) | split=\(controlGeo.split ?? "unavailable") overlay=\(controlGeo.overlay ?? "unavailable") columns=\(controlGeo.columns ?? "unavailable") columnList=\(controlLayout.columnListFrame.map(formatRect) ?? "none") hittableTabs=\(controlTabs)")
+        if let cols = controlGeo.columns {
+            XCTAssertNotEqual(cols, "automatic", "vory://home control: split columns must not be automatic")
+            XCTAssertEqual(cols, "detailOnly", "vory://home control: expected list closed (detailOnly), got \(cols)")
+        }
+        XCTAssertNil(controlLayout.columnListFrame, "vory://home control: list column must be closed over open chat")
+        XCTAssertFalse(anyRowHittable(rowLabel), "vory://home control: chat list row must not be hittable while list is closed")
+        XCTAssertTrue(controlTabs.isEmpty, "vory://home control: expected no hittable tabs over open chat with list closed, got \(controlTabs)")
+        let homeHeading = byID("home.heading")
+        XCTAssertFalse(homeHeading.exists, "vory://home control: home.heading must not exist before opening vory://home")
+
+        // Open vory://home; if iOS asks to confirm, report NOT TESTED without tapping any system prompt.
+        let url = try XCTUnwrap(URL(string: "vory://home"))
+        app.open(url)
+
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let expectedTabs = tabTitles.map(\.title)
+        var sawPrompt = false
+        let homeDeadline = Date().addingTimeInterval(10)
+        while Date() < homeDeadline {
+            if springboard.alerts.firstMatch.exists || app.alerts.firstMatch.exists {
+                sawPrompt = true
+                break
+            }
+            if homeHeading.exists && !homeHeading.frame.isEmpty && winFrame.intersects(homeHeading.frame) && hittableStockTabTitles() == expectedTabs {
+                break
+            }
+            pause(0.2)
+        }
+        if sawPrompt {
+            print("STOCKTABS_CODE DEEPLINK-HOME NOT TESTED \(look): iOS asked to confirm vory://home")
+            throw XCTSkip("NOT TESTED: vory://home step (iOS confirmation prompt shown; not tapped)")
+        }
+
+        // After the link: on Home by Home's own root marker (home.heading) and all four tabs hittable.
+        let afterSelected = selectedStockTabTitles()
+        let afterTabs = hittableStockTabTitles()
+        print("STOCKTABS_CODE DEEPLINK-HOME AFTER \(look) | homeHeading=\(homeHeading.exists) frame=\(homeHeading.exists ? formatRect(homeHeading.frame) : "none") selected=\(afterSelected) hittableTabs=\(afterTabs)")
+        XCTAssertTrue(
+            homeHeading.exists && !homeHeading.frame.isEmpty && winFrame.intersects(homeHeading.frame),
+            "vory://home did not land on Home (home.heading missing or off-screen)"
+        )
+        XCTAssertEqual(afterSelected, ["Home"], "vory://home did not select Home tab, got \(afterSelected)")
+        XCTAssertEqual(afterTabs, expectedTabs, "vory://home on Home must show all five tabs hittable, got \(afterTabs)")
+
+        // Back on Chats through the tab bar: the chat still open with the list closed, and no tab hittable.
+        let chatsTab = app.tabBars.buttons["Chats"].firstMatch
+        XCTAssertTrue(chatsTab.exists && chatsTab.isHittable, "vory://home: Chats tab not hittable on Home")
+        chatsTab.tap()
+
+        XCTAssertTrue(packingPill.waitForExistence(timeout: 10), "vory://home return: Packing list chat did not stay open on Chats")
+        let returnTabsDeadline = Date().addingTimeInterval(5)
+        while Date() < returnTabsDeadline, !hittableStockTabTitles().isEmpty { pause(0.2) }
+        pause(0.6)
+
+        let returnLayout = readStripLayoutReadout(stage: "deeplink-home-return-\(look)")
+        let returnGeo = readGeometrySplitState()
+        let returnTabs = hittableStockTabTitles()
+        print("STOCKTABS_CODE DEEPLINK-HOME RETURN \(look) | split=\(returnGeo.split ?? "unavailable") overlay=\(returnGeo.overlay ?? "unavailable") columns=\(returnGeo.columns ?? "unavailable") columnList=\(returnLayout.columnListFrame.map(formatRect) ?? "none") hittableTabs=\(returnTabs)")
+        if let cols = returnGeo.columns {
+            XCTAssertNotEqual(cols, "automatic", "vory://home return: split columns must not be automatic")
+            XCTAssertEqual(cols, "detailOnly", "vory://home return: expected list closed (detailOnly), got \(cols)")
+        }
+        XCTAssertNil(returnLayout.columnListFrame, "vory://home return: list column must stay closed over open chat")
+        XCTAssertFalse(anyRowHittable(rowLabel), "vory://home return: chat list row must not be hittable while list is closed")
+        XCTAssertTrue(returnTabs.isEmpty, "vory://home return: expected no hittable tabs over open chat with list closed, got \(returnTabs)")
     }
 }

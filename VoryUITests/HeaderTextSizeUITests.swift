@@ -63,6 +63,8 @@ final class HeaderTextSizeUITests: XCTestCase {
         // The third accessibility size (AX2), well past the largest of the usual sizes.
         app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
         app.launch()
+        let w = app.windows.firstMatch.frame
+        print("POSE HeaderTextSizeUITests window \(Int(w.width))x\(Int(w.height))")
     }
 
     /// The copy on screen: every tab page is mounted, so the first match can be another one.
@@ -100,21 +102,29 @@ final class HeaderTextSizeUITests: XCTestCase {
     /// after it, and the circle on the far side (when there is one) inside the trailing edge.
     private func checkRow(back: XCUIElement, plate: XCUIElement, trailing: XCUIElement?, _ page: String) {
         let screen = app.windows.firstMatch.frame
-        XCTAssertGreaterThanOrEqual(back.frame.minX, screen.minX + 12, "\(page): Back moved toward or past the leading edge: \(back.frame) on \(screen)")
-        XCTAssertGreaterThan(back.frame.width, 0, "\(page): Back has no size")
-        XCTAssertGreaterThanOrEqual(plate.frame.minX, back.frame.maxX, "\(page): the plate runs over Back: \(plate.frame), \(back.frame)")
-        XCTAssertLessThanOrEqual(plate.frame.maxX, screen.maxX - 12, "\(page): the plate runs past the trailing edge: \(plate.frame) on \(screen)")
+        if back.frame.minX >= plate.frame.maxX {
+            // Back in the side strip at the trailing edge: the plate keeps to the chat's lane, clear of the strip.
+            XCTAssertGreaterThan(back.frame.width, 0, "\(page): Back has no size")
+            XCTAssertLessThanOrEqual(back.frame.maxX, screen.maxX, "\(page): Back runs past the trailing edge: \(back.frame) on \(screen)")
+            XCTAssertGreaterThanOrEqual(plate.frame.minX, screen.minX + 12, "\(page): the plate runs toward the leading edge: \(plate.frame) on \(screen)")
+            XCTAssertLessThanOrEqual(plate.frame.maxX, back.frame.minX - 1, "\(page): the plate runs into the strip: \(plate.frame), \(back.frame)")
+        } else {
+            XCTAssertGreaterThanOrEqual(back.frame.minX, screen.minX + 12, "\(page): Back moved toward or past the leading edge: \(back.frame) on \(screen)")
+            XCTAssertGreaterThan(back.frame.width, 0, "\(page): Back has no size")
+            XCTAssertGreaterThanOrEqual(plate.frame.minX, back.frame.maxX, "\(page): the plate runs over Back: \(plate.frame), \(back.frame)")
+            XCTAssertLessThanOrEqual(plate.frame.maxX, screen.maxX - 12, "\(page): the plate runs past the trailing edge: \(plate.frame) on \(screen)")
+        }
         if let trailing {
             XCTAssertLessThanOrEqual(trailing.frame.maxX, screen.maxX - 12, "\(page): the trailing circle moved toward or past the edge: \(trailing.frame) on \(screen)")
         }
     }
 
     func testBackStaysOnScreenAtAnAccessibilityTextSize() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = false
         // Four bots and a name past the header's own cap: the longest header the app draws.
         let made = mock(url, "POST", "/api/_mock/rooms", ["name": roomName, "handles": ["default", "work", "research", "writer"]])
-        guard made?["room"] != nil else { throw XCTSkip("this mock cannot make a group chat (update Tools/mock-gateway/mock_gateway.py)") }
+        guard made?["room"] != nil else { throw XCTSkip("NOT TESTED: this mock cannot make a group chat (update Tools/mock-gateway/mock_gateway.py)") }
         launch(url: url, token: token)
 
         // The group chat, from Bots.
@@ -122,7 +132,7 @@ final class HeaderTextSizeUITests: XCTestCase {
         // read before the gateway answered has no group chats: tap again, pull to refresh.
         var card: XCUIElement?
         for _ in 0..<3 where card == nil {
-            try XCTUnwrap(hittable(app.buttons.matching(identifier: "tab.bots"), timeout: 60), "no Bots tab").tap()
+            try XCTUnwrap(app.appTab("bots", title: "Bots", timeout: 60), "no Bots tab").tap()
             card = scrolledTo(app.staticTexts.matching(label(roomName)))
             if card == nil { for _ in 0..<4 { app.swipeDown(velocity: .fast) } }
         }
@@ -135,19 +145,19 @@ final class HeaderTextSizeUITests: XCTestCase {
         guard let plate = element("group.header", timeout: 20) else { shot("header-ax-0-no-group"); return XCTFail("the group chat did not open") }
         sleep(2)
         shot("header-ax-1-group")
-        let back = try XCTUnwrap(element("group.back"), "the group chat has no Back")
+        let back = try XCTUnwrap(element("group.back") ?? app.appBack(timeout: 5), "the group chat has no Back")
         checkRow(back: back, plate: plate, trailing: nil, "group chat")
         back.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertNotNil(hittable(app.staticTexts.matching(label(roomName)), timeout: 10), "Back did not leave the group chat")
 
         // A single chat with a long title, from Chats: idle, its title is the line under the bot.
-        try XCTUnwrap(hittable(app.buttons.matching(identifier: "tab.chats")), "no Chats tab").tap()
+        try XCTUnwrap(app.appTab("chats", title: "Chats", timeout: 10), "no Chats tab").tap()
         try XCTUnwrap(scrolledTo(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", chatTitle))), "no chat with a long title").tap()
         guard let pill = element("chat.titlePill", timeout: 20) else { shot("header-ax-2-no-chat"); return XCTFail("the chat did not open") }
         // Past "Syncing…", so the title is the line shown.
         sleep(4)
         shot("header-ax-2-chat")
-        let chatBack = try XCTUnwrap(element("chat.back"), "the chat has no Back")
+        let chatBack = try XCTUnwrap(app.appBack(timeout: 5), "the chat has no Back")
         let more = try XCTUnwrap(element("chat.more"), "the chat has no … circle")
         checkRow(back: chatBack, plate: pill, trailing: more, "single chat")
         chatBack.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()

@@ -18,6 +18,8 @@ public enum ConnectProblem: Sendable, Equatable {
     case noAnswer
     /// The gateway is restarting: it answered 503 gateway_not_ready, or closed the socket 1013 (Hermes's own signs).
     case restarting
+    /// A redirect from https to plain http on the gateway's own host, refused so the sign-in isn't sent in the clear.
+    case insecureRedirect
 
     /// A few words, where the connection's state is shown.
     public var title: String {
@@ -28,6 +30,7 @@ public enum ConnectProblem: Sendable, Equatable {
         case .http(let status): return "The gateway answered HTTP \(status)"
         case .noAnswer: return "The gateway isn't answering"
         case .restarting: return "The gateway is restarting"
+        case .insecureRedirect: return "Stopped at an unencrypted address"
         }
     }
 
@@ -46,6 +49,17 @@ public enum ConnectProblem: Sendable, Equatable {
             return "Nothing came back from the gateway's address. Vory keeps trying, and tries again at once when the network changes."
         case .restarting:
             return "Vory reconnects when it's back."
+        case .insecureRedirect:
+            return "Your gateway redirected to an unencrypted (http) address, so Vory stopped to keep your sign-in private."
+        }
+    }
+
+    /// Nothing that answers is the gateway: it's down, restarting or out of reach. In every other case something did answer, and
+    /// what it said is the reason (#915).
+    public var isAway: Bool {
+        switch self {
+        case .noAnswer, .restarting, .cloudflareOrigin: return true
+        case .cloudflareSignIn, .webPage, .http, .insecureRedirect: return false
         }
     }
 
@@ -68,6 +82,7 @@ public enum ConnectProblem: Sendable, Equatable {
                 if cloudflare, status == 401 || status == 403 { return .cloudflareSignIn }
                 if html || (300..<400).contains(status) || status == 200 { return .webPage(status: status) }
                 return .http(status: status)
+            case .insecureRedirect: return .insecureRedirect
             case .timeout: return .noAnswer
             // 1013: a draining gateway closes its sockets with it (Hermes's restart).
             case .closed(let code, _): return code == 4401 || code == 4403 ? nil : code == 1013 ? .restarting : .noAnswer
@@ -77,6 +92,7 @@ public enum ConnectProblem: Sendable, Equatable {
             switch e {
             case .cloudflareAccess: return .cloudflareSignIn
             case .htmlResponse(let status): return (520...530).contains(status) ? .cloudflareOrigin(status: status) : .webPage(status: status)
+            case .insecureRedirect: return .insecureRedirect
             // Hermes answers every request this way while it isn't ready: restarting, starting or draining.
             case .http(503, "gateway_not_ready"): return .restarting
             case .http(let status, _): return .http(status: status)

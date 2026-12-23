@@ -11,7 +11,7 @@ final class TopBarRoomUITests: XCTestCase {
     private var app: XCUIApplication!
 
     private func launch(url: String, token: String, tab: String) {
-        let args = ["-companionPromptShown", "YES", "-launchTab", tab, "-colorSchemePreference", "light"]
+        let args = ["-vory-custom-bars", "-companionPromptShown", "YES", "-launchTab", tab, "-colorSchemePreference", "light"]
         if let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"], !bundle.isEmpty {
             app = XCUIApplication(bundleIdentifier: bundle)
             app.launchArguments = ["-vory-demo-gateway", url, token, "Workshop"] + args
@@ -51,12 +51,12 @@ final class TopBarRoomUITests: XCTestCase {
     func testEachRootPageStartsUnderTheBar() throws {
         let e = ProcessInfo.processInfo.environment
         guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty, !token.isEmpty else {
-            throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
+            throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
         }
         continueAfterFailure = true
         for tab in ["chats", "bots", "settings"] {
             launch(url: url, token: token, tab: tab)
-            guard let bottom = barBottom() else { throw XCTSkip("no morph bar (a wide window)") }
+            guard let bottom = barBottom() else { throw XCTSkip("NOT TESTED: no morph bar (a wide window)") }
             let search = app.searchFields.firstMatch
             XCTAssertTrue(search.waitForExistence(timeout: 15), "\(tab): no search field")
             XCTAssertGreaterThanOrEqual(search.frame.minY, bottom, "\(tab): the search field (\(search.frame)) starts under the bar's row (bottom \(bottom))")
@@ -80,7 +80,7 @@ final class TopBarRoomUITests: XCTestCase {
         }
         // Home has no search: its first row (the greeting) starts under the row.
         launch(url: url, token: token, tab: "dashboard")
-        guard let bottom = barBottom() else { throw XCTSkip("no morph bar (a wide window)") }
+        guard let bottom = barBottom() else { throw XCTSkip("NOT TESTED: no morph bar (a wide window)") }
         // Its greeting: "Good ..." by day, "Still up?" from 22:00 to 5:00 (DashboardView's dayPart).
         let greeting = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Good ' OR label BEGINSWITH 'Still up'")).firstMatch
         XCTAssertTrue(greeting.waitForExistence(timeout: 15), "Home: no greeting")

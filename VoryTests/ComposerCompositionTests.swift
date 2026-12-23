@@ -20,9 +20,9 @@ import UIKit
     }
 
     private final class Calls {
-        var sends = 0, returns = 0, tabs = 0, escapes = 0
+        var sends = 0, returns = 0, tabs = 0, escapes = 0, steers = 0
         var arrows: [Int] = []
-        var none: Bool { sends == 0 && returns == 0 && tabs == 0 && escapes == 0 && arrows.isEmpty }
+        var none: Bool { sends == 0 && returns == 0 && tabs == 0 && escapes == 0 && steers == 0 && arrows.isEmpty }
     }
 
     /// A hardware key as UIKit hands it to the text view (UIKit has no way to make one).
@@ -43,11 +43,16 @@ import UIKit
     private func keys(_ code: UIKeyboardHIDUsage, _ flags: UIKeyModifierFlags = []) -> Set<UIPress> { [Press(Key(code, flags))] }
 
     /// The composer's text view as the representable sets it up, with callbacks that count.
-    private func composer(_ calls: Calls, text: String = "", menuOpen: Bool = false, returnSends: Bool = false) -> (PasteTextView, ComposerTextView.Coordinator) {
+    /// `takes` is the chooser: with it open, a bare Return spends the item it marks and keeps the words.
+    /// `arrows` says whether the composer wants Up and Down (its chooser or history recall).
+    private func composer(_ calls: Calls, text: String = "", menuOpen: Bool = false, returnSends: Bool = false, running: Bool = false, takes: Bool = false, arrows: Bool = true) -> (PasteTextView, ComposerTextView.Coordinator) {
         let parent = ComposerTextView(text: .constant(text), placeholder: "Type / for commands", focused: .constant(false),
                                       onSend: { calls.sends += 1 },
                                       onArrow: { calls.arrows.append($0); return true },
-                                      onReturn: { calls.returns += 1; return false },
+                                      arrowWanted: { _ in arrows },
+                                      onReturn: { calls.returns += 1; return takes },
+                                      canSteer: { running },
+                                      onSteer: { calls.steers += 1 },
                                       returnSends: returnSends,
                                       menuOpen: menuOpen,
                                       onTab: { calls.tabs += 1; return true },
@@ -115,7 +120,7 @@ import UIKit
             let (v, c) = composer(calls, menuOpen: menuOpen)
             // The commands as UIKit may still hold them from before the composing began.
             let held = try #require(v.keyCommands)
-            #expect(held.count == (menuOpen ? 7 : 5))
+            #expect(held.count == (menuOpen ? 8 : 6))
             v.setMarkedText("にほん", selectedRange: NSRange(location: 3, length: 0))
             #expect(v.markedTextRange != nil && v.isComposing)
             // None is offered while composing, and one still held is declined (its key goes on).
@@ -145,7 +150,7 @@ import UIKit
         v.unmarkText()
         #expect(v.markedTextRange == nil && v.text == "日本")
         // Every key is the composer's again, each doing what it did before.
-        #expect(v.keyCommands?.count == 5)
+        #expect(v.keyCommands?.count == 6)
         press(v, try #require(command(v, "\r")))
         #expect(calls.sends == 1)
         press(v, try #require(command(v, UIKeyCommand.inputUpArrow)))
@@ -193,48 +198,127 @@ import UIKit
     }
 
     /// Korean takes its block on Return and then hands the Return on as a line break: that break
-    /// is the hardware Return's, so it sends (Shift-Return adds the line, ⌘-Return sends).
+    /// is the hardware Return's, so it sends, or steers while a turn runs (Shift-Return queues the
+    /// words, Option-Return adds the line, Cmd-Return sends). Each case is a fresh field with one
+    /// block marked once; the delegate is asked about the break, it doesn't insert it, so what
+    /// is checked is its answer (true: the field adds the line) and what was sent.
     @Test func aReturnHandedOnAfterTheTextIsInFollowsTheHardwareRule() {
         let restore = keyboard(inputMethod: true)
         defer { restore() }
-        let calls = Calls()
-        let (v, c) = composer(calls, text: "안")
-        func typeAndReturn(_ flags: UIKeyModifierFlags) -> Bool {
+        func typeAndReturn(_ flags: UIKeyModifierFlags, running: Bool = false) -> (inserted: Bool, calls: Calls) {
+            let calls = Calls()
+            let (v, c) = composer(calls, text: "안", running: running)
             v.setMarkedText("녕", selectedRange: NSRange(location: 1, length: 0))
             v.pressesBegan(keys(.keyboardReturnOrEnter, flags), with: nil)
             #expect(v.composedReturn?.shift == flags.contains(.shift))
+            #expect(v.composedReturn?.option == flags.contains(.alternate))
+            // The Return while the block is marked is the input method's: nothing went yet, and
+            // the block is committed as it was typed.
+            #expect(calls.none)
             v.unmarkText()
+            #expect(v.text == "안녕" && calls.none)
             let inserted = c.textView(v, shouldChangeTextIn: end(v), replacementText: "\n")
             // Taken by that line break, and over when the key comes up all the same.
             #expect(v.composedReturn == nil)
             v.pressesEnded(keys(.keyboardReturnOrEnter, flags), with: nil)
-            return inserted
+            // A line break with no hardware Return behind it is the on-screen keyboard's: a new line.
+            let sends = calls.sends
+            #expect(c.textView(v, shouldChangeTextIn: end(v), replacementText: "\n") == true)
+            #expect(calls.sends == sends)
+            return (inserted, calls)
         }
-        #expect(typeAndReturn([]) == false)
-        #expect(v.text == "안녕" && calls.sends == 1)
-        #expect(typeAndReturn(.shift) == true)
-        #expect(calls.sends == 1)
-        #expect(typeAndReturn(.command) == false)
-        #expect(calls.sends == 2)
-        // A line break with no hardware Return behind it is the on-screen keyboard's: a new line.
-        #expect(c.textView(v, shouldChangeTextIn: end(v), replacementText: "\n") == true)
-        #expect(calls.sends == 2)
+        let plain = typeAndReturn([])
+        #expect(plain.inserted == false && plain.calls.sends == 1 && plain.calls.steers == 0)
+        // Shift-Return behind it is the hardware's queue, not the line break: the words go, no
+        // break is left in the field (#816).
+        let shift = typeAndReturn(.shift)
+        #expect(shift.inserted == false && shift.calls.sends == 1)
+        // Option-Return is the break itself, left to the field.
+        let option = typeAndReturn(.alternate)
+        #expect(option.inserted == true && option.calls.sends == 0)
+        let command = typeAndReturn(.command)
+        #expect(command.inserted == false && command.calls.sends == 1)
+        // While a turn runs the plain Return steers the block's words in.
+        let steered = typeAndReturn([], running: true)
+        #expect(steered.inserted == false && steered.calls.steers == 1 && steered.calls.sends == 0)
     }
 
-    /// Shift-Return adds a line whichever the Return key setting is: the line break it puts in
-    /// is not the on-screen Return, which sends when the setting says so.
-    @Test func aHardwareShiftReturnAddsALineWhicheverTheSetting() throws {
+    /// The hardware keys of #816, through the key commands themselves: Return sends, Shift-Return
+    /// queues, Option-Return adds the line (the Mac field's old Return), whichever the Return key
+    /// setting is, for that setting governs the on-screen key.
+    @Test func theHardwareReturnKeysWhicheverTheSetting() throws {
         for returnSends in [false, true] {
             let calls = Calls()
             let (v, c) = composer(calls, text: "hi", returnSends: returnSends)
-            // Typed text only lands in a field being typed in.
+            // Typed text only lands in a field being typed in (the Option-Return inserts).
             let unfocus = try focus(v)
             defer { unfocus() }
+            press(v, try #require(command(v, "\r")))
+            #expect(calls.sends == 1 && calls.steers == 0, "returnSends \(returnSends)")
             press(v, try #require(command(v, "\r", .shift)))
-            #expect(calls.sends == 0, "returnSends \(returnSends)")
-            #expect(v.text == "hi\n", "returnSends \(returnSends)")
+            #expect(calls.sends == 2 && calls.steers == 0, "returnSends \(returnSends)")
+            press(v, try #require(command(v, "\r", .alternate)))
+            #expect(calls.sends == 2 && v.text == "hi\n", "returnSends \(returnSends)")
             _ = c
         }
+    }
+
+    /// Return while the agent works steers into the running turn (#816); Shift-Return still
+    /// queues (the words wait behind the turn), Cmd-Return still sends, Option-Return the line.
+    @Test func hardwareReturnSteersWhileTheAgentWorks() throws {
+        let calls = Calls()
+        let (v, c) = composer(calls, text: "hi", running: true)
+        let unfocus = try focus(v)
+        defer { unfocus() }
+        press(v, try #require(command(v, "\r")))
+        #expect(calls.steers == 1 && calls.sends == 0)
+        press(v, try #require(command(v, "\r", .shift)))
+        #expect(calls.steers == 1 && calls.sends == 1)
+        press(v, try #require(command(v, "\r", .command)))
+        #expect(calls.steers == 1 && calls.sends == 2)
+        press(v, try #require(command(v, "\r", .alternate)))
+        #expect(calls.steers == 1 && calls.sends == 2 && v.text == "hi\n")
+        _ = c
+    }
+
+    /// Blank words neither steer nor send: the keys that would take the field's words pass on
+    /// an empty (or whitespace) field, as a blank send always has.
+    @Test func blankWordsNeitherSteerNorSend() throws {
+        let calls = Calls()
+        let (v, c) = composer(calls, text: "   ", running: true)
+        press(v, try #require(command(v, "\r")))
+        #expect(calls.steers == 0 && calls.sends == 0)
+        _ = c
+    }
+
+    /// Up and Down the composer has no use for (no chooser open, no history to step) are declined,
+    /// so the key goes on to the field and its own navigation moves the caret (#816). Wanted, they
+    /// are the composer's, as before.
+    @Test func arrowsTheComposerDoesNotWantGoToTheField() throws {
+        for wanted in [false, true] {
+            let calls = Calls()
+            let (v, c) = composer(calls, text: "one\ntwo\nthree", arrows: wanted)
+            for input in [UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow] {
+                let arrow = try #require(command(v, input))
+                #expect(v.canPerformAction(try #require(arrow.action), withSender: arrow) == wanted, "wanted \(wanted)")
+            }
+            _ = c
+        }
+    }
+
+    /// Shift-Return queues these words; it does not spend the item the chooser marks, because a
+    /// modifier says the words are what's meant (#816). A bare Return still takes the marked
+    /// item, and Cmd-Return keeps its older habit of asking the chooser first.
+    @Test func theQueueKeyNeverSpendsTheChoosersItem() throws {
+        let calls = Calls()
+        let (v, c) = composer(calls, text: "/stat", menuOpen: true, takes: true)
+        press(v, try #require(command(v, "\r", .shift)))
+        #expect(calls.returns == 0 && calls.sends == 1 && v.text == "/stat")
+        press(v, try #require(command(v, "\r")))
+        #expect(calls.returns == 1 && calls.sends == 1)
+        press(v, try #require(command(v, "\r", .command)))
+        #expect(calls.returns == 2 && calls.sends == 1)
+        _ = c
     }
 
     /// A Tab with the chooser open, taken by the input method while composing and handed on as a
@@ -288,7 +372,7 @@ import UIKit
         let (v, c) = composer(calls, text: "see you tomor", menuOpen: true)
         v.setMarkedText("row", selectedRange: NSRange(location: 0, length: 0))
         #expect(v.markedTextRange != nil && !v.isComposing)
-        #expect(v.keyCommands?.count == 7)
+        #expect(v.keyCommands?.count == 8)
         let up = try #require(command(v, UIKeyCommand.inputUpArrow))
         #expect(v.canPerformAction(try #require(up.action), withSender: up))
         press(v, up)

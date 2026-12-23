@@ -97,7 +97,7 @@ struct WatchChatView: View {
                         do {
                             try await feed.send(t)
                             withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
-                        } catch { text = t }
+                        } catch { text = UnsentWords(t).back(into: text, quote: "").words }
                     }
                 }
                 }

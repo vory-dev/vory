@@ -19,7 +19,7 @@ final class PinMoveUITests: XCTestCase {
 
     private func launch() throws {
         let e = ProcessInfo.processInfo.environment
-        guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = false
         if let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty {
             app = XCUIApplication(bundleIdentifier: bundle)
@@ -86,15 +86,17 @@ final class PinMoveUITests: XCTestCase {
     func testPinningTheChatOpenBesideTheListKeepsItOpen() throws {
         try launch()
         let window = app.windows.firstMatch.frame
-        guard window.width > 700 else { throw XCTSkip("needs a wide window (the iPad's two columns)") }
+        guard window.width > 700 else { throw XCTSkip("NOT TESTED: needs a wide window (the iPad's two columns)") }
         // The list's row, not the open chat's header beside it (which names the chat too).
         func listRow(_ title: String) -> XCUIElement {
             app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", title)).allElementsBoundByIndex
                 .first { $0.isHittable && $0.frame.maxX < window.midX } ?? row(title)
         }
         listRow(subject).tap()
+        let headerFrame = app.chatHeaderFrame(timeout: 15)
+        XCTAssertNotNil(headerFrame, "the chat did not open beside the list")
         let header = app.descendants(matching: .any).matching(identifier: "chat.header").firstMatch
-        XCTAssertTrue(header.waitForExistence(timeout: 15), "the chat did not open beside the list")
+        let pill = app.descendants(matching: .any).matching(identifier: "chat.titlePill").firstMatch
         let opened = header.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", subject)).firstMatch
         pause(2)
         shot("pin-wide-open")
@@ -107,9 +109,11 @@ final class PinMoveUITests: XCTestCase {
             b.tap()
             pause(2.4)
             shot("pin-wide-\(name)")
-            XCTAssertTrue(header.exists, "the chat beside the list closed when it was \(name)")
-            XCTAssertTrue(opened.exists || header.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "Rewrite")).firstMatch.exists,
-                          "another chat is open beside the list after it was \(name)")
+            XCTAssertNotNil(app.chatHeaderFrame(timeout: 2), "the chat beside the list closed when it was \(name)")
+            let sameTitle = opened.exists
+                || header.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "Rewrite")).firstMatch.exists
+                || (pill.exists && (pill.label.localizedCaseInsensitiveContains(subject) || pill.label.localizedCaseInsensitiveContains("Rewrite")))
+            XCTAssertTrue(sameTitle, "another chat is open beside the list after it was \(name)")
         }
     }
 

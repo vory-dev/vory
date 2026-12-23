@@ -27,17 +27,16 @@ final class BackToListUITests: XCTestCase {
     private func settle(_ seconds: Double) { RunLoop.current.run(until: Date().addingTimeInterval(seconds)) }
 
     func testBackFromAChatShowsTheList() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         let frame = app.windows.firstMatch.frame
-        guard frame.width < 700 || frame.height > frame.width else { throw XCTSkip("a wide window keeps the list beside the chat") }
+        guard frame.width < 700 || frame.height > frame.width else { throw XCTSkip("NOT TESTED: a wide window keeps the list beside the chat") }
         let rows = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Disk cleanup'"))
         let deadline = Date().addingTimeInterval(40)
         var row: XCUIElement?
         while row == nil, Date() < deadline { row = rows.allElementsBoundByIndex.first { $0.exists && $0.isHittable }; if row == nil { settle(0.3) } }
         try XCTUnwrap(row, "the seeded chat is not listed").tap()
-        let back = app.buttons["chat.back"].firstMatch
-        XCTAssertTrue(back.waitForExistence(timeout: 15), "the chat did not open")
+        let back = try XCTUnwrap(app.appBack(timeout: 15), "the chat did not open")
         settle(1)
         back.tap()
         settle(1.5)

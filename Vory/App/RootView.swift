@@ -5,6 +5,27 @@ import UIKit
 #endif
 import VoryCore
 
+#if os(iOS)
+/// Hands the Chats page's shape to the pages and the model, and keeps the last one read outside the background.
+private struct ChatsSplitShape: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
+    let split: Bool
+    let live: Bool
+    @Binding var shown: Bool?
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.chatsSplit, split)
+            .onChange(of: live, initial: true) { _, s in if scenePhase != .background { shown = s } }
+            .onChange(of: scenePhase) { _, phase in if phase != .background { shown = live } }
+            .onChange(of: split, initial: true) { _, s in model.chatsSplit = s }
+            // The same value again once the layout has settled, as for `wideLayout`.
+            .task(id: split) { model.chatsSplit = split }
+    }
+}
+#endif
+
 struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -16,6 +37,19 @@ struct RootView: View {
         guard size.width > 0, size.height > 0 else { return regular }   // not measured yet
         return regular && (size.width > size.height || size.width >= 700)
     }
+    #if os(iOS)
+    /// The Chats page as a split view: a wide window, or the open Duo upright. Held in the background as `wide` is.
+    private var chatsSplit: Bool { WindowGeometry.held(live: liveChatsSplit, holding: scenePhase == .background, last: shownChatsSplit) }
+    private var liveChatsSplit: Bool {
+        liveWide || Self.isDuoOpenUpright(isDuo: DuoState.shared.isDuo, regular: sizeClass == .regular, size: windowGeometry.bounds.size)
+    }
+    /// The open Duo held upright (669 x 951). By the size class too, as `isWide` goes: a launch starts from the window the
+    /// Duo had last, and a Duo folded closed since then is compact, so it starts in one column.
+    nonisolated static func isDuoOpenUpright(isDuo: Bool, regular: Bool, size: CGSize) -> Bool {
+        isDuo && regular && size.width >= 600 && size.height > size.width
+    }
+    @State private var shownChatsSplit: Bool?
+    #endif
     /// `wide` as last read outside the background. There the system lays the scene out again for its snapshot, at
     /// another size class and shape (on the open Duo on its side: compact, then 466 × 678); read live, that took the
     /// Chats page to one column and back on every trip and left its header shifted (#537). The window's geometry and
@@ -45,8 +79,6 @@ struct RootView: View {
     }()
     /// Shown once, right after the first gateway is saved: install the Companion now or later.
     @AppStorage("companionPromptShown") private var companionPromptShown = false
-    @AppStorage("launchTab") private var launchTab = "chats"
-    @AppStorage(TabLayout.storageKey) private var rootLayoutRaw = ""
     @AppStorage("notificationsSetupCardDone") private var setupCardDone = false
     @State private var showCompanionPrompt = false
     /// The first gateway was just saved: the Companion prompt is owed once the gateway is
@@ -55,10 +87,9 @@ struct RootView: View {
     @State private var showInstaller = false
     /// The Companion's version when the gateway already runs one: the prompt then only asks to allow notifications.
     @State private var companionFound: String?
-    /// The chosen first screen while its page is still hidden: the Board is off the bar until
-    /// the plugin's probe answers, so "Open Vory on: Board" opened on Chats. It waits for the
-    /// answer, a few seconds at most, as the Mac's launch page does.
-    @State private var launchTabPending: AppModel.AppTab?
+    @State private var lockWindow = LockWindow()
+    /// The sign-in sheet is up. One that was there as the lock came stays under it, with what was written in it.
+    @State private var signInUp = false
 
     var body: some View {
         ZStack {
@@ -72,12 +103,10 @@ struct RootView: View {
             } else {
                 MainTabView()
             }
-            if model.lock.isLocked {
-                LockScreenView()
-                    .transition(.opacity)
-            }
         }
-        .animation(.default, value: model.lock.isLocked)
+        // The app's lock stands over all of this in a window of its own, sheets and alerts included.
+        .background { LockAnchor(lockWindow: lockWindow) }
+        .background { DuoDetector() }
         #if os(iOS)
         // The welcome tour again, over the app as it is (#487, Settings › Troubleshooting, test builds only).
         .fullScreenCover(isPresented: Binding(get: { model.replayingTour }, set: { model.replayingTour = $0 })) {
@@ -103,11 +132,22 @@ struct RootView: View {
             if MorphFramesProbe.isOn { MorphFramesProbe.Readout().frame(width: 1, height: 1).allowsHitTesting(false) }
             if MorphFramesProbe.isOn && MorphFramesProbe.logs { MorphFramesProbe.LogReadout().frame(width: 1, height: 1).allowsHitTesting(false) }
             // `-vory-strip-finder`: the system's bar controls standing in the side strip on the page in front (#792).
-            if StripItemsFinder.isOn { StripItemsFinder.Readout().frame(width: 1, height: 1).allowsHitTesting(false) }
+            if StripItemsFinder.isOn {
+                StripItemsFinder.Readout().frame(width: 1, height: 1).allowsHitTesting(false)
+                StripItemsFinder.LayoutReadout(isDuo: model.isDuo).frame(width: 1, height: 1).allowsHitTesting(false)
+            }
             // `-vory-live-activity-count`: Vory's own active Live Activity count on demand, for UI tests.
             if LiveActivityCountProbe.isOn { LiveActivityCountProbe.Readout().frame(width: 1, height: 1).allowsHitTesting(false) }
             // `-vory-pop-probe`: interactive-pop state of the navigation controller holding the open chat, for UI tests.
             if PopProbe.isOn { PopProbe.Readout().frame(width: 1, height: 1).allowsHitTesting(false) }
+            // `-vory-path-probe`: the Chats path's count and what wrote it, for the turn and fold tests (#831).
+            if ChatPathProbe.isOn {
+                Text((["count \(model.chatPath.count)"] + ChatPathProbe.shared.lines).joined(separator: "\n"))
+                    .frame(width: 1, height: 1).allowsHitTesting(false)
+                    .accessibilityIdentifier("debug.chatpath")
+            }
+            // `-vory-lock-test`: how often the lock asked, and whether it and its cover are up.
+            LockReadout()
             // `-vory-motion-probe`: push/pop transition and reply-bar/keyboard timing readouts, for UI tests.
             if DuoMotionProbe.isOn {
                 DuoMotionProbe.MotionReadout().frame(width: 1, height: 1).allowsHitTesting(false)
@@ -125,7 +165,7 @@ struct RootView: View {
             if ProcessInfo.processInfo.arguments.contains("-vory-geometry-probe") {
                 VerticalBarEdge { edge in
                     let g = windowGeometry
-                    Text(String(format: "%.0fx%.0f  safe t%.0f l%.0f b%.0f r%.0f  bar %@  wide %@  hidden %@ kb %@ open %@ hiders %d mw %@ v %@ row %.0f room %.0f", g.bounds.width, g.bounds.height, g.safeArea.top, g.safeArea.leading, g.safeArea.bottom, g.safeArea.trailing, edge.map { $0 == .leading ? "leading" : "trailing" } ?? "bottom", wide ? "yes" : "no", model.tabBarHidden ? "yes" : "no", model.keyboardUp ? "yes" : "no", model.chatsPathOpen ? "yes" : "no", model.tabBarHiders[model.selectedTab] ?? 0, model.wideLayout ? "yes" : "no", model.tabBarVertical ? "yes" : "no", MorphState.shared.rootRowBottom, TopBarRoom.lastRoom))
+                    Text(String(format: "%.0fx%.0f  safe t%.0f l%.0f b%.0f r%.0f  bar %@  wide %@  hidden %@ kb %@ open %@ hiders %d mw %@ v %@ row %.0f room %.0f  split %@ overlay %@ columns %@", g.bounds.width, g.bounds.height, g.safeArea.top, g.safeArea.leading, g.safeArea.bottom, g.safeArea.trailing, edge.map { $0 == .leading ? "leading" : "trailing" } ?? "bottom", wide ? "yes" : "no", model.tabBarHidden ? "yes" : "no", model.keyboardUp ? "yes" : "no", model.chatsPathOpen ? "yes" : "no", model.tabBarHiders[model.selectedTab] ?? 0, model.wideLayout ? "yes" : "no", model.tabBarVertical ? "yes" : "no", MorphState.shared.rootRowBottom, TopBarRoom.lastRoom, model.chatsSplit ? "yes" : "no", model.chatsListOverlays ? "yes" : "no", ChatPathProbe.shared.columns))
                         .font(.caption2.monospaced()).padding(4).background(.yellow.opacity(0.9)).foregroundStyle(.black)
                         .accessibilityIdentifier("geometry.window")
                         // Below the morph bar's chat row (its capsules sit 30 pt lower since
@@ -160,53 +200,31 @@ struct RootView: View {
         .environment(\.windowGeometry, windowGeometry)
         // Wide on a regular-width window that is wider than tall or at least 700 pt wide (any
         // iPad, the open Duo in landscape); the phone layout otherwise, which includes the open
-        // Duo upright (669 pt: one column was chosen there, 2026-10-10) and a narrow Stage
-        // Manager or Split View window. The window's shape decides, never the device or a pose.
+        // Duo upright (669 pt) and a narrow Stage Manager or Split View window. The window's shape
+        // decides, never the device or a pose. The Chats page alone has two columns on the open Duo
+        // upright too, its list over the chat (`chatsSplit`).
         .environment(\.wideLayout, wide)
+        #if os(iOS)
+        .modifier(ChatsSplitShape(split: chatsSplit, live: liveChatsSplit, shown: $shownChatsSplit))
+        #endif
         .onChange(of: liveWide, initial: true) { _, w in if scenePhase != .background { shownWide = w } }
         .onChange(of: scenePhase) { _, phase in
             if phase != .background { shownWide = liveWide }
             // Back in front: a chat's push or pop the app left in the middle of ends where the Chats stack stands, so
             // the bar draws where it is heading (#780).
-            if phase == .active, MorphTopBar.on { MorphState.shared.cameToFront() }
+            if phase == .active, !StockBars.enabled, MorphTopBar.on { MorphState.shared.cameToFront() }
         }
         .onChange(of: wide, initial: true) { _, w in model.wideLayout = w }
         // Belt and braces: the same value again once the layout has settled after a change of
         // shape (the Duo's turn from one column to two).
         .task(id: wide) { model.wideLayout = wide }
-        // The probe answered and the chosen page is on the bar now: open on it, unless the
-        // person has already gone somewhere else.
-        .onChange(of: model.hiddenTabs) { was, hidden in
-            guard let tab = launchTabPending, was.contains(tab), !hidden.contains(tab) else { return }
-            launchTabPending = nil
-            if model.selectedTab == TabLayout.parse(rootLayoutRaw).visible(hiding: hidden).first || model.selectedTab == .chats { model.selectedTab = tab }
-        }
         // The bar steps aside for the keyboard (a name field in Settings had it floating on top).
         // A keyboard is up when its frame overlaps the window now (`WindowGeometry`), not when a
         // will-show was seen: a turn of the open Duo took the keyboard away without a will-hide
         // and the bar stayed hidden behind it; the iPad's hardware-keyboard bar counts the same way.
-        .onChange(of: windowGeometry.keyboardOverlap > 0, initial: true) { _, up in model.keyboardUp = up }
+        // With Apple's stock TabView enabled, the system bar stays behind the keyboard natively.
+        .onChange(of: windowGeometry.keyboardOverlap > 0, initial: true) { _, up in model.keyboardUp = !StockBars.enabled && up }
         .onAppear {
-            // Once per phone: the bar becomes Home, Chats, Bots, Settings. It can be changed after.
-            if !UserDefaults.standard.bool(forKey: TabLayout.homeFirstAppliedKey) {
-                rootLayoutRaw = TabLayout.default.encoded
-                UserDefaults.standard.set(true, forKey: TabLayout.homeFirstAppliedKey)
-            }
-            // The chosen first screen (Settings › Home), when it is still on the bar.
-            // A page the gateway cannot show (the Board without its plugin) is not opened on: it drew blank.
-            // `AppModel.init()` already resolves `launchTab` before the first `TabView` mounts so
-            // `UITabBarController` lands on the right tab from frame 0 with no post-layout flip.
-            if let tab = AppModel.AppTab(rawValue: launchTab), TabLayout.parse(rootLayoutRaw).visible().contains(tab) {
-                if !model.hiddenTabs.contains(tab) {
-                    if model.selectedTab != tab { model.selectedTab = tab }
-                } else {
-                    launchTabPending = tab
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .seconds(8))
-                        launchTabPending = nil
-                    }
-                }
-            }
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("-vory-show-companion-prompt") { showCompanionPrompt = true }
             if ProcessInfo.processInfo.arguments.contains("-vory-show-setup") { showInstaller = true }
@@ -228,14 +246,16 @@ struct RootView: View {
         .onChange(of: model.hasOwnGateway) { had, has in
             if !had, has, !companionPromptShown { companionDue = true; offerCompanion() }
         }
-        // One sheet at a time, and none over the lock: the sign-in a restore owes comes first,
+        // One sheet at a time, and none that comes while the app is locked: the sign-in a restore owes comes first,
         // the Companion prompt once that is settled (its check needs a signed-in gateway).
         .onChange(of: model.signInPrompt.isEmpty) { _, _ in offerCompanion() }
         .onChange(of: model.needsSignIn == nil) { _, _ in offerCompanion() }
         .onChange(of: model.lock.isLocked) { _, _ in offerCompanion() }
-        .sheet(isPresented: Binding(get: { !model.signInPrompt.isEmpty && !model.lock.isLocked && !showCompanionPrompt && !showInstaller },
-                                    set: { if !$0 { model.signInPrompt = [] } })) {
+        .sheet(isPresented: Binding(get: { !model.signInPrompt.isEmpty && (signInUp || !model.lock.isLocked) && !showCompanionPrompt && !showInstaller },
+                                    set: { if !$0 { model.signInPrompt = [] } }),
+               onDismiss: { signInUp = false }) {
             GatewaySignInSheet(connections: model.signInPrompt).withAppModel()
+                .onAppear { signInUp = true }
         }
         .sheet(isPresented: $showCompanionPrompt) {
             CompanionPromptSheet(found: companionFound, install: {
@@ -273,12 +293,38 @@ extension RootView {
         Task {
             try? await Task.sleep(for: .milliseconds(700))
             // A gateway set up from another device already has the Companion: no install to offer.
-            if let rt = model.runtime { companionFound = await CompanionPromptSheet.installedVersion(on: rt) }
+            var found: String?, read = false
+            if let rt = await CompanionPromptSheet.gatewayToAsk({ model.runtime }) {
+                do { found = try await CompanionPromptSheet.installedVersion(on: rt); read = model.runtime === rt } catch {}
+            }
+            // Not known, or the gateway went or something came up meanwhile: no prompt now, and it stays owed (#901).
+            guard read, model.hasOwnGateway, !model.isInDemo, !showInstaller,
+                  model.signInPrompt.isEmpty, model.needsSignIn == nil, !model.lock.isLocked else {
+                companionDue = true; companionPromptShown = false
+                return
+            }
+            companionFound = found
             showCompanionPrompt = true
         }
     }
 }
 
+/// Says which window is the pages', and tells the lock's where to stand. A view of its own, so that the lock's changes
+/// never invalidate or animate `MainTabView`.
+private struct LockAnchor: View {
+    @Environment(AppModel.self) private var model
+    let lockWindow: LockWindow
+    private var place: LockWindow.Place { .init(isLocked: model.lock.isLocked, isCovered: model.lock.isCovered) }
+
+    var body: some View {
+        LockWindow.Anchor(lockWindow: lockWindow, place: place)
+            .frame(width: 0, height: 0)
+            .onChange(of: place) { _, place in lockWindow.go(to: place) }
+    }
+}
+
+/// The lock's page, in its window over the app's (`LockWindow`). Its words, its button and the question come once the app
+/// is locked: a cover that only hides the pages from the app switcher goes by itself.
 struct LockScreenView: View {
     @Environment(AppModel.self) private var model
 
@@ -287,14 +333,103 @@ struct LockScreenView: View {
             Rectangle().fill(.regularMaterial).ignoresSafeArea()
             VStack(spacing: 20) {
                 Image(systemName: "lock.fill").font(.system(size: 44)).foregroundStyle(.secondary).accessibilityHidden(true)
-                Text("Vory is locked").font(.title2.weight(.semibold))
-                if let e = model.lock.lastError { Text(e).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center) }
-                Button("Unlock with \(model.lock.biometryName)") { Task { await model.lock.unlock() } }
-                    .buttonStyle(.glassProminent)
+                Group {
+                    Text("Vory is locked").font(.title2.weight(.semibold))
+                    if let e = model.lock.lastError { Text(e).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center) }
+                    Button("Unlock with \(model.lock.biometryName)") { Task { await model.lock.unlock() } }
+                        .buttonStyle(.glassProminent)
+                }
+                .opacity(model.lock.isLocked ? 1 : 0)
+                .accessibilityHidden(!model.lock.isLocked)
             }
             .padding()
         }
-        .task { await model.lock.unlock() }
+        .task(id: model.lock.isLocked) { if model.lock.isLocked { await model.lock.unlock() } }
+    }
+}
+
+#if os(iOS)
+/// The iPad hardware keys (#816): hidden buttons carry the Cmd-N and Cmd-Shift-P shortcuts at the app's root, where
+/// they answer from any page. A view of their own, so the chat on screen is read here and MainTabView's body doesn't
+/// depend on it. Zero-sized and clipped, they stay out of the layout, the screen-reader order and the taps; their
+/// titles are what the iPad's list of shortcuts (hold Cmd) shows. The identifiers let tests tell them from the real
+/// New Chat controls, since XCUITest still lists a hidden button. Off under the lock's cover.
+private struct HardwareKeys: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        ZStack {
+            Button("New Chat") { model.isDuo ? model.duoStartNewChat() : model.nonDuoStartNewChat() }
+                .keyboardShortcut("n", modifiers: .command)
+                .disabled(model.runtime == nil || model.lock.isCovered)
+                .accessibilityIdentifier("keys.newChat")
+            Button("Pin or Unpin Chat") { Task { await togglePin() } }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+                .disabled(model.runtime == nil || model.visibleChatID?.isEmpty != false || model.lock.isCovered)
+                .accessibilityIdentifier("keys.pinChat")
+        }
+        .frame(width: 0, height: 0)
+        .clipped()
+        .accessibilityHidden(true)
+    }
+
+    /// Cmd-Shift-P (#816): pin or unpin the chat on screen. The row is read first (the app holds no
+    /// pin state for the open chat, it lives on the list's row, and guessing would unpin one that
+    /// is already pinned), then the same patch the list's row menu sends; the list reloads by
+    /// notification, all its pages being alive in the tab tree. A gateway whose Hermes is too old
+    /// to pin is told so at once, as the row menu does, and a refusal is remembered as there.
+    private func togglePin() async {
+        guard let runtime = model.runtime, let chat = model.visibleChat, !chat.storedID.isEmpty else { return }
+        if PinSupport.refused(runtime.connection.id) { chat.banner = PinSupport.tooOld; return }
+        let profile = chat.profile ?? runtime.selectedProfile
+        let pinned: Bool
+        do {
+            let row: JSONValue = try await runtime.api.get("/api/sessions/\(chat.storedID)", profile: profile)
+            pinned = row["pinned"]?.boolValue ?? ((row["pinned"]?.doubleValue ?? 0) != 0)
+        } catch {
+            chat.banner = "Could not read the chat: \(PinSupport.reason(error))"
+            return
+        }
+        do {
+            try await SessionMutation.patch(runtime.api, id: chat.storedID, profile: profile, fields: ["pinned": .bool(!pinned)])
+            NotificationCenter.default.post(name: .refreshChats, object: nil)
+        } catch {
+            if PinSupport.isOldGatewayRefusal(error) {
+                PinSupport.noteRefused(runtime.connection.id)
+                chat.banner = PinSupport.tooOld
+            } else {
+                chat.banner = "Could not \(pinned ? "unpin" : "pin") the chat: \(PinSupport.reason(error))"
+            }
+        }
+    }
+}
+#endif
+
+/// Latches Duo recognition as soon as the window's reserved regions or vertical bar edge arrive,
+/// even during onboarding before `MainTabView` mounts.
+private struct DuoDetector: View {
+    @Environment(\.windowGeometry) private var windowGeometry
+    @Environment(\.reservedRegions) private var regions
+
+    var body: some View {
+        VerticalBarEdge { edge in
+            let isDuoLive = DuoPoseRules.isDuo(
+                barsVertical: edge != nil,
+                statusStrip: StatusStrip.side(of: windowGeometry.safeArea) != nil,
+                hasFold: regions.reported.contains { $0.kind == .fold },
+                statusInCorner: regions.statusInCorner(width: windowGeometry.bounds.width),
+                remembered: DuoDeviceMemory.shared.isRemembered
+            )
+            Color.clear
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
+                .onChange(of: isDuoLive, initial: true) { _, now in
+                    if now {
+                        if !DuoState.shared.isDuo { DuoState.shared.isDuo = true }
+                        DuoDeviceMemory.shared.markDuo()
+                    }
+                }
+        }
     }
 }
 
@@ -302,29 +437,38 @@ struct MainTabView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.windowGeometry) private var windowGeometry
     @Environment(\.reservedRegions) private var regions
+    @AppStorage("launchTab") private var launchTab = "chats"
     @AppStorage(TabLayout.storageKey) private var layoutRaw = ""
+    @AppStorage(TabLayout.duoStorageKey) private var duoLayoutRaw = ""
+    /// The chosen first screen while its page is still hidden: the Board is off the bar until
+    /// the plugin's probe answers, so "Open Vory on: Board" opened on Chats. It waits for the
+    /// answer, a few seconds at most, as the Mac's launch page does.
+    @State private var launchTabPending: AppModel.AppTab?
 
     var body: some View {
-        let tabs = TabLayout.parse(layoutRaw).visible(hiding: model.hiddenTabs)
         VerticalBarEdge { edge in
             let vertical = edge != nil
             let isDuoLive = DuoPoseRules.isDuo(
                 barsVertical: vertical,
-                statusStrip: VoryTabBar.statusStrip(windowGeometry.safeArea) != nil,
+                statusStrip: StatusStrip.side(of: windowGeometry.safeArea) != nil,
                 hasFold: regions.reported.contains { $0.kind == .fold },
                 statusInCorner: regions.statusInCorner(width: windowGeometry.bounds.width),
                 remembered: DuoDeviceMemory.shared.isRemembered
             )
             let useStockDuo = model.isDuo || isDuoLive
+            let tabs = TabLayout.resolved(raw: layoutRaw, duoRaw: duoLayoutRaw, isDuo: useStockDuo).visible(hiding: model.hiddenTabs)
             Group {
                 if useStockDuo {
-                    // iPhone Duo in every pose (CODE-STOCKTABS): Apple's stock TabView (vertical at the foot of
+                    // iPhone Duo in every pose: Apple's stock TabView (vertical at the foot of
                     // the side strip when closed or on its side/book; bottom tab bar when open upright) and stock
                     // navigation bars. Never swapped back across pose transitions, and isolated from non-Duo
                     // `tabBarHidden` / `popProgress` state so push and pop animations run uninterrupted.
                     DuoTabView(tabs: tabs, content: content(for:))
+                } else if StockBars.enabled {
+                    // Non-Duo iPhones and iPads with Apple's stock TabView and navigation bars.
+                    StandardTabView(tabs: tabs, content: content(for:))
                 } else {
-                    // Every non-Duo iPhone and iPad: Vory's own bottom tab bar and MorphTopBar, unchanged.
+                    // Every non-Duo iPhone and iPad with the switch off: Vory's own bottom tab bar and MorphTopBar.
                     NonDuoTabHost(
                         tabs: tabs,
                         compose: { compose() },
@@ -342,6 +486,29 @@ struct MainTabView: View {
                     if !DuoState.shared.isDuo { DuoState.shared.isDuo = true }
                     DuoDeviceMemory.shared.markDuo()
                 }
+            }
+            .onChange(of: windowGeometry.bounds.width > 0, initial: true) { _, measured in
+                // Once per non-Duo phone on the old four-tab bar: the bar becomes Home, Chats, Bots, Settings.
+                // Never written on a Duo or with Apple's five-tab bar enabled.
+                guard measured, !useStockDuo, !StockBars.enabled, !UserDefaults.standard.bool(forKey: TabLayout.homeFirstAppliedKey) else { return }
+                layoutRaw = TabLayout.default.encoded
+                UserDefaults.standard.set(true, forKey: TabLayout.homeFirstAppliedKey)
+                applyLaunchTab(isDuo: false)
+            }
+            .onChange(of: useStockDuo, initial: true) { _, duo in
+                applyLaunchTab(isDuo: duo)
+            }
+            // The probe answered and the chosen page is on the bar now: open on it, unless the
+            // person has already gone somewhere else or a chat was asked for meanwhile.
+            .onChange(of: model.hiddenTabs) { was, hidden in
+                guard let tab = launchTabPending, was.contains(tab), !hidden.contains(tab) else { return }
+                launchTabPending = nil
+                let visible = TabLayout.resolved(raw: layoutRaw, duoRaw: duoLayoutRaw, isDuo: useStockDuo).visible(hiding: hidden)
+                if model.selectedTab == visible.first || model.selectedTab == .chats { model.openOnLaunchTab(tab) }
+            }
+            .onChange(of: tabs) { _, now in
+                // The selected tab was removed from the layout: fall back to Chats instead of a blank pane.
+                if !now.contains(model.selectedTab) { model.selectedTab = .chats }
             }
             .onChange(of: windowGeometry.bounds) { _, b in
                 if DuoState.shared.isDuo, !windowGeometry.seeded, !windowGeometry.holding {
@@ -364,7 +531,7 @@ struct MainTabView: View {
         // so we skip mutating `model.popProgress` inside a `disablesAnimations` transaction.
         .onAppear {
             FullScreenPop.onProgress = { fraction, ended, duration in
-                guard !model.isDuo else { return }
+                guard !model.isDuo, !StockBars.enabled else { return }
                 if ended {
                     Perf.stamp("pop: progress ended fraction=\(fraction) over \(duration)")
                     withAnimation(.easeOut(duration: duration)) { model.popProgress = fraction }
@@ -381,10 +548,12 @@ struct MainTabView: View {
                 }
             }
         }
-        .onChange(of: tabs) { _, now in
-            // The selected tab was removed from the layout: fall back to Chats instead of a blank pane.
-            if !now.contains(model.selectedTab) { model.selectedTab = .chats }
-        }
+        #if os(iOS)
+        // iPad hardware keys (#816): hidden buttons carry the Cmd-N and Cmd-Shift-P shortcuts at the
+        // app's root, where they answer from any page. The Mac's own menu (VoryMacApp) holds its Cmd-N;
+        // these are the iPad's. The buttons answer to the keys, never to a touch.
+        .background { HardwareKeys() }
+        #endif
         // Stock New Message sheet presented over whichever tab is active without ever changing `selectedTab`.
         // Pushing the started chat waits until `onDismiss` (after sheet dismissal finishes) so transitions never overlap.
         .sheet(item: Bindable(DuoState.shared).composeSheet, onDismiss: {
@@ -395,6 +564,25 @@ struct MainTabView: View {
             DuoComposeSheetHost(request: request).withAppModel()
         }
     }
+
+    private func applyLaunchTab(isDuo: Bool) {
+        // The chosen first screen (Settings › Home), when it is still on the bar.
+        // A page the gateway cannot show (the Board without its plugin) is not opened on: it drew blank.
+        // `AppModel.init()` already resolves `launchTab` before the first `TabView` mounts so
+        // `UITabBarController` lands on the right tab from frame 0 with no post-layout flip.
+        guard let tab = AppModel.AppTab(rawValue: launchTab),
+              TabLayout.resolved(raw: layoutRaw, duoRaw: duoLayoutRaw, isDuo: isDuo).visible().contains(tab) else { return }
+        if !model.hiddenTabs.contains(tab) {
+            model.openOnLaunchTab(tab)
+        } else {
+            launchTabPending = tab
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(8))
+                launchTabPending = nil
+            }
+        }
+    }
+
 
     /// The non-Duo compose circle: quick chat with the front/current bot on Chats; long-press / options sheet
     /// opens New Message as a stock sheet over the current tab without switching tabs.
@@ -409,15 +597,15 @@ struct MainTabView: View {
         // on a narrow one. One view for both, so a fold or a resize keeps the open chat.
         case .chats: ChatsSplitPage()
         case .bots: BotsView()
-        case .files: FilesView()
+        case .files: GatewayPage { FilesView(rt: $0) }
         case .settings: SettingsView()
-        case .sessions: DuoTabNavigationStack(tab: .sessions) { SessionsView().navigationTitle("Sessions").tabRoot(.sessions) }
-        case .cron: DuoTabNavigationStack(tab: .cron) { CronView().navigationTitle("Scheduled Tasks").tabRoot(.cron) }
-        case .kanban: DuoTabNavigationStack(tab: .kanban) { KanbanView().tabRoot(.kanban) }
+        case .sessions: DuoTabNavigationStack(tab: .sessions) { BotPage(.more) { SessionsView(bot: $0) }.navigationTitle("Sessions").tabRoot(.sessions) }
+        case .cron: DuoTabNavigationStack(tab: .cron) { GatewayPage { CronView(rt: $0) }.navigationTitle("Scheduled Tasks").tabRoot(.cron) }
+        case .kanban: DuoTabNavigationStack(tab: .kanban) { GatewayPage { KanbanView(rt: $0) }.tabRoot(.kanban) }
         case .approvals: DuoTabNavigationStack(tab: .approvals) { ApprovalsView().navigationTitle("Approvals").tabRoot(.approvals) }
-        case .system: DuoTabNavigationStack(tab: .system) { SystemView().navigationTitle("System").tabRoot(.system) }
+        case .system: DuoTabNavigationStack(tab: .system) { GatewayPage { SystemView(rt: $0) }.navigationTitle("System").tabRoot(.system) }
         case .dashboard: DuoTabNavigationStack(tab: .dashboard) { DashboardView().tabRoot(.dashboard) }
-        case .projects: DuoTabNavigationStack(tab: .projects) { ProjectsView().tabRoot(.projects) }
+        case .projects: DuoTabNavigationStack(tab: .projects) { GatewayPage { ProjectsView(rt: $0) }.tabRoot(.projects) }
         case .status: DuoTabNavigationStack(tab: .status) { StatusView().tabRoot(.status) }
         }
     }
@@ -453,6 +641,7 @@ private struct NonDuoTabHost<Content: View>: View {
                     // A hidden page's faces hold still: at opacity 0 they kept their
                     // timelines running (the Bots grid's fourteen behind the Chats list).
                     .environment(\.botsLive, model.selectedTab == tab)
+                    .environment(\.pageTab, tab)
             }
         }
         #if os(iOS)
@@ -892,7 +1081,7 @@ enum StripItemsFinder {
     }
 
     /// Resolves which side of `window` carries a vertical strip (if any):
-    /// 1. `VoryTabBar.statusStrip(safe)` from `overrideSafe` or `window.safeAreaInsets`.
+    /// 1. `StatusStrip.side(of: safe)` from `overrideSafe` or `window.safeAreaInsets`.
     /// 2. On iOS 27.1+ when no `overrideSafe` is forced, falls back to `verticalBarEdge` on the window or root VC
     ///    so a stock `DuoTabView` vertical strip is still recognized even if safe-area insets differ from the custom bar's check.
     static func stripSide(in window: UIWindow, safeArea overrideSafe: EdgeInsets? = nil) -> (side: StripSide?, safe: EdgeInsets, edgeDesc: String) {
@@ -908,7 +1097,7 @@ enum StripItemsFinder {
             case .trailing: edgeDesc = "trailing"
             default: edgeDesc = "unspecified"
             }
-            if let status = VoryTabBar.statusStrip(safe) {
+            if let status = StatusStrip.side(of: safe) {
                 return (status == .leading ? .leading(width: safe.leading) : .trailing(width: safe.trailing), safe, edgeDesc)
             }
             if overrideSafe == nil {
@@ -921,7 +1110,7 @@ enum StripItemsFinder {
             }
             return (nil, safe, edgeDesc)
         } else {
-            if let status = VoryTabBar.statusStrip(safe) {
+            if let status = StatusStrip.side(of: safe) {
                 return (status == .leading ? .leading(width: safe.leading) : .trailing(width: safe.trailing), safe, edgeDesc)
             }
             return (nil, safe, edgeDesc)
@@ -1076,6 +1265,7 @@ enum StripItemsFinder {
                 if let hostView = tbc.viewIfLoaded?.superview, hostView !== window {
                     for sibling in hostView.subviews where sibling !== tbc.viewIfLoaded {
                         if sibling is StripItemsReadoutView
+                            || sibling is StripLayoutReadoutView
                             || sibling is DuoStripImageProbe.ReadoutView
                             || sibling is PopProbe.ReadoutView
                             || sibling is DuoMotionProbe.MotionReadoutView
@@ -1130,6 +1320,7 @@ enum StripItemsFinder {
         let frontView = front.viewIfLoaded
         for sub in window.subviews where sub !== frontView {
             if sub is StripItemsReadoutView
+                || sub is StripLayoutReadoutView
                 || sub is DuoStripImageProbe.ReadoutView
                 || sub is PopProbe.ReadoutView
                 || sub is DuoMotionProbe.MotionReadoutView
@@ -1426,6 +1617,7 @@ enum StripItemsFinder {
             guard !excluded.contains(oid),
                   !StripItemsFinder.isMuted(view),
                   !(view is StripItemsReadoutView),
+                  !(view is StripLayoutReadoutView),
                   !(view is DuoStripImageProbe.ReadoutView),
                   !(view is PopProbe.ReadoutView),
                   !(view is DuoMotionProbe.MotionReadoutView),
@@ -1500,7 +1692,7 @@ enum StripItemsFinder {
 
     /// The shown strip controls under `root` whose window frames stand in the strip.
     static func controls(in root: UIView, window: UIWindow, safe: EdgeInsets) -> [Item] {
-        guard let status = VoryTabBar.statusStrip(safe) else { return [] }
+        guard let status = StatusStrip.side(of: safe) else { return [] }
         let side: StripSide = status == .leading ? .leading(width: safe.leading) : .trailing(width: safe.trailing)
         let walker = StripWalker(window: window, side: side, excluded: [])
         walker.walkView(root, level: 0, ownerButton: nil)
@@ -1527,6 +1719,112 @@ enum StripItemsFinder {
     struct Readout: UIViewRepresentable {
         func makeUIView(context: Context) -> StripItemsReadoutView { StripItemsReadoutView() }
         func updateUIView(_ uiView: StripItemsReadoutView, context: Context) {}
+    }
+
+    /// The visible primary column view's frame in window points for the frontmost active
+    /// `UISplitViewController`, or `nil` when no split is showing its primary column.
+    static func primaryColumnFrame(in window: UIWindow) -> CGRect? {
+        guard var front = window.rootViewController else { return nil }
+        while let presented = front.presentedViewController, !presented.isBeingDismissed { front = presented }
+
+        var visited: Set<ObjectIdentifier> = []
+        var queue: [(vc: UIViewController, depth: Int)] = [(front, 0)]
+        while !queue.isEmpty {
+            let (current, depth) = queue.removeFirst()
+            guard visited.insert(ObjectIdentifier(current)).inserted else { continue }
+
+            if let tbc = current as? UITabBarController {
+                guard depth < 24 else { continue }
+                var selectedVCs: [UIViewController] = []
+                if let svc = tbc.selectedViewController { selectedVCs.append(svc) }
+                if #available(iOS 18.0, *) {
+                    if let stvc = tbc.selectedTab?.viewController { selectedVCs.append(stvc) }
+                    if let mnav = tbc.selectedTab?.managingTabGroup?.managingNavigationController { selectedVCs.append(mnav) }
+                }
+                if !selectedVCs.isEmpty {
+                    for svc in selectedVCs { queue.append((svc, depth + 1)) }
+                } else {
+                    for child in tbc.children { queue.append((child, depth + 1)) }
+                }
+                continue
+            }
+
+            if let split = current as? UISplitViewController {
+                let primary: UIViewController? = split.style == .unspecified
+                    ? split.viewControllers.first
+                    : split.viewController(for: .primary)
+                if shown(split.viewIfLoaded, in: window),
+                   !split.isCollapsed,
+                   split.displayMode != .secondaryOnly,
+                   let primaryView = primary?.viewIfLoaded,
+                   shown(primaryView, in: window) {
+                    let frame = primaryView.convert(primaryView.bounds, to: window)
+                    let visible = frame.intersection(window.bounds)
+                    if !visible.isNull, visible.width > 1, visible.height > 1 {
+                        return frame
+                    }
+                }
+                continue
+            }
+
+            if depth < 24 {
+                if let nav = current as? UINavigationController {
+                    if let top = nav.topViewController { queue.append((top, depth + 1)) }
+                    if let vis = nav.visibleViewController { queue.append((vis, depth + 1)) }
+                }
+                for child in current.children {
+                    queue.append((child, depth + 1))
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Readout for the sibling `debug.striplayout` element: prints `device|duo` or `device|phone`,
+    /// followed by `column list|x,y,w,h` (two fields, window points) whenever a split's primary column is shown.
+    static func layoutReadout(in window: UIWindow, isDuo: Bool) -> String {
+        var lines = ["device|\(isDuo ? "duo" : "phone")"]
+        if let frame = primaryColumnFrame(in: window) {
+            let numbers = [frame.minX, frame.minY, frame.width, frame.height]
+                .map { String(format: "%.1f", Double($0)) }
+                .joined(separator: ",")
+            lines.append("column list|\(numbers)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Sibling read-only element carrying the device and split-column lines so `debug.stripitems` stays unchanged.
+    final class StripLayoutReadoutView: UIView {
+        var isDuo = false
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            accessibilityRespondsToUserInteraction = false
+        }
+        required init?(coder: NSCoder) { nil }
+        override var isAccessibilityElement: Bool { get { true } set {} }
+        override var accessibilityIdentifier: String? { get { "debug.striplayout" } set {} }
+        override var accessibilityLabel: String? { get { "Debug strip layout" } set {} }
+        override var accessibilityValue: String? {
+            get {
+                let deviceLine = "device|\(isDuo ? "duo" : "phone")"
+                guard let window else { return deviceLine }
+                return StripItemsFinder.layoutReadout(in: window, isDuo: isDuo)
+            }
+            set {}
+        }
+    }
+
+    struct LayoutReadout: UIViewRepresentable {
+        var isDuo: Bool
+        func makeUIView(context: Context) -> StripLayoutReadoutView {
+            let view = StripLayoutReadoutView()
+            view.isDuo = isDuo
+            return view
+        }
+        func updateUIView(_ uiView: StripLayoutReadoutView, context: Context) {
+            uiView.isDuo = isDuo
+        }
     }
 }
 

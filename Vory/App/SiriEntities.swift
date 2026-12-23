@@ -147,4 +147,14 @@ enum SiriWords {
         let short = what.count > 120 ? String(what.prefix(119)) + "…" : what
         return "\(bot) wants to run: \(short). \(answer == .approve ? "Allow" : "Deny") it?"
     }
+
+    /// What came of an approval's answer. Only one the gateway took is called allowed or denied.
+    static func answered(_ answer: ApprovalAnswer, _ outcome: ChatSession.AnswerOutcome) -> String {
+        switch outcome {
+        case .taken: return answer == .approve ? "Allowed." : "Denied."
+        case .over: return "That approval isn't waiting anymore."
+        case .notTaken: return "Your answer didn't go through. The approval is still waiting."
+        case .unknown: return "The gateway hasn't answered, so I don't know if your answer went through."
+        }
+    }
 }

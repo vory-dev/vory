@@ -193,6 +193,15 @@ enum ReplyBarKeyboardMotion {
         isDuo ? keyboardExpanded : focused
     }
 
+    /// Whether the keyboard going away folds the bar on the Duo: only when the field's focus is ending with it. A
+    /// hardware key puts the on-screen keyboard away while the field keeps its focus, and the bar stays the card (#845):
+    /// folding there redrew the field between two keys and a letter was lost. `isResigning` is UIKit's own state, true
+    /// while the field gives its focus up and before `focused` has changed, so a tap in the thread folds the bar with
+    /// the keyboard. `isRefocusing`: the field resigns only to take the keyboard back at once (`bringKeyboard`).
+    nonisolated static func collapsesOnKeyboardHide(focused: Bool, isFirstResponder: Bool, isResigning: Bool, isRefocusing: Bool) -> Bool {
+        !isRefocusing && (!focused || !isFirstResponder || isResigning)
+    }
+
     nonisolated static func parse(userInfo: [AnyHashable: Any]?) -> Spec {
         let rawDuration = (userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?? 0.25
         let duration = rawDuration > 0 ? rawDuration : 0.25

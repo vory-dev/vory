@@ -19,7 +19,7 @@ final class MorphRapidUITests: XCTestCase {
     }
 
     private func launch(url: String, token: String) {
-        let args = ["-companionPromptShown", "YES", "-launchTab", "chats", "-colorSchemePreference", "light", "-chat.showBots", "YES"]
+        let args = ["-vory-custom-bars", "-companionPromptShown", "YES", "-launchTab", "chats", "-colorSchemePreference", "light", "-chat.showBots", "YES"]
             + (ProcessInfo.processInfo.environment["HERMES_E2E_ARGS"] ?? "").split(separator: " ").map(String.init)
         if let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"], !bundle.isEmpty {
             app = XCUIApplication(bundleIdentifier: bundle)
@@ -44,8 +44,10 @@ final class MorphRapidUITests: XCTestCase {
     }
 
     func testRapidInAndOutEndsWithOneSet() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
+        // The one set at rest is the morph bar's: NOT TESTED by name where the system draws the bars.
+        try app.requireMorphBar()
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 40), "no chat rows")
         pause(2)

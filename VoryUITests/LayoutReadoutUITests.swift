@@ -29,23 +29,36 @@ final class LayoutReadoutUITests: XCTestCase {
     /// The drags alone: `e` whole on screen above the tab bar (a lazy list leaves rows off the screen out of the tree).
     private func reach(_ e: XCUIElement, _ what: String) {
         let w = app.windows.firstMatch
-        let bar = element("tab.settings")
+        var noBar = false
         func clear() -> Bool {
-            guard e.exists, e.isHittable else { return false }
-            // The tab bar covers the row only where it runs along the bottom across the row's width; down a side strip
-            // (the closed Duo, the open Duo on its side) it stands beside the list.
-            let alongBottom = bar.exists && bar.frame.minY > w.frame.midY && bar.frame.minX < e.frame.maxX && bar.frame.maxX > e.frame.minX
-            let barTop = alongBottom ? bar.frame.minY : w.frame.maxY
+            guard !noBar, e.exists, e.isHittable else { return false }
+            // The tab bar (the app's own or the system's) covers the row only where it runs along the bottom across the
+            // row's width; down a side strip (the closed Duo, the open Duo on its side) it stands beside the list. With
+            // no bar read at all, the reach fails rather than guess.
+            var barTop = w.frame.maxY
+            let read = app.barRead()
+            print("BARFRAME LayoutReadout \(read.readout)")
+            switch read {
+            case .own(let f), .system(let f):
+                if f.minY > w.frame.midY, f.minX < e.frame.maxX, f.maxX > e.frame.minX { barTop = f.minY }
+            case .strip:
+                break
+            case .none:
+                noBar = true
+                XCTFail("LayoutReadout: no tab bar, system tab bar or side strip read (BARFRAME LayoutReadout none)")
+                return false
+            }
             return e.frame.minY > w.frame.minY + 110 && e.frame.maxY < barTop - 12
         }
         // Up to 30 slow drags of 0.45 of the window each: the row at Troubleshooting's foot is about 2,600 pt down, and
         // the closed Duo's and the open Duo on its side's windows are only about 670 pt tall.
-        for _ in 0..<30 where !clear() {
+        for _ in 0..<30 where !noBar && !clear() {
             let up = e.exists && e.frame.minY <= w.frame.minY + 110
             w.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: up ? 0.3 : 0.75)).press(forDuration: 0.05,
                 thenDragTo: w.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: up ? 0.75 : 0.3)), withVelocity: .slow, thenHoldForDuration: 0.3)
             pause(0.8)
         }
+        if noBar { return }
         XCTAssertTrue(clear(), "\(what) wasn't reached (\(e.exists ? "\(e.frame)" : "not in the tree"))")
     }
 
@@ -54,8 +67,11 @@ final class LayoutReadoutUITests: XCTestCase {
     static func firstScreen(_ app: XCUIApplication) -> String {
         let heading = app.descendants(matching: .any).matching(identifier: "morph.title").firstMatch
         if heading.exists { return heading.label }
-        let bar = app.navigationBars["Settings"]
-        return bar.exists && bar.isHittable ? "Settings" : "-"
+        for title in ["Settings", "More"] {
+            let bar = app.navigationBars[title]
+            if bar.exists && bar.isHittable { return title }
+        }
+        return "-"
     }
 
     private func near(_ a: [Double], _ b: [Double]) -> Bool { a.count == b.count && zip(a, b).allSatisfy { abs($0 - $1) <= 0.5 + 1e-6 } }
@@ -69,17 +85,20 @@ final class LayoutReadoutUITests: XCTestCase {
         app.launchArguments = ["-vory-demo-gateway", url, token, "Workshop", "-companionPromptShown", "YES", "-launchTab", "settings",
                                "-colorSchemePreference", "light", "-vory-geometry-probe"]
         app.launch()
-        XCTAssertTrue(element("tab.settings").waitForExistence(timeout: 40), "no Settings tab")
+        XCTAssertNotNil(app.appTab("settings", title: "Settings", timeout: 40), "no Settings tab")
         pause(2)
-        // The first screen must be Settings (a relaunch can restore the last open chat): anything else is VOID, not a pass.
+        // The first screen must be Settings (or More on the Duo; a relaunch can restore the last open chat): anything else is VOID, not a pass.
         let first = Self.firstScreen(app)
         print("READOUT first screen '\(first)'")
-        guard first == "Settings" else { throw XCTSkip("VOID: the first screen is '\(first)', not Settings") }
+        guard first == "Settings" || first == "More" else { throw XCTSkip("VOID: the first screen is '\(first)', not Settings or More") }
         let probeWindow = element("geometry.window"), probeRegions = element("geometry.regions")
         XCTAssertTrue(probeWindow.waitForExistence(timeout: 10), "no geometry probe")
         // Fail closed: with the regions probe missing and the readout empty, the areas' comparison would compare nothing.
         XCTAssertTrue(probeRegions.waitForExistence(timeout: 10), "no regions probe")
 
+        if first == "More" {
+            reachAndTap(element("more.row.settings"), "More › Settings")
+        }
         reachAndTap(element("settings.row.troubleshooting"), "Settings › Troubleshooting")
         reachAndTap(element("troubleshooting.screenLayout"), "Screen layout")
         XCTAssertTrue(element("layout.window").waitForExistence(timeout: 10), "Screen layout didn't open")

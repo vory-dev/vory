@@ -1,5 +1,6 @@
 #if os(macOS)
 import Foundation
+import SwiftUI
 import Testing
 @testable import Vory
 @testable import VoryCore
@@ -57,6 +58,28 @@ import Testing
     @Test func theSameColumnOrNoCardIsNothing() {
         guard case .nothing = BoardDrop.decide(ready, to: .ready) else { Issue.record("same column should do nothing"); return }
         guard case .nothing = BoardDrop.decide(nil, to: .todo) else { Issue.record("no card should do nothing"); return }
+    }
+}
+
+/// Return in a task's description: Save has it only while the Board shows.
+@MainActor @Suite struct MacBoardSaveKeyTests {
+    @Test func returnSavesOnlyWhileTheBoardShows() {
+        #expect(MacTaskInspector.saveKey(shown: true) == .defaultAction)
+        #expect(MacTaskInspector.saveKey(shown: false) == nil, "Save takes Return behind another page")
+    }
+}
+
+/// Open Chat on a task: the chat it was made from, which is often another bot's than the assignee's.
+@Suite struct MacBoardChatTests {
+    @Test func openChatDoesntNameTheAssignee() {
+        var task = KanbanTask(id: "k-1", title: "Rewrite the export", status: "ready", assignee: "work")
+        var asked: [(chat: String, bot: String?)] = []
+        BoardChat.open(task) { asked.append((chat: $0, bot: $1)) }
+        #expect(asked.isEmpty)   // made by hand: there's no chat
+        task.sessionId = "chat-1"
+        BoardChat.open(task) { asked.append((chat: $0, bot: $1)) }
+        #expect(asked.map(\.chat) == ["chat-1"])
+        #expect(asked.first?.bot == nil, "the chat is asked for under the assignee")
     }
 }
 #endif

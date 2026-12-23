@@ -196,7 +196,7 @@ final class WatchTalk {
             let waiter = ReplyWaiter(storedID: chat.storedID)
             self.waiter = waiter
             defer { self.waiter = nil }
-            if let problem = await chat.send(words, voice: VoiceTurn()) { waiter.stop(); error = problem; phase = .idle; return }
+            if let left = await chat.send(words, voice: VoiceTurn()) { waiter.stop(); error = left.said; phase = .idle; return }
             reply = await waiter.wait(seconds: Self.replyWait, chat: chat)
         case .phone(let p):
             phoneWaitCancelled = false

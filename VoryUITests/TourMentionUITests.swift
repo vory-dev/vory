@@ -6,6 +6,7 @@ import XCTest
 /// view. VoiceOver reads the bar as its words, not as a field. A still of the list, in each bot's own look, light and
 /// dark, on a first launch and in a replay over a gateway. The demo copy (HERMES_E2E_BUNDLE); the replay also needs the
 /// mock (HERMES_E2E_URL, HERMES_E2E_TOKEN).
+@MainActor
 final class TourMentionUITests: XCTestCase {
     private var app: XCUIApplication!
     private static let mention = "@gizmo can you keep an eye on disk space?"
@@ -26,19 +27,19 @@ final class TourMentionUITests: XCTestCase {
     /// The tour from its first screen: a first launch (no gateway), or a replay from Troubleshooting over the mock's.
     private func launch(_ scheme: String, replay: Bool, hold: Bool = true) throws {
         let e = ProcessInfo.processInfo.environment
-        guard let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("HERMES_E2E_BUNDLE not set (the demo copy)") }
+        guard let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("NOT TESTED: HERMES_E2E_BUNDLE not set (the demo copy)") }
         continueAfterFailure = true
         app = XCUIApplication(bundleIdentifier: bundle)
         // The list of bots held up for 8 s rather than 1.4 (DEBUG): a reading of the screen here can take two seconds.
         var args = ["-companionPromptShown", "YES", "-colorSchemePreference", scheme, "-vory-ax-oracle"] + (hold ? ["-vory-tour-list-hold", "8"] : [])
         if replay {
-            guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty else { throw XCTSkip("the replay needs the mock") }
+            guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty else { throw XCTSkip("NOT TESTED: the replay needs the mock") }
             args = ["-vory-demo-gateway", url, token, "Workshop", "-launchTab", "settings"] + args
         }
         app.launchArguments = args
         app.launch()
         if replay {
-            XCTAssertTrue(any("settings.row.profile").waitForExistence(timeout: 30), "no Settings rows")
+            XCTAssertTrue(app.waitForSettingsRoot(timeout: 30) && app.goToPage(with: "troubleshooting"), "no Settings rows")
             let row = any("settings.row.troubleshooting")
             let limit = app.windows.firstMatch.frame.maxY - 150
             for _ in 0..<16 where !(row.exists && row.isHittable && row.frame.maxY < limit) { app.swipeUp(velocity: .slow); pause(0.6) }
@@ -136,7 +137,7 @@ final class TourMentionUITests: XCTestCase {
 
     /// The app's own list of bots, for the still beside the tour's: Demo mode's chat, "@Gi" typed, light and dark.
     func testTheAppsOwnListOfBotsInTheDemo() throws {
-        guard let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("HERMES_E2E_BUNDLE not set") }
+        guard let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("NOT TESTED: HERMES_E2E_BUNDLE not set") }
         for scheme in ["light", "dark"] {
             app = XCUIApplication(bundleIdentifier: bundle)
             app.launchArguments = ["-vory-demo", "-companionPromptShown", "YES", "-launchTab", "chats", "-colorSchemePreference", scheme]
@@ -178,7 +179,7 @@ final class TourMentionUITests: XCTestCase {
         let done = app.buttons["onboarding.done"].firstMatch
         XCTAssertTrue(done.waitForExistence(timeout: 10), "Skip in a replay did not reach the last page")
         done.tap(); pause(1.5)
-        app.buttons["tab.chats"].firstMatch.tap(); pause(1.5)
+        try XCTUnwrap(app.appTab("chats", title: "Chats", timeout: 10), "no Chats tab").tap(); pause(1.5)
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup' AND identifier != 'chat.titlePill'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 20), "no Disk cleanup chat")
         row.tap()

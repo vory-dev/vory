@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import VoryCore
 
 /// The Mac window's root: the first-run tour until a gateway is saved, then the app. The lock
@@ -11,6 +12,8 @@ struct MacRootView: View {
     @State private var showCompanionPrompt = false
     @State private var showInstaller = false
     @State private var companionFound: String?
+    /// The sign-in sheet is on screen.
+    @State private var signInUp = false
     @State private var voiceSession = HandsFreeSession.shared
     @Environment(\.openWindow) private var openWindow
     /// DEBUG: `-vory-show-welcome` shows the first screen over a configured app.
@@ -29,6 +32,7 @@ struct MacRootView: View {
                 ContentUnavailableView("Waiting for the Keychain", systemImage: "lock",
                                        description: Text("Vory reads your saved gateways once this Mac's Keychain can be read."))
                     .frame(minWidth: 520, minHeight: 680)
+                    .modifier(RestsWhileLocked(locked: model.lock.isLocked))
             } else if model.hasConnections && !Self.forceWelcome {
                 MainSplitView()
             } else {
@@ -38,6 +42,8 @@ struct MacRootView: View {
                     // to the top of the window, with only the three window buttons over them.
                     .toolbar(removing: .title)
                     .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+                    // What was typed here is still there after the unlock.
+                    .modifier(RestsWhileLocked(locked: model.lock.isLocked))
             }
             if model.lock.isLocked {
                 MacLockView()
@@ -58,14 +64,18 @@ struct MacRootView: View {
         #if DEBUG
         .task { if AppModel.forceSignIn, let c = model.store.active { model.signInPrompt = [c] } }
         #endif
-        // One sheet at a time, and none over the lock: the sign-in a restore owes comes first,
-        // the Companion prompt once that is settled (its check needs a signed-in gateway).
+        // One sheet at a time: the sign-in a restore owes comes first, the Companion prompt once
+        // that is settled (its check needs a signed-in gateway). A sign-in that is up stays up while
+        // the app is locked, with what was typed; one that is not up yet waits for the unlock.
         .onChange(of: model.signInPrompt.isEmpty) { _, _ in offerCompanion() }
         .onChange(of: model.needsSignIn == nil) { _, _ in offerCompanion() }
         .onChange(of: model.lock.isLocked) { _, _ in offerCompanion() }
-        .sheet(isPresented: Binding(get: { !model.signInPrompt.isEmpty && !model.lock.isLocked && !showCompanionPrompt && !showInstaller },
+        .sheet(isPresented: Binding(get: { LockedWindows.asksForSignIn(isUp: signInUp, owed: !model.signInPrompt.isEmpty, locked: model.lock.isLocked,
+                                                                       another: showCompanionPrompt || showInstaller) },
                                     set: { if !$0 { model.signInPrompt = [] } })) {
             GatewaySignInSheet(connections: model.signInPrompt).withAppModel()
+                .onAppear { signInUp = true }
+                .onDisappear { signInUp = false }
         }
         .sheet(isPresented: $showCompanionPrompt) {
             CompanionPromptSheet(found: companionFound, install: {
@@ -113,7 +123,11 @@ extension MacRootView {
             }
             let probe = PushSetupModel()
             await probe.checkCompanion(runtime: rt)
-            guard probe.companionCheckError == nil else { companionPromptShown = false; return }
+            // Not known, or something came up meanwhile: not asked now, and asked again next time (#901).
+            guard probe.companionRead, model.runtime === rt, model.signInPrompt.isEmpty, model.needsSignIn == nil, !model.lock.isLocked else {
+                companionPromptShown = false
+                return
+            }
             companionFound = probe.installedVersion
             showCompanionPrompt = true
         }
@@ -155,7 +169,9 @@ private struct MainSplitView: View {
     @Environment(\.botsLive) private var windowLive
 
     var body: some View {
-        let chats = model.selectedTab == .chats
+        // Behind the app's lock every page rests, as behind another page (`MacPage`).
+        let locked = model.lock.isLocked
+        let chats = model.selectedTab == .chats && !locked
         ZStack {
             // The Chats page (rail, list, chat) stays mounted while another page shows, as the
             // iPhone keeps every tab page alive (RootView): tearing it down cost ~250 ms of the
@@ -169,28 +185,38 @@ private struct MainSplitView: View {
             } content: {
                 ChatListView(detailPath: $chatPath)
                     // A renamed bot's open chat is stale (#315): back to the placeholder;
-                    // the list has the chat again under the new name.
-                    .onReceive(NotificationCenter.default.publisher(for: .hermesBotRenamed)) { _ in chatPath = NavigationPath() }
+                    // the list has the chat again under the new name. Not for a bot of a gateway Vory has left (#933).
+                    .onReceive(NotificationCenter.default.publisher(for: .hermesBotRenamed)) { note in
+                        guard note.userInfo?["connectionID"] as? UUID == model.runtime?.connection.id else { return }
+                        chatPath = NavigationPath()
+                    }
+                    // A deleted bot's, and only its own.
+                    .onReceive(NotificationCenter.default.publisher(for: .hermesBotDeleted)) { note in
+                        guard let bot = note.userInfo?["name"] as? String, let connectionID = note.userInfo?["connectionID"] as? UUID,
+                              model.showsChat(of: bot, connectionID: connectionID, path: chatPath) else { return }
+                        chatPath = NavigationPath()
+                    }
                     .navigationSplitViewColumnWidth(min: 320, ideal: 380, max: 560)
             } detail: {
                 // The chat beside the list (`ChatNavigation`): shared with the iPad and the
                 // open Duo in 1.5; no back chevron, the list is the way between chats.
                 ChatDetailStack(path: $chatPath) { NoChatView() }
             }
-            .modifier(MacPage(shown: chats, windowLive: windowLive))
+            .modifier(MacPage(tab: .chats, shown: chats, windowLive: windowLive))
             // Every other page the same way (2026-10-12, follow-up 1): mounted on its first visit
             // and kept, so a switch is an opacity change, not a split view, a rail and a page
             // built afresh (69 % of the 300 ms leaving Chats). One split per page, keyed by its
             // tab; a page whose tab leaves the rail is dropped.
             ForEach(keptPages, id: \.self) { tab in
+                let shown = model.selectedTab == tab && !locked
                 NavigationSplitView(columnVisibility: $columns) {
-                    Sidebar(tabs: tabs, shortcuts: model.selectedTab == tab)
+                    Sidebar(tabs: tabs, shortcuts: shown)
                 } detail: {
                     page(tab)
                 }
                 // The whole split: what is pushed lives in the split's detail column, not in the page.
                 .id(resets[tab, default: 0])
-                .modifier(MacPage(shown: model.selectedTab == tab, windowLive: windowLive))
+                .modifier(MacPage(tab: tab, shown: shown, windowLive: windowLive))
             }
         }
         // Room for the rail, the list and a reading column with a table in it: narrower than this
@@ -222,7 +248,15 @@ private struct MainSplitView: View {
                 Task { @MainActor in focus.back(now, in: w) }
             }
         }
-        .onChange(of: chatPath) { _, _ in Smooth.animate("chatOpen") }
+        .onChange(of: chatPath) { was, now in
+            // The path is this window's own, so it says what `AppModel.chatPath` does on the phone: a chat taken off it isn't
+            // on its way any more. Only a shorter path: this runs after the list has opened a chat, and said so.
+            if now.count < was.count { model.comingChat = nil }
+            Smooth.animate("chatOpen")
+        }
+        // The window closed while a chat was opening: its path goes with it, and the next window may be asked for the same.
+        // That one opens on the chosen first page again, unless a chat is asked for before it's there.
+        .onDisappear { model.comingChat = nil; model.chatAsked = false }
         .onChange(of: tabs) { _, now in
             kept.removeAll { !now.contains($0) }
             openOnLaunchTab(now)
@@ -245,22 +279,23 @@ private struct MainSplitView: View {
         guard Date().timeIntervalSince(appearedAt) < Self.launchTabGrace, model.selectedTab == .chats else { openedOnLaunchTab = true; return }
         guard now.contains(tab) else { return }
         openedOnLaunchTab = true
-        model.selectedTab = tab
+        model.openOnLaunchTab(tab)
     }
 
     @ViewBuilder private func page(_ tab: AppModel.AppTab) -> some View {
         switch tab {
         case .chats: EmptyView()   // the three-column layout above
-        case .dashboard: NavigationStack { DashboardView() }
+        // Chats open on Home, and `/new` there goes on top of them.
+        case .dashboard: DuoTabNavigationStack(tab: .dashboard) { DashboardView() }
         case .bots: BotsView()
-        case .files: FilesView()
-        case .projects: NavigationStack { ProjectsView() }
+        case .files: GatewayPage { FilesView(rt: $0) }
+        case .projects: NavigationStack { GatewayPage { ProjectsView(rt: $0) } }
         case .status: NavigationStack { StatusView() }
-        case .sessions: NavigationStack { SessionsView() }
-        case .cron: NavigationStack { CronView() }
-        case .kanban: NavigationStack { MacBoardView() }
+        case .sessions: NavigationStack { BotPage(.more) { SessionsView(bot: $0) } }
+        case .cron: NavigationStack { GatewayPage { CronView(rt: $0) } }
+        case .kanban: NavigationStack { GatewayPage { MacBoardView(rt: $0) } }
         case .approvals: NavigationStack { ApprovalsView() }
-        case .system: NavigationStack { SystemView() }
+        case .system: NavigationStack { GatewayPage { SystemView(rt: $0) } }
         // Settings pages are Forms; grouped is the Mac's System Settings look.
         case .settings: SettingsView().formStyle(.grouped)
         }
@@ -270,8 +305,10 @@ private struct MainSplitView: View {
 /// A page of the window's ZStack, on show or kept behind the one that is: hidden, it is not
 /// drawn, not hit-testable, not read by accessibility, and its faces hold still (`botsLive`),
 /// the four rules the iPhone's RootView applies to its tabs. The Mac's window toolbar items are
-/// declared by the pages, so a hidden page drops its own (they read `macPageShown`).
+/// declared by the pages, so a hidden page drops its own (they read `macPageShown`). What's pushed on it
+/// knows its tab (`pageTab`), as on the iPhone.
 private struct MacPage: ViewModifier {
+    var tab: AppModel.AppTab
     var shown: Bool
     var windowLive: Bool
     func body(content: Content) -> some View {
@@ -281,6 +318,7 @@ private struct MacPage: ViewModifier {
             .accessibilityHidden(!shown)
             .environment(\.botsLive, windowLive && shown)
             .environment(\.macPageShown, shown)
+            .environment(\.pageTab, tab)
     }
 }
 
@@ -326,8 +364,9 @@ private struct Sidebar: View {
 
     private func badge(_ tab: AppModel.AppTab) -> Int {
         switch tab {
-        case .chats, .approvals: return model.runtime?.needsAttention.count ?? 0
-        case .settings: return model.companionUpdateAvailable ? 1 : 0
+        case .chats: return model.runtime?.needsAttention.count ?? 0
+        // What the top of Settings lists (#824).
+        case .settings: return SettingsAttention.reasons(for: model).count
         default: return 0
         }
     }
@@ -548,31 +587,37 @@ private struct GatewayFooter: View {
 }
 
 /// The gateway form as the Mac shows it everywhere: a sheet with its own Cancel and Save (the
-/// sidebar's gateway, Settings › Gateways, Status › Sign-in, Push setup's "Sign in again"),
+/// sidebar's gateway, Settings › Gateways and Status, Status › Sign-in, Push setup's "Sign in again"),
 /// never pushed beside a toolbar Back.
 struct GatewayFormSheet: View {
     var existing: GatewayConnection?
     var body: some View {
-        NavigationStack { GatewayFormView(existing: existing) }
+        // The fields are read once: another gateway handed in gets a form of its own.
+        NavigationStack { GatewayFormView(existing: existing).id(existing?.id) }
             .frame(minWidth: 520, minHeight: 640)
     }
 }
 
-/// The lock, over everything, until Touch ID or the password says yes.
+/// The cover over the window while the app is locked. What it says, its button and its question are in a window of its own
+/// over this one (`LockedWindows`).
 private struct MacLockView: View {
-    @Environment(AppModel.self) private var model
-
     var body: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "lock.fill").font(.system(size: 34, weight: .medium)).foregroundStyle(.secondary).accessibilityHidden(true)
-            Text("Vory is locked").font(.headline)
-            if let e = model.lock.lastError { Text(e).font(.footnote).foregroundStyle(.secondary) }
-            Button("Unlock with \(model.lock.biometryName)") { Task { await model.lock.unlock() } }
-                .buttonStyle(.glassProminent)
-                .keyboardShortcut(.defaultAction)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.regularMaterial)
-        .task { await model.lock.unlock() }
+        Color.clear
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(.regularMaterial)
+            // A file dropped here isn't for the page behind.
+            .onDrop(of: [.item], isTargeted: nil) { _ in false }
+    }
+}
+
+/// The first screen and the Keychain's page while the app is locked, as the pages behind it: not drawn, not hit-testable and
+/// not read by accessibility. They stay in place.
+private struct RestsWhileLocked: ViewModifier {
+    var locked: Bool
+    func body(content: Content) -> some View {
+        content
+            .opacity(locked ? 0 : 1)
+            .allowsHitTesting(!locked)
+            .accessibilityHidden(locked)
     }
 }

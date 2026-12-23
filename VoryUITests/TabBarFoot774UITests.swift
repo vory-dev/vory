@@ -56,13 +56,13 @@ final class TabBarFoot774UITests: XCTestCase {
         continueAfterFailure = false
         let env = ProcessInfo.processInfo.environment
         if let b = env["HERMES_E2E_BUNDLE"], !b.isEmpty { app = XCUIApplication(bundleIdentifier: b) } else { app = XCUIApplication() }
-        app.launchArguments = ["-vory-demo", "-companionPromptShown", "YES", "-launchTab", "settings", "-restore.openChat", "none",
+        app.launchArguments = ["-vory-custom-bars", "-vory-demo", "-companionPromptShown", "YES", "-launchTab", "settings", "-restore.openChat", "none",
                                "-colorSchemePreference", "dark"]
         app.launch()
         let tab = any("tab.settings")
         XCTAssertTrue(tab.waitForExistence(timeout: 30), "no Settings tab")
-        if !any("settings.row.profile").waitForExistence(timeout: 5) { tab.tap() }
-        XCTAssertTrue(any("settings.row.profile").waitForExistence(timeout: 20), "Settings didn't open")
+        if !any("settings.row.gateways").waitForExistence(timeout: 5) { tab.tap() }
+        XCTAssertTrue(any("settings.row.gateways").waitForExistence(timeout: 20), "Settings didn't open")
         pause(1.0)
         // The end of the list: slow drags, held before the finger lifts, until the rows stop moving.
         let w = app.windows.firstMatch
@@ -72,7 +72,7 @@ final class TabBarFoot774UITests: XCTestCase {
             start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -min(400, w.frame.height * 0.4))),
                         withVelocity: XCUIGestureVelocity(rawValue: 300), thenHoldForDuration: 0.5)
             pause(0.8)
-            let now = rect(any("settings.row.profile")) + rect(app.cells.allElementsBoundByIndex.last ?? tab)
+            let now = rect(any("settings.row.gateways")) + rect(app.cells.allElementsBoundByIndex.last ?? tab)
             if now == last { break }
             last = now
         }
@@ -85,14 +85,14 @@ final class TabBarFoot774UITests: XCTestCase {
         // Along the bottom: the Settings tab stands in the window's lowest part.
         guard t.midY > win.height * 0.7 else {
             print("FOOT774 the bar isn't along the bottom (tab.settings \(rect(tab))): skipped")
-            throw XCTSkip("the bar stands on a side strip")
+            throw XCTSkip("NOT TESTED: the bar stands on a side strip")
         }
         guard let still = Still(shot.image) else { return XCTFail("the still's pixels couldn't be read") }
         // The page beside the bar, in each row: 4 pt in from the window's leading edge, outside the bar's margin.
         let refX = win.minX + 4
         guard let pageLum = still.lum(refX, t.maxY), pageLum < 0.2 else {
             print("FOOT774 the page beside the bar isn't dark (\(still.lum(refX, t.maxY) ?? -1)): skipped")
-            throw XCTSkip("not dark mode")
+            throw XCTSkip("NOT TESTED: not dark mode")
         }
         var columns: [(String, CGFloat)] = [("tab.settings", t.midX)]
         if voice.exists { columns.append(("chats.voice", voice.frame.midX)) }

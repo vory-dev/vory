@@ -114,6 +114,14 @@ public enum SessionMutation {
         } absent: { $0.exists == false }
     }
 
+    /// Deletes the chat, then the copy this device keeps of it (its transcript, settings and context fill), once the
+    /// gateway has taken the delete or no longer has the chat. A refusal throws before the copy is touched, so a chat
+    /// that stays keeps it.
+    public static func deleteAndForget(_ api: HermesAPI, id: String, profile: String?, connection: UUID) async throws {
+        try await delete(api, id: id, profile: profile)
+        TranscriptCache.remove(connection: connection, storedID: id)
+    }
+
     /// A PATCH of the chat's flags (`pinned`, `archived`, …). `profile` goes in the body, where the gateway reads it.
     public static func patch(_ api: HermesAPI, id: String, profile: String?, fields: [String: JSONValue]) async throws {
         var body = fields

@@ -77,6 +77,48 @@ struct NewChatIntent: AppIntent {
     }
 }
 
+/// A new chat carrying words: opens Vory on a brand-new chat with the text waiting in the
+/// composer, or sent right away with "Send immediately" (#875). The New Chat lane with a
+/// message on it; the "Siri" chat belongs to "Ask Vory" alone, and this never files into it.
+struct AskInNewChatIntent: AppIntent {
+    static let title: LocalizedStringResource = "Ask in a New Chat"
+    static let description = IntentDescription("Opens a new chat in Vory with your text in it, sent right away if you choose.")
+    static let openAppWhenRun = true
+
+    @Parameter(title: "Message", requestValueDialog: "What do you want to ask?")
+    var message: String
+    /// Which bot: the default one when none is named (#310).
+    @Parameter(title: "Bot")
+    var bot: BotEntity?
+    /// Yes: the text goes out as the new chat's first message. No (the default): it waits in
+    /// the composer, for a look before it sends.
+    @Parameter(title: "Send immediately", default: false)
+    var sendImmediately: Bool
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Ask \(\.$message) in a new chat") {
+            \.$bot
+            \.$sendImmediately
+        }
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        #if os(macOS)
+        MacWindow.bringMainForward()
+        #endif
+        // A value that is only whitespace (piped in, or typed into the dialog) opens the plain
+        // New Chat lane — an empty, focused composer — not a chat full of blanks (#875).
+        let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty {
+            AppModel.shared.requestNewChat(profile: bot?.id)
+        } else {
+            AppModel.shared.requestNewChat(profile: bot?.id, message: text, sendImmediately: sendImmediately)
+        }
+        return .result()
+    }
+}
+
 /// "What's my bot doing?": what is running and how many approvals wait, in a sentence or two.
 struct BotStatusIntent: AppIntent {
     static let title: LocalizedStringResource = "Bot Status"
@@ -112,15 +154,19 @@ struct AnswerApprovalIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
         guard SiriCatalog.answersApprovals else {
-            return .result(dialog: "Siri does not answer approvals. Turn on Let Siri answer approvals in Settings, under Siri, if you want that.")
+            let whereText = StockBars.usesMore(isDuo: DuoState.isDuoCurrent)
+                ? "in More, under Settings and Siri"
+                : "in Settings, under Siri"
+            return .result(dialog: IntentDialog(stringLiteral: "Siri does not answer approvals. Turn on Let Siri answer approvals \(whereText), if you want that."))
         }
         guard let found = await SiriAsk.waitingApproval() else {
             return .result(dialog: IntentDialog(stringLiteral: await SiriAsk.noApprovalLine()))
         }
         let question = SiriWords.approvalQuestion(bot: found.bot, request: found.request, answer: answer)
         try await requestConfirmation(result: .result(dialog: IntentDialog(stringLiteral: question)))
-        await found.chat.respond(card: found.card, result: ["choice": .string(answer == .approve ? "once" : "deny")])
-        return .result(dialog: answer == .approve ? "Allowed." : "Denied.")
+        let choice: JSONValue = .string(answer == .approve ? "once" : "deny")
+        let outcome = await SiriAsk.outcome { await found.chat.respond(card: found.card, result: ["choice": choice]) }
+        return .result(dialog: IntentDialog(stringLiteral: SiriWords.answered(answer, outcome)))
     }
 }
 
@@ -165,6 +211,9 @@ struct VoryShortcuts: AppShortcutsProvider {
         AppShortcut(intent: NewChatIntent(),
                     phrases: ["New chat in \(.applicationName)", "Start a new chat in \(.applicationName)", "New chat with \(\.$bot) in \(.applicationName)"],
                     shortTitle: "New Chat", systemImageName: "square.and.pencil")
+        AppShortcut(intent: AskInNewChatIntent(),
+                    phrases: ["Ask in a new chat in \(.applicationName)", "Ask \(.applicationName) in a new chat", "Ask \(\.$bot) in a new chat in \(.applicationName)"],
+                    shortTitle: "Ask in a New Chat", systemImageName: "text.append")
         AppShortcut(intent: BotStatusIntent(),
                     phrases: ["What is my bot doing in \(.applicationName)", "\(.applicationName) status", "What is \(\.$bot) doing in \(.applicationName)"],
                     shortTitle: "Bot Status", systemImageName: "waveform.path.ecg")
@@ -185,6 +234,9 @@ enum SiriAsk {
     /// Siri gives an intent about half a minute; the bot gets most of it.
     static let waitLimit: TimeInterval = 22
     static let answerLimit = 700
+    /// How long an approval's answer is waited for: with the 10 s the connection may have taken before it, as long as
+    /// `waitLimit`.
+    static let approvalLimit: Duration = .seconds(12)
 
     /// The gateway brought up and its socket open, or the line Siri says instead.
     enum Connected { case ready(GatewayRuntime), failed(String) }
@@ -229,6 +281,28 @@ enum SiriAsk {
         return n > 1 ? "\(n) approvals are waiting; open Vory to pick one." : "No approval is waiting."
     }
 
+    /// What came of an approval's answer, or `unknown` once it has taken longer than `limit`. The answer goes on by itself
+    /// then, and the chat shows what came of it.
+    static func outcome(within limit: Duration = SiriAsk.approvalLimit,
+                        of answer: @escaping @MainActor () async -> ChatSession.AnswerOutcome) async -> ChatSession.AnswerOutcome {
+        let (ends, end) = AsyncStream.makeStream(of: ChatSession.AnswerOutcome.self)
+        Task {
+            #if os(iOS)
+            let time = BackgroundTime("vory.siri.approval")
+            defer { time.end() }
+            #endif
+            end.yield(await answer())
+        }
+        let timer = Task {
+            try? await Task.sleep(for: limit)
+            end.yield(.unknown)
+        }
+        defer { timer.cancel() }
+        // The first of the two.
+        for await outcome in ends { return outcome }
+        return .unknown
+    }
+
     static func ask(_ question: String, bot: BotEntity? = nil) async -> String {
         let q = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return "I didn't catch a question." }
@@ -246,7 +320,7 @@ enum SiriAsk {
         await chat.beginQuickAnswers()
         defer { Task { await chat.endQuickAnswers() } }
         let waiter = ReplyWaiter(storedID: chat.storedID)
-        if let problem = await chat.send(q, voice: VoiceTurn()) { waiter.stop(); return problem }
+        if let left = await chat.send(q, voice: VoiceTurn()) { waiter.stop(); return left.said }
         if let reply = await waiter.wait(seconds: waitLimit, chat: chat) {
             let spoken = SpokenText.forSpeech(reply)
             if spoken.isEmpty { return "The bot answered; the answer is in the chat." }

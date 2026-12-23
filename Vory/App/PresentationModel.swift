@@ -13,6 +13,10 @@ extension View {
     /// depends on what the presenter's environment held at that moment. Every presentation
     /// in the app's views does this; a unit test reads the sources and holds them to it.
     func withAppModel() -> some View {
+        #if os(iOS)
+        environment(AppModel.shared).environment(\.pageTab, nil)
+        #else
         environment(AppModel.shared)
+        #endif
     }
 }

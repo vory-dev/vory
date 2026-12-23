@@ -1,5 +1,20 @@
 import Foundation
 
+/// The context fill this device last read from the gateway for a chat, kept so a reopened chat draws "about" that
+/// figure before the gateway gives one again. With it, the model it was read under and the compressions Hermes had
+/// counted then: a later read with more compressions, or another model, makes it out of date.
+public struct RememberedFill: Codable, Equatable, Sendable {
+    public var percent: Int
+    public var used: Int
+    public var maximum: Int
+    public var model: String?
+    public var compressions: Int?
+
+    public init(percent: Int, used: Int, maximum: Int, model: String? = nil, compressions: Int? = nil) {
+        self.percent = percent; self.used = used; self.maximum = maximum; self.model = model; self.compressions = compressions
+    }
+}
+
 /// The last transcript this device saw for a session, so reopening a chat draws instantly while
 /// the live `session.resume` runs. One JSON file per session under Caches; capped at 200 rows.
 public enum TranscriptCache {
@@ -9,11 +24,26 @@ public enum TranscriptCache {
     /// when the app came back and re-read its chats.
     private static let writer = DispatchQueue(label: "dev.vory.transcript-cache", qos: .utility)
 
+    /// Tests only: the cache's root for the task that sets it, in place of Caches/transcripts. A task-local, so a test's
+    /// folder never reaches another test or the app.
+    @TaskLocal static var testRoot: URL?
+
+    /// The cache's root: Caches/transcripts, or the test's own folder.
+    static func root() -> URL? {
+        if let testRoot { return testRoot }
+        return FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appending(path: "transcripts", directoryHint: .isDirectory)
+    }
+
+    /// One gateway's folder.
+    private static func folder(connection: UUID) -> URL? {
+        root()?.appending(path: connection.uuidString, directoryHint: .isDirectory)
+    }
+
     /// Where the session's file goes. Asking makes nothing: the folder is made by a save (#493: a read made a folder
     /// named after the gateway, the demo's too).
     static func url(connection: UUID, storedID: String) -> URL? {
-        guard !storedID.isEmpty, let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
-        let dir = base.appending(path: "transcripts/\(connection.uuidString)", directoryHint: .isDirectory)
+        guard !storedID.isEmpty, let dir = folder(connection: connection) else { return nil }
         let safe = storedID.replacingOccurrences(of: "/", with: "_")
         return dir.appending(path: "\(safe).json")
     }
@@ -65,12 +95,62 @@ public enum TranscriptCache {
         }
     }
 
+    /// The session's last read context fill, beside its info: one entry per bot, so two bots' chats with the same
+    /// stored id on one gateway never share a figure.
+    static func fillURL(connection: UUID, storedID: String) -> URL? {
+        url(connection: connection, storedID: storedID)?.deletingPathExtension().appendingPathExtension("fill.json")
+    }
+
+    /// The bot part of a fill's key: the profile, with no profile the default bot's, "default", as Hermes names it.
+    public static func fillBot(_ profile: String?) -> String {
+        (profile?.isEmpty == false ? profile : nil) ?? "default"
+    }
+
+    /// Every bot's entry for the session, or nil when nothing is kept.
+    public static func loadFill(connection: UUID, storedID: String) -> [String: RememberedFill]? {
+        guard let u = fillURL(connection: connection, storedID: storedID), let data = try? Data(contentsOf: u) else { return nil }
+        return try? JSONDecoder().decode([String: RememberedFill].self, from: data)
+    }
+
+    /// One bot's entry for the session.
+    public static func loadFill(connection: UUID, storedID: String, bot: String?) -> RememberedFill? {
+        loadFill(connection: connection, storedID: storedID)?[fillBot(bot)]
+    }
+
+    /// Keeps one bot's entry for the session, or with nil takes it away (the file goes with the last entry). Read and
+    /// written behind the other saves, so two saves in a row never lose one another's entry.
+    public static func saveFill(_ fill: RememberedFill?, connection: UUID, storedID: String, bot: String?) {
+        guard let u = fillURL(connection: connection, storedID: storedID) else { return }
+        let key = fillBot(bot)
+        writer.async {
+            var all = (try? Data(contentsOf: u)).flatMap { try? JSONDecoder().decode([String: RememberedFill].self, from: $0) } ?? [:]
+            all[key] = fill
+            if all.isEmpty { try? FileManager.default.removeItem(at: u); return }
+            try? FileManager.default.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if let data = try? JSONEncoder().encode(all) { try? data.write(to: u, options: .atomic) }
+        }
+    }
+
     /// Waits for the saves already asked for (tests, and a clear that must come after them).
     public static func flush() { writer.sync {} }
 
     public static func clearAll() {
-        guard let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
+        guard let root = root() else { return }
         // After any save still on its way, which would otherwise put a file back.
-        writer.sync { try? FileManager.default.removeItem(at: base.appending(path: "transcripts")) }
+        writer.sync { try? FileManager.default.removeItem(at: root) }
+    }
+
+    /// One gateway's cached chats, when the gateway is removed; other gateways' stay.
+    public static func clear(connection: UUID) {
+        guard let dir = folder(connection: connection) else { return }
+        writer.sync { try? FileManager.default.removeItem(at: dir) }
+    }
+
+    /// One chat's cached files (its transcript, settings and context fill), when the chat is deleted.
+    public static func remove(connection: UUID, storedID: String) {
+        let files = [url(connection: connection, storedID: storedID),
+                     infoURL(connection: connection, storedID: storedID),
+                     fillURL(connection: connection, storedID: storedID)].compactMap { $0 }
+        writer.sync { for f in files { try? FileManager.default.removeItem(at: f) } }
     }
 }

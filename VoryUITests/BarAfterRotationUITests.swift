@@ -38,23 +38,28 @@ final class BarAfterRotationUITests: XCTestCase {
 
     private func settle(_ seconds: Double) { RunLoop.current.run(until: Date().addingTimeInterval(seconds)) }
 
-    /// The bar is on screen: its compose button is hittable and inside the window.
+    /// Both the tab bar (via the Chats root tab) and the navigation bar's New Chat button are hittable and inside the window.
     private func checkBar(_ label: String) {
-        let compose = app.buttons["chats.new"].firstMatch
         let window = app.windows.firstMatch.frame
+        let chatsTab = app.appTab("chats", title: "Chats", timeout: 5)
+        let tabOK = chatsTab.map { $0.exists && $0.isHittable && window.intersects($0.frame) } ?? false
+        let compose = app.buttons["chats.new"].firstMatch
         let deadline = Date().addingTimeInterval(5)
         while Date() < deadline, !(compose.exists && compose.isHittable) { settle(0.3) }
-        if !(compose.exists && compose.isHittable && window.contains(compose.frame)) { shot("bar-missing-\(label)") }
-        XCTAssertTrue(compose.exists && compose.isHittable, "\(label): the tab bar is not on screen (compose exists \(compose.exists), hittable \(compose.isHittable), frame \(compose.frame), window \(window))")
+        let composeOK = compose.exists && compose.isHittable && window.contains(compose.frame)
+        if !tabOK || !composeOK { shot("bar-missing-\(label)") }
+        XCTAssertTrue(tabOK, "\(label): the tab bar is not on screen (chatsTab \(chatsTab.map { "exists \($0.exists) hittable \($0.isHittable) frame \($0.frame)" } ?? "nil"), bar \(app.barRead(timeout: 0).readout), window \(window))")
+        XCTAssertTrue(composeOK, "\(label): New Chat is not on screen in the navigation bar (compose exists \(compose.exists), hittable \(compose.isHittable), frame \(compose.frame), window \(window))")
     }
 
     func testTheBarComesBackAfterEachTurn() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = true
         XCUIDevice.shared.orientation = .landscapeLeft
         launch(url: url, token: token)
+        XCTAssertNotNil(app.appTab("chats", title: "Chats", timeout: 40), "tab bar did not appear at launch")
         let compose = app.buttons["chats.new"].firstMatch
-        XCTAssertTrue(compose.waitForExistence(timeout: 40))
+        XCTAssertTrue(compose.waitForExistence(timeout: 40), "New Chat did not appear in the navigation bar at launch")
         wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: compose)], timeout: 60)
         settle(1)
         shot("bar-1-landscape")
@@ -75,8 +80,7 @@ final class BarAfterRotationUITests: XCTestCase {
             XCUIDevice.shared.orientation = .portrait
             settle(2.5)
             shot("bar-4-portrait-chat")
-            let back = app.buttons["chat.back"].firstMatch
-            if back.exists, back.isHittable, !compose.isHittable { back.tap(); settle(1.5) }
+            if let back = app.appBack(timeout: 2), back.isHittable, !compose.isHittable { back.tap(); settle(1.5) }
             checkBar("portrait after the chat")
             XCUIDevice.shared.orientation = .landscapeLeft
             settle(2.5)
@@ -90,7 +94,7 @@ final class BarAfterRotationUITests: XCTestCase {
                 if app.buttons["profile.close"].firstMatch.exists { app.buttons["profile.close"].firstMatch.tap(); settle(1) }
                 XCUIDevice.shared.orientation = .portrait
                 settle(2.5)
-                if back.exists, back.isHittable, !compose.isHittable { back.tap(); settle(1.5) }
+                if let back = app.appBack(timeout: 2), back.isHittable, !compose.isHittable { back.tap(); settle(1.5) }
                 shot("bar-6-portrait-after-keyboard")
                 checkBar("portrait after a turn with the keyboard up")
                 XCUIDevice.shared.orientation = .landscapeLeft

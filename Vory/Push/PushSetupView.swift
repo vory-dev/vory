@@ -11,17 +11,20 @@ struct PushSetupView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @Bindable var setup: PushSetupModel
+    /// The saved gateway this setup is for.
+    let gateway: UUID?
     @State private var step: SetupStep = .apple
     @State private var showKeyPicker = false
     @State private var showCompanionSignIn = false
     @State private var confirmStartOver = false
     @State private var confirmQuit = false
     #if DEBUG
-    /// `-vory-setup-signin` was read: the wizard opened on the sign-in step once, and a later appearance leaves it be.
-    @State private var openedOnSignIn = false
+    /// `-vory-setup-signin` or `-vory-setup-address` was read: the wizard opened on that step once, and a later appearance leaves
+    /// it be.
+    @State private var openedOnStep = false
     #endif
 
-    private var rt: GatewayRuntime? { model.runtime }
+    private var rt: GatewayRuntime? { model.runtime(of: gateway) }
 
     enum SetupStep: Int, CaseIterable, Identifiable {
         case apple, address, signIn, install, start, overview
@@ -124,6 +127,7 @@ struct PushSetupView: View {
         .background(Color(.systemGroupedBackground))
         .toolbar(.hidden, for: .navigationBar)
         .hidesTabBar()
+        .hidesStockTabBar(alsoWide: true)
         .navigationBarBackButtonHidden(true)
         .fileImporter(isPresented: $showKeyPicker, allowedContentTypes: [UTType(filenameExtension: "p8") ?? .data, .data]) { result in
             if case .success(let url) = result { setup.importKey(url) }
@@ -145,31 +149,26 @@ struct PushSetupView: View {
         }
         .task {
             #if DEBUG
-            // `-vory-setup-signin`: open on the sign-in step, so its row can be looked at without the first step's push setup.
-            if !openedOnSignIn, ProcessInfo.processInfo.arguments.contains("-vory-setup-signin") { openedOnSignIn = true; step = .signIn }
+            // `-vory-setup-signin`, `-vory-setup-address`: open on that step, so it can be looked at without the first step's push setup.
+            if !openedOnStep, ProcessInfo.processInfo.arguments.contains("-vory-setup-signin") { openedOnStep = true; step = .signIn }
+            if !openedOnStep, ProcessInfo.processInfo.arguments.contains("-vory-setup-address") { openedOnStep = true; step = .address }
             #endif
             if setup.teamID.isEmpty { setup.teamID = ProvisioningProfile.teamID ?? "" }
-            guard let rt else { return }
-            await setup.prepare(runtime: rt)
-            // The check needs the profile's folder, known once the socket is up: a second
-            // phone opening the wizard right after connecting would otherwise see nothing installed.
-            if rt.profileHome == nil {
-                for _ in 0..<6 where rt.profileHome == nil { try? await Task.sleep(for: .seconds(1)) }
-                if rt.profileHome != nil { await setup.checkCompanion(runtime: rt) }
-            }
             // Always from the first step: done steps show their green state and Continue moves on.
         }
+        .reads(setup, from: rt)
         .onChange(of: isDone(.overview)) { _, now in
             doneSettled = false
             if now { Task { try? await Task.sleep(for: .milliseconds(900)); doneSettled = true } }
         }
         .task(id: step) {
             // The companion's heartbeat is the proof for these two steps: keep it fresh while they are on screen.
-            guard step == .start || step == .overview, let rt else { return }
+            guard step == .start || step == .overview else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(5))
                 guard !Task.isCancelled else { return }
-                await setup.checkCompanion(runtime: rt)
+                // Looked up each time: signing in to the gateway again makes a new connection.
+                if let rt { await setup.checkCompanion(runtime: rt) }
             }
         }
     }
@@ -512,13 +511,15 @@ struct PushSetupView: View {
 }
 
 /// Where the companion's update stands (#635): Software Update shows the update card in every phase but the last, and
-/// the "up to date" row in that one; the two swap inside the closing transaction.
+/// the "up to date" row in that one; the two swap inside the closing transaction. An update whose files are on the
+/// gateway and whose restart never came isn't up to date (#901).
 enum CompanionUpdatePhase: Equatable {
-    case available, working, complete, upToDate
-    static func of(available: Bool, updating: Bool, console: Bool, outcome: (ok: Bool, text: String)?) -> Self {
+    case available, working, complete, restartDue, upToDate
+    static func of(available: Bool, updating: Bool, console: Bool, outcome: (ok: Bool, text: String)?, restartDue: Bool = false) -> Self {
         if let outcome, outcome.ok { return .complete }
         if updating || console || outcome != nil { return .working }
-        return available ? .available : .upToDate
+        if available { return .available }
+        return restartDue ? .restartDue : .upToDate
     }
 }
 
@@ -550,7 +551,7 @@ struct CompanionUpdateRows: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Vory Companion \(version)").font(.headline)
                     Text("Vorantx · \(sizeText)").font(.subheadline).foregroundStyle(.secondary)
-                    if !setup.updating, setup.updateOutcome == nil, !setup.updateNeedsRestart {
+                    if !setup.updating, setup.updateOutcome == nil, !setup.updateNeedsRestart, !setup.restartDue {
                         Text("Sends replies as notifications, \(DeviceWords.keepsActivity)and brings approval cards to \(DeviceWords.your) the moment a bot needs a yes.")
                             .font(.footnote).foregroundStyle(.secondary).padding(.top, 2)
                         if setup.runningCanSelfReload {
@@ -609,7 +610,21 @@ struct CompanionUpdateRows: View {
             }
 
             if setup.updateNeedsRestart, !setup.updating {
+                #if os(iOS)
+                // The card is one row of the list, where a tap sets off every plain button in it: "Check now" restarted too.
+                // On the Mac the list's own button style already gives each its taps.
+                RestartCountdownRows(setup: setup, runtime: runtime, inOneRow: true).buttonStyle(.borderless)
+                #else
                 RestartCountdownRows(setup: setup, runtime: runtime)
+                #endif
+            } else if setup.restartDue, !setup.updating, setup.updateOutcome == nil {
+                // The countdown's own button: in a list's row a plain one would take a tap anywhere on the card.
+                VStack(alignment: .leading, spacing: 10) {
+                    Label(setup.restartAdvice, systemImage: "exclamationmark.triangle.fill").font(.footnote).foregroundStyle(.orange)
+                    Button { Task { await setup.restartDueUpdate(runtime: runtime) } } label: { Text("Restart now").frame(maxWidth: .infinity) }
+                        .buttonStyle(.borderedProminent)
+                    Text("Running turns pause for a few seconds.").font(.footnote).foregroundStyle(.secondary)
+                }
             } else if !setup.updating, setup.updateOutcome?.ok != true {
                 Button {
                     Task { await setup.updateCompanion(runtime: runtime) }
@@ -654,7 +669,7 @@ struct CompanionInstalledRow: View {
 }
 
 #if DEBUG
-/// DEBUG, for the update's checks (#635): with `-vory-update-probe`, Settings › Software Update's card, its first
+/// DEBUG, for the update's checks (#635): with `-vory-update-probe`, Software Update's card, its first
 /// version row and the console's content write their frames at every layout (`updateProbe`: SwiftUI's layout, which
 /// lands on a list row's final height in one pass while Core Animation eases what is drawn), and on iOS what is on
 /// screen as well: from the first of them on screen (the page's rest before Install Now) to 2 s after `updating` goes
@@ -858,6 +873,8 @@ extension View {
 struct RestartCountdownRows: View {
     @Bindable var setup: PushSetupModel
     var runtime: GatewayRuntime
+    /// Its buttons share one row of a list, so each label takes the room that a row of its own would have.
+    var inOneRow = false
     /// The gateway form, as a sheet on the Mac.
     @State private var signingIn = false
 
@@ -896,7 +913,7 @@ struct RestartCountdownRows: View {
                     // not run backwards (it trapped: "Range requires lowerBound <= upperBound").
                     TimelineView(.periodic(from: .now, by: 1)) { ctx in
                         Text(timerInterval: min(ctx.date, end)...end, countsDown: true).font(.title3.monospacedDigit().weight(.semibold))
-                            .onChange(of: ctx.date >= end) { _, due in if due { Task { await setup.restartNow(runtime: runtime) } } }
+                            .onChange(of: ctx.date >= end) { _, due in if due { Task { await setup.countdownEnded() } } }
                     }
                 }
                 ProgressView(timerInterval: min(Date(), end)...end, countsDown: true) { EmptyView() } currentValueLabel: { EmptyView() }
@@ -915,19 +932,26 @@ struct RestartCountdownRows: View {
         } else if setup.restartPending {
             Label(setup.restartError.map { "The restart failed: \($0)" } ?? "Restart needed: the files are on the Gateway, but nothing works until it restarts.", systemImage: "exclamationmark.triangle.fill")
                 .font(.footnote).foregroundStyle(.orange)
-            Button { Task { await setup.restartNow(runtime: runtime) } } label: { Label("Restart Gateway now", systemImage: "arrow.clockwise") }
-            Button { Task { await setup.checkRestartNow(runtime: runtime) } } label: { Label("Check now", systemImage: "waveform.path.ecg") }
+            Button { Task { await setup.restartNow(runtime: runtime) } } label: { Label("Restart Gateway now", systemImage: "arrow.clockwise").rowRoom(inOneRow) }
+            Button { Task { await setup.checkRestartNow(runtime: runtime) } } label: { Label("Check now", systemImage: "waveform.path.ecg").rowRoom(inOneRow) }
             if setup.restartError?.localizedCaseInsensitiveContains("expired") == true || setup.restartError?.localizedCaseInsensitiveContains("401") == true {
                 #if os(macOS)
                 Button { signingIn = true } label: { Label("Sign in again", systemImage: "person.badge.key") }
                     .sheet(isPresented: $signingIn) { GatewayFormSheet(existing: runtime.connection).withAppModel() }
                 #else
-                NavigationLink { GatewayFormView(existing: runtime.connection).pushedPage(keepsOwnBar: true) } label: { Label("Sign in again", systemImage: "person.badge.key") }
+                NavigationLink { GatewayFormView(existing: runtime.connection).id(runtime.connection.id).pushedPage(keepsOwnBar: true) } label: { Label("Sign in again", systemImage: "person.badge.key") }
                 #endif
-                Text("If the gateway already came back, Settings › Companion will show it running; sign in again and the restart is not needed.")
+                Text("If the gateway already came back, \(SettingsPage.companion.path) will show it running; sign in again and the restart is not needed.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+private extension View {
+    /// A button's label as wide as its row and 44 points high, all of it taking the tap.
+    @ViewBuilder func rowRoom(_ on: Bool) -> some View {
+        if on { frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(.rect) } else { self }
     }
 }
 
@@ -1042,12 +1066,34 @@ struct InstalledFilesWindow: View {
 /// Settings › Companion: everything about the plugin on the gateway in one place — whether it is
 /// installed and running, Configure (the guided setup), Software Update, and Uninstall.
 struct CompanionView: View {
+    var body: some View { SavedGatewayPage { CompanionPage(gateway: $0) } }
+}
+
+extension View {
+    /// For the Companion's pages: they read the gateway when they open, and again when a new connection to it knows its folder.
+    /// `onlyChecks` is for a page without a setup to fill in.
+    func reads(_ setup: PushSetupModel, from runtime: GatewayRuntime?, onlyChecks: Bool = false) -> some View {
+        task(id: CompanionRead(setup: ObjectIdentifier(setup), folderKnown: runtime.map { $0.profileHome != nil })) {
+            if let runtime { await setup.opened(runtime: runtime, onlyChecks: onlyChecks) }
+        }
+    }
+}
+
+/// When one of those pages reads again. It goes by whether the folder is known, and not by which one it is: picking another bot
+/// changes that, and isn't a reason to.
+private struct CompanionRead: Equatable {
+    let setup: ObjectIdentifier
+    let folderKnown: Bool?
+}
+
+private struct CompanionPage: View {
     @Environment(AppModel.self) private var model
+    let gateway: UUID?
     @State private var setup = PushSetupModel()
     @State private var confirmReset = false
     @State private var resetting = false
 
-    private var rt: GatewayRuntime? { model.runtime }
+    private var rt: GatewayRuntime? { model.runtime(of: gateway) }
 
     var body: some View {
         // The demo (#392) has no Companion or push: they live on a gateway of one's own.
@@ -1060,24 +1106,27 @@ struct CompanionView: View {
             if let rt {
                 let push = model.push
                 Section {
-                    NavigationLink { PushSetupView(setup: setup).pushedPage() } label: {
+                    NavigationLink { PushSetupView(setup: setup, gateway: gateway).leavesWithSavedGateway(gateway).pushedPage() } label: {
                         Label(setup.isCompleted(for: rt) ? "Configure" : "Configure the Companion", systemImage: "wand.and.stars")
                     }
                     NavigationLink { SoftwareUpdateView().pushedPage() } label: {
                         HStack {
                             Label("Software Update", systemImage: "arrow.down.circle")
                             Spacer(minLength: 8)
-                            if setup.updateAvailable { CountBadge(1) }
+                            if setup.updateAvailable || setup.restartDue { CountBadge(1) }
                         }
                     }
                 } footer: {
                     Text(setup.isCompleted(for: rt) ? "Configure walks through the setup again — address, sign-in, install, test." : "Guided setup: permission, address, sign-in, install, start, test.")
                 }
                 Section {
-                    if setup.companionCheckedAt == nil {
+                    if setup.stillChecking {
                         Label { Text("Checking…") } icon: { ProgressView() }.foregroundStyle(.secondary)
+                    } else if !setup.companionRead {
+                        CompanionNotReadRow(setup: setup)
                     } else {
                         CompanionStatusChecks(setup: setup)
+                        if setup.recheckFailed { CompanionNotReadRow(setup: setup) }
                     }
                 } header: { sectionHeader("Companion on the gateway") } footer: {
                     Text("A small plugin on your gateway. It sends replies as notifications, \(DeviceWords.keepsActivity)and gets approval cards to \(DeviceWords.your) the moment a bot needs a yes.")
@@ -1101,7 +1150,7 @@ struct CompanionView: View {
                     }
                 }
                 Section {
-                    NavigationLink { CompanionDiagnosticsView(setup: setup, push: push).pushedPage() } label: { Label("Diagnostics", systemImage: "stethoscope") }
+                    NavigationLink { CompanionDiagnosticsView(setup: setup, push: push).leavesWithSavedGateway(gateway).pushedPage() } label: { Label("Diagnostics", systemImage: "stethoscope") }
                 } footer: {
                     Text(DeviceWords.isMac ? "The last notification and the last push the Companion sent." : "The last notification, the Live Activity's tokens and log, and the last push the Companion sent.")
                 }
@@ -1118,13 +1167,12 @@ struct CompanionView: View {
         } message: {
             Text("The plugin is disabled, its service is stopped and its files are deleted from the gateway (a bot runs the removal — allow it in the chat that opens). \(DeviceWords.CompanionBrings) stop until it is installed again.")
         }
-        .task {
-            guard let rt else { return }
-            await setup.prepare(runtime: rt)
-        }
+        .reads(setup, from: rt)
+        // One loop while a companion is loading its new files by itself, whatever else checks meanwhile. It ends with the page.
+        .task(id: setup.reloadingItself) { if let rt { await setup.letItReload(runtime: rt) } }
         .reloadable { if let rt { await setup.checkCompanion(runtime: rt) } }
         // The badge on Settings › Notifications follows what this page finds.
-        .onChange(of: setup.companionCheckedAt) { _, _ in model.companionUpdateAvailable = setup.updateAvailable }
+        .onChange(of: setup.companionCheckedAt) { _, _ in if setup.companionRead { model.companionUpdateAvailable = setup.updateAvailable } }
     }
 }
 
@@ -1132,10 +1180,9 @@ struct CompanionView: View {
 struct CompanionStatusChecks: View {
     @Bindable var setup: PushSetupModel
 
-    private var running: Bool {
-        guard let hb = setup.heartbeat else { return false }
-        return Date().timeIntervalSince(Date(timeIntervalSince1970: hb.updatedAt)) <= PushSetupModel.heartbeatSeconds * 6 && hb.connected == true
-    }
+    private var reporting: Bool { setup.reportsIn && setup.heartbeat?.connected == true }
+    /// Reporting, with nothing left to restart for: the old code still running isn't a green check (#901).
+    private var running: Bool { reporting && !setup.restartDue }
 
     var body: some View {
         HStack {
@@ -1150,7 +1197,25 @@ struct CompanionStatusChecks: View {
             Spacer()
             Image(systemName: running ? "checkmark.circle.fill" : (setup.heartbeat == nil ? "questionmark.circle" : "exclamationmark.triangle.fill"))
                 .foregroundStyle(running ? .green : (setup.heartbeat == nil ? .secondary : .orange))
-                .accessibilityLabel(running ? "Running" : "Not running")
+                .accessibilityLabel(running ? "Running" : reporting ? "Running older code" : "Not running")
+        }
+        // A restart that's due, or a companion that stopped reporting. An update that isn't installed yet comes first.
+        if setup.installedVersion != nil, !setup.updateAvailable, setup.restartDue || !setup.reportsIn {
+            Text(setup.restartAdvice + (setup.restartDue ? " You can do that in Software Update." : ""))
+                .font(.footnote).foregroundStyle(.orange)
+                .accessibilityIdentifier("companion.restart")
+        }
+    }
+}
+
+/// The gateway couldn't be read, so there is nothing to go by: shown in place of "up to date", "not installed" and the offer
+/// to install, with what went wrong (#901). Where only a later check failed, it stands below what the one before found.
+struct CompanionNotReadRow: View {
+    var setup: PushSetupModel
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label { Text("Couldn't check the gateway") } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityHidden(true) }
+            if let error = setup.checkFailure { Text(error).font(.footnote).foregroundStyle(.secondary) }
         }
     }
 }
@@ -1391,11 +1456,16 @@ final class PushSetupModel {
     var startAdvice: String {
         if companionHealthy { return "Connected. Continue to the overview." }
         if restartPending { return "Installed, but the gateway has not been restarted yet: nothing works until it is. Restart it below." }
-        guard let hb = heartbeat else { return installedVersion == nil ? "Install the plugin first (step 4)." : "No heartbeat yet: restart the gateway so Hermes loads the plugin, then wait a few seconds." }
-        if Date().timeIntervalSince(Date(timeIntervalSince1970: hb.updatedAt)) > Self.heartbeatSeconds * 6 { return "The companion stopped writing heartbeats. Restart the gateway." }
-        if runningOlderCode || !installedScriptMatches { return "The gateway is running an older companion than the one installed. Restart it." }
+        guard let hb = heartbeat else { return installedVersion == nil ? "Install the plugin first (step 4)." : restartAdvice }
+        if !reportsIn || runningOlderCode || !installedScriptMatches { return restartAdvice }
         if hb.connected == false, let e = hb.error, e != "connecting…" { return "The companion is up but cannot reach the gateway: \(e). Go back and fix the address or the sign-in, then install again; it switches within ten seconds, no restart needed." }
         return "Connecting…"
+    }
+    /// What a restart is for, by what the gateway last reported.
+    var restartAdvice: String {
+        if heartbeat == nil { return "No heartbeat yet: restart the gateway so Hermes loads the plugin, then wait a few seconds." }
+        if !reportsIn { return "The companion stopped writing heartbeats. Restart the gateway." }
+        return "The gateway is running an older companion than the one installed. Restart it."
     }
     var runningSummary: String {
         guard let hb = heartbeat else { return "no heartbeat" }
@@ -1428,7 +1498,7 @@ final class PushSetupModel {
             model.selectedTab = .chats
         }
         startOver(runtime: rt)
-        heartbeat = nil; installedVersion = nil; installedScriptMatches = false
+        heartbeat = nil; installedVersion = nil; installedScriptMatches = false; companionRead = false
         await checkCompanion(runtime: rt)
     }
 
@@ -1437,6 +1507,7 @@ final class PushSetupModel {
         signOutCompanion(runtime: rt)
         uploaded = []; uploadedAt = nil; installedAt = nil; pluginInstalledAt = nil; pluginResult = nil; error = nil
         testPhase = .idle; registerOutcome = nil
+        prepared = false   // the next visit fills in the address again
         UserDefaults.standard.removeObject(forKey: Self.completedKey(rt))
     }
 
@@ -1456,16 +1527,36 @@ final class PushSetupModel {
     /// Stop waiting and leave the page usable; the restart may still land, and Check now says so.
     func stopWaitingForRestart() { restartWait?.cancel(); restartWait = nil }
     private var restartTask: Task<Void, Never>?
+    /// The gateway the files went to: the only one a restart from here is for.
+    private var restartGateway: UUID?
+    /// The runtime in use right now. Tests put one of their own here.
+    @ObservationIgnored var inUse: @MainActor () -> GatewayRuntime? = { AppModel.shared.runtime }
 
+    /// Restarts `rt`'s gateway when the time is up. It stops with its gateway: once another one is picked nothing is restarted,
+    /// not even if this one is picked again before the end.
     func scheduleRestartCountdown(runtime rt: GatewayRuntime, seconds: TimeInterval = 90) {
+        let end = Date().addingTimeInterval(seconds)
         restartPending = true
-        restartCountdownEnd = Date().addingTimeInterval(seconds)
+        restartGateway = rt.connection.id
+        restartCountdownEnd = end
         restartTask?.cancel()
         restartTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(seconds))
-            guard !Task.isCancelled, let self, self.restartCountdownEnd != nil else { return }
-            await self.restartNow(runtime: rt)
+            while Date() < end {
+                try? await Task.sleep(for: .seconds(min(1, max(0, end.timeIntervalSinceNow))))
+                guard !Task.isCancelled, let self, self.restartCountdownEnd != nil else { return }
+                // None in use isn't another one: signing in again leaves a moment without.
+                if let now = self.inUse(), now.connection.id != rt.connection.id { self.restartLater(); return }
+            }
+            await self?.countdownEnded()
         }
+    }
+
+    /// The time is up. The restart goes over the runtime in use now: signing in to the gateway again during the countdown has made
+    /// a new one. With none in use the restart stays due, and the cards say so.
+    func countdownEnded() async {
+        guard restartCountdownEnd != nil else { return }
+        guard let rt = inUse(), rt.connection.id == restartGateway else { restartLater(); return }
+        await restartNow(runtime: rt)
     }
 
     func restartLater() {
@@ -1477,12 +1568,23 @@ final class PushSetupModel {
     func restartNow(runtime rt: GatewayRuntime) async {
         restartTask?.cancel(); restartTask = nil
         restartCountdownEnd = nil
-        guard !restarting else { return }
+        let id = rt.connection.id
+        guard !restarting, restartGateway == nil || restartGateway == id, inUse()?.connection.id == id else { return }
+        // From here on, and not from the wait's first turn: a second tap in between would start a wait of its own.
+        restarting = true
         // The wait runs as its own task so the page can abandon it (Finish later) without the
         // button's task being torn down under it.
         let wait = Task { await self.waitForRestart(runtime: rt) }
         restartWait = wait
         await wait.value
+    }
+
+    /// Restarts for an update that was installed earlier and left there (#901): from here it goes as one restarted at once.
+    func restartDueUpdate(runtime rt: GatewayRuntime) async {
+        guard restartDue, !updating, !restarting else { return }
+        updateNeedsRestart = true; restartPending = true
+        updateProgress = 4 / 6   // where the update stopped: its files and the plugin are done
+        await restartNow(runtime: rt)
     }
 
     private func waitForRestart(runtime rt: GatewayRuntime) async {
@@ -1789,7 +1891,7 @@ final class PushSetupModel {
         guard companionHealthy, installedVersion == target else {
             updateStage = "Not verified"
             let seen = heartbeat.map { "The last heartbeat is from v\($0.version)\($0.connected == true ? ", connected" : ", not connected")." } ?? "No heartbeat has been read."
-            setOutcome((false, "The files are on the gateway but the new companion did not report in within two minutes. \(seen) Restart the gateway once more (Settings › Gateway), then Check again here; if it still does not report, open the Companion page and run the setup's Test."))
+            setOutcome((false, "The files are on the gateway but the new companion did not report in within two minutes. \(seen) Restart the gateway once more (\(SettingsPage.system.path)), then Check again here; if it still does not report, open the Companion page and run the setup's Test."))
             return
         }
         withAnimation(.snappy) { updateProgress = 1 }
@@ -1957,14 +2059,38 @@ final class PushSetupModel {
         }
     }
 
-    /// Everything a screen needs before it shows: remembered sign-in, the address in use, the heartbeat.
+    /// The address and the saved sign-in have been read for this setup.
+    private(set) var prepared = false
+
+    /// What a page of the Companion's does when it opens, and each time a connection to its gateway learns the gateway's folder,
+    /// where everything it reads is. All of it is read once. After that only the check runs: signing in to the gateway again makes
+    /// a new connection, and what was typed in the setup by then has to stay.
+    func opened(runtime rt: GatewayRuntime, onlyChecks: Bool = false, patience: Duration = .seconds(6)) async {
+        guard rt.profileHome != nil else {
+            // It comes a moment after the connection, and brings the page back here. Where it doesn't, the check says why.
+            try? await Task.sleep(for: patience)
+            if !Task.isCancelled { await checkCompanion(runtime: rt) }
+            return
+        }
+        guard prepared || onlyChecks else { await prepare(runtime: rt); return }
+        // "Checking…" until this visit's read-back lands, but never in place of a restart that's still to come.
+        if !restartPending { companionCheckedAt = nil }
+        await checkCompanion(runtime: rt)
+    }
+
+    /// Everything a screen needs before it shows: remembered sign-in, the address in use, the heartbeat. Only with the gateway's
+    /// folder known: without it the address isn't found, and the phone's own would stand in for it for good.
     func prepare(runtime rt: GatewayRuntime) async {
         companionCheckedAt = nil   // "Checking…" until this visit's read-back lands
-        freshSignIn = false
         restore(for: rt)
         // Prefilled with the address the companion uses right now; the phone's own URL before the first install.
-        if gatewayURL.isEmpty, let inUse = await gatewayURLFromConfig(runtime: rt) { gatewayURL = inUse }
-        if gatewayURL.isEmpty { gatewayURL = rt.connection.gateway.description }
+        if gatewayURL.isEmpty {
+            let found = await gatewayURLFromConfig(runtime: rt)
+            // Broken off, by a page that closed or a new connection: the next visit reads it.
+            guard !Task.isCancelled else { return }
+            if gatewayURL.isEmpty { gatewayURL = found ?? rt.connection.gateway.description }
+        }
+        prepared = true
         await checkCompanion(runtime: rt)
     }
 
@@ -2061,35 +2187,114 @@ final class PushSetupModel {
         return hb.version != installed || runningOlderCode
     }
 
+    /// Whether the last heartbeat is recent enough to say what the gateway runs now.
+    var reportsIn: Bool {
+        guard let hb = heartbeat else { return false }
+        return Date().timeIntervalSince(Date(timeIntervalSince1970: hb.updatedAt)) <= Self.heartbeatSeconds * 6
+    }
+
+    /// A check has read all of it, so the pages have something to go by. Without one they say that they couldn't check, and
+    /// neither "up to date" nor "not installed" (#901).
+    private(set) var companionRead = false
+    /// When that was, for "Check again (last …)".
+    private(set) var companionReadAt: Date?
+    /// Why the last check couldn't read the gateway. It holds while the next one is on its way, so the words for it stay put.
+    private(set) var checkFailure: String?
+    /// A check failed after one that worked: the pages keep what that one found and say that this one found nothing. Not while an
+    /// update or its restart is on its way, which take the gateway away themselves.
+    var recheckFailed: Bool { companionRead && checkFailure != nil && !stillChecking && !updating && !restarting }
+    /// Nothing to say yet.
+    var stillChecking: Bool { companionCheckedAt == nil || reloadingItself || (checkingCompanion && !companionRead) }
+
+    /// This build's files are on the gateway and only a restart loads them (#901): an update whose restart was put off, or
+    /// whose page was left before it. Set by each check that worked, see `noteRestart`.
+    private(set) var restartDue = false
+    /// When a check first found this build's files on the gateway and something older running.
+    private var olderSince: Date?
+    /// A companion from 1.0.12 on loads new files by itself, and gets the half minute an update gives it.
+    static let reloadSeconds: TimeInterval = 30
+    /// Files are in place and a companion that loads them by itself hasn't yet: neither up to date nor due a restart.
+    var reloadingItself: Bool { olderSince != nil && !restartDue && !updating && !updateNeedsRestart }
+
+    /// Reads off a check that worked whether a restart is due. A companion that doesn't report in, or is too old to load new
+    /// files by itself, won't get there without one.
+    func noteRestart(now: Date = Date()) {
+        guard needsRestart, !updateAvailable else { olderSince = nil; restartDue = false; return }
+        let since = olderSince ?? now
+        olderSince = since
+        restartDue = !(reportsIn && runningCanSelfReload) || now.timeIntervalSince(since) >= Self.reloadSeconds
+    }
+
+    /// How many checks in a row may fail before `letItReload` gives up.
+    static let failedChecks = 5
+    /// Checks again every few seconds while a companion is loading its new files by itself, so that the page settles on
+    /// "running" or on the restart that's due. Only a check that worked settles it: when they keep failing, what the gateway
+    /// runs by now isn't known, and the page says that it couldn't check.
+    func letItReload(runtime rt: GatewayRuntime, every pause: Duration = .seconds(3)) async {
+        var failed = 0
+        while reloadingItself {
+            try? await Task.sleep(for: pause)
+            guard !Task.isCancelled else { return }
+            if checkingCompanion { continue }   // the page's own check is on its way
+            await checkCompanion(runtime: rt)
+            guard !Task.isCancelled else { return }
+            failed = companionCheckError == nil ? 0 : failed + 1
+            if failed == Self.failedChecks { olderSince = nil; companionRead = false }
+        }
+    }
+
+    /// One look at the gateway. What it finds counts only once all of it has been read: a check that breaks off halfway leaves
+    /// the last good one as it was.
     func checkCompanion(runtime rt: GatewayRuntime) async {
         checkingCompanion = true; defer { checkingCompanion = false }
         companionCheckError = nil
         if companionSecretsUnreadable { restore(for: rt) }
-        guard let home = rt.profileHome else { companionCheckError = "The gateway did not report its home folder."; return }
+        guard let home = rt.profileHome else { noteFailure("The gateway did not report its home folder."); companionCheckedAt = Date(); return }
         do {
             let manifest = try await readManagedText(rt, path: "\(home)/plugins/vory-push/plugin.yaml")
-            installedVersion = manifest.map { $0.firstMatch(of: /version: "([^"]+)"/).map { String($0.1) } ?? "?" }
-            if let push = rt.pushRegistrar as? PushRegistrar { _ = push.reloadInstallIDIfUnreadable() }
-            if let push = rt.pushRegistrar as? PushRegistrar, let dev = try await readManagedText(rt, path: "\(pushDir(for: rt))/devices/\(push.installID).json"),
-               let obj = try? JSONDecoder().decode(JSONValue.self, from: Data(dev.utf8)) {
-                if let t = obj["live_activity_token"]?.stringValue, !t.isEmpty {
-                    let sid = obj["live_activity_session_id"]?.stringValue ?? "?"
-                    deviceFileLiveActivity = "token on file for session \(sid.prefix(12))…"
-                } else { deviceFileLiveActivity = "no Live Activity token on file" }
-            } else { deviceFileLiveActivity = nil }
-            if let script = try await readManagedText(rt, path: "\(home)/plugins/vory-push/hermes_push.py") {
-                installedScriptMatches = SHA256.hash(data: Data(script.utf8)).map { String(format: "%02x", $0) }.joined() == Self.bundledScriptSHA256
-            } else {
-                installedScriptMatches = false
+            // For one line in Diagnostics, which stays as it was when this file can't be read. The check goes on.
+            var liveActivity = deviceFileLiveActivity
+            if let push = rt.pushRegistrar as? PushRegistrar {
+                _ = push.reloadInstallIDIfUnreadable()
+                do {
+                    let dev = try await readManagedText(rt, path: "\(pushDir(for: rt))/devices/\(push.installID).json")
+                    liveActivity = nil
+                    if let dev, let obj = try? JSONDecoder().decode(JSONValue.self, from: Data(dev.utf8)) {
+                        if let t = obj["live_activity_token"]?.stringValue, !t.isEmpty {
+                            let sid = obj["live_activity_session_id"]?.stringValue ?? "?"
+                            liveActivity = "token on file for session \(sid.prefix(12))…"
+                        } else { liveActivity = "no Live Activity token on file" }
+                    }
+                } catch {}
             }
-            if let text = try await readManagedText(rt, path: "\(pushDir(for: rt))/status.json"), let data = text.data(using: .utf8) {
-                heartbeat = try JSONDecoder().decode(CompanionHeartbeat.self, from: data)
-                if heartbeat?.connected == true || (uploadedAt.map { Date().timeIntervalSince($0) > Self.heartbeatSeconds * 2 } ?? false) { freshSignIn = false }
-            } else {
-                heartbeat = nil
+            let script = try await readManagedText(rt, path: "\(home)/plugins/vory-push/hermes_push.py")
+            let status = try await readManagedText(rt, path: "\(pushDir(for: rt))/status.json")
+            let version = manifest.map { $0.firstMatch(of: /version: "([^"]+)"/).map { String($0.1) } ?? "?" }
+            let matches = script.map { SHA256.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined() == Self.bundledScriptSHA256 } ?? false
+            var beat: CompanionHeartbeat?, garbled: (any Error)?
+            if let status {
+                // The companion writes this file in place, so a full disk can leave it empty for good. An update is told by
+                // the files alone and stays on offer then. With this build's files on the gateway, the check failed.
+                do { beat = try JSONDecoder().decode(CompanionHeartbeat.self, from: Data(status.utf8)) }
+                catch let error where version != Self.bundledPluginVersion || !matches { garbled = error }
             }
-        } catch { companionCheckError = error.localizedDescription }
+            // All of it is read: nothing from here on waits or fails.
+            installedVersion = version; installedScriptMatches = matches; deviceFileLiveActivity = liveActivity
+            if let garbled {
+                companionCheckError = garbled.localizedDescription
+            } else {
+                heartbeat = beat
+                if let beat, beat.connected == true || (uploadedAt.map { Date().timeIntervalSince($0) > Self.heartbeatSeconds * 2 } ?? false) { freshSignIn = false }
+            }
+            companionRead = true; companionReadAt = Date(); checkFailure = nil
+            noteRestart()
+        } catch { noteFailure(error.localizedDescription) }
         companionCheckedAt = Date()
+    }
+    /// One that was only called off, as when its page goes, isn't the gateway's failure.
+    private func noteFailure(_ why: String) {
+        companionCheckError = why
+        if !Task.isCancelled { checkFailure = why }
     }
 
     /// A managed file's text, or nil when the gateway has no such file.

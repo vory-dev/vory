@@ -9,7 +9,7 @@ final class BotChatBackUITests: XCTestCase {
     func testBackFromABotChatReturnsToItsChat() throws {
         let e = ProcessInfo.processInfo.environment
         guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty else {
-            throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN / HERMES_E2E_BUNDLE not set")
+            throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN / HERMES_E2E_BUNDLE not set")
         }
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: bundle)
@@ -39,14 +39,22 @@ final class BotChatBackUITests: XCTestCase {
         print("BOTCHAT-PILL \(pill.label)")
 
         // Back: the chat it came from, with its own bar, not the list.
-        let back = app.descendants(matching: .any).matching(identifier: "chat.back").firstMatch
-        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        let back = try XCTUnwrap(app.appBack(timeout: 5), "no Back button")
         back.tap()
         sleep(2)
-        print("BACK-PILL \(pill.exists ? pill.label : "none") list=\(app.buttons["chats.newBot"].exists)")
+        print("BACK-PILL \(pill.exists ? pill.label : "none") list=\(app.chatsFilterButton(timeout: 0) != nil)")
         XCTAssertTrue(pill.exists, "Back from the Bot Chat left no chat open (it went to the list)")
         XCTAssertFalse(pill.label.contains("Bot Chat"), "the bar still shows the Bot Chat")
         XCTAssertEqual(pill.label, firstChat, "Back from the Bot Chat did not return to the chat it came from")
-        XCTAssertFalse(app.buttons["chats.newBot"].exists, "the list's controls are up")
+        // The list not in front: on a one-column window the chat covers the list, so the chat just made (still New chat,
+        // or named for the log host) is no hittable row of it, whatever the pill reads. Not `chats.new`: on the Duo that
+        // is the strip's Compose. Not a `chat.` element: the open chat's title pill carries its title too. On a two-column
+        // window the list stands beside the chat by design: NOT TESTED by name.
+        let row = app.buttons.matching(NSPredicate(format: "(label BEGINSWITH %@ OR label CONTAINS %@) AND identifier != 'chats.new' AND NOT (identifier BEGINSWITH 'chat.')", "New chat", "Can you look at the log host")).firstMatch
+        if app.windows.firstMatch.frame.width > 700 {
+            print("NOT TESTED BotChatBack list-not-in-front: two columns, the list stands beside the chat")
+        } else {
+            XCTAssertFalse(row.exists && row.isHittable, "the list is up")
+        }
     }
 }

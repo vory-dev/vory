@@ -1,0 +1,281 @@
+import CoreGraphics
+import Foundation
+import UIKit
+import XCTest
+
+/// Shared helpers for iPhone Duo UI tests:
+/// - Window/list drags (never gestures on `app`, which route to the outer display when the Duo is open).
+/// - Flat-color picture detection on the window screenshot and every `XCUIScreen.screens` entry.
+/// - Button-glyph interior contrast check (`glyph=yes/no`) for toolbar buttons.
+/// - Front-of-screen diagnostics (picture, navigation titles, visible headings, and any alert) before a skip or fail.
+@MainActor
+enum DuoTestHelpers {
+    struct PictureCheck {
+        let name: String
+        let width: Int
+        let height: Int
+        let spread: Int
+        let flat: Bool
+    }
+
+    struct GlyphCheck {
+        let hasGlyph: Bool
+        let spread: Int
+        let width: Int
+        let height: Int
+    }
+
+    struct SwipeResult {
+        let moved: Bool
+        let dy: CGFloat
+    }
+
+    /// Cheap pixel spread check across a 32x32 sample of `image` (or an optional normalized sub-rect).
+    /// Returns whether all sampled pixels sit within `flatThreshold` of a single RGB color.
+    static func analyzeImage(
+        _ image: UIImage,
+        normalizedCrop: CGRect? = nil,
+        flatThreshold: Int = 4
+    ) -> (flat: Bool, width: Int, height: Int, spread: Int) {
+        guard let rawCG = image.cgImage else {
+            return (true, 0, 0, 0)
+        }
+        let targetCG: CGImage
+        if let crop = normalizedCrop {
+            let rect = CGRect(
+                x: (CGFloat(rawCG.width) * crop.minX).rounded(.down),
+                y: (CGFloat(rawCG.height) * crop.minY).rounded(.down),
+                width: max(4, (CGFloat(rawCG.width) * crop.width).rounded(.down)),
+                height: max(4, (CGFloat(rawCG.height) * crop.height).rounded(.down))
+            ).intersection(CGRect(x: 0, y: 0, width: rawCG.width, height: rawCG.height))
+            targetCG = rawCG.cropping(to: rect) ?? rawCG
+        } else {
+            targetCG = rawCG
+        }
+        let sampleW = 32
+        let sampleH = 32
+        var bytes = [UInt8](repeating: 0, count: sampleW * sampleH * 4)
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                data: &bytes,
+                width: sampleW,
+                height: sampleH,
+                bitsPerComponent: 8,
+                bytesPerRow: sampleW * 4,
+                space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              )
+        else {
+            return (true, targetCG.width, targetCG.height, 0)
+        }
+        ctx.interpolationQuality = .low
+        ctx.draw(targetCG, in: CGRect(x: 0, y: 0, width: sampleW, height: sampleH))
+
+        var minR = 255, maxR = 0
+        var minG = 255, maxG = 0
+        var minB = 255, maxB = 0
+        for i in stride(from: 0, to: bytes.count, by: 4) {
+            let r = Int(bytes[i])
+            let g = Int(bytes[i + 1])
+            let b = Int(bytes[i + 2])
+            if r < minR { minR = r }
+            if r > maxR { maxR = r }
+            if g < minG { minG = g }
+            if g > maxG { maxG = g }
+            if b < minB { minB = b }
+            if b > maxB { maxB = b }
+        }
+        let spread = max(maxR - minR, max(maxG - minG, maxB - minB))
+        return (spread <= flatThreshold, rawCG.width, rawCG.height, spread)
+    }
+
+    private final class MockAnswer: @unchecked Sendable { var status = 0 }
+
+    /// Has the mock gateway count the requests it gets, with every answer as it was. The run's log reads the count to know that
+    /// the app reached the mock.
+    static func countRequests(at url: String) throws {
+        guard let address = URL(string: url + "/api/_mock/bot-faults") else { throw XCTSkip("NOT TESTED: no address for the mock") }
+        var request = URLRequest(url: address, timeoutInterval: 10)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data(#"{"bots": {}}"#.utf8)
+        let answer = MockAnswer(), done = DispatchSemaphore(value: 0)
+        URLSession.shared.dataTask(with: request) { _, response, _ in
+            answer.status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            done.signal()
+        }.resume()
+        _ = done.wait(timeout: .now() + 12)
+        guard answer.status == 200 else { throw XCTSkip("NOT TESTED: the mock doesn't count (\(answer.status))") }
+    }
+
+    static func isOpenDuo(_ app: XCUIApplication) -> Bool {
+        let f = app.windows.firstMatch.frame
+        if app.descendants(matching: .any).matching(identifier: "morph.bar").firstMatch.exists {
+            return false
+        }
+        let upright = f.width >= 600 && f.width < 700 && f.height > f.width
+        let side = f.width > f.height && f.height >= 600 && f.height < 700
+        return upright || side
+    }
+
+    /// Captures the app window screenshot (and every `XCUIScreen.screens` entry when `includeAllScreens` is true),
+    /// prints `PICTURE <name> <w>x<h> flat=yes/no` for each, attaches all of them, and returns the window check.
+    @discardableResult
+    static func capturePicture(
+        _ test: XCTestCase,
+        name: String,
+        app: XCUIApplication,
+        includeAllScreens: Bool? = nil
+    ) -> PictureCheck {
+        let winShot = app.windows.firstMatch.screenshot()
+        let winInfo = analyzeImage(winShot.image)
+        let winAttachment = XCTAttachment(screenshot: winShot)
+        winAttachment.name = name
+        winAttachment.lifetime = .keepAlways
+        test.add(winAttachment)
+        print("PICTURE \(name) \(winInfo.width)x\(winInfo.height) flat=\(winInfo.flat ? "yes" : "no")")
+
+        let allScreens = includeAllScreens ?? isOpenDuo(app)
+        if allScreens {
+            for (idx, screen) in XCUIScreen.screens.enumerated() {
+                let sShot = screen.screenshot()
+                let sInfo = analyzeImage(sShot.image)
+                let sName = "\(name)-screen\(idx)"
+                let sAttachment = XCTAttachment(screenshot: sShot)
+                sAttachment.name = sName
+                sAttachment.lifetime = .keepAlways
+                test.add(sAttachment)
+                print("PICTURE \(sName) \(sInfo.width)x\(sInfo.height) flat=\(sInfo.flat ? "yes" : "no")")
+            }
+        }
+        return PictureCheck(
+            name: name,
+            width: winInfo.width,
+            height: winInfo.height,
+            spread: winInfo.spread,
+            flat: winInfo.flat
+        )
+    }
+
+    /// Captures a toolbar button's own screenshot and inspects the interior 48%x48% box for a drawn glyph.
+    /// An empty round button has only a uniform fill in its center (spread <= 12); a drawn symbol has strokes (spread >= 20).
+    static func checkButtonGlyph(
+        _ button: XCUIElement,
+        test: XCTestCase,
+        name: String
+    ) -> GlyphCheck {
+        let shot = button.screenshot()
+        let attachment = XCTAttachment(screenshot: shot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        test.add(attachment)
+
+        let centerCrop = CGRect(x: 0.26, y: 0.26, width: 0.48, height: 0.48)
+        let info = analyzeImage(shot.image, normalizedCrop: centerCrop, flatThreshold: 19)
+        let hasGlyph = !info.flat
+        print("PICTURE \(name) \(info.width)x\(info.height) flat=\(info.flat ? "yes" : "no")")
+        return GlyphCheck(hasGlyph: hasGlyph, spread: info.spread, width: info.width, height: info.height)
+    }
+
+    /// Picks a visible row or text element inside the window to measure scroll displacement.
+    private static func measureAnchorY(in app: XCUIApplication, explicit: XCUIElement?) -> CGFloat? {
+        if let explicit, explicit.exists, !explicit.frame.isEmpty {
+            return explicit.frame.midY
+        }
+        let win = app.windows.firstMatch.frame
+        let cells = app.collectionViews.cells.allElementsBoundByIndex
+        if let cell = cells.first(where: { $0.exists && !$0.frame.isEmpty && $0.frame.intersects(win) && $0.frame.minY > win.minY + 60 && $0.frame.maxY < win.maxY - 60 }) {
+            return cell.frame.midY
+        }
+        let buttons = app.buttons.allElementsBoundByIndex
+        if let btn = buttons.first(where: { $0.exists && !$0.frame.isEmpty && $0.frame.minY > win.minY + 100 && $0.frame.maxY < win.maxY - 120 && $0.frame.width > 120 }) {
+            return btn.frame.midY
+        }
+        return nil
+    }
+
+    /// Performs a vertical drag on `app.windows.firstMatch` (or `container`), never on `app`,
+    /// measures how far a row moved, and prints `SWIPE <tag> dy=<pts> moved=yes/no`.
+    @discardableResult
+    static func swipeWindow(
+        _ app: XCUIApplication,
+        up: Bool,
+        tag: String,
+        container: XCUIElement? = nil,
+        anchor: XCUIElement? = nil,
+        xNormalized: CGFloat = 0.45,
+        pauseSeconds: Double = 0.7
+    ) -> SwipeResult {
+        let target = container ?? app.windows.firstMatch
+        let beforeY = measureAnchorY(in: app, explicit: anchor)
+        let startY: CGFloat = up ? 0.72 : 0.30
+        let endY: CGFloat = up ? 0.28 : 0.74
+        let from = target.coordinate(withNormalizedOffset: CGVector(dx: xNormalized, dy: startY))
+        let to = target.coordinate(withNormalizedOffset: CGVector(dx: xNormalized, dy: endY))
+        from.press(forDuration: 0.06, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.2)
+        RunLoop.current.run(until: Date().addingTimeInterval(pauseSeconds))
+        let afterY = measureAnchorY(in: app, explicit: anchor)
+        let dy: CGFloat
+        if let beforeY, let afterY {
+            dy = afterY - beforeY
+        } else {
+            dy = 0
+        }
+        let moved = abs(dy) >= 2.0
+        print(String(format: "SWIPE %@ dir=%@ dy=%.1f moved=%@", tag, up ? "up" : "down", Double(dy), moved ? "yes" : "no"))
+        return SwipeResult(moved: moved, dy: dy)
+    }
+
+    /// Reads any active app or SpringBoard alert (label + button titles).
+    static func activeAlerts(app: XCUIApplication) -> [(source: String, label: String, buttons: [String], alert: XCUIElement)] {
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        var out: [(String, String, [String], XCUIElement)] = []
+        for (source, host) in [("springboard", springboard), ("app", app)] {
+            let alert = host.alerts.firstMatch
+            if alert.exists {
+                let btns = alert.buttons.allElementsBoundByIndex.filter(\.exists).map(\.label)
+                out.append((source, alert.label, btns, alert))
+            }
+        }
+        return out
+    }
+
+    /// Prints every active alert's label and buttons. If a SpringBoard notification permission alert is in front,
+    /// taps "Don't Allow" and prints that action.
+    @discardableResult
+    static func handleAlerts(app: XCUIApplication, tag: String) -> [String] {
+        var labels: [String] = []
+        for entry in activeAlerts(app: app) {
+            labels.append("\(entry.source):\(entry.label)")
+            print("ALERT \(tag) source=\(entry.source) label='\(entry.label)' buttons=[\(entry.buttons.joined(separator: ", "))]")
+            let isNotification = entry.label.localizedCaseInsensitiveContains("Notification")
+            if entry.source == "springboard" && isNotification {
+                let deny = entry.alert.buttons.matching(NSPredicate(format: "label == \"Don't Allow\" OR label == \"Don’t Allow\"")).firstMatch
+                if deny.exists && deny.isHittable {
+                    deny.tap()
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+                    print("ALERT \(tag) tapped 'Don't Allow' on notification alert")
+                }
+            }
+        }
+        return labels
+    }
+
+    /// Takes a picture and prints what is in front (navigation titles, top headings, and any alerts)
+    /// before a test skips or fails.
+    static func captureFailureDiagnostics(_ test: XCTestCase, tag: String, app: XCUIApplication) {
+        if app.state == .runningForeground {
+            _ = capturePicture(test, name: "diag-\(tag)", app: app)
+        }
+        let navTitles = app.navigationBars.allElementsBoundByIndex
+            .filter(\.exists)
+            .map { $0.identifier.isEmpty ? $0.label : "\($0.identifier):\($0.label)" }
+        let win = app.windows.firstMatch.frame
+        let headings = app.staticTexts.allElementsBoundByIndex
+            .filter { $0.exists && !$0.label.isEmpty && $0.frame.intersects(win) }
+            .prefix(8)
+            .map(\.label)
+        let alerts = handleAlerts(app: app, tag: "diag-\(tag)")
+        print("DIAG \(tag) state=\(app.state.rawValue) window=\(Int(win.width))x\(Int(win.height)) nav=[\(navTitles.joined(separator: ", "))] text=[\(headings.joined(separator: " | "))] alerts=[\(alerts.joined(separator: " | "))]")
+    }
+}

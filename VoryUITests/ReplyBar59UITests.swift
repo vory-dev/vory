@@ -33,7 +33,7 @@ final class ReplyBar59UITests: XCTestCase {
     /// The demo, the fake dictation (`fakeWords`), and the test's extras.
     /// `scheme` sets light or dark through the arguments domain (testPlaceholderContrast, testOpenRow).
     private func launch(_ extra: [String] = [], scheme: String = "light", tab: String = "chats") throws {
-        guard let bundle = env["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("HERMES_E2E_BUNDLE not set") }
+        guard let bundle = env["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("NOT TESTED: HERMES_E2E_BUNDLE not set") }
         app = XCUIApplication(bundleIdentifier: bundle)
         var args = ["-vory-demo", "-companionPromptShown", "YES", "-launchTab", tab, "-colorSchemePreference", scheme]
         if !base57 { args += ["-vory-fake-dictation", fakeWords] }
@@ -48,10 +48,10 @@ final class ReplyBar59UITests: XCTestCase {
     /// The demo's first chat, opened by its row; the bar at rest (the pill, or 57's card).
     private func openChat() throws {
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Packing list' AND NOT (identifier BEGINSWITH 'chat.')")).firstMatch
-        guard row.waitForExistence(timeout: 30) else { say("VOID SETUP: the demo's first chat row is not there"); throw XCTSkip("no demo row") }
+        guard row.waitForExistence(timeout: 30) else { say("VOID SETUP: the demo's first chat row is not there"); throw XCTSkip("NOT TESTED: no demo row") }
         row.tap()
         let rest = base57 ? el("composer.text") : el("composer.pill")
-        guard rest.waitForExistence(timeout: 20) else { say("VOID SETUP: no \(base57 ? "composer.text" : "composer.pill") after the row"); throw XCTSkip("no bar") }
+        guard rest.waitForExistence(timeout: 20) else { say("VOID SETUP: no \(base57 ? "composer.text" : "composer.pill") after the row"); throw XCTSkip("NOT TESTED: no bar") }
         pause(1.0)
         say("SETUP chat open; dock \(f(el("chat.dock").frame)) window \(f(app.windows.firstMatch.frame))")
     }
@@ -88,7 +88,7 @@ final class ReplyBar59UITests: XCTestCase {
     private func requireRunning(_ what: String) throws {
         let running = app.buttons["Stop"].firstMatch.exists || app.buttons["Queue message"].firstMatch.exists
         say("RUNNINGCHECK \(what) running=\(running)")
-        if !running { say("VOID \(what): the reply had ended"); throw XCTSkip("the reply had ended before \(what)") }
+        if !running { say("VOID \(what): the reply had ended"); throw XCTSkip("NOT TESTED: the reply had ended before \(what)") }
     }
 
     /// The app's own close (KeyboardClose, #350): a tap in the thread, between the header's bottom and the dock's top,
@@ -101,27 +101,27 @@ final class ReplyBar59UITests: XCTestCase {
     /// still be open, or VOID. A close with no pill after it is the caller's FAIL. The perf log's GEO lines show any
     /// change in the thread's height near the tap, so a card hit shows.
     private func dismissKeyboard() throws {
-        let headerEl = el("chat.header"), dock = el("chat.dock").frame, win = app.windows.firstMatch.frame
-        let header = headerEl.exists ? headerEl.frame : .zero
+        let header = try XCTUnwrap(app.chatHeaderFrame(timeout: 2), "chat header frame missing")
+        let dock = el("chat.dock").frame, win = app.windows.firstMatch.frame
         let top = max(win.minY, header.maxY) + 4, bottom = dock.minY - 4
         let rows = app.descendants(matching: .any).matching(identifier: "thread.row.user").allElementsBoundByIndex
         guard let row = rows.last(where: { $0.frame.midY > top && $0.frame.midY < bottom && $0.frame.width > 64 }) else {
             say("DISMISS no user row in the band \(Int(top))...\(Int(bottom)) (\(rows.count) user rows): VOID")
-            throw XCTSkip("no user row in the band to tap beside")
+            throw XCTSkip("NOT TESTED: no user row in the band to tap beside")
         }
         let x = row.frame.minX + 8, y = row.frame.midY
-        let line = "DISMISS tap at (\(Int(x)),\(Int(y))) beside user row \(f(row.frame)) header \(headerEl.exists ? f(header) : "none") dock \(f(dock))"
+        let line = "DISMISS tap at (\(Int(x)),\(Int(y))) beside user row \(f(row.frame)) header \(f(header)) dock \(f(dock))"
         say(line)
         underPoint(CGPoint(x: x, y: y))   // what the chat holds under the point, just before the tap
         app.windows.firstMatch.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x - win.minX, dy: y - win.minY)).tap()
         say("DISMISS tapped")
         pause(1.0)
         guard el("chat.dock").exists, el("composer.pill").exists || el("composer.text").exists else {
-            say("VOID \(line): the chat isn't open after the tap"); throw XCTSkip("the dismiss tap left the chat")
+            say("VOID \(line): the chat isn't open after the tap"); throw XCTSkip("NOT TESTED: the dismiss tap left the chat")
         }
         if keyboardUp {
             say("DISMISS no close at (\(Int(x)),\(Int(y))): VOID (the tap point's miss, not the app's)")
-            throw XCTSkip("the dismiss tap didn't close the keyboard")
+            throw XCTSkip("NOT TESTED: the dismiss tap didn't close the keyboard")
         }
     }
 
@@ -147,7 +147,10 @@ final class ReplyBar59UITests: XCTestCase {
     /// stops moving (two reads within 1 pt), up to four drags; each logged. True when it stood still.
     private func scrollToEnd() -> Bool {
         let win = app.windows.firstMatch.frame, dock = el("chat.dock").frame, origin = app.coordinate(withNormalizedOffset: .zero)
-        let header = el("chat.header").exists ? el("chat.header").frame.maxY : win.minY
+        guard let header = app.chatHeaderFrame(timeout: 2)?.maxY else {
+            XCTFail("chat header frame missing")
+            return false
+        }
         let rows = { self.app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'thread.row.'")).allElementsBoundByIndex }
         var last: CGFloat = -1
         for i in 1...4 {
@@ -176,6 +179,8 @@ final class ReplyBar59UITests: XCTestCase {
         // iPhone 17 Pro, (12,803,378,50)): the gap is the window's bottom less the dock's.
         let gap = win.maxY - dock.maxY
         say("REST dock \(f(dock)) window \(f(win)) cardGap \(String(format: "%.1f", gap)) tabbar \(el("tabbar").exists ? f(el("tabbar").frame) : "none")")
+        XCTAssertGreaterThan(gap, 0, "reply bar dock extends past window bottom (dock \(f(dock)) vs window \(f(win)))")
+        XCTAssertLessThan(gap, 120, "reply bar dock sits unexpectedly high above window bottom (\(gap) pt)")
         if let want = env["R59_REST_GAP"].flatMap(Double.init) { XCTAssertEqual(gap, want, accuracy: 1, "the card's gap above the window's edge") }
     }
 
@@ -195,7 +200,7 @@ final class ReplyBar59UITests: XCTestCase {
         var split = false
         if env["R59_REST_SPLIT"] == "1" {
             split = halfScreen(true)
-            guard split else { say("VOID SPLIT: no window control for half the screen"); throw XCTSkip("no split") }
+            guard split else { say("VOID SPLIT: no window control for half the screen"); throw XCTSkip("NOT TESTED: no split") }
         }
         defer { if split { say("SPLIT undone \(halfScreen(false)) window \(f(app.windows.firstMatch.frame))") } }
         try openChat()
@@ -209,6 +214,8 @@ final class ReplyBar59UITests: XCTestCase {
         }
         say("REST731 hold")
         pause(5)
+        XCTAssertGreaterThan(gap, 0, "reply bar dock extends past window bottom (dock \(f(dock)) vs window \(f(win)))")
+        XCTAssertLessThan(gap, 120, "reply bar dock sits unexpectedly high above window bottom (\(gap) pt)")
         if let want = env["R59_REST_WANT"].flatMap(Double.init) { XCTAssertEqual(gap, want, accuracy: 1, "the bar's gap above the window's edge") }
     }
 
@@ -274,6 +281,7 @@ final class ReplyBar59UITests: XCTestCase {
             if base57 { el("composer.text").tap() } else { el("composer.pill").tap() }
             pause(1.5)
             say("MARK done keyboard=\(keyboardUp)")
+            XCTAssertTrue(keyboardUp, "keyboard did not appear on focus")
             return
         }
         for n in 1...3 {
@@ -308,7 +316,7 @@ final class ReplyBar59UITests: XCTestCase {
     func testHoldEmptyWords() throws {
         // Needs R59_EMPTY=1; without it the fake would have words and the test would mean nothing: VOID.
         say("HOLDEMPTY received R59_EMPTY=\(env["R59_EMPTY"] ?? "unset") words='\(fakeWords)'")
-        guard env["R59_EMPTY"] == "1", fakeWords.isEmpty else { say("VOID HOLDEMPTY: the words aren't empty"); throw XCTSkip("no empty words") }
+        guard env["R59_EMPTY"] == "1", fakeWords.isEmpty else { say("VOID HOLDEMPTY: the words aren't empty"); throw XCTSkip("NOT TESTED: no empty words") }
         try launch(); try openChat()
         el("composer.pill").press(forDuration: 1.2)
         pause(1.5)
@@ -510,7 +518,7 @@ final class ReplyBar59UITests: XCTestCase {
         if !queue.waitForExistence(timeout: 1) {
             let labels = el("chat.dock").descendants(matching: .button).allElementsBoundByIndex.map { $0.label.isEmpty ? $0.identifier : $0.label }
             say("VOID the queue: no Queue message in 1 s; the dock's buttons \(labels)")
-            throw XCTSkip("no Queue message button")
+            throw XCTSkip("NOT TESTED: no Queue message button")
         }
         queue.tap(); pause(1.0)
         say("QUEUED strip=\(el("queue.edit").exists)")
@@ -518,25 +526,29 @@ final class ReplyBar59UITests: XCTestCase {
 
     /// Settings › Voice, through the tab bar's Settings and its Voice row. True only on the Voice page.
     private func openSettingsVoice() -> Bool {
-        // From a chat, its own Back first (the phone's tab bar is hidden in a pushed chat, with tab.settings below the
-        // window).
-        let back = app.buttons.matching(identifier: "chat.back").firstMatch
-        if back.exists, !el("tab.settings").isHittable { back.tap(); pause(1.0) }
+        // From a chat, its Back first (the phone's tab bar is hidden in a pushed chat, with tab.settings below the
+        // window). The Back and the Settings tab in either form, the app's own or the system's.
+        if let back = app.appBack(timeout: 2), !(app.appTab("settings", title: "Settings", timeout: 0)?.isHittable ?? false) {
+            back.tap(); pause(1.0)
+        }
         // The Settings tab once it's hittable (up to 2 s), then the Voice row by its own id, `settings.row.voice`
-        // (SettingsView: `Row(id: "voice", ...)` with `.accessibilityIdentifier("settings.row.\(row.id)")`), up to 3 s. No
+        // (SettingsPages: `SettingsPage.voice`, with `.accessibilityIdentifier("settings.row.\(page.rawValue)")`), up to 3 s. No
         // label search: a CONTAINS search can find the chat list's Voice chat (if the tab hasn't opened) and tap it.
-        let tab = el("tab.settings"), t0 = Date()
-        while !tab.isHittable, Date().timeIntervalSince(t0) < 2 { pause(0.1) }
-        say("SETTINGS tab hittable=\(tab.isHittable) \(f(tab.frame))")
+        let settings = app.appTab("settings", title: "Settings", timeout: 2), t0 = Date()
+        while !(settings?.isHittable ?? false), Date().timeIntervalSince(t0) < 2 { pause(0.1) }
+        say("SETTINGS tab hittable=\(settings?.isHittable ?? false) \(settings.map { f($0.frame) } ?? "none")")
         // Nothing is tapped unless the tab is hittable.
-        guard tab.isHittable else { say("VOID settings: tab.settings not hittable after 2 s; nothing tapped"); return false }
+        guard let tab = settings, tab.isHittable else { say("VOID settings: the Settings tab not hittable after 2 s; nothing tapped"); return false }
         tab.tap(); pause(1.0)
         // The Settings page's own mark first (its first row, `settings.row.gateways`), up to 3 s. Then the Voice row:
-        // it's the ninth of the App section, below the Gateway and Hermes sections, so on a phone it's below the fold
+        // it's the ninth of the App section, below the Gateway section, More and Hermes setup, so on a phone it's below the fold
         // and the List may not have made it yet. Up to six swipes up on the list, a drag only (no tap), until it's
         // hittable. The list is the one that holds the Settings page's own first row (on the iPad,
         // collectionViews.firstMatch can be the sidebar's); none, VOID, with no swipe anywhere else.
-        guard el("settings.row.gateways").waitForExistence(timeout: 3) else {
+        guard app.waitForSettingsRoot(timeout: 3), app.goToPage(with: "voice") else {
+            say("VOID settings: no Settings or More root (the Settings page didn't open); nothing else tapped"); return false
+        }
+        guard el("settings.row.gateways").waitForExistence(timeout: 5) else {
             say("VOID settings: no settings.row.gateways (the Settings page didn't open); nothing else tapped"); return false
         }
         let row = el("settings.row.voice")
@@ -657,7 +669,7 @@ final class ReplyBar59UITests: XCTestCase {
         say("MARK rest dock \(f(el("chat.dock").frame))")
         sendDemoMessage("Please clean up some disk space")
         let allow = app.buttons["Allow once"].firstMatch, deny = app.buttons["Deny"].firstMatch
-        guard allow.waitForExistence(timeout: 30), deny.exists else { say("VOID approval: no card in 30 s"); throw XCTSkip("no approval card") }
+        guard allow.waitForExistence(timeout: 30), deny.exists else { say("VOID approval: no card in 30 s"); throw XCTSkip("NOT TESTED: no approval card") }
         say("MARK card-in dock \(f(el("chat.dock").frame)) keyboard=\(keyboardUp)")
         pause(1.5)
         say("MARK answer \(answer)")
@@ -691,11 +703,11 @@ final class ReplyBar59UITests: XCTestCase {
         let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'thread.row.'")).allElementsBoundByIndex
         // The topmost row whose top is in the band (below the header, 40 pt above the dock), whatever its height (the
         // demo's reply row can be 676 pt tall and run past the dock).
-        let header = el("chat.header").exists ? el("chat.header").frame.maxY : 140
+        let header = try XCTUnwrap(app.chatHeaderFrame(timeout: 2)?.maxY, "chat header frame missing")
         guard let row = rows.filter({ $0.frame.minY > header && $0.frame.minY < dock.minY - 40 }).min(by: { $0.frame.minY < $1.frame.minY }) else {
             say("VOID scrolled-up: no row below \(Int(header)) and above \(Int(dock.minY)); rows: "
                 + rows.map { "\($0.identifier) \(f($0.frame))" }.joined(separator: "; "))
-            throw XCTSkip("no row to watch")
+            throw XCTSkip("NOT TESTED: no row to watch")
         }
         let before = row.frame
         say("MARK scrolled-up row \(row.identifier) \(f(before))")
@@ -772,7 +784,7 @@ final class ReplyBar59UITests: XCTestCase {
         let rows = app.descendants(matching: .any).matching(identifier: "thread.row.user").allElementsBoundByIndex
             .filter { $0.frame.minY > 130 && $0.frame.maxY < el("chat.dock").frame.minY }
         guard let row = (kind == "edit" ? rows.max(by: { $0.frame.minY < $1.frame.minY }) : rows.first) else {
-            say("VOID strip: no user row on screen"); throw XCTSkip("no user row")
+            say("VOID strip: no user row on screen"); throw XCTSkip("NOT TESTED: no user row")
         }
         let win = app.windows.firstMatch
         win.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: row.frame.maxX - 40 - win.frame.minX, dy: row.frame.midY - win.frame.minY))
@@ -780,7 +792,7 @@ final class ReplyBar59UITests: XCTestCase {
         let button = app.buttons[item].firstMatch
         guard button.waitForExistence(timeout: 3) else {
             say("VOID strip \(kind): no \(item) in the menu; buttons \(app.buttons.allElementsBoundByIndex.prefix(20).map { $0.label })")
-            throw XCTSkip("no \(item)")
+            throw XCTSkip("NOT TESTED: no \(item)")
         }
         button.tap(); pause(1.5)
         let strip = kind == "edit" ? el("composer.editing") : el("composer.cancelReply")
@@ -803,9 +815,9 @@ final class ReplyBar59UITests: XCTestCase {
     func testFoldLift() throws {
         try launch(["-vory-geometry-log", "-vory-geometry-probe"]); try openChat()
         let readout = app.staticTexts["geometry.regions"].firstMatch
-        guard readout.waitForExistence(timeout: 20) else { say("VOID fold: no geometry.regions readout"); throw XCTSkip("no readout") }
+        guard readout.waitForExistence(timeout: 20) else { say("VOID fold: no geometry.regions readout"); throw XCTSkip("NOT TESTED: no readout") }
         guard let fold = FoldPoseUITests.activeFolds(in: readout.label).first(where: { $0.width > $0.height }) else {
-            say("VOID fold: no active fold across the window (the Duo isn't half open, upright)"); throw XCTSkip("no fold")
+            say("VOID fold: no active fold across the window (the Duo isn't half open, upright)"); throw XCTSkip("NOT TESTED: no fold")
         }
         func gap(_ r: CGRect) -> Int { Int(max(fold.minY - r.maxY, r.minY - fold.maxY)) }
         func on(_ r: CGRect) -> String { r.intersects(fold) ? " ON THE FOLD" : "" }
@@ -884,7 +896,9 @@ final class ReplyBar59UITests: XCTestCase {
         let target = base57 ? "composer.text" : "composer.pill"
         let pill = el(target).frame, winW = app.windows.firstMatch.frame.width
         guard pill.width > 20, let shot = XCUIScreen.main.screenshot().image.cgImage else {
-            say("CONTRAST \(scheme) \(backdrop) VOID: no \(target) or no screenshot"); return
+            say("CONTRAST \(scheme) \(backdrop) VOID: no \(target) or no screenshot")
+            XCTFail("NOT TESTED: CONTRAST \(scheme) \(backdrop) VOID: no \(target) or no screenshot")
+            return
         }
         // Points to pixels by the screenshot's own width against the window's.
         let s = CGFloat(shot.width) / winW
@@ -894,7 +908,11 @@ final class ReplyBar59UITests: XCTestCase {
         let area = CGRect(x: pill.minX + lead, y: pill.midY - 10, width: min(150, pill.width - 2 * lead), height: 20)
         say("CONTRAST \(scheme) \(backdrop) target \(target) \(f(pill))")
         let px = CGRect(x: area.minX * s, y: area.minY * s, width: area.width * s, height: area.height * s).integral
-        guard let crop = shot.cropping(to: px) else { say("CONTRAST \(scheme) \(backdrop) VOID: no crop \(f(px))"); return }
+        guard let crop = shot.cropping(to: px) else {
+            say("CONTRAST \(scheme) \(backdrop) VOID: no crop \(f(px))")
+            XCTFail("NOT TESTED: CONTRAST \(scheme) \(backdrop) VOID: no crop \(f(px))")
+            return
+        }
         let w = crop.width, h = crop.height
         var bytes = [UInt8](repeating: 0, count: w * h * 4)
         let drawn: Bool = bytes.withUnsafeMutableBytes { buf in
@@ -904,7 +922,11 @@ final class ReplyBar59UITests: XCTestCase {
             ctx.draw(crop, in: CGRect(x: 0, y: 0, width: w, height: h))
             return true
         }
-        guard drawn, w * h > 0 else { say("CONTRAST \(scheme) \(backdrop) VOID: no pixels"); return }
+        guard drawn, w * h > 0 else {
+            say("CONTRAST \(scheme) \(backdrop) VOID: no pixels")
+            XCTFail("NOT TESTED: CONTRAST \(scheme) \(backdrop) VOID: no pixels")
+            return
+        }
         func lin(_ c: UInt8) -> Double { let v = Double(c) / 255; return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
         func lum(_ i: Int) -> Double { 0.2126 * lin(bytes[i]) + 0.7152 * lin(bytes[i + 1]) + 0.0722 * lin(bytes[i + 2]) }
         let pixels = (0..<(w * h)).map { (i: $0 * 4, l: lum($0 * 4)) }.sorted { $0.l < $1.l }
@@ -929,6 +951,7 @@ final class ReplyBar59UITests: XCTestCase {
             say("KEYBOARD probe \(n) base=\(base57 ? 57 : 59) dock \(f(el("chat.dock").frame)) \(keyboardRead)")
             try dismissKeyboard()
             say("TAPCLOSE probe \(n) base=\(base57 ? 57 : 59) closed=\(!keyboardUp)")
+            XCTAssertFalse(keyboardUp, "probe \(n): keyboard stayed up after dismiss")
         }
     }
 
@@ -942,7 +965,9 @@ final class ReplyBar59UITests: XCTestCase {
         let r = chip.frame.offsetBy(dx: -dock.minX, dy: -dock.minY)
         say("CHIP base=\(base57 ? 57 : 59) inDock=\(f(r)) label=\(chip.label)")
         chip.tap(); pause(0.8)
-        say("CHIP menu model=\(app.staticTexts["Model"].exists || app.buttons["Model"].exists)")
+        let menuShown = app.staticTexts["Model"].exists || app.buttons["Model"].exists
+        say("CHIP menu model=\(menuShown)")
+        XCTAssertTrue(menuShown, "model chip tap did not open Model menu")
         app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
     }
 
@@ -984,7 +1009,11 @@ final class ReplyBar59UITests: XCTestCase {
             say("PROBE MARK focus \(id) base=\(base57 ? 57 : 59) userRows=\(before)")
             if base57 { el("composer.text").tap(); pause(1.0) } else { focusFromPill() }
             let field = el("composer.text"), send = el("composer.send")
-            guard field.waitForExistence(timeout: 3) else { say("VOID probe \(id): no composer.text after the focus"); continue }
+            guard field.waitForExistence(timeout: 3) else {
+                say("VOID probe \(id): no composer.text after the focus")
+                XCTFail("NOT TESTED: VOID probe \(id): no composer.text after focus")
+                continue
+            }
             field.typeText("Hello \(id)")
             let typedAt = Date()
             if typedRead { say("PROBE \(id) typed: send=\(f(send.frame))") }
@@ -1009,6 +1038,7 @@ final class ReplyBar59UITests: XCTestCase {
                 }
             }
             say("PROBE \(id) result sent=\(sent) (the test's read; the runner's is the slash line)")
+            XCTAssertTrue(sent, "PROBE \(id): typed message did not send")
         }
         say("PROBE MARK end")
     }
@@ -1018,7 +1048,7 @@ final class ReplyBar59UITests: XCTestCase {
     /// While a reply runs, Send queues: the field clears, the message shows as queued (the strip, `queue.edit`), and the
     /// pill says "Sends after this reply". At the demo's normal speed, on 59 and 57: "Hello Q1" sent at A0's pace; once
     /// Stop shows (up to 2 s, the wait logged), the device's focus, "Later Q2" typed and composer.send tapped at A0's
-    /// pace. Three runs, each on its own launch. No assertion: the read is the app's lines naming "Later Q2".
+    /// pace. Three runs, each on its own launch.
     func testQueueProbe() throws {
         for run in 1...3 {
             try launch(); try openChat()
@@ -1026,7 +1056,11 @@ final class ReplyBar59UITests: XCTestCase {
             let field = el("composer.text"), send = el("composer.send"), stop = app.buttons["Stop"].firstMatch
             say("QUEUE MARK focus Q1 run \(run) base=\(base57 ? 57 : 59) userRows=\(users().count)")
             if base57 { field.tap(); pause(1.0) } else { focusFromPill() }
-            guard field.waitForExistence(timeout: 3) else { say("VOID queue run \(run): no composer.text for Q1"); continue }
+            guard field.waitForExistence(timeout: 3) else {
+                say("VOID queue run \(run): no composer.text for Q1")
+                XCTFail("NOT TESTED: VOID queue run \(run): no composer.text for Q1")
+                continue
+            }
             field.typeText("Hello Q1")
             send.tap()
             say("QUEUE MARK Q1 tapped run \(run)")
@@ -1034,17 +1068,31 @@ final class ReplyBar59UITests: XCTestCase {
             let running = stop.waitForExistence(timeout: 2)
             say("QUEUE run \(run) Stop \(running ? "came" : "did not come") after \(String(format: "%.2f", Date().timeIntervalSince(t0)))s")
             say("QUEUE run \(run) before Q2's focus: stop=\(stop.exists) queueMessage=\(app.buttons["Queue message"].firstMatch.exists) send=\(send.exists ? send.label : "-") pill=\(el("composer.pill").exists)")
+            guard running else {
+                XCTFail("NOT TESTED: VOID queue run \(run): Stop never appeared after Q1")
+                continue
+            }
             if base57 { field.tap(); pause(1.0) } else if el("composer.pill").exists { focusFromPill() } else { field.tap(); pause(1.0) }
-            guard field.waitForExistence(timeout: 3) else { say("VOID queue run \(run): no composer.text for Q2"); continue }
+            guard field.waitForExistence(timeout: 3) else {
+                say("VOID queue run \(run): no composer.text for Q2")
+                XCTFail("NOT TESTED: VOID queue run \(run): no composer.text for Q2")
+                continue
+            }
             field.typeText("Later Q2")
+            // The proof Q2 was taken: its queued row (the strip, queue.edit) or one more user row in the thread. An empty
+            // field proves nothing, as a field can clear without the message going anywhere.
+            let userRowsBeforeQ2 = users().count
             send.tap()
-            say("QUEUE MARK Q2 tapped run \(run)")
+            say("QUEUE MARK Q2 tapped run \(run) userRows=\(userRowsBeforeQ2)")
+            var queuedOrSent = false
             for s in [1.0, 3.0] {
                 pause(s == 1.0 ? 1.0 : 2.0)
                 let value = field.exists ? (field.value as? String ?? "?") : "(no field)"
                 let pill = el("composer.pill")
+                if el("queue.edit").exists || users().count > userRowsBeforeQ2 { queuedOrSent = true }
                 say("QUEUE run \(run) +\(Int(s))s field=\"\(value)\" strip=\(el("queue.edit").exists) pill=\(pill.exists) pillValue=\"\(pill.exists ? (pill.value as? String ?? "?") : "-")\" userRows=\(users().count) stop=\(stop.exists)")
             }
+            XCTAssertTrue(queuedOrSent, "QUEUE run \(run): Later Q2 was neither queued nor sent")
         }
         say("QUEUE MARK end")
     }
@@ -1060,7 +1108,10 @@ final class ReplyBar59UITests: XCTestCase {
     func testListGaps() throws {
         try launch()
         let sched = el("chats.scheduled")
-        guard sched.waitForExistence(timeout: 30) else { say("VOID gaps: no chats.scheduled"); return }
+        guard sched.waitForExistence(timeout: 30) else {
+            say("VOID gaps: no chats.scheduled")
+            throw XCTSkip("NOT TESTED: VOID gaps: no chats.scheduled")
+        }
         pause(1.0)
         let search = app.searchFields.firstMatch
         let schedCell = app.cells.containing(.any, identifier: "chats.scheduled").firstMatch
@@ -1078,17 +1129,23 @@ final class ReplyBar59UITests: XCTestCase {
         }
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "gaps-list"; shot.lifetime = .keepAlways; add(shot)
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Packing list' AND NOT (identifier BEGINSWITH 'chat.')")).firstMatch
-        guard row.exists else { say("GAPS no Packing list row"); return }
+        guard row.exists else {
+            say("GAPS no Packing list row")
+            throw XCTSkip("NOT TESTED: no Packing list row in Chats list")
+        }
         row.tap(); pause(1.5)
         // The row's cell in the list's own column; on a phone the pushed chat's header carries the same title, so
         // "list shown" needs that cell too (else the header reads as the row).
         let rowCell = listCell("Packing list", column: sc)
-        say("GAPS open row: list shown=\(rowCell.exists && row.isHittable) detail=\(el("composer.pill").exists || el("composer.text").exists) cell=\(rowCell.exists ? f(rowCell.frame) : "-") label=\(row.exists ? f(row.frame) : "-")")
+        let detailShown = el("composer.pill").exists || el("composer.text").exists
+        say("GAPS open row: list shown=\(rowCell.exists && row.isHittable) detail=\(detailShown) cell=\(rowCell.exists ? f(rowCell.frame) : "-") label=\(row.exists ? f(row.frame) : "-")")
         // The list's elements with isSelected: exactly the open chat's row beside a detail column. Only elements inside
         // one of the list's own cells (the Scheduled cell's x and width) count, so a symbol from another view on the iPad
         // or the chat's own view on the phone doesn't.
         say("GAPS selected in the list: \(selectedInList(column: sc))")
         let shot2 = XCTAttachment(screenshot: app.screenshot()); shot2.name = "gaps-open-row"; shot2.lifetime = .keepAlways; add(shot2)
+        XCTAssertNotNil(below, "NOT TESTED: no chat cell read below chats.scheduled")
+        XCTAssertTrue(detailShown, "tapping Packing list did not open chat detail")
     }
 
     /// The elements with isSelected inside the list's own cells (the column's x and width, on screen), as
@@ -1125,7 +1182,10 @@ final class ReplyBar59UITests: XCTestCase {
     func testChatListAudit() throws {
         try launch()
         let sched = el("chats.scheduled")
-        guard sched.waitForExistence(timeout: 30) else { say("VOID list audit: no chats.scheduled"); return }
+        guard sched.waitForExistence(timeout: 30) else {
+            say("VOID list audit: no chats.scheduled")
+            throw XCTSkip("NOT TESTED: VOID list audit: no chats.scheduled")
+        }
         pause(1.0)
         let schedCell = app.cells.containing(.any, identifier: "chats.scheduled").firstMatch
         let sc = schedCell.exists ? schedCell.frame : sched.frame
@@ -1144,7 +1204,10 @@ final class ReplyBar59UITests: XCTestCase {
         }
         audit("chatlist")
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Packing list' AND NOT (identifier BEGINSWITH 'chat.')")).firstMatch
-        guard row.exists else { say("VOID list audit: no Packing list row"); return }
+        guard row.exists else {
+            say("VOID list audit: no Packing list row")
+            throw XCTSkip("NOT TESTED: VOID list audit: no Packing list row")
+        }
         row.tap(); pause(1.5)
         let listShown = listCell("Packing list", column: sc).exists && row.isHittable   // the row's cell in the list's column
         say("AUDIT chatlist-open list shown=\(listShown) selected in the list: \(selectedInList(column: sc))")
@@ -1168,7 +1231,10 @@ final class ReplyBar59UITests: XCTestCase {
         for scheme in ["light", "dark"] {
             try launch(scheme: scheme)
             let sched = el("chats.scheduled")
-            guard sched.waitForExistence(timeout: 30) else { say("VOID open row \(scheme): no chats.scheduled"); return }
+            guard sched.waitForExistence(timeout: 30) else {
+                say("VOID open row \(scheme): no chats.scheduled")
+                throw XCTSkip("NOT TESTED: VOID open row \(scheme): no chats.scheduled")
+            }
             pause(1.0)
             let schedCell = app.cells.containing(.any, identifier: "chats.scheduled").firstMatch
             let sc = schedCell.exists ? schedCell.frame : sched.frame
@@ -1181,14 +1247,23 @@ final class ReplyBar59UITests: XCTestCase {
                 let a = XCTAttachment(screenshot: e.screenshot()); a.name = "openrow-\(scheme)-\(name)"; a.lifetime = .keepAlways; add(a)
             }
             let a = "Packing list", b = "Newsletter intro"
-            guard rowButton(a).exists else { say("VOID open row \(scheme): no \(a) row"); return }
+            guard rowButton(a).exists else {
+                say("VOID open row \(scheme): no \(a) row")
+                throw XCTSkip("NOT TESTED: VOID open row \(scheme): no \(a) row")
+            }
             rowButton(a).tap(); pause(1.5)
-            guard cell(a).exists, rowButton(a).isHittable else { say("VOID open row \(scheme): the chat covers the list here"); return }
+            guard cell(a).exists, rowButton(a).isHittable else {
+                say("VOID open row \(scheme): the chat covers the list here")
+                throw XCTSkip("NOT TESTED: VOID open row \(scheme): the chat covers the list here")
+            }
             let ca = cell(a)
             say("OPENROW \(scheme) A open: cell=\(ca.exists ? f(ca.frame) : "-") top of section=\(ca.exists && abs(ca.frame.minY - (app.cells.allElementsBoundByIndex.map { $0.frame }.filter { abs($0.minX - sc.minX) < 1 && abs($0.width - sc.width) < 1 && $0.minY > sc.maxY }.map { $0.minY }.min() ?? -1)) < 1) selected \(selectedInList(column: sc))")
             if ca.exists { say("OPENROW \(scheme) A open title \(titleContrast(in: ca.frame, name: "\(scheme)-A-open"))") }
             shoot(ca, "A-open")
-            guard rowButton(b).exists else { say("VOID open row \(scheme): no \(b) row"); return }
+            guard rowButton(b).exists else {
+                say("VOID open row \(scheme): no \(b) row")
+                throw XCTSkip("NOT TESTED: VOID open row \(scheme): no \(b) row")
+            }
             rowButton(b).tap(); pause(1.5)
             let cb = cell(b), ca2 = cell(a)
             say("OPENROW \(scheme) B open: cell=\(cb.exists ? f(cb.frame) : "-") selected \(selectedInList(column: sc))")
@@ -1240,13 +1315,18 @@ final class ReplyBar59UITests: XCTestCase {
         say("TRACK MARK focus base=\(base57 ? 57 : 59)")
         if base57 { el("composer.text").tap(); pause(1.0) } else { focusFromPill() }
         let field = el("composer.text"), send = el("composer.send")
-        guard field.waitForExistence(timeout: 3) else { say("VOID track: no composer.text after the focus"); return }
+        guard field.waitForExistence(timeout: 3) else {
+            say("VOID track: no composer.text after the focus")
+            throw XCTSkip("NOT TESTED: VOID track: no composer.text after the focus")
+        }
         field.typeText("H")
         let typedAt = Date()
         say("TRACK MARK typed")
         var n = 0
+        var sawSend = false
         while Date().timeIntervalSince(typedAt) < 1.5 {
             let at = Date()
+            if send.exists { sawSend = true }
             let where_ = send.exists ? f(send.frame) : "none"
             say("TRACK \(n) +\(String(format: "%.3f", at.timeIntervalSince(typedAt)))s send=\(where_)")
             n += 1
@@ -1254,6 +1334,8 @@ final class ReplyBar59UITests: XCTestCase {
             if spent < 0.1 { pause(0.1 - spent) }
         }
         say("TRACK MARK end samples=\(n)")
+        XCTAssertGreaterThan(n, 0, "NOT TESTED: no send-track samples collected")
+        XCTAssertTrue(sawSend, "composer.send never appeared within 1.5 s of typing")
     }
 }
 

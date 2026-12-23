@@ -90,8 +90,9 @@ final class RotationUITests: XCTestCase {
         app.buttons["gateway.save"].firstMatch.tap()
     }
 
+    @MainActor
     func testLandscapeWithTheKeyboardUpStaysResponsive() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         connectIfNeeded(url: url, token: token)
         let text = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup'")).firstMatch
         XCTAssertTrue(text.waitForExistence(timeout: 40), "the chat list never showed the mock's chats")
@@ -104,17 +105,17 @@ final class RotationUITests: XCTestCase {
         } else {
             text.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         }
-        let back = app.buttons["chat.back"].firstMatch
-        if !back.waitForExistence(timeout: 15) {
+        var foundBack = app.appBack(timeout: 15)
+        if foundBack == nil {
             shot("rotation-0-after-row-tap")
             let kinds = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup'")).allElementsBoundByIndex
                 .map { "\($0.elementType.rawValue)@\(Int($0.frame.midX)),\(Int($0.frame.midY))" }.joined(separator: " ")
             print("ROW-TYPES \(kinds) text=\(text.frame)")
             // A tap at the row's place on the screen, the way a finger lands.
             app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: text.frame.midX, dy: text.frame.midY)).tap()
-            _ = back.waitForExistence(timeout: 15)
+            foundBack = app.appBack(timeout: 15)
         }
-        XCTAssertTrue(back.exists, "the chat did not open")
+        let back = try XCTUnwrap(foundBack, "the chat did not open")
         // The composer is a UITextView inside a representable; it may surface as any element type.
         let field = app.descendants(matching: .any).matching(identifier: "composer.text").firstMatch
         if !field.waitForExistence(timeout: 20) { shot("rotation-0-no-composer") }

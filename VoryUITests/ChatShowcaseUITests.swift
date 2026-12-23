@@ -3,6 +3,7 @@ import XCTest
 /// Drives a full conversation against the mock gateway in Tools/mock-gateway and captures the
 /// chat surfaces: streaming, tool cards, the approval card, the finished transcript, the context
 /// sheet and the model picker. Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set.
+@MainActor
 final class ChatShowcaseUITests: XCTestCase {
     private var app: XCUIApplication!
     private lazy var shotDir: URL = {
@@ -86,7 +87,7 @@ final class ChatShowcaseUITests: XCTestCase {
     }
 
     func testFullConversation() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
 
         connectIfNeeded(url: url, token: token)
 
@@ -158,7 +159,7 @@ final class ChatShowcaseUITests: XCTestCase {
     /// Round six: instant open of a seeded chat, the tab bar straight after Back, the long-press
     /// peek, the tall info sheet with editable title, and the avatar picker on the profile card.
     func testRoundSixTour() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         connectIfNeeded(url: url, token: token)
         let newChat = app.buttons["chats.new"].firstMatch
         XCTAssertTrue(newChat.waitForExistence(timeout: 30))
@@ -172,10 +173,7 @@ final class ChatShowcaseUITests: XCTestCase {
         shot("20-chat-opened")
 
         // Back: the tab bar has to be there at once.
-        // The hidden navigation bar still has an (inert) "Back" button; use the glass one, by
-        // coordinate (an overlay button's AX tap can land on the scroll view under it).
-        let back = app.buttons["chat.back"].firstMatch
-        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        let back = try XCTUnwrap(app.appBack(timeout: 5), "no Back button")
         back.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         usleep(150_000); shot("21a-back-150ms")
         usleep(550_000); shot("21-after-back")
@@ -185,7 +183,7 @@ final class ChatShowcaseUITests: XCTestCase {
                 .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)))
             usleep(800_000); shot("21c-after-edge-swipe")
         }
-        XCTAssertTrue(app.tabBars.firstMatch.exists || app.buttons["Settings"].firstMatch.exists, "tab bar missing after Back")
+        XCTAssertNotNil(app.appTab("settings", title: "Settings", timeout: 5), "tab bar missing after Back")
 
         // Peek.
         XCTAssertTrue(row.waitForExistence(timeout: 10))
@@ -233,7 +231,7 @@ final class ChatShowcaseUITests: XCTestCase {
     /// System log with Show more, the maintenance section, the Bots empty state + room creation,
     /// and the tab bar editor. Assumes the gateway from testFullConversation is already saved.
     func testSettingsTour() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         connectIfNeeded(url: url, token: token)
         XCTAssertTrue(app.buttons["Settings"].firstMatch.waitForExistence(timeout: 40), "app should be past onboarding")
         app.buttons["Settings"].firstMatch.tap()

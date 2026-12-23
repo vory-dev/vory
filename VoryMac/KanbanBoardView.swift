@@ -20,12 +20,15 @@ struct MacBoardView: View {
 
     /// The gateway's board, else one handed in (previews and tests draw a board without a gateway).
     private let ownStore: KanbanStore?
-    private var store: KanbanStore? { ownStore ?? model.runtime?.kanban }
-    private var active: Bool { ownStore != nil || model.selectedTab == .kanban }
+    private let rt: GatewayRuntime?
+    private var store: KanbanStore? { ownStore ?? rt?.kanban }
+    /// In front, and not behind the app's lock: the keys, the menu's requests and the board's reading wait till it's open.
+    private var active: Bool { ownStore != nil || (model.selectedTab == .kanban && !model.lock.isLocked) }
     private var selectedTask: KanbanTask? { selectedID.flatMap { store?.board?.task(id: $0) } }
 
     /// `initialSelection`: a card whose inspector is open from the start (previews and tests).
-    init(store: KanbanStore? = nil, initialSelection: String? = nil) {
+    init(rt: GatewayRuntime? = nil, store: KanbanStore? = nil, initialSelection: String? = nil) {
+        self.rt = rt
         ownStore = store
         _selectedID = State(initialValue: initialSelection)
     }
@@ -42,14 +45,16 @@ struct MacBoardView: View {
         }
         .navigationTitle(store?.selectedBoardMeta?.displayName ?? "Board")
         .pageToolbar { toolbar }
-        .task(id: active) { await follow() }
-        .onChange(of: selectedID) { _, id in commands.selectedID = id }
+        // Again once the gateway has said that it has a board: until then there is nothing to read, and no live socket.
+        .task(id: [active, store?.isPresent == true]) { await follow() }
+        // From the start too: the menu would keep the card picked on the last gateway's board.
+        .onChange(of: selectedID, initial: true) { _, id in commands.selectedID = id }
         .onChange(of: commands.newTaskRequest) { _, _ in if active, store?.isPresent == true { showNew = true } }
         .onChange(of: commands.moveRequest) { _, r in if let r, active { Task { await moveSelected(by: r.direction) } } }
         .onChange(of: commands.openRequest) { _, _ in if active, let id = selectedID { openTaskID = id } }
-        .sheet(isPresented: $showNew) { KanbanNewTaskSheet { warning in if let warning { notice = warning } }.sheetFrame().withAppModel() }
+        .sheet(isPresented: $showNew) { KanbanNewTaskSheet(rt: rt) { warning in if let warning { notice = warning } }.sheetFrame().withAppModel() }
         .sheet(item: Binding(get: { openTaskID.map { OpenTask(id: $0) } }, set: { openTaskID = $0?.id })) { t in
-            KanbanTaskSheet(taskID: t.id, onOpenChat: { sid, profile in openTaskID = nil; openChat(sid, profile: profile) }).sheetFrame(.wide).withAppModel()
+            KanbanTaskSheet(store: store, taskID: t.id, onOpenChat: { sid, profile in openTaskID = nil; openChat(sid, profile: profile) }).sheetFrame(.wide).withAppModel()
         }
         .kanbanAsks(ask: $ask, answer: $answer, notice: $notice) { a in await answerAsk(a) }
     }
@@ -327,7 +332,7 @@ struct MacBoardView: View {
     }
 
     private func openChat(_ storedID: String, profile: String?) {
-        model.pendingRoute = PendingRoute(connectionID: model.runtime?.connection.id, storedSessionID: storedID, profile: profile?.isEmpty == false ? profile : nil)
+        model.pendingRoute = PendingRoute(connectionID: rt?.connection.id, storedSessionID: storedID, profile: profile?.isEmpty == false ? profile : nil)
         model.selectedTab = .chats
     }
 
@@ -470,7 +475,8 @@ private struct MacCardMenu: View {
         }
         if task.column != .done, task.column != .archived { Button { ask = .done(task) } label: { Label("Done…", systemImage: "checkmark") } }
         if task.isWorking { Button { ask = .stop(task) } label: { Label("Stop the Worker…", systemImage: "stop.circle") } }
-        if let sid = task.sessionId, !sid.isEmpty { Button { onOpenChat(sid, task.assignee) } label: { Label("Open Chat", systemImage: "bubble.left.and.bubble.right") } }
+        // The assignee isn't passed on: it does the task, and the chat is often another bot's (see `BoardChat`).
+        if task.sessionId?.isEmpty == false { Button { BoardChat.open(task, with: onOpenChat) } label: { Label("Open Chat", systemImage: "bubble.left.and.bubble.right") } }
         Divider()
         if task.column != .archived { Button { ask = .archive(task) } label: { Label("Archive…", systemImage: "archivebox") } }
         Button(role: .destructive) { ask = .delete(task) } label: { Label("Delete…", systemImage: "trash") }
@@ -487,6 +493,15 @@ private struct MacCardMenu: View {
 
     private func reassign(_ profile: String?) async {
         if !(await store.reassign(task, to: profile)), let e = store.lastError { notice = e }
+    }
+}
+
+/// Open Chat, on a card and in the inspector: the chat the task was made from.
+enum BoardChat {
+    /// It names no bot, so the gateway is asked whose chat it is. The assignee needn't be that bot, and a chat asked for
+    /// under another bot than its own can be moved to that one by the gateway.
+    static func open(_ task: KanbanTask, with onOpenChat: (String, String?) -> Void) {
+        if let chat = task.sessionId, !chat.isEmpty { onOpenChat(chat, nil) }
     }
 }
 
@@ -555,6 +570,9 @@ struct MacTaskInspector: View {
     var onOpenChat: (String, String?) -> Void
 
     @Environment(AppModel.self) private var model
+    @Environment(\.macPageShown) private var shown
+    /// Return saves the description only while the Board shows: the page stays mounted behind the others, and Return is theirs.
+    static func saveKey(shown: Bool) -> KeyboardShortcut? { shown ? .defaultAction : nil }
     @State private var detail: KanbanTaskDetail?
     @State private var error: String?
     @State private var comment = ""
@@ -639,8 +657,9 @@ struct MacTaskInspector: View {
             if t.isWorking || (t.sessionId?.isEmpty == false) {
                 Section {
                     HStack {
-                        if let sid = t.sessionId, !sid.isEmpty {
-                            Button { onOpenChat(sid, t.assignee) } label: { Label("Open Chat", systemImage: "bubble.left.and.bubble.right") }
+                        if t.sessionId?.isEmpty == false {
+                            // Not with the bot picked above, which does the task: the chat is often another bot's (see `BoardChat`).
+                            Button { BoardChat.open(t, with: onOpenChat) } label: { Label("Open Chat", systemImage: "bubble.left.and.bubble.right") }
                         }
                         if t.isWorking {
                             Button(role: .destructive) { ask = .stop(t) } label: { Label("Stop the Worker…", systemImage: "stop.circle") }
@@ -659,7 +678,7 @@ struct MacTaskInspector: View {
                     HStack {
                         Spacer()
                         Button("Cancel") { editingBody = false }
-                        Button("Save") { Task { await saveBody() } }.keyboardShortcut(.defaultAction)
+                        Button("Save") { Task { await saveBody() } }.keyboardShortcut(Self.saveKey(shown: shown))
                     }
                 } else if let b = t.body, !b.isEmpty {
                     MarkdownView(text: b)
@@ -707,7 +726,7 @@ struct MacTaskInspector: View {
                     }
                 }
                 DisclosureGroup("Worker log", isExpanded: $showLog) {
-                    if showLog { KanbanLogView(taskID: t.id, live: t.isWorking).frame(minHeight: 160, maxHeight: 320) }
+                    if showLog { KanbanLogView(store: store, taskID: t.id, live: t.isWorking).frame(minHeight: 160, maxHeight: 320) }
                 }
             }
             Section("Comments") {

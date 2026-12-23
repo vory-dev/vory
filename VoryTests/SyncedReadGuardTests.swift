@@ -50,7 +50,8 @@ import Testing
 
     // MARK: Removals while sync is off
 
-    @Test func aGatewayRemovedWhileSyncIsOffIsNotKeptForAPass() throws {
+    @Test func aGatewayRemovedWhileSyncIsOffIsNotKeptForAPass() async throws {
+        try await SharedSessionGate.run {
         try Self.withMemoryKeychain {
             let (defaults, name) = try Self.suite()
             defer { defaults.removePersistentDomain(forName: name) }
@@ -62,9 +63,11 @@ import Testing
             store.delete(id: two.id)
             #expect(store.removedHere.isEmpty, "removals were kept while no pass could take them")
         }
+        }
     }
 
-    @Test func aGatewayRemovedWhileSyncIsOnIsKeptOnceForThePass() throws {
+    @Test func aGatewayRemovedWhileSyncIsOnIsKeptOnceForThePass() async throws {
+        try await SharedSessionGate.run {
         try Self.withMemoryKeychain {
             let (defaults, name) = try Self.suite()
             defer { defaults.removePersistentDomain(forName: name) }
@@ -75,9 +78,11 @@ import Testing
             #expect(store.removedHere == [one.id])
             #expect(defaults.stringArray(forKey: "connections.removedHere") == [one.id.uuidString])
         }
+        }
     }
 
-    @Test func aLaunchWithSyncOffLetsAKeptRemovalGoOnceTheListCanBeRead() throws {
+    @Test func aLaunchWithSyncOffLetsAKeptRemovalGoOnceTheListCanBeRead() async throws {
+        try await SharedSessionGate.run {
         let (defaults, name) = try Self.suite()
         defer { defaults.removePersistentDomain(forName: name) }
         let kept = UUID()
@@ -88,11 +93,13 @@ import Testing
         #expect(locked.removedHere == [kept])
         let readable = ConnectionStore(defaults: defaults, connections: [])
         #expect(readable.removedHere.isEmpty, "a removal kept from before sync was turned off stayed")
+        }
     }
 
     // MARK: A synced read that fails
 
-    @Test func aFailedSyncedReadOnOneDeviceBringsNoRemovedGatewayBack() throws {
+    @Test func aFailedSyncedReadOnOneDeviceBringsNoRemovedGatewayBack() async throws {
+        try await SharedSessionGate.run {
         try Self.withMemoryKeychain {
             let phone = CloudGatewayTests.FakeStore(), mac = CloudGatewayTests.FakeStore()
             let (phoneDefaults, phoneName) = try Self.suite(), (macDefaults, macName) = try Self.suite()
@@ -120,9 +127,11 @@ import Testing
             #expect(CloudGateways.load().deleted[gone.id.uuidString] == 20, "the removal left iCloud")
             #expect(!CloudGateways.load().gateways.contains { $0.connection.id == gone.id })
         }
+        }
     }
 
-    @Test func aFailedSyncedReadKeepsTheRemovalMadeHereForTheNextPass() throws {
+    @Test func aFailedSyncedReadKeepsTheRemovalMadeHereForTheNextPass() async throws {
+        try await SharedSessionGate.run {
         try Self.withMemoryKeychain {
             let phone = CloudGatewayTests.FakeStore()
             let (defaults, name) = try Self.suite()
@@ -144,9 +153,11 @@ import Testing
             #expect(CloudGateways.load().deleted[only.id.uuidString] == 30)
             #expect(phone.removedHere.isEmpty)
         }
+        }
     }
 
-    @Test func aFailedSyncedReadLeavesEveryDevicesBackupAddresses() throws {
+    @Test func aFailedSyncedReadLeavesEveryDevicesBackupAddresses() async throws {
+        try await SharedSessionGate.run {
         try Self.withMemoryKeychain {
             let (defaults, name) = try Self.suite()
             defer { defaults.removePersistentDomain(forName: name) }
@@ -170,6 +181,7 @@ import Testing
             #expect(CloudAlternates.reconcile(store: store, defaults: defaults, now: 20).isEmpty)
             Keychain.forcedSyncedReadStatus = nil
             #expect(Self.savedBackups() == backups, "a pass that couldn't read iCloud wrote the backups over")
+        }
         }
     }
 }

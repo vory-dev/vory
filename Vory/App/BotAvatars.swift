@@ -87,19 +87,38 @@ enum BotAvatarStore {
         if case .studio(let shape, let eyes, _) = c { return BotAvatarChoice.studio(shape: shape, eyes: eyes, glass: true).raw }
         return raw
     }
+    /// A pick as it's drawn, the all-bots setting included. What's kept for the bot stays the pick itself.
+    static func drawn(_ choice: BotAvatarChoice, glassAll: Bool = glassAll) -> BotAvatarChoice {
+        BotAvatarChoice(raw: effective(choice.raw, glassAll: glassAll))
+    }
 
-    @MainActor static func set(_ choice: BotAvatarChoice, for profile: String) {
+    /// `gateway`: the one the bot is on (the gateway in use unless one is named).
+    @MainActor static func set(_ choice: BotAvatarChoice, for profile: String, gateway: UUID? = BotLookGateway.current) {
         // A look picked in the demo is the demo's only.
         if DemoLooks.keep(avatar: choice.raw, for: profile) { return }
         var map = stored()
-        map[BotLookGateway.key(profile)] = choice.raw
+        map[BotLookGateway.key(profile, gateway: gateway)] = choice.raw
         save(map)
+    }
+
+    #if DEBUG && os(macOS)
+    /// #708: set by the Mac unit-test host's guard (VoryMacApp.checkTestHost) before anything reads a photo. The host's photos
+    /// are in its run's own temporary folder: built unsigned it has no sandbox, and Application Support is then the one in the
+    /// home folder. Never set in a normal launch.
+    nonisolated(unsafe) static var photosForTestHost: URL?
+    #endif
+
+    /// Where the photos are kept.
+    static var photoFolder: URL? {
+        #if DEBUG && os(macOS)
+        if let photosForTestHost { return photosForTestHost }
+        #endif
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appending(path: "BotAvatars", directoryHint: .isDirectory)
     }
 
     /// A photo's file, by its key in the look maps: a bot's name, or "@<gateway>/<name>" for a gateway's own (#573).
     static func photoURL(forKey key: String) -> URL? {
-        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
-        let dir = base.appending(path: "BotAvatars", directoryHint: .isDirectory)
+        guard let dir = photoFolder else { return nil }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let safe = key.map { $0.isLetter || $0.isNumber ? String($0) : "_" }.joined()
         return dir.appending(path: "\(safe).jpg")
@@ -108,12 +127,25 @@ enum BotAvatarStore {
     /// The photo a bot shows on the gateway in use: its own when its look is its own there, else the one from before.
     static func photoURL(for profile: String) -> URL? { photoURL(forKey: BotLookGateway.readKey(in: stored(), for: profile)) }
 
-    /// A bot's photo, set on the gateway in use: kept as that gateway's own.
-    static func savePhoto(_ data: Data, for profile: String) throws { try savePhoto(data, forKey: BotLookGateway.key(profile)) }
+    /// A bot's photo, kept as its gateway's own (the gateway in use unless one is named).
+    static func savePhoto(_ data: Data, for profile: String, gateway: UUID? = BotLookGateway.current) throws {
+        try savePhoto(data, forKey: BotLookGateway.key(profile, gateway: gateway))
+    }
+
+    /// Keeps a photo picked for a bot of `gateway`, which can take a while to come. False, and nothing is kept, when another
+    /// gateway or the demo is in use by then: the page it was picked on has closed (#933).
+    static func keepPicked(_ data: Data, for profile: String, gateway: UUID?) throws -> Bool {
+        guard BotLookGateway.current == gateway else { return false }
+        try savePhoto(data, for: profile, gateway: gateway)
+        return true
+    }
 
     /// Downscales to 320 px and writes a JPEG; the same key's cached image is dropped.
-    static func savePhoto(_ data: Data, forKey key: String) throws {
-        guard let url = photoURL(forKey: key), let image = UIImage(data: data) else { throw CocoaError(.fileWriteUnknown) }
+    static func savePhoto(_ data: Data, forKey key: String) throws { try write(squared(data), forKey: key) }
+
+    /// A picked photo as it's kept: a JPEG, 320 px square.
+    static func squared(_ data: Data) throws -> Data {
+        guard let image = UIImage(data: data) else { throw CocoaError(.fileWriteUnknown) }
         let side: CGFloat = 320
         let scale = max(side / image.size.width, side / image.size.height)
         let target = CGSize(width: image.size.width * scale, height: image.size.height * scale)
@@ -122,6 +154,12 @@ enum BotAvatarStore {
             image.draw(in: CGRect(x: (side - target.width) / 2, y: (side - target.height) / 2, width: target.width, height: target.height))
         }
         guard let jpeg = squared.jpegData(compressionQuality: 0.85) else { throw CocoaError(.fileWriteUnknown) }
+        return jpeg
+    }
+
+    /// Keeps a photo that's squared already.
+    static func write(_ jpeg: Data, forKey key: String) throws {
+        guard let url = photoURL(forKey: key) else { throw CocoaError(.fileWriteUnknown) }
         try jpeg.write(to: url, options: .atomic)
         photoCache.removeObject(forKey: key as NSString)
         photoGen.bump()
@@ -144,9 +182,10 @@ enum BotAvatarStore {
         photoGen.bump()
     }
 
-    /// A bot's own photo on the gateway in use goes; one from before, which other gateways may show, stays.
-    static func removePhoto(for profile: String) {
-        let key = BotLookGateway.key(profile)
+    /// A bot's own photo on its gateway (the one in use unless one is named) goes; one from before, which other gateways may
+    /// show, stays.
+    static func removePhoto(for profile: String, gateway: UUID? = BotLookGateway.current) {
+        let key = BotLookGateway.key(profile, gateway: gateway)
         if let url = photoURL(forKey: key) { try? FileManager.default.removeItem(at: url) }
         photoCache.removeObject(forKey: key as NSString)
         photoGen.bump()
@@ -169,22 +208,30 @@ enum BotAvatarStore {
 struct CreatorStudio: View {
     @Environment(\.colorScheme) private var colorScheme
     var profile: String
+    /// The bot's gateway: what is picked here is kept for its bot, and never for one of the same name on another (#933).
+    let gateway: UUID?
     @Binding var choice: BotAvatarChoice
+    /// For a bot that isn't made yet: its color and photo are kept here, and nowhere else (#943).
+    var draft: Binding<BotLookDraft>? = nil
     @AppStorage(BotColors.storageKey) private var colorsRaw = ""
     @State private var custom: Color = .accentColor
     @State private var photoItem: PhotosPickerItem?
     @State private var photoError: String?
     @State private var photoVersion = 0
+    /// Counts the looks picked, so that a photo that comes late doesn't take the place of a later pick.
+    @State private var picks = 0
     @State private var tab: StudioTab = .body
     @AppStorage(BotAvatarStore.glassAllKey) private var glassAll = false
 
     enum StudioTab: String, CaseIterable { case body, eyes, colour }
 
-    private var hex: String { BotColors.hex(for: profile) }
+    private var hex: String { draft?.wrappedValue.hex(for: profile) ?? BotColors.hex(for: profile, gateway: gateway) }
     private var current: BotLookSpec { choice.spec(hex: hex) }
     private var shape: String { current.shape }
     private var eyes: String { current.eyes }
     private var glass: Bool { current.isGlass }
+    /// The look as the bot will show it, under "Liquid Glass for all bots" too. Only for the faces: `glass` is what's picked.
+    private var drawn: BotLookSpec { BotAvatarStore.drawn(choice, glassAll: glassAll).spec(hex: hex) }
 
     var body: some View {
         VStack(spacing: 14) {
@@ -198,21 +245,22 @@ struct CreatorStudio: View {
             switch tab {
             case .body:
                 grid(BotLookSpec.shapes, selected: shape, name: BotLookSpec.name(ofShape:)) { s in
-                    tile(BotLookSpec(shape: s, eyes: eyes, hex: hex, finish: current.finish), live: shape == s)
-                } pick: { choice = .studio(shape: $0, eyes: eyes, glass: glass) }
+                    tile(BotLookSpec(shape: s, eyes: eyes, hex: hex, finish: drawn.finish), live: shape == s)
+                } pick: { choose(.studio(shape: $0, eyes: eyes, glass: glass)) }
                 photoRow
             case .eyes:
                 grid(BotLookSpec.eyeStyles, selected: eyes, name: BotLookSpec.name(ofEyes:)) { e in
-                    tile(BotLookSpec(shape: shape, eyes: e, hex: hex, finish: current.finish), live: eyes == e)
-                } pick: { choice = .studio(shape: shape, eyes: $0, glass: glass) }
+                    tile(BotLookSpec(shape: shape, eyes: e, hex: hex, finish: drawn.finish), live: eyes == e)
+                } pick: { choose(.studio(shape: shape, eyes: $0, glass: glass)) }
             case .colour:
                 colourRow
             }
             glassRow
             HStack {
                 Button("Reset to default") {
-                    choice = .default
-                    BotColors.reset(for: profile)
+                    choose(.default)
+                    if let draft { draft.wrappedValue = BotLookDraft(); return }
+                    BotColors.reset(for: profile, gateway: gateway)
                     colorsRaw = String(data: (try? JSONEncoder().encode(BotColors.stored())) ?? Data(), encoding: .utf8) ?? ""
                 }
                 .font(.subheadline)
@@ -223,7 +271,7 @@ struct CreatorStudio: View {
         }
         .padding(.vertical, 6)
         .animation(.snappy, value: tab)
-        .onAppear { custom = BotColors.color(for: profile) }
+        .onAppear { custom = Color(hex: hex) ?? .accentColor }
     }
 
     /// A tile's face: the picked one lives and moves, the others are cached stills. Eighteen
@@ -278,10 +326,14 @@ struct CreatorStudio: View {
                 ColorPicker("", selection: $custom, supportsOpacity: false)
                     .labelsHidden()
                     .frame(width: 34, height: 34)
-                    .onChange(of: custom) { _, c in setColour(c.hexString) }
+                    .onChange(of: custom) { _, c in
+                        // The color set as the row appears again isn't a pick: a draft without one goes by the name.
+                        if draft != nil, c.hexString.uppercased() == hex.uppercased() { return }
+                        setColour(c.hexString)
+                    }
             }
             HStack(spacing: 14) {
-                BotFaceView(spec: current, size: 44, active: true)
+                BotFaceView(spec: drawn, size: 44, active: true)
                 Text("Color, body and eyes are used everywhere this bot appears: chats, the Island, notifications.")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -291,7 +343,7 @@ struct CreatorStudio: View {
     /// Beta: the bot as Liquid Glass, like the app icon. Real glass in the app; the Island and
     /// notifications get a painted version of it.
     private var glassRow: some View {
-        Toggle(isOn: Binding(get: { glass || glassAll }, set: { choice = .studio(shape: shape, eyes: eyes, glass: $0) })) {
+        Toggle(isOn: Binding(get: { glass || glassAll }, set: { choose(.studio(shape: shape, eyes: eyes, glass: $0)) })) {
             HStack(spacing: 10) {
                 BotFaceView(spec: BotLookSpec(shape: shape, eyes: eyes, hex: hex, finish: "glass"), size: 30, active: false)
                 VStack(alignment: .leading, spacing: 1) {
@@ -300,7 +352,7 @@ struct CreatorStudio: View {
                         Text("BETA").font(.caption2.weight(.bold)).padding(.horizontal, 5).padding(.vertical, 1)
                             .background(Capsule().fill(Color.vory.opacity(0.15))).foregroundStyle(Color.vory)
                     }
-                    Text(glassAll ? "On for every bot in Settings › Bots." : "The bot as a piece of glass, like the app icon.").font(.caption).foregroundStyle(.secondary)
+                    Text(glassAll ? "On for every bot in \(SettingsPage.bots.path)." : "The bot as a piece of glass, like the app icon.").font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
@@ -317,28 +369,47 @@ struct CreatorStudio: View {
             .buttonStyle(.plain).foregroundStyle(.tint)
             Spacer()
             if choice == .photo {
-                Button("Back to the bot") { BotAvatarStore.removePhoto(for: profile); choice = .studio(shape: shape, eyes: eyes, glass: glass) }
+                Button("Back to the bot") {
+                    if let draft { draft.wrappedValue.photo = nil } else { BotAvatarStore.removePhoto(for: profile, gateway: gateway) }
+                    choose(.studio(shape: shape, eyes: eyes, glass: glass))
+                }
                     .font(.subheadline)
                     .buttonStyle(.borderless)
             }
         }
         .onChange(of: photoItem) { _, item in
             guard let item else { return }
+            picks += 1
+            let mine = picks
             Task {
+                // Cleared for the same photo to be picked again, unless another one is loading by now.
+                defer { if mine == picks { photoItem = nil } }
                 do {
-                    guard let data = try await item.loadTransferable(type: Data.self) else { return }
-                    try BotAvatarStore.savePhoto(data, for: profile)
+                    let loaded = try await item.loadTransferable(type: Data.self)
+                    guard mine == picks, let data = loaded else { return }
+                    if let draft {
+                        draft.wrappedValue.photo = try BotAvatarStore.squared(data)
+                    } else {
+                        guard try BotAvatarStore.keepPicked(data, for: profile, gateway: gateway) else { return }
+                    }
                     photoVersion += 1
                     photoError = nil
                     choice = .photo
-                } catch { photoError = error.localizedDescription }
-                photoItem = nil
+                } catch { if mine == picks { photoError = error.localizedDescription } }
             }
         }
     }
 
+    /// A look picked by hand: a photo that is still loading is dropped for it. A color isn't one of these, it goes with any look.
+    private func choose(_ look: BotAvatarChoice) {
+        picks += 1
+        photoItem = nil
+        choice = look
+    }
+
     private func setColour(_ h: String) {
-        BotColors.set(hex: h, for: profile)
+        if let draft { draft.wrappedValue.color = h; return }
+        BotColors.set(hex: h, for: profile, gateway: gateway)
         colorsRaw = String(data: (try? JSONEncoder().encode(BotColors.stored())) ?? Data(), encoding: .utf8) ?? ""
     }
 }

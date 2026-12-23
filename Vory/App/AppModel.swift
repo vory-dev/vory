@@ -28,6 +28,21 @@ struct PendingRoute: Hashable, Sendable {
     var title: String?
     /// The tab to go back to when this chat closes (the way the compose circle's chats do).
     var returnTab: AppModel.AppTab?
+    /// From a notification that matches no gateway saved on this device: the one in use is asked for the chat.
+    var stray = false
+    /// Whether it says which gateway it's from. A Companion that was set up without an address for this device sends the one it
+    /// uses itself, which can be its own machine's: that says nothing here.
+    var namesItsGateway: Bool {
+        if connectionID != nil { return true }
+        guard let named = namedAddress else { return false }
+        guard let url = try? GatewayURL.normalize(named) else { return true }
+        return !CloudGateways.isLoopback(host: url.host)
+    }
+    /// The address it names, written as the saved ones are; nil when it names none or an empty one.
+    var namedAddress: String? {
+        guard let named = gateway?.trimmingCharacters(in: .whitespacesAndNewlines), !named.isEmpty else { return nil }
+        return (try? GatewayURL.normalize(named))?.description ?? named
+    }
 
     /// What Approve or Deny answers (`ChatSession.approvalToAnswer(named:)`): that and nothing
     /// else, or with none the chat's approval when it has just one.
@@ -72,35 +87,236 @@ final class AppModel {
     /// Signing a gateway in again by itself, after Face ID, from a sign-in this device was asked
     /// to remember, when the session runs out for good.
     let rememberedSignIn: RememberedSignInCoordinator
-    let lock = AppLock()
+    let lock: AppLock
     let push = PushRegistrar()
-    private(set) var runtime: GatewayRuntime?
-    var pendingRoute: PendingRoute?
-    /// The chat on screen right now (stored id), so a route to it (a Live Activity tap, a
-    /// notification) does not push a second copy of the same chat on top of it.
+    private(set) var runtime: GatewayRuntime? {
+        // Another gateway, or none any more: the chat on its way and the one open on Chats are the one before's. They don't
+        // stand in for a chat asked for on this one, which can have the same id (a gateway deleted and added again). A page
+        // that couldn't open its chat shows nothing of that gateway, and can still try again on this one. Not one that names
+        // a bot: it's a bot of the gateway before, and the page would ask for it here. What a button asked for there and
+        // nobody took yet opens nothing here either.
+        didSet {
+            guard oldValue !== runtime else { return }
+            if oldValue != nil { comingChat = nil; strayChat = strayAsked; dropButtonRequests() }
+            if let page = lastChatsPage, !page.openFailed || (oldValue != nil && page.route.profile?.isEmpty == false) { lastChatsPage?.gatewayLeft = true }
+        }
+    }
+    /// The bots chosen on More's pages and on Settings' Hermes setup pages, apart from the app's current one.
+    private let moreBots = PageBotStore(scope: .more)
+    private let hermesSetupBots = PageBotStore(scope: .hermesSetup)
+    func botStore(for scope: PageBotScope) -> PageBotStore { scope == .more ? moreBots : hermesSetupBots }
+    /// A chat asked for from outside the chat list (a link, a notification, Siri, the reopening at launch), waiting for
+    /// the list to take it (`takeRoute`).
+    var pendingRoute: PendingRoute? {
+        didSet { if pendingRoute != nil { strayChat = strayAsked } }
+    }
+    /// The chat asked for last, when a notification that matches no saved gateway asked for it: its page has words of its own
+    /// if the gateway in use doesn't have the chat (`ChatNotOpened`, #914). Until the chat came up (`chatCameUp`), or another
+    /// gateway is in use.
+    private(set) var strayChat: String?
+    /// The waiting request's chat, when such a notification asked for it.
+    private var strayAsked: String? { pendingRoute.flatMap { $0.stray ? $0.storedSessionID : nil } }
+    /// A stored chat is attached: the gateway in use has it, so a later failure has nothing to do with the notification.
+    func chatCameUp(_ id: String?) { if let id, id == strayChat { strayChat = nil } }
+    /// A chat asked for from outside that the list has opened and that isn't on screen yet: a stored one by its id (a link
+    /// and the reopening at launch ask for the same chat with different words), or a new one. The list sets it as it opens
+    /// one, and clears it as it opens anything else.
+    enum ComingChat: Equatable { case stored(String), new }
+    @ObservationIgnored var comingChat: ComingChat?
+    /// A chat was asked for and isn't on screen yet, waiting for the list or opened by it.
+    var chatIsComing: Bool {
+        pendingRoute != nil || newChatAsk != nil || comingChat != nil || newChatRequest != nil || newChatSheetRequest != nil || voiceChatRequest != nil
+    }
+
+    /// The waiting request, for the chat list to open now; nil when there is none, or its chat is on screen or on its way.
+    /// Whoever takes it clears it, so a list made anew (a fold, a turn) finds nothing left. The list asks when it appears
+    /// too: the Duo's tab view makes the Chats page when it's first shown, after the request was made. With no gateway up
+    /// the request waits: there is nothing to open the chat on yet. So it does while its own gateway takes over (`routeWaits`).
+    /// `path`: the Chats page's own, for the Mac, where its window holds it.
+    func takeRoute(gatewayUp: Bool, path: NavigationPath? = nil) -> PendingRoute? {
+        guard gatewayUp, !routeWaits, let r = pendingRoute else { return nil }
+        pendingRoute = nil
+        // The Chats page has that chat open, or the same one was asked for twice while it opens: a second copy used to land
+        // on top, and a confirmation asked there could go to the covered one. A chat that couldn't be opened is asked for
+        // again. One open on another tab's stack (Home's, a bot's) doesn't count: Chats comes to the front.
+        if let page = chatsPage(at: path ?? chatPath), !page.gatewayLeft, page.id == r.storedSessionID { return page.failed ? r : nil }
+        return comingChat == .stored(r.storedSessionID) ? nil : r
+    }
+
+    /// The notification whose gateway is being brought up (`ensureConnection`): from the tap until that gateway is in use, or
+    /// the try has ended without it.
+    private var bringingUp: PendingRoute?
+    /// The waiting request is for another gateway than the one in use, and that one is on its way: taken now, the chat would be
+    /// looked for on the wrong gateway (#907). The list watches this too, since a gateway is up before and after.
+    var routeWaits: Bool {
+        guard let r = pendingRoute, r == bringingUp, let target = gateway(for: r) else { return false }
+        return runtime?.connection.id != target.id
+    }
+    /// The gateway a request is for: the saved one it names, else the one in use. One that was deleted on this device isn't
+    /// saved, so its request doesn't wait.
+    private func gateway(for r: PendingRoute) -> GatewayConnection? { savedGateway(for: r) ?? store.active }
+    /// The saved gateway a request names, by its id here, its address or its backup address; nil when none is.
+    private func savedGateway(for r: PendingRoute) -> GatewayConnection? {
+        if let c = r.connectionID.flatMap({ store.connection(id: $0) }) { return c }
+        guard let named = r.namedAddress else { return nil }
+        return store.connections.first { $0.gateway.description == named } ?? store.connections.first { $0.alternate?.description == named }
+    }
+
+    /// The page in the Chats path that last showed a chat or said it couldn't open one. It outlives the page's time on show:
+    /// the Duo takes the page down while another tab is in front, and the path keeps its chat.
+    @ObservationIgnored private var lastChatsPage: ChatsPage?
+    @MainActor private struct ChatsPage {
+        let route: ChatRoute
+        /// The chat's id as its page came up, for when the chat itself is gone.
+        let shownID: String
+        weak var chat: ChatSession?
+        var openFailed = false
+        /// Its chat is of a gateway that isn't in use any more (`runtime`).
+        var gatewayLeft = false
+        /// New Chat put its chat into the page, in place of the one `route` names (#949). Only the page can tell: a chat's own
+        /// id can change too.
+        var hasNewChat = false
+        /// The saved gateway the page came up on, and the bot it shows, for when the chat itself is gone.
+        var connectionID: UUID?
+        var bot: String?
+        var id: String { chat?.storedID ?? shownID }
+        /// It shows "Could not open chat": there is no chat, or its attach failed and this device has none of its messages.
+        var failed: Bool { openFailed || (chat?.resumeError != nil && chat?.items.isEmpty == true) }
+    }
+    /// The page `path` ends with, once it has shown its chat or failed to; nil when the path ends with something else.
+    private func chatsPage(at path: NavigationPath) -> ChatsPage? {
+        guard let page = lastChatsPage, ChatNavigation.ends(path, with: page.route) else { return nil }
+        return page
+    }
+    /// Whether the page `path` ends with shows a chat of this bot on this gateway, in use or left meanwhile. With New Chat's in
+    /// it, the bot its route names is the one of the chat before: if New Chat's isn't known, it's no bot's. A bot it noted is one
+    /// of the gateway it came up on.
+    func showsChat(of bot: String, connectionID: UUID, path: NavigationPath) -> Bool {
+        guard let page = chatsPage(at: path) else { return false }
+        let gateway = page.chat?.runtime.connection.id ?? (page.gatewayLeft || page.bot != nil ? page.connectionID : runtime?.connection.id)
+        return gateway == connectionID && (page.chat?.profileName ?? page.bot ?? (page.hasNewChat ? nil : page.route.profile)) == bot
+    }
+    /// Something was opened on `path`. With the same words as the page before it (closed, and opened again), it's a page anew:
+    /// what that one showed, or that it failed, says nothing about this one, whose chat is on its way.
+    private func openedOnChats(_ path: NavigationPath) {
+        guard let route = chatsPage(at: path)?.route else { return }
+        lastChatsPage = ChatsPage(route: route, shownID: route.storedID ?? "", chat: nil, connectionID: runtime?.connection.id)
+    }
+
+    /// How often each stored chat was asked for again where it couldn't be opened: its page tries again at each change.
+    private(set) var openTries: [String: Int] = [:]
+    /// A chat page that couldn't open its chat. Only one in the Chats path (`inChats`) can be asked to try again. With New
+    /// Chat's in it (`isNewChats`) it isn't the chat `route` names that failed: that one gets a page anew. `bot` is New Chat's
+    /// then, if it's known.
+    func chatFailed(_ route: ChatRoute, inChats: Bool, isNewChats: Bool = false, bot: String? = nil) {
+        guard inChats, let id = route.storedID else { return }
+        lastChatsPage = ChatsPage(route: route, shownID: isNewChats ? "" : id, chat: nil, openFailed: true, hasNewChat: isNewChats,
+                                  connectionID: runtime?.connection.id, bot: bot)
+        // It isn't on its way any more.
+        if comingChat == .stored(id) { comingChat = nil }
+    }
+    /// The page the Chats path ends with couldn't open this chat, and tries again; false when it's no such page, or when the
+    /// chat is asked for with another bot than the page has.
+    func openAgain(_ route: ChatRoute?, path: NavigationPath? = nil) -> Bool {
+        guard let route, let id = route.storedID, let page = chatsPage(at: path ?? chatPath), page.failed, !page.gatewayLeft,
+              page.id == id, page.route.storedID == id, page.route.readOnly == route.readOnly,
+              route.profile == nil || route.profile == page.route.profile else { return false }
+        lastChatsPage?.openFailed = false
+        openTries[id, default: 0] += 1
+        return true
+    }
+    /// Opens a chat or a group chat on the Chats page's `path`: pushed over the list, or `beside` it in place of what is there.
+    /// A chat whose page is open already and couldn't open it isn't opened over that page: the page tries again. Beside the
+    /// list that is when the path stays the same; asked for in other words (its bot named, say) it gets a page anew. A chat
+    /// that's there beside the list stays as it is, in whatever words it's asked for: New Chat's has the words of the one before.
+    /// Not with another bot than it's with, nor read-only where it isn't or the other way round.
+    func openInChats(_ route: some Hashable, path: Binding<NavigationPath>, beside: Bool, coming: ComingChat? = nil) {
+        let was = path.wrappedValue
+        if var asked = route as? ChatRoute, asked.token == nil, let id = asked.storedID, let page = chatsPage(at: was) {
+            if beside, let chat = page.chat, chat.storedID == id, !page.failed, !page.gatewayLeft,
+               page.route.readOnly == asked.readOnly, asked.profile == nil || asked.profile == chat.profile { return }
+            // The page there has this chat from the gateway before, or New Chat put another into the page it had (#949): a page
+            // anew. In the same words it would stay the same page beside the list, so these are told apart.
+            if page.id == id ? page.gatewayLeft : page.hasNewChat && page.route.storedID == id {
+                asked.token = UUID()
+                openInChats(asked, path: path, beside: beside, coming: coming)
+                return
+            }
+        }
+        var next = was
+        if beside { ChatNavigation.select(route, in: &next) } else { ChatNavigation.push(route, onto: &next) }
+        if !beside || next == was, openAgain(route as? ChatRoute, path: was) { return }
+        // The path as it was: the page is there already, and nothing more is on its way.
+        guard next != was else { return }
+        path.wrappedValue = next
+        openedOnChats(next)
+        // After the path: changing it ends what was coming before (`chatPath`).
+        comingChat = coming
+    }
+
+    /// A chat was asked for since the launch (on the Mac, since the window before this one closed), from outside or with a
+    /// button, a new one or voice mode included: the chosen first screen stays behind it, also once the chat is on screen. The
+    /// reopening at launch doesn't count, nor an answer given on a notification without opening the app.
+    @ObservationIgnored var chatAsked = false
+    /// The chosen first screen (Open Vory on) comes to the front, unless a chat was asked for.
+    func openOnLaunchTab(_ tab: AppTab) {
+        if !chatAsked, selectedTab != tab { selectedTab = tab }
+    }
+    /// The chat on screen right now (stored id), on any tab's stack. A chat asked for goes by the Chats path instead
+    /// (`takeRoute`).
     var visibleChatID: String?
-    /// The chat on screen itself (a fresh one has no stored id yet), for the Mac's Chat menu:
-    /// Stop, Approve, Deny.
+    /// The chat on screen itself (a fresh one has no stored id yet): the one that came up last, on whichever tab.
     var visibleChat: ChatSession?
-    /// Each chat page on show, by the page's own id, in the order they appeared (`chatAppeared`, `chatGone`).
-    @ObservationIgnored private var shownPages: [ShownPage] = []
-    private struct ShownPage { let page: UUID; weak var chat: ChatSession? }
-    /// A chat page appearing: its chat is the one on screen.
-    func chatAppeared(_ chat: ChatSession, page: UUID) {
+    /// Each chat page on show, by the page's own id, in the order they appeared (`chatAppeared`, `chatGone`), with the tab it's
+    /// on: everywhere but on the Duo a page stays on show while another tab is in front.
+    private var shownPages: [ShownPage] = []
+    private struct ShownPage { let page: UUID; let tab: AppTab; weak var chat: ChatSession?; let chatsRoute: ChatRoute?; let isNewChats: Bool }
+    /// The chat in front: the one of the last page still up on the tab in front. None when that tab shows no chat, whatever is
+    /// left open on another one.
+    var chatInFront: ChatSession? { pageInFront?.chat }
+    /// That page only shows its chat: another bot's, opened from a notice.
+    var chatInFrontIsReadOnly: Bool { pageInFront?.chatsRoute?.readOnly == true }
+    private var pageInFront: ShownPage? { shownPages.last { $0.tab == selectedTab && $0.chat != nil } }
+    /// The page in the Chats path that shows its chat, from now on.
+    private func shownOnChats(_ page: ShownPage) {
+        guard let route = page.chatsRoute, let chat = page.chat else { return }
+        lastChatsPage = ChatsPage(route: route, shownID: chat.storedID, chat: chat, hasNewChat: page.isNewChats,
+                                  connectionID: chat.runtime.connection.id, bot: chat.profileName)
+        // Back in view after a switch, still with the chat of the gateway before.
+        if let runtime, chat.runtime !== runtime { lastChatsPage?.gatewayLeft = true }
+    }
+    /// A chat page appearing: its chat is the one on screen. `tab`: the page's own, not the one in front: a chat that takes a
+    /// while to open can appear behind another tab. `chatsRoute`: the page's route, when it stands in the Chats path.
+    /// Only there does it end what is coming: a chat shown on Home's stack or a bot's isn't the one the list opened.
+    /// `isNewChats`: New Chat put it into the page (`ChatStart.isNewChats`).
+    func chatAppeared(_ chat: ChatSession, page: UUID, tab: AppTab, chatsRoute: ChatRoute? = nil, isNewChats: Bool = false) {
         shownPages.removeAll { $0.page == page || $0.chat == nil }
-        shownPages.append(ShownPage(page: page, chat: chat))
+        let shown = ShownPage(page: page, tab: tab, chat: chat, chatsRoute: chatsRoute, isNewChats: isNewChats)
+        shownPages.append(shown)
         visibleChatID = chat.storedID
         visibleChat = chat
+        guard chatsRoute != nil else { return }
+        comingChat = nil
+        shownOnChats(shown)
     }
     /// A chat page going. Across a fold the page going and the page coming can show the same chat, in either order: while
     /// another page still shows it, it stays the chat on screen and this returns true. Cleared by the page going, the side
     /// strip's catchers went with it and More did nothing until another chat was opened (#615).
+    /// With another chat's page still up on the same tab, that chat is the one on screen: as one column turns to two, the page
+    /// under the open one comes up after it and goes again, and the open chat was no longer known to be there (#945). A chat
+    /// left open on another tab isn't on screen.
     @discardableResult
     func chatGone(_ chat: ChatSession, page: UUID) -> Bool {
+        let gone = shownPages.first { $0.page == page }, tab = gone?.tab
         shownPages.removeAll { $0.page == page || $0.chat == nil }
+        // The same for the page noted as the Chats path's last: with the covered one noted, the open chat got a second copy
+        // on top when it was asked for (#946). With no page left there the one going stays noted: the path keeps its chat.
+        if let route = gone?.chatsRoute, lastChatsPage?.route == route, lastChatsPage?.chat === chat,
+           let up = shownPages.last(where: { $0.chatsRoute != nil }) { shownOnChats(up) }
         if shownPages.contains(where: { $0.chat === chat }) { return true }
-        if visibleChatID == chat.storedID { visibleChatID = nil }
-        if visibleChat === chat { visibleChat = nil }
+        let stillUp = shownPages.last { $0.tab == tab }?.chat
+        if visibleChatID == chat.storedID { visibleChatID = stillUp?.storedID }
+        if visibleChat === chat { visibleChat = stillUp }
         return false
     }
     /// ⌘F on the Mac: put the cursor in the chat list's search field.
@@ -109,31 +325,62 @@ final class AppModel {
     /// approvals" is on: the chat shows it as a question and answers only on a yes.
     var approvalConfirm: ApprovalConfirm?
     var activationError: String?
-    var selectedTab: AppTab = .chats
+    var selectedTab: AppTab = .chats {
+        // What a button or Siri asked for on the tab before and nobody took yet isn't wanted any more: coming back opens
+        // nothing. Siri's own change to Chats comes before its ask.
+        didSet { if oldValue != selectedTab { dropButtonRequests(); dropNewChatAsk() } }
+    }
 
     /// Resolves the initial tab before the first `TabView` mounts so `UITabBarController` lands
     /// directly on the user's chosen launch tab with zero post-first-layout selection flip.
     nonisolated static func initialLaunchTab(
         defaults: UserDefaults = .standard,
-        hiddenTabs: Set<AppTab> = [.kanban]
+        hiddenTabs: Set<AppTab> = [.kanban],
+        isDuo: Bool? = nil
     ) -> AppTab {
-        var layoutRaw = defaults.string(forKey: TabLayout.storageKey)
-        if !defaults.bool(forKey: TabLayout.homeFirstAppliedKey) {
-            layoutRaw = TabLayout.default.encoded
+        let duo: Bool
+        #if os(iOS)
+        duo = isDuo ?? defaults.bool(forKey: DuoDeviceMemory.detectedKey)
+        #else
+        duo = false
+        #endif
+        let layout: TabLayout
+        // The old four stand only where the Home-first step can still run, which is off the Duo with Apple's bars off.
+        // With Apple's bars on, the bar shows the resolved layout, so the launch tab is read against it.
+        if !duo, !StockBars.enabled, !defaults.bool(forKey: TabLayout.homeFirstAppliedKey) {
+            layout = .default
+        } else {
+            layout = TabLayout.load(from: defaults, isDuo: duo)
         }
         let raw = defaults.string(forKey: "launchTab") ?? AppTab.chats.rawValue
         if let tab = AppTab(rawValue: raw),
-           TabLayout.parse(layoutRaw).visible().contains(tab),
+           layout.visible().contains(tab),
            !hiddenTabs.contains(tab) {
             return tab
         }
         return .chats
     }
+
+    /// The tab `vory://home` opens: Home when it is on this device's bar, else Chats.
+    nonisolated static func homeURLTarget(defaults: UserDefaults = .standard, isDuo: Bool) -> AppTab {
+        TabLayout.load(from: defaults, isDuo: isDuo).visible().contains(.dashboard) ? .dashboard : .chats
+    }
     /// The Chats tab's detail path: the chat (or group chat) open beside the list on a wide
     /// window, pushed over the list on a narrow one. Held here, not in a view, so folding the
     /// Duo or resizing an iPad window (the split view collapsing or expanding) keeps the open
     /// chat; the routes are Codable for the same reason.
-    var chatPath = NavigationPath()
+    var chatPath = NavigationPath() {
+        // Something else is open, or nothing: a chat that never came on screen (it couldn't be opened) isn't on its way any
+        // more, so the same one asked for again opens again. Back to a group chat counts too: its page never says it's on
+        // screen. Here, not in a view: a page made anew as the path changes would miss it.
+        didSet {
+            guard chatPath != oldValue else { return }
+            ChatStarts.shared.path(of: self, is: chatPath)
+            comingChat = nil
+            // A row's link and the compose sheet put their chat here themselves. Shorter is Back, to a page that is still there.
+            if chatPath.count >= oldValue.count { openedOnChats(chatPath) }
+        }
+    }
     /// The chat list's highlighted row (the open chat's selection id): in the model, not the
     /// list's own state, so a layout switch that rebuilds the list (the open Duo turned upright
     /// and back) keeps the highlight.
@@ -141,6 +388,16 @@ final class AppModel {
     /// The window is regular width (iPad, the open Duo): the chat list stands beside the open
     /// chat, and the tab bar stays while a chat is open. Set by the root from the size class.
     var wideLayout = false
+    /// The Chats page is a split view: a wide window, or the open Duo upright. Set by the root.
+    var chatsSplit = false
+    /// The split view's list stands over the chat, not beside it: the open Duo upright.
+    var chatsListOverlays: Bool { chatsSplit && !wideLayout }
+    /// That list is there now, over the chat or over the empty page. Set by the Chats page as it comes and goes.
+    var chatsListShows = false
+    /// An open chat with that list away has the window to itself: the Chats page takes the tab bar away then (`ChatsSplitPage`).
+    var chatHasChatsAlone: Bool { chatsListOverlays && !chatsListShows && !chatPath.isEmpty }
+    /// Counts the chats opened in the split view: a list that stands over the chat closes at each.
+    var chatsRowChosen = 0
     /// The tab bar stands as a vertical strip on a side edge (the closed iPhone Duo, the open
     /// Duo in landscape): nothing is reserved along the bottom then. Set by the root.
     var tabBarVertical = false
@@ -156,8 +413,13 @@ final class AppModel {
         guard let rt = runtime, push.registeredAt != nil else { companionUpdateAvailable = false; return }
         let probe = PushSetupModel()
         await probe.checkCompanion(runtime: rt)
-        companionUpdateAvailable = probe.updateAvailable
-        companionInstalledVersion = probe.installedVersion
+        guard runtime === rt else { return }   // another gateway was picked meanwhile
+        (companionUpdateAvailable, companionInstalledVersion) = Self.companionKnown((companionUpdateAvailable, companionInstalledVersion), after: probe)
+    }
+    /// What is known of the gateway's companion after a check: what it found, or what was known before if it couldn't read the
+    /// gateway. Taken for "not installed", one failed check ended the badges and had this app notify beside the Companion (#901).
+    static func companionKnown(_ known: (update: Bool, version: String?), after check: PushSetupModel) -> (update: Bool, version: String?) {
+        check.companionRead ? (check.updateAvailable, check.installedVersion) : known
     }
 
     enum AppTab: String, Hashable, CaseIterable, Sendable, Identifiable {
@@ -198,6 +460,16 @@ final class AppModel {
             }
         }
 
+        /// The tab's name on this device: the Settings tab is More on the iPhone Duo and with stock bars on.
+        func title(isDuo: Bool, stockBars: Bool = StockBars.enabled) -> String {
+            StockBars.usesMore(isDuo: isDuo, enabled: stockBars) && self == .settings ? "More" : title
+        }
+
+        /// The tab's icon on this device: the Settings tab uses ellipsis.circle on the iPhone Duo and with stock bars on.
+        func symbol(isDuo: Bool, stockBars: Bool = StockBars.enabled) -> String {
+            StockBars.usesMore(isDuo: isDuo, enabled: stockBars) && self == .settings ? "ellipsis.circle" : symbol
+        }
+
         /// Pages that exist only when the gateway has the plugin behind them.
         var needsPlugin: String? { self == .kanban ? "Kanban" : nil }
     }
@@ -206,40 +478,111 @@ final class AppModel {
     /// gateway). They stay in the saved layout and come back when the plugin does.
     var hiddenTabs: Set<AppTab> { runtime?.kanban.isPresent == true ? [] : [.kanban] }
 
-    /// Raised when the compose circle is tapped; the screen in front decides which bot the new
-    /// chat is with.
-    var newChatRequest: UUID?
+    /// Raised when the compose circle is tapped, and by `/new`: a fresh chat with that bot (nil: the one the list shows).
+    /// The screen in front takes it (`takeNewChatRequest`). The bot counts for this one chat (#937).
+    struct NewChatRequest { var profile: String? = nil; let id = UUID() }
+    var newChatRequest: NewChatRequest? { didSet { if newChatRequest != nil { buttonAsked(for: .newChat) } } }
     /// "Start voice mode" (Siri, a Shortcut, the Action Button): the next new chat starts hands-free.
     var voiceModeRequested = false
     private var voiceModeRequestedAt: Date?
     /// The request stands for a moment only: asked with no chat list to answer it (the Mac's
     /// window closed), it must not start voice mode on whatever chat opens an hour later.
     var voiceModeWanted: Bool { voiceModeRequested && Date().timeIntervalSince(voiceModeRequestedAt ?? .distantPast) < 20 }
+    /// The request goes to the new chat whose page opens, and no other chat gets it: until when it counts, or nil for none.
+    func takeVoiceMode() -> Date? {
+        guard voiceModeRequested else { return nil }
+        defer { voiceModeRequested = false }
+        return voiceModeWanted ? voiceModeRequestedAt?.addingTimeInterval(20) : nil
+    }
     func requestVoiceMode(profile: String? = nil) {
+        #if os(macOS)
+        if lock.isLocked { voiceAskedAtLock = (profile, .now); return }
+        #endif
         voiceModeRequested = true
         voiceModeRequestedAt = Date()
-        composeProfile = profile
-        selectedTab = .chats
-        // Launched for the intent, the chat list may still be mounting: a moment before it is asked.
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(500))
-            newChatRequest = UUID()
-        }
+        askForNewChat(profile: profile)
     }
+    #if os(macOS)
+    /// Voice mode asked for while the app was locked (Siri, a Shortcut): no chat is made and no microphone opened behind the lock.
+    @ObservationIgnored private var voiceAskedAtLock: (profile: String?, at: ContinuousClock.Instant)?
+    /// The lock has opened: what was asked for at it starts now. Only for a minute, so the microphone doesn't open by itself
+    /// long after.
+    func lockOpened(at now: ContinuousClock.Instant = .now) {
+        coverGone(at: now)
+        guard let ask = voiceAskedAtLock else { return }
+        voiceAskedAtLock = nil
+        if now - ask.at < .seconds(60) { requestVoiceMode(profile: ask.profile) }
+    }
+    #endif
     /// A new chat from Siri or a Shortcut, with the bot named or the default one (#310).
-    func requestNewChat(profile: String?) {
-        composeProfile = profile
+    func requestNewChat(profile: String?) { askForNewChat(profile: profile) }
+
+    /// A new chat asked for before the chat list may be there to start it, when, and the bot named for it.
+    struct NewChatAsk: Equatable { let at: Date; let profile: String? }
+    private(set) var newChatAsk: NewChatAsk?
+    private func askForNewChat(profile: String?) {
         selectedTab = .chats
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(500))
-            newChatRequest = UUID()
+        chatAsked = true
+        dropButtonRequests()
+        newChatAsk = NewChatAsk(at: Date(), profile: profile)
+    }
+    /// The new chat asked for, for the chat list to start now; nil when there is none. Whoever takes it clears it. It waits
+    /// for the list to be made and for a gateway, 20 seconds at most, and is dropped when another page is in front by
+    /// then, with the voice mode asked for beside it: no blank chat and no voice mode starts by itself later.
+    func takeNewChat(gatewayUp: Bool, now: Date = Date()) -> NewChatAsk? {
+        guard let ask = newChatAsk else { return nil }
+        guard selectedTab == .chats, now.timeIntervalSince(ask.at) < 20 else {
+            dropNewChatAsk()
+            return nil
         }
+        guard gatewayUp else { return nil }
+        newChatAsk = nil
+        return ask
+    }
+    private func dropNewChatAsk() {
+        guard newChatAsk != nil else { return }
+        newChatAsk = nil
+        voiceModeRequested = false
+    }
+
+    /// Words a Shortcut carries into the fresh chat it opens ("Ask in a New Chat", #875): sent
+    /// as its first message when sendImmediately, else left in the composer.
+    struct NewChatHandoff { var text: String; var sendImmediately: Bool }
+    private var newChatHandoff: NewChatHandoff?
+    private var newChatHandoffAt: Date?
+    /// The carried words, taken once and only for the request that set them: asked with no chat
+    /// list to answer it (the Mac's window closed), they must not fill whatever chat opens an
+    /// hour later — the same moment rule `voiceModeWanted` keeps.
+    func takeNewChatHandoff() -> NewChatHandoff? {
+        defer { newChatHandoff = nil; newChatHandoffAt = nil }
+        guard let handoff = newChatHandoff, Date().timeIntervalSince(newChatHandoffAt ?? .distantPast) < 20 else { return nil }
+        return handoff
+    }
+    /// A new chat from the "Ask in a New Chat" Shortcut (#875): the lane Siri's New Chat takes (`askForNewChat`), with
+    /// the trimmed text waiting in the composer or going out at once.
+    /// Under the lock's cover no chat is made and no word goes into one: the words wait until the cover has gone
+    /// (`coverGone`).
+    func requestNewChat(profile: String?, message: String, sendImmediately: Bool) {
+        if lock.isCovered { newChatAskedUnderCover = (profile, message, sendImmediately, .now); return }
+        newChatHandoff = NewChatHandoff(text: message, sendImmediately: sendImmediately)
+        newChatHandoffAt = Date()
+        askForNewChat(profile: profile)
+    }
+    /// A new chat with a Shortcut's words, asked for while the lock's cover was up.
+    @ObservationIgnored private var newChatAskedUnderCover: (profile: String?, message: String, sendImmediately: Bool, at: ContinuousClock.Instant)?
+    /// The lock's cover has gone: the new chat asked for under it opens now with its words, if it was asked for less than a
+    /// minute ago. Later, nothing opens by itself.
+    func coverGone(at now: ContinuousClock.Instant = .now) {
+        guard !lock.isCovered, let ask = newChatAskedUnderCover else { return }
+        newChatAskedUnderCover = nil
+        if now - ask.at < .seconds(60) { requestNewChat(profile: ask.profile, message: ask.message, sendImmediately: ask.sendImmediately) }
     }
 
     /// One of the recent chats, from Siri, a Shortcut or Spotlight (#310), or from Home's Pick up
-    /// (#378), which comes back to Home when the chat closes.
-    func openStoredChat(id: String, profile: String?, title: String? = nil, returningTo back: AppTab? = nil) {
+    /// (#378), which comes back to Home when the chat closes. `reopening`: the chat left open, opened again at launch.
+    func openStoredChat(id: String, profile: String?, title: String? = nil, returningTo back: AppTab? = nil, reopening: Bool = false) {
         selectedTab = .chats
+        if !reopening { chatAsked = true }
         pendingRoute = PendingRoute(connectionID: runtime?.connection.id, storedSessionID: id, profile: profile?.isEmpty == false ? profile : nil,
                                     title: title, returnTab: back)
     }
@@ -248,17 +591,49 @@ final class AppModel {
     struct ChatStepRequest { let direction: Int; let id = UUID() }
     var chatStepRequest: ChatStepRequest?
     /// The compose circle held down: the full New Message sheet instead of a fresh chat.
-    var newChatSheetRequest: UUID?
+    var newChatSheetRequest: UUID? { didSet { if newChatSheetRequest != nil { buttonAsked(for: .newMessage) } } }
     /// The mic circle beside it (or a bot picked under it): a fresh chat with that bot (nil:
     /// the selected one), straight into voice mode (#237).
     struct VoiceChatRequest { let profile: String?; let id = UUID() }
-    var voiceChatRequest: VoiceChatRequest?
+    var voiceChatRequest: VoiceChatRequest? { didSet { if voiceChatRequest != nil { buttonAsked(for: .voiceChat) } } }
+
+    /// These three, which a button asks for on the tab in front: whoever asks for another tab goes there first.
+    private enum ButtonRequest { case newChat, newMessage, voiceChat }
+    @ObservationIgnored private var buttonAskedAt = Date.distantPast
+    /// The newest counts: the other two are dropped, and a new chat Siri asked for that still waits.
+    private func buttonAsked(for request: ButtonRequest) {
+        buttonAskedAt = Date()
+        chatAsked = true
+        dropButtonRequests(but: request)
+        dropNewChatAsk()
+    }
+    /// What a button asked for, for the page that answers on `tab` to do now; nil when another tab is in front. The page may
+    /// be made only after the tap, so the chat list also looks as it appears. Whoever takes a request clears it, another tab
+    /// drops it, and so do 20 seconds (the Mac's window closed, then opened again): one tap opens one chat, and none opens by
+    /// itself later.
+    private func take<Request>(_ request: Request?, on tab: AppTab, now: Date) -> Request? {
+        guard let request, selectedTab == tab else { return nil }
+        dropButtonRequests()
+        return now.timeIntervalSince(buttonAskedAt) < 20 ? request : nil
+    }
+    /// Only what is set is written: every write runs whoever reads it again, also nil over nil.
+    private func dropButtonRequests(but kept: ButtonRequest? = nil) {
+        if kept != .newChat, newChatRequest != nil { newChatRequest = nil }
+        if kept != .newMessage, newChatSheetRequest != nil { newChatSheetRequest = nil }
+        if kept != .voiceChat, voiceChatRequest != nil { voiceChatRequest = nil }
+    }
+    func takeNewChatRequest(on tab: AppTab, now: Date = Date()) -> NewChatRequest? { take(newChatRequest, on: tab, now: now) }
+    func takeNewChatSheetRequest(now: Date = Date()) -> Bool { take(newChatSheetRequest, on: .chats, now: now) != nil }
+    func takeVoiceChatRequest(now: Date = Date()) -> VoiceChatRequest? { take(voiceChatRequest, on: .chats, now: now) }
     /// The tab the compose circle was tapped on when that was not Chats: the chat opens on
     /// Chats, and that tab comes back once the chat (or the sheet) is closed. Cleared by any
     /// other way of opening a chat and by a tap on the bar.
     var composeReturnTab: AppTab?
-    /// The bot's page in front, if any, so compose there starts a chat with that bot.
+    /// The bot whose page is open on Bots, if any; that page sets and clears it. It can stay open behind another tab, so ask
+    /// `botInFront` (#937).
     var composeProfile: String?
+    /// The bot whose page is in front, if any, so compose there starts a chat with that bot.
+    var botInFront: String? { selectedTab == .bots ? composeProfile : nil }
     /// The custom tab bar hides while a chat is open on the Chats tab (path-driven, instant)…
     var chatsPathOpen = false
     /// How far an interactive back swipe has pulled the chat away (0 to 1): while the bar is
@@ -305,12 +680,12 @@ final class AppModel {
         return rt.selectedProfile
     }
     /// A chat stands over the list (one column: the phone, the closed Duo, a narrow window)
-    /// rather than beside it.
+    /// rather than in a column of its own.
     private var chatCoversList: Bool {
         #if os(macOS)
         false
         #else
-        !wideLayout
+        !wideLayout && !chatsSplit
         #endif
     }
     /// …and while any view marked `hidesTabBar()` is on screen on that tab. Counted per tab: a
@@ -336,18 +711,19 @@ final class AppModel {
     var chatsOnScreen = 0
     /// Of those, group chats: they keep their own header, and the morph bar steps aside.
     var roomsOnScreen = 0
-    /// Whether the pages make room for the bar along their edge right now.
-    var tabBarReserved: Bool { !isDuo && !tabBarHidden && !(selectedTab == .chats && !wideLayout && chatsOnScreen > 0) }
-    /// `tabBarReserved` with no keyboard up: the room the bar takes at rest. A chat's message bar rests above it and rides
+    /// Whether the pages make room for the custom floating bar along their edge right now.
+    var tabBarReserved: Bool { !StockBars.usesMore(isDuo: isDuo) && !tabBarHidden && !(selectedTab == .chats && !wideLayout && chatsOnScreen > 0) }
+    /// `tabBarReserved` with no keyboard up: the room the custom bar takes at rest. A chat's message bar rests above it and rides
     /// the keyboard from there (#777), so its rest place doesn't switch as the keyboard comes and goes.
     var tabBarReservedAtRest: Bool {
         let hidden = (selectedTab == .chats && chatsPathOpen && !wideLayout) || (tabBarHiders[selectedTab] ?? 0) > 0
-        return !isDuo && !hidden && !(selectedTab == .chats && !wideLayout && chatsOnScreen > 0)
+        return !StockBars.usesMore(isDuo: isDuo) && !hidden && !(selectedTab == .chats && !wideLayout && chatsOnScreen > 0)
     }
 
-    init() {
-        let store = ConnectionStore()
+    /// `store`: the saved gateways, `lock`: the app's own lock (tests give their own).
+    init(store: ConnectionStore = ConnectionStore(), lock: AppLock = AppLock()) {
         self.store = store
+        self.lock = lock
         rememberedSignIn = RememberedSignInCoordinator(vault: store.remembered)
         rememberedSignIn.canPromptNow = { [weak self] in self?.canAskForSignInNow ?? false }
         // Settings, looks and gateways through the person's iCloud (it reads nothing until the
@@ -366,7 +742,7 @@ final class AppModel {
         selectedTab = Self.initialLaunchTab(defaults: .standard, hiddenTabs: [.kanban])
         if DuoDeviceMemory.shared.isRemembered {
             let launchGeo = DuoDeviceMemory.shared.launchGeometry()
-            if launchGeo.seeded, VoryTabBar.statusStrip(launchGeo.safeArea) != nil {
+            if launchGeo.seeded, StatusStrip.side(of: launchGeo.safeArea) != nil {
                 tabBarVertical = true
             }
         }
@@ -389,6 +765,20 @@ final class AppModel {
         NotificationCenter.default.addObserver(forName: .hermesMessageSent, object: nil, queue: .main) { [weak self] n in
             let chat = n.object as? ChatSession
             Task { @MainActor in await self?.messageSent(on: chat) }
+        }
+        // A deleted bot's chat goes back to the list, and only its own. Here, not in a view: Bots can be the tab in front.
+        // The Mac's window has its path itself.
+        NotificationCenter.default.addObserver(forName: .hermesBotDeleted, object: nil, queue: .main) { [weak self] n in
+            guard let bot = n.userInfo?["name"] as? String, let connectionID = n.userInfo?["connectionID"] as? UUID else { return }
+            let sender = n.object as? GatewayRuntime
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.showsChat(of: bot, connectionID: connectionID, path: self.chatPath) { self.chatPath = NavigationPath() }
+                if let again = BotDelete.needsList(self.runtime, after: sender, on: connectionID) {
+                    // Once everyone has heard of it: a chat that doesn't know its bot goes by the current one.
+                    Task { BotDelete.takeOff(bot, from: again); await again.loadProfiles() }
+                }
+            }
         }
         #if os(iOS)
         // Started while the phone was locked (a watch message, a notification, the backup task),
@@ -482,7 +872,8 @@ final class AppModel {
         if HandsFreeSession.shared.chat?.runtime.isEphemeral == true { HandsFreeSession.shared.end() }
         // What it showed outside the app goes too: its turns' Live Activities and its notifications; and its drafts.
         DemoLeftovers.takeAway()
-        ComposerDrafts.forgetDemo()
+        ComposerDrafts.forgetDemo(runtime)
+        ChatViewMemory.forgetWords()
         await deactivate()
         DemoTraces.sweep()
         DemoTraces.sweepKeychain(store: store)
@@ -545,16 +936,27 @@ final class AppModel {
     }
     @ObservationIgnored private var askingDemoNotifications = false
     #if DEBUG
+    /// The units' gateway in use, on a wire of their own (#936). DEBUG only, checked absent from Release at each cut.
+    func takeForTests(_ rt: GatewayRuntime?) { runtime = rt }
     /// The tests' stand-in for the system's question (#501), which in the unit-test host would put an alert up that
     /// nothing answers; it can take its time, as the system's can. DEBUG only, checked absent from Release at each cut.
     nonisolated(unsafe) static var demoNotificationsAskForTests: (() async -> Void)?
     /// The units' stand-in for `activate`'s runtime (#632): set, a gateway past the demo's guard is handed to it and no
     /// runtime starts, so nothing connects and nothing is written. DEBUG only, checked absent from Release at each cut.
     static var activateStandInForTests: ((GatewayConnection) -> Void)?
+    /// The units' gateway in use, one that was never started: nothing connects on its own. DEBUG only.
+    func useForTests(_ rt: GatewayRuntime?) { runtime = rt }
+    /// #708: activateSavedConnection returned at the unit-test host's guard. DEBUG only.
+    @ObservationIgnored private(set) var savedConnectionSkipped = false
     #endif
 
     func activateSavedConnection() async {
-        guard !Self.isUnitTestHost else { return }
+        guard !Self.isUnitTestHost else {
+            #if DEBUG
+            savedConnectionSkipped = true
+            #endif
+            return
+        }
         if let c = store.active { await activate(c) }
     }
 
@@ -631,7 +1033,7 @@ final class AppModel {
     }
 
     func activate(_ connection: GatewayConnection) async {
-        // Another gateway while the demo runs (Settings › Gateways, the chat list's Switch gateway, a handoff, a gateway
+        // Another gateway while the demo runs (Settings › Gateways and Status, the chat list's Switch gateway, a handoff, a gateway
         // saved or signed in to): the demo is left as Leave demo leaves it, its cards, notifications, drafts and traces
         // going with it (#632), then that gateway comes. Setting the gateway in use alone dropped the demo with all of
         // those left. `endDemo` activates once the demo is gone, so this never comes back here.
@@ -645,6 +1047,8 @@ final class AppModel {
             await rt.stop()
         }
         store.activeConnectionID = connection.id
+        // What was known of the last gateway's Companion isn't this one's: a check that fails here would keep it.
+        companionUpdateAvailable = false; companionInstalledVersion = nil
         // The demo's bots wear its looks while it runs, in memory only.
         DemoLooks.set(on: connection.isDemo)
         // Bots' looks are this gateway's own from here, else the ones from before (#573).
@@ -688,7 +1092,7 @@ final class AppModel {
         guard url.scheme == "vory" else { return }
         if url.host == "home" {
             // From the Overview widget: Home when it is on the bar, else Chats.
-            selectedTab = TabLayout.parse(UserDefaults.standard.string(forKey: TabLayout.storageKey)).visible().contains(.dashboard) ? .dashboard : .chats
+            selectedTab = Self.homeURLTarget(defaults: .standard, isDuo: isDuo)
             return
         }
         if url.host == "voice" {
@@ -706,11 +1110,13 @@ final class AppModel {
             // A link without its bot stays without one: the chat's owner is then asked of the
             // gateway when it opens, rather than taken from whichever bot is selected.
             pendingRoute = PendingRoute(connectionID: runtime?.connection.id, storedSessionID: id, profile: profile?.isEmpty == false ? profile : nil)
+            chatAsked = true
         }
         // From the Live Activity's Approve / Deny: open the chat on its card and apply the choice.
         if url.host == "approval", var r = PendingRoute(approvalURL: url) {
             r.connectionID = runtime?.connection.id
             pendingRoute = r
+            chatAsked = true
             Task { await ensureConnection(for: r) }
         }
     }
@@ -756,6 +1162,8 @@ final class AppModel {
     func deactivate() async {
         await runtime?.stop()
         runtime = nil
+        // What was known of its Companion goes with it.
+        companionUpdateAvailable = false; companionInstalledVersion = nil
         DemoLooks.set(on: false)
         BotLookGateway.current = nil
         ChatListPrefs.shared.inDemo = false
@@ -778,10 +1186,18 @@ final class AppModel {
         Keychain.delete(account: WidgetSnapshot.account)
         Keychain.delete(account: "push.nse.last")
         BotAvatarStore.removeAllPhotos()
+        TranscriptCache.clearAll()
+        ChatViewMemory.forgetWords()
         if let domain = Bundle.main.bundleIdentifier { UserDefaults.standard.removePersistentDomain(forName: domain) }
         lock.isEnabled = false
         selectedTab = .chats
         pendingRoute = nil
+        bringingUp = nil
+        comingChat = nil
+        newChatAsk = nil
+        openTries = [:]
+        lastChatsPage = nil
+        chatAsked = false
         shownPages.removeAll()
         visibleChat = nil
         visibleChatID = nil
@@ -796,6 +1212,7 @@ final class AppModel {
         // time): once they are gone, wipe once more so the start really is clean.
         try? await Task.sleep(for: .milliseconds(500))
         if let domain = Bundle.main.bundleIdentifier { UserDefaults.standard.removePersistentDomain(forName: domain) }
+        TranscriptCache.clearAll()
         sync.resumeAfterReset()
     }
 
@@ -807,6 +1224,8 @@ final class AppModel {
         store.delete(id: id)
         // Home's last numbers and chats go with their gateway (`HomeCache`, #720).
         HomeCache.forget(connection: id)
+        // And the chats this device kept from it.
+        TranscriptCache.clear(connection: id)
         if let next = store.active { await activate(next) }
         #if os(iOS)
         WatchSync.shared.push(store: store)
@@ -819,12 +1238,27 @@ final class AppModel {
         guard var r = PendingRoute(notification: userInfo) else { return }
         r.action = action
         r.replyText = replyText
-        pendingRoute = r
-        selectedTab = .chats
-        Task { await ensureConnection(for: r) }
+        // Naming none, with just one saved here, it's from that one as far as anyone can tell.
+        r.stray = savedGateway(for: r) == nil && (r.namesItsGateway || store.connections.count > 1)
+        // Answered without opening the app: the page the person left stays in front (#911).
+        let opens = Self.opensApp(action: action, confirms: ApprovalConfirm.isOn)
+        if opens { bringingUp = r; showOnChats(r) }
+        routing = Task { await ensureConnection(for: r, shown: opens) }
+    }
+    /// What the last notification set off, its gateway's start included. The tests wait for its end.
+    @ObservationIgnored private(set) var routing: Task<Void, Never>?
+
+    /// Asks the Chats list for a notification's chat, and turns to it.
+    private func showOnChats(_ r: PendingRoute) { pendingRoute = r; selectedTab = .chats; chatAsked = true }
+
+    /// Whether a notification answered this way opens the app: tapped, it does. A reply goes out without it, and so does
+    /// an Approve or a Deny unless it's confirmed in the chat (`LocalNotifier.registerCategories`).
+    nonisolated static func opensApp(action: String?, confirms: Bool) -> Bool {
+        action == nil || (confirms && action != LocalNotifier.replyAction)
     }
 
-    private func ensureConnection(for r: PendingRoute) async {
+    /// `shown`: its chat is asked for already. If not, it is once the answer couldn't be given, so the person finds out.
+    private func ensureConnection(for r: PendingRoute, shown: Bool = true) async {
         // Launched in the background for a notification action: keep the process alive long enough
         // to connect and send, and bring the saved gateway up first.
         #if os(iOS)
@@ -832,11 +1266,16 @@ final class AppModel {
         defer { time.end() }
         #endif
         if runtime == nil { await activateSavedConnection() }
-        let target: GatewayConnection? = r.connectionID.flatMap { store.connection(id: $0) }
-            ?? store.connections.first { c in r.gateway.map { c.gateway.description == $0 } ?? false }
-            ?? store.active
+        let target = gateway(for: r)
+        if let target, runtime?.connection.id != target.id { await activate(target) }
+        // Up, or not coming: the request doesn't wait any longer. A later one has its own.
+        if bringingUp == r { bringingUp = nil }
         guard let target else { return }
-        if runtime?.connection.id != target.id { await activate(target) }
+        // Another one was picked meanwhile: the chat isn't looked for there, and nothing is sent or answered there.
+        if let rt = runtime, rt.connection.id != target.id {
+            if pendingRoute == r { pendingRoute = nil }
+            return
+        }
         if let p = r.profile, !p.isEmpty, runtime?.selectedProfile != p { runtime?.selectedProfile = p }
         if let action = r.action, let rt = runtime {
             // Quick actions from the notification: reply or answer the approval without opening the chat.
@@ -847,9 +1286,22 @@ final class AppModel {
                 while rt.socketState != .open, Date() < deadline { try? await Task.sleep(for: .milliseconds(250)) }
                 if let chat = try? await rt.openChat(storedID: r.storedSessionID, title: nil, profile: r.profile) {
                     LiveActivityController.note("reply from notification → sending to \(r.storedSessionID.prefix(12))")
-                    await chat.send(text)
+                    let before = Self.errorRows(of: chat)
+                    let left = await chat.send(text)
+                    switch left {
+                    case nil: break
+                    case .prefill(let words)?: chat.putBack(UnsentWords(words))
+                    case .notSent(let why)?:
+                        // Never attached: nothing in the chat has the words.
+                        chat.putBack(UnsentWords(text))
+                        chat.banner = "Your reply wasn't sent. " + why
+                    }
+                    // One the gateway didn't take once the chat was attached has only its error row in the chat.
+                    if left != nil || !Self.errorRows(of: chat).isSubset(of: before) { notAnswered(r, shown: shown, on: rt) }
                 } else {
                     LiveActivityController.note("reply from notification: could not open the chat")
+                    ComposerDrafts.putBack(UnsentWords(text), for: r.storedSessionID, on: rt)
+                    notAnswered(r, shown: shown, on: rt)
                 }
                 return
             }
@@ -859,6 +1311,7 @@ final class AppModel {
                     // Gone (answered elsewhere, withdrawn, its turn over), or none named and not
                     // just one waiting: the chat opens on its cards (`pendingRoute`), and nothing
                     // is answered.
+                    notAnswered(r, shown: shown, on: rt)
                     LiveActivityController.note("\(choice) from outside the chat: \(r.cardKeys.isEmpty ? "no single approval waits" : "the approval it names is not waiting"), nothing sent")
                     return
                 }
@@ -868,10 +1321,24 @@ final class AppModel {
                     approvalConfirm = ApprovalConfirm(storedID: chat.storedID, cardID: card.id, choice: choice)
                     LiveActivityController.note("\(choice) from the Lock Screen: waiting for the confirmation")
                 } else {
-                    await chat.respond(card: card, result: ["choice": .string(choice)])
+                    // Over, refused, or nobody knows whether it went: the chat says which.
+                    let end = await chat.respond(card: card, result: ["choice": .string(choice)])
+                    if end != .taken { notAnswered(r, shown: shown, on: rt) }
                 }
-            }
+            } else { notAnswered(r, shown: shown, on: rt) }
         }
+    }
+
+    /// An answer couldn't be given on `rt`: its chat comes to the front, unless it was asked for already. Not once another
+    /// gateway is in use: that one would be asked for it.
+    private func notAnswered(_ r: PendingRoute, shown: Bool, on rt: GatewayRuntime) {
+        guard !shown, runtime?.connection.id == rt.connection.id else { return }
+        showOnChats(r)
+    }
+
+    /// The rows of a chat that say what went wrong, by id.
+    private static func errorRows(of chat: ChatSession) -> Set<String> {
+        Set(chat.items.filter { if case .error = $0.kind { return true }; return false }.map(\.id))
     }
 
     /// The approval an Approve or Deny from outside the chat is for: the card the notification

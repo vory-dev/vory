@@ -75,15 +75,21 @@ final class VoiceCoordinator {
         observer = NotificationCenter.default.addObserver(forName: .hermesReplyCompleted, object: nil, queue: .main) { [weak self] n in
             guard VoiceSettings.readAloud, let id = n.userInfo?["storedID"] as? String, let text = n.userInfo?["text"] as? String else { return }
             Task { @MainActor in
-                guard Self.readsAloud(id, visible: AppModel.shared.visibleChatID, voice: HandsFreeSession.shared) else { return }
+                #if os(macOS)
+                let locked = AppModel.shared.lock.isLocked
+                #else
+                let locked = false
+                #endif
+                guard Self.readsAloud(id, visible: AppModel.shared.visibleChatID, voice: HandsFreeSession.shared, locked: locked) else { return }
                 self?.speak(text)
             }
         }
     }
 
-    /// Whether "Read replies aloud" says a reply that finished: in the chat in front, and not voice mode's.
-    static func readsAloud(_ storedID: String, visible: String?, voice: HandsFreeSession) -> Bool {
-        guard visible == storedID else { return false }
+    /// Whether "Read replies aloud" says a reply that finished: in the chat in front, and not voice mode's. `locked`: on the
+    /// Mac, not behind the app's lock, nor once it has opened.
+    static func readsAloud(_ storedID: String, visible: String?, voice: HandsFreeSession, locked: Bool = false) -> Bool {
+        guard visible == storedID, !locked else { return false }
         // Hands-free speaks its own replies: not twice (on the Mac as well, quietly). A demo voice turn ended
         // before its reply came is not said at all: the demo makes no sound (#621).
         return !voice.isActive && !voice.keepsQuiet(storedID)

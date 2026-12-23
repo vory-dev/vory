@@ -788,14 +788,17 @@ public struct ContextBreakdown: Codable, Hashable, Sendable {
     public var contextUsed: Int
     public var estimatedTotal: Int?
     public var model: String?
+    /// Whether the gateway estimated the used tokens (no provider figure yet). Absent from older gateways.
+    public var contextEstimated: Bool?
 
-    public init(categories: [ContextCategory], contextMax: Int, contextPercent: Int, contextUsed: Int, estimatedTotal: Int? = nil, model: String? = nil) {
+    public init(categories: [ContextCategory], contextMax: Int, contextPercent: Int, contextUsed: Int, estimatedTotal: Int? = nil, model: String? = nil, contextEstimated: Bool? = nil) {
         self.categories = categories
         self.contextMax = contextMax
         self.contextPercent = contextPercent
         self.contextUsed = contextUsed
         self.estimatedTotal = estimatedTotal
         self.model = model
+        self.contextEstimated = contextEstimated
     }
 }
 
@@ -982,6 +985,41 @@ public extension Usage {
     var computedContextPercent: Int? {
         guard let max = contextMax, max > 0 else { return nil }
         return contextPercent ?? Int(Double(contextUsed ?? total ?? 0) / Double(max) * 100)
+    }
+
+    /// The context figures for a place that can't say "about" (the Live Activity): the gateway's measured ones only.
+    var measuredContext: (percent: Int?, used: Int?, maximum: Int?) {
+        contextEstimated == true ? (nil, nil, nil) : (contextPercent, contextUsed, contextMax)
+    }
+}
+
+/// How full a chat's context window is, from whichever source knows: the live usage first, then the last context
+/// breakdown with a window size, then the fill this device last read for the chat (an estimate), else unknown. Every
+/// place that draws or speaks the fill reads this one value, so they never disagree.
+public enum ContextFill: Equatable, Sendable {
+    case known(percent: Int, used: Int, maximum: Int, estimated: Bool)
+    case unknown
+
+    public static func resolve(usage: Usage?, breakdown: ContextBreakdown?, remembered: RememberedFill? = nil) -> ContextFill {
+        if let usage, let maximum = usage.contextMax, maximum > 0, let percent = usage.computedContextPercent {
+            return .known(percent: percent, used: usage.contextUsed ?? usage.total ?? 0, maximum: maximum,
+                          estimated: usage.contextEstimated ?? false)
+        }
+        // A breakdown with no window (the gateway's answer for a chat no agent holds) knows nothing: never "0 percent".
+        if let breakdown, breakdown.contextMax > 0 {
+            return .known(percent: breakdown.contextPercent, used: breakdown.contextUsed, maximum: breakdown.contextMax,
+                          estimated: breakdown.contextEstimated ?? false)
+        }
+        // What this device last read, until the gateway gives a figure again: never more than "about".
+        if let remembered, remembered.maximum > 0 {
+            return .known(percent: remembered.percent, used: remembered.used, maximum: remembered.maximum, estimated: true)
+        }
+        return .unknown
+    }
+
+    public var percent: Int? {
+        if case .known(let percent, _, _, _) = self { return percent }
+        return nil
     }
 }
 

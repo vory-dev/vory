@@ -50,15 +50,13 @@ final class ThreadEndsUITests: XCTestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "thread.row."))
     }
 
-    /// The chat's header, whose bottom is where the thread's first row may start.
-    private var header: XCUIElement { app.descendants(matching: .any).matching(identifier: "chat.header").firstMatch }
     /// Opens the long chat, goes back, and opens it again: the reopen, from the rows this device kept (state B).
     private func reopenLongChat() throws {
         let row = try XCTUnwrap(hittable(app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", longChat)), timeout: 20),
                                 "the long chat isn't in the list")
         row.tap()
         XCTAssertNotNil(hittable(rows, timeout: 20), "the long chat showed no row")
-        try XCTUnwrap(hittable(app.descendants(matching: .any).matching(identifier: "chat.back"), timeout: 10), "no back button").tap()
+        try XCTUnwrap(app.appBack(timeout: 10), "no back button").tap()
         wait(1)
         try XCTUnwrap(hittable(app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", longChat)), timeout: 10)).tap()
         XCTAssertNotNil(hittable(rows, timeout: 20), "the reopened chat showed no row")
@@ -69,7 +67,7 @@ final class ThreadEndsUITests: XCTestCase {
     /// shows its newest rows first (65) and the next page up at each reach of its top, so it is flung until the row
     /// that says older ones are left (`thread.older`) is gone: the chat's own first row is then loaded.
     func testReopenFlungToTopShowsFirstRow() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         try reopenLongChat()
         let thread = app.scrollViews.firstMatch
@@ -83,8 +81,8 @@ final class ThreadEndsUITests: XCTestCase {
         XCTAssertFalse(older.exists, "older rows are still left after \(flings) flings to the top")
         let first = try XCTUnwrap(rows.allElementsBoundByIndex.first(where: { $0.exists }), "no row at the top")
         // No header found would read as a bottom of 0, and a cut row would pass.
-        XCTAssertTrue(header.exists, "the chat's header isn't there to read the first row against")
-        let headerBottom = header.frame.maxY
+        let headerFrame = try XCTUnwrap(app.chatHeaderFrame(timeout: 5), "the chat's header isn't there to read the first row against")
+        let headerBottom = headerFrame.maxY
         XCTAssertGreaterThanOrEqual(first.frame.minY, headerBottom - 1,
                                     "the first message starts \(headerBottom - first.frame.minY) pt under the header")
     }
@@ -92,7 +90,7 @@ final class ThreadEndsUITests: XCTestCase {
     /// Mid-way, a finger's scroll comes to rest and the thread then stays where it stopped: one row's frame read at
     /// the rest and a second later differs by no more than a point.
     func testNoMoveAfterAScrollStops() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         try reopenLongChat()
         let thread = app.scrollViews.firstMatch

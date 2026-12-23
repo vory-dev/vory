@@ -32,6 +32,18 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
     /// go that way, leave the refresh to the app instead of calling the gateway themselves.
     /// nil on the phone and on snapshots from before the field existed.
     public var throughRelay: Bool?
+    /// Which build's rules wrote this snapshot: nil in a snapshot saved by a build before 79, whose context figure could
+    /// be an estimate.
+    public var schema: Int?
+    public static let currentSchema = 1
+
+    /// A snapshot from before the mark keeps everything but its context figure, which may have been an estimate.
+    public func droppingUnmarkedContext() -> WidgetSnapshot {
+        guard schema == nil else { return self }
+        var s = self
+        s.contextPercent = nil
+        return s
+    }
 
     public struct Usage: Codable, Sendable, Equatable {
         public struct Day: Codable, Sendable, Equatable {
@@ -99,11 +111,12 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
         self.gatewayName = gatewayName; self.connectionID = connectionID; self.profile = profile
         self.needsAttention = needsAttention; self.chats = chats; self.contextPercent = contextPercent; self.updatedAt = updatedAt
         self.connected = connected; self.usage = usage
+        self.schema = Self.currentSchema
     }
 
     public static let account = "widget.snapshot"
 
-    public static func load() -> WidgetSnapshot? { Keychain.getCodable(WidgetSnapshot.self, account: account) }
+    public static func load() -> WidgetSnapshot? { Keychain.getCodable(WidgetSnapshot.self, account: account)?.droppingUnmarkedContext() }
     public func save() { try? Keychain.setCodable(self, account: Self.account) }
 
     public var activeChat: Chat? { chats.first { $0.running } }

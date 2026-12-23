@@ -2,7 +2,9 @@ import XCTest
 
 /// #541: Home in two columns on a wide window held wider than tall (the Duo on its side, an iPad in landscape), you on
 /// the left and your bots on the right (`HomeColumns`). Runs in whatever pose and orientation the simulator is in;
-/// HERMES_E2E_LANDSCAPE=1 turns an iPad to landscape first (and back after). The demo's own chats and numbers, opened on
+/// HERMES_E2E_LANDSCAPE=1 turns an iPad to landscape first (and back after); unset, an iPad held upright turns itself
+/// and is put back as it was found (one reporting unknown or flat with its window taller than wide counts as upright,
+/// is turned once the app is open, and is put back to portrait). The demo's own chats and numbers, opened on
 /// Home (`-vory-demo`), so nothing needs a gateway. Home's columns come off its DEBUG readout (`-vory-columns-frames`, `home.columns`), when the build has one (the release head's has none). Driven by
 /// HERMES_E2E_COLS_CASE:
 /// - "fold": nothing on Home stands on the fold. The band is taken from the window (its middle, 20 pt either side: the
@@ -10,7 +12,9 @@ import XCTest
 ///   in Home's own page (the smallest scroll view holding its heading: other tabs' pages stay mounted, and the system's
 ///   bars span the window) is read off one snapshot, and any whose span across the window meets the band is listed. The
 ///   page scrolls under the band, so only the x range counts. FOLD PASS with none, FOLD FAIL otherwise: today's one
-///   column must FAIL (the red run) for a PASS on two to count.
+///   column must FAIL (the red run) for a PASS on two to count. Where there is no fold (not a phone, and the readout
+///   says "upfold none") the band is instead the readout's own gap between the columns: elements spanning both columns
+///   are containers (printed, not judged), each column must hold an element, and GAP FAIL lists anything else across it.
 /// - "oracle": what VoiceOver stops on (`-vory-ax-oracle`) on Home's page, in order: each column read whole, the left
 ///   first (ORDER PASS when no stop in the left column comes after one in the right).
 /// - "audit": performAccessibilityAudit on Home, every type: every issue printed, for the run's compare with the release
@@ -33,16 +37,19 @@ final class HomeColumnsUITests: XCTestCase {
     private var app: XCUIApplication!
     private var env: [String: String] { ProcessInfo.processInfo.environment }
     private func pause(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
-    private func any(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
-
-    private func hittable(_ q: XCUIElementQuery, timeout: TimeInterval) -> XCUIElement? {
-        let end = Date().addingTimeInterval(timeout)
-        repeat {
-            if let e = q.allElementsBoundByIndex.first(where: { $0.exists && $0.isHittable }) { return e }
-            pause(0.3)
-        } while Date() < end
-        return nil
+    private func orientName(_ o: UIDeviceOrientation) -> String {
+        switch o {
+        case .portrait: return "portrait"
+        case .portraitUpsideDown: return "portraitUpsideDown"
+        case .landscapeLeft: return "landscapeLeft"
+        case .landscapeRight: return "landscapeRight"
+        case .faceUp: return "faceUp"
+        case .faceDown: return "faceDown"
+        case .unknown: return "unknown"
+        @unknown default: return "raw\(o.rawValue)"
+        }
     }
+    private func any(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
 
     /// A rect from the readout's part named `key` ("upfold x y w h"), or nil ("none", or no such part).
     private func rect(_ readout: String, _ key: String) -> CGRect? {
@@ -71,7 +78,7 @@ final class HomeColumnsUITests: XCTestCase {
     }
 
     func testHomeInTwoColumns() throws {
-        guard let bundle = env["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("HERMES_E2E_BUNDLE not set") }
+        guard let bundle = env["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("NOT TESTED: HERMES_E2E_BUNDLE not set") }
         continueAfterFailure = true
         let colsCase = env["HERMES_E2E_COLS_CASE"] ?? "fold"
         var args = ["-vory-demo", "-companionPromptShown", "YES", "-launchTab", "dashboard", "-restore.openChat", "none",
@@ -85,12 +92,40 @@ final class HomeColumnsUITests: XCTestCase {
         app = XCUIApplication(bundleIdentifier: bundle)
         app.launchArguments = args
         let landscape = env["HERMES_E2E_LANDSCAPE"] == "1"
-        if landscape { XCUIDevice.shared.orientation = .landscapeLeft }
-        defer { if landscape { XCUIDevice.shared.orientation = .portrait } }
+        // With HERMES_E2E_LANDSCAPE unset, an iPad held upright turns itself to landscape for the fold band, and is put
+        // back as it was found.
+        let before = XCUIDevice.shared.orientation
+        let mayTurnItself = env["HERMES_E2E_LANDSCAPE"] == nil && UIDevice.current.userInterfaceIdiom == .pad
+        var turnsItself = mayTurnItself && (before == .portrait || before == .portraitUpsideDown)
+        // An iPad reporting unknown or flat is judged by its window once the app is open, and put back to portrait.
+        var putBackTo = before
+        var beforeSays = orientName(before)
+        if landscape || turnsItself { XCUIDevice.shared.orientation = .landscapeLeft }
+        defer {
+            if turnsItself {
+                if XCUIDevice.shared.orientation != putBackTo {
+                    XCUIDevice.shared.orientation = putBackTo
+                    sleep(2)
+                }
+                print("HOMECOLUMNS ORIENT before \(beforeSays) set landscapeLeft after \(orientName(XCUIDevice.shared.orientation))")
+            } else if landscape {
+                XCUIDevice.shared.orientation = .portrait
+            }
+        }
         if colsCase == "launch" { print("COLS launch at \(String(format: "%.3f", Date().timeIntervalSince1970))") }
         app.launch()
         XCTAssertTrue(any("home.heading").waitForExistence(timeout: 40), "Home isn't in front")
         pause(4)
+        if mayTurnItself, !landscape, [.unknown, .faceUp, .faceDown].contains(before) {
+            let window = app.windows.firstMatch.frame
+            if window.height > window.width {
+                turnsItself = true
+                putBackTo = .portrait
+                beforeSays = "\(orientName(before))(portrait window)"
+                XCUIDevice.shared.orientation = .landscapeLeft
+                pause(3)
+            }
+        }
         if colsCase == "launch" {
             for want in ["half-1", "flat-1"] {
                 signal("want-" + want)
@@ -103,7 +138,7 @@ final class HomeColumnsUITests: XCTestCase {
             XCTAssertTrue(edit.waitForExistence(timeout: 10), "no Edit Home")
             edit.tap()
             pause(1.5)
-            try XCTUnwrap(hittable(app.buttons.matching(identifier: "tab.dashboard"), timeout: 10), "no Home tab").tap()
+            try XCTUnwrap(app.appTab("dashboard", title: "Home", timeout: 10), "no Home tab").tap()
             pause(2)
             print("COLS editing \(app.buttons["Done"].firstMatch.exists)")
         }
@@ -142,13 +177,19 @@ final class HomeColumnsUITests: XCTestCase {
                     print("COLS chrome \(id) \(e.frame)")
                 }
             }
+            for tab in app.tabList().tabs {
+                print("COLS chrome tab.\(tab.id) \(tab.button.frame)")
+            }
             let stops: [(label: String, frame: CGRect)] = ((o.value as? String) ?? "").split(separator: "\n").compactMap { line in
                 let parts = line.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
                 let n = parts.count > 1 ? parts[1].split(separator: ",").compactMap { Double($0) } : []
                 guard n.count == 4 else { return nil }
                 return (String(parts[0]), CGRect(x: n[0], y: n[1], width: n[2], height: n[3]))
             }.filter { $0.frame.intersects(page.frame) }
-            guard let band else { print("COLS oracle \(stops.count) stops on Home: NO BAND"); return }
+            guard let band else {
+                print("COLS oracle \(stops.count) stops on Home: NO BAND")
+                throw XCTSkip("NOT TESTED: window is not wide enough for two-column Home band")
+            }
             var seenRight = false, late: [String] = []
             for s in stops {
                 let side = s.frame.maxX <= band.minX ? "left" : s.frame.minX >= band.maxX ? "right" : "across"
@@ -156,6 +197,8 @@ final class HomeColumnsUITests: XCTestCase {
                 if side == "right" { seenRight = true } else if side == "left" && seenRight { late.append(s.label) }
             }
             print("COLS oracle \(stops.count) stops on Home: " + (late.isEmpty ? "ORDER PASS" : "ORDER FAIL (left after right: \(late.prefix(4)))"))
+            XCTAssertGreaterThan(stops.count, 0, "NOT TESTED: no VoiceOver stops read on Home")
+            XCTAssertTrue(late.isEmpty, "COLS oracle ORDER FAIL (left after right: \(late.prefix(4)))")
         case "frames":
             func masked(_ t: String) -> String { String(t.prefix(60).map { $0.isNumber ? "#" : $0 }) }
             var n = 0
@@ -199,14 +242,14 @@ final class HomeColumnsUITests: XCTestCase {
             let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
             settings.activate()
             guard settings.wait(for: .runningForeground, timeout: 15) else {
-                let why = "COLS background VOID: Settings did not come to the front (\(state(settings.state)))"
+                let why = "NOT TESTED: COLS background VOID: Settings did not come to the front (\(state(settings.state)))"
                 print(why); XCTFail(why); return
             }
             let left = app.wait(for: .runningBackground, timeout: 10) || app.state == .runningBackgroundSuspended
             print("COLS background away app=\(state(app.state)) left=\(left)")
             // A trip on which the app never left the front is no trip: nothing can come back out of place.
             guard left else {
-                let why = "COLS background VOID: the app did not leave the front (\(state(app.state)))"
+                let why = "NOT TESTED: COLS background VOID: the app did not leave the front (\(state(app.state)))"
                 print(why); XCTFail(why); return
             }
             pause(3)
@@ -225,6 +268,7 @@ final class HomeColumnsUITests: XCTestCase {
             }
             let same = builtBefore != nil && builtBefore == builtAfter
             print("COLS background \(before.count) elements, \(moved) moved, built \(same ? "unchanged" : "AGAIN"): " + (same && moved == 0 ? "BG PASS" : "BG FAIL"))
+            XCTAssertTrue(same && moved == 0, "COLS background BG FAIL: \(moved) moved, built \(same ? "unchanged" : "AGAIN")")
         case "launch":
             print("COLS launch done")
         case "audit":
@@ -238,7 +282,17 @@ final class HomeColumnsUITests: XCTestCase {
             print("COLS audit \(count) issues")
         default:
             let page = try XCTUnwrap(homePage, "no Home page")
-            guard let band else { print("COLS fold: NO BAND (the window is taller than wide)"); return }
+            guard let band else {
+                print("COLS fold: NO BAND (the window is taller than wide)")
+                throw XCTSkip("NOT TESTED: window is taller than wide; no two-column Home fold band")
+            }
+            // No fold (an iPad held wider than tall: the readout says "upfold none"): the band is the readout's own gap
+            // between the two columns, not the window's middle.
+            let noFold = UIDevice.current.userInterfaceIdiom != .phone && label.split(separator: ";").contains { $0 == "upfold none" }
+            if noFold {
+                try checkColumnGap(label, page: page)
+                return
+            }
             var all = 0, crossing = 0
             func walk(_ e: XCUIElementSnapshot) {
                 for child in e.children {
@@ -253,6 +307,54 @@ final class HomeColumnsUITests: XCTestCase {
             }
             walk(try page.snapshot())
             print("COLS fold \(band): \(all) elements on Home, \(crossing) on the band: " + (crossing == 0 ? "FOLD PASS" : "FOLD FAIL"))
+            XCTAssertGreaterThan(all, 0, "NOT TESTED: no elements read on Home page")
+            XCTAssertEqual(crossing, 0, "COLS fold FOLD FAIL: \(crossing) elements cross the middle band \(band)")
         }
+    }
+
+    /// The fold case where there is no fold: the gap between the columns comes from the readout's "columns" (left width,
+    /// gap, right width) set in the middle of its "page". Elements that span both columns whole are containers, counted
+    /// and printed but not judged; each column must hold at least one element; anything else that crosses the gap fails.
+    private func checkColumnGap(_ readout: String, page: XCUIElement) throws {
+        let widths = readout.split(separator: ";").first(where: { $0.hasPrefix("columns ") })
+            .map { $0.split(separator: " ").dropFirst().compactMap { Double($0) } } ?? []
+        guard widths.count == 3, let pageRect = rect(readout, "page") else {
+            print("COLS gap: NO GAP (readout '\(readout)')")
+            throw XCTSkip("NOT TESTED: the readout gives no columns and page to take the gap from")
+        }
+        let left0 = pageRect.minX + (pageRect.width - (widths[0] + widths[1] + widths[2])) / 2
+        let leftColumn = left0...(left0 + widths[0])
+        let gap = (left0 + widths[0])...(left0 + widths[0] + widths[1])
+        let rightColumn = gap.upperBound...(gap.upperBound + widths[2])
+        print("COLS gap \(gap.lowerBound) to \(gap.upperBound) from columns \(widths) page \(pageRect) (no fold)")
+        var all = 0, containers = 0, inLeft = 0, inRight = 0, crossing = 0
+        func walk(_ e: XCUIElementSnapshot) {
+            for child in e.children {
+                all += 1
+                let f = child.frame
+                if f.width > 0, f.height > 0 {
+                    let line = "type \(child.elementType.rawValue) id '\(child.identifier)' label '\(child.label.prefix(50))' x \(f.minX) to \(f.maxX)"
+                    if f.minX <= leftColumn.lowerBound + 0.5 && f.maxX >= rightColumn.upperBound - 0.5 {
+                        containers += 1
+                        if containers <= 40 { print("COLS container: \(line)") }
+                    } else if f.maxX > gap.lowerBound + 0.5 && f.minX < gap.upperBound - 0.5 {
+                        crossing += 1
+                        if crossing <= 40 { print("COLS on the gap: \(line)") }
+                    } else if f.minX >= leftColumn.lowerBound - 0.5 && f.maxX <= leftColumn.upperBound + 0.5 {
+                        inLeft += 1
+                    } else if f.minX >= rightColumn.lowerBound - 0.5 && f.maxX <= rightColumn.upperBound + 0.5 {
+                        inRight += 1
+                    }
+                }
+                walk(child)
+            }
+        }
+        walk(try page.snapshot())
+        let verdict = crossing == 0 ? "GAP PASS" : "GAP FAIL"
+        print("COLS gap: \(all) elements on Home, left \(inLeft), right \(inRight), containers \(containers), \(crossing) on the gap: \(verdict)")
+        guard all > 0 else { throw XCTSkip("NOT TESTED: no elements read on Home page") }
+        guard inLeft > 0 else { throw XCTSkip("NOT TESTED: the left column holds no element") }
+        guard inRight > 0 else { throw XCTSkip("NOT TESTED: the right column holds no element") }
+        XCTAssertEqual(crossing, 0, "COLS gap GAP FAIL: \(crossing) elements cross the gap between the columns")
     }
 }

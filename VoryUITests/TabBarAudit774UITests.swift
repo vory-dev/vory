@@ -19,9 +19,9 @@ final class TabBarAudit774UITests: XCTestCase {
     private func pause(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
 
     private func launch(_ look: String, tab: String) throws {
-        guard let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("HERMES_E2E_BUNDLE not set") }
+        guard let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("NOT TESTED: HERMES_E2E_BUNDLE not set") }
         app = XCUIApplication(bundleIdentifier: bundle)
-        app.launchArguments = ["-vory-demo", "-companionPromptShown", "YES", "-launchTab", tab, "-restore.openChat", "none", "-colorSchemePreference", look]
+        app.launchArguments = ["-vory-custom-bars", "-vory-demo", "-companionPromptShown", "YES", "-launchTab", tab, "-restore.openChat", "none", "-colorSchemePreference", look]
         app.launch()
         XCTAssertTrue(any("tab.\(tab)").waitForExistence(timeout: 30), "no \(tab) tab")
         pause(1.5)
@@ -67,7 +67,7 @@ final class TabBarAudit774UITests: XCTestCase {
     func testSettingsWithTheBar() throws {
         for look in ["light", "dark"] {
             try launch(look, tab: "settings")
-            XCTAssertTrue(any("settings.row.profile").waitForExistence(timeout: 20), "Settings didn't open")
+            XCTAssertTrue(any("settings.row.gateways").waitForExistence(timeout: 20), "Settings didn't open")
             let w = app.windows.firstMatch
             for _ in 0..<10 {
                 let start = w.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))

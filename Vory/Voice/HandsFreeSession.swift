@@ -84,6 +84,27 @@ final class HandsFreeSession {
         #endif
     }
 
+    /// Asked before the loop starts or goes on after a pause: on the Mac the app's lock says no (`VoiceAtTheLock`).
+    @ObservationIgnored var mayGoOn: () -> Bool = { true }
+
+    #if DEBUG
+    /// A test's own microphone: the answer to its question, and what `open()` would do. No question comes up and no audio opens.
+    struct TestMicrophone {
+        let ask: @MainActor () async -> Bool
+        let open: @MainActor () -> Void
+    }
+    @ObservationIgnored var testMicrophone: TestMicrophone?
+    /// Whether Live's microphone sends nothing, for the tests.
+    var liveMicIsMuted: Bool { liveMicrophone.muted }
+    #endif
+
+    private func askForMicrophone() async -> Bool {
+        #if DEBUG
+        if let testMicrophone { return await testMicrophone.ask() }
+        #endif
+        return await AVAudioApplication.requestRecordPermission()
+    }
+
     var isActive: Bool { chat != nil && state.phase != .ended }
     func isActive(for chat: ChatSession) -> Bool { isActive && self.chat === chat }
 
@@ -101,13 +122,12 @@ final class HandsFreeSession {
     private var liveLevels: [Float] = []
     private var liveHeard = ""
     private var liveSaid = ""
-    private var livePlayback: AsyncThrowingStream<AudioChunk, Error>.Continuation?
+    private(set) var livePlayback: AsyncThrowingStream<AudioChunk, Error>.Continuation?
     private var livePlayTask: Task<Void, Never>?
     private var liveTimer: Timer?
     private var liveHearingUntil = Date.distantPast
     private var liveReplyWaiters: [(id: UUID, c: CheckedContinuation<String, Never>)] = []
     private var liveToolsPending = 0
-    private var livePausedMute = false
     /// The person's and the model's lines in the transcript while they grow (Live).
     private var livePersonLine: UUID?
     private var liveBotLine: UUID?
@@ -147,7 +167,7 @@ final class HandsFreeSession {
             switch VoiceSettings.liveProvider {
             case .gemini:
                 guard let key = GeminiLive.Key.value ?? (GeminiLive.overrideURL != nil ? "stand-in" : nil) else {
-                    return (nil, forced ? "Live needs your Gemini key in Settings › Voice." : nil)
+                    return (nil, forced ? "Live needs your Gemini key in \(SettingsPage.voice.path)." : nil)
                 }
                 // The Barge-in and Pause settings reach the live model too (#234).
                 return (GeminiLive.Session.Config(voice: VoiceSettings.geminiVoice, systemInstruction: LivePersona.instruction(botName: botName), key: key,
@@ -171,6 +191,7 @@ final class HandsFreeSession {
     // MARK: Start and end
 
     func start(chat: ChatSession) {
+        guard mayGoOn() else { return }
         if isActive { end() }
         // The session follows the chat's turn through observation, with the app away too
         // (a locked phone): the chat keeps telling it, and tells now what it held back.
@@ -197,7 +218,7 @@ final class HandsFreeSession {
         // asked, until the person answers it): the screen says so rather than "Listening…".
         state.note = "Waiting for microphone access…"
         Task { [weak self] in
-            guard await AVAudioApplication.requestRecordPermission() else {
+            guard await self?.askForMicrophone() == true else {
                 #if os(macOS)
                 let why = "Microphone access denied. Allow it in System Settings › Privacy & Security › Microphone."
                 #else
@@ -209,6 +230,10 @@ final class HandsFreeSession {
                 self?.chat = nil
                 return
             }
+            // The answer can take a while, and the app may have locked meanwhile.
+            guard self?.mayGoOn() != false else { self?.end(); return }
+            // Paused before it began, it doesn't begin by itself.
+            guard self?.state.phase != .paused else { self?.end(); return }
             self?.state.note = nil
             self?.open()
         }
@@ -216,6 +241,9 @@ final class HandsFreeSession {
 
     private func open() {
         guard let chat else { return }
+        #if DEBUG
+        if let testMicrophone { testMicrophone.open(); return }
+        #endif
         let botName = chat.runtime.profiles.first { $0.name == chat.profileName }?.label ?? chat.profileName
         let choice = Self.liveChoice(botName: botName)
         UtteranceListener.log.notice("voice mode: \(choice.config == nil ? "standard" : "live", privacy: .public) (conversation \(VoiceSettings.conversation.rawValue, privacy: .public), provider \(VoiceSettings.liveProvider.rawValue, privacy: .public), key \(GeminiLive.Key.isPresent ? "present" : "none", privacy: .public), override \(GeminiLive.overrideURL != nil ? "set" : "none", privacy: .public))\(choice.note.map { "; " + $0 } ?? "", privacy: .public)")
@@ -276,7 +304,11 @@ final class HandsFreeSession {
     func mute() { isLive ? liveMute(true) : run(state.handle(.mute)) }
     func unmute() { isLive ? liveMute(false) : run(state.handle(.unmute)) }
     func pause() { isLive ? livePause(true) : run(state.handle(.pause)) }
-    func resume() { if demo == nil { player.restartAfterChange() }; isLive ? livePause(false) : run(state.handle(.resume)) }
+    func resume() {
+        guard mayGoOn() else { return }
+        if demo == nil { player.restartAfterChange() }
+        isLive ? livePause(false) : run(state.handle(.resume))
+    }
     func toggleMute() { state.isMuted ? unmute() : mute() }
     func togglePause() { state.phase == .paused ? resume() : pause() }
 
@@ -405,8 +437,7 @@ final class HandsFreeSession {
         let session = GeminiLive.Session(config: config)
         live = session
         liveLabel = "Gemini"
-        liveMic.reset()
-        liveMic.muted = false
+        openLiveMic()
         liveHeard = ""; liveSaid = ""; liveToolsPending = 0
         liveMic.onChunk = { [weak self] pcm in Task { @MainActor in self?.live?.send(pcm16k: pcm) } }
         session.onEvent = { [weak self] e in self?.liveEvent(e) }
@@ -424,6 +455,12 @@ final class HandsFreeSession {
             do { try await session.start() } catch { self?.liveFailed(GeminiLive.redact(error.localizedDescription)) }
         }
         syncSurface()
+    }
+
+    /// Live's microphone for a new conversation. Muted before it began, it begins muted.
+    func openLiveMic() {
+        liveMic.reset()
+        liveMic.muted = state.isMuted
     }
 
     private func closeLive() {
@@ -452,7 +489,12 @@ final class HandsFreeSession {
         listener.onSpeechStarted = { [weak self] in self?.heardStart() }
         listener.onSpeechEnded = { [weak self] url in self?.heardEnd(url) }
         Task { await engine?.lease(true) }
-        // A paused session stays paused; Resume opens the Standard mic.
+        goOnInStandard()
+    }
+
+    /// A paused session stays paused, and one that may not go on is paused; Resume opens the Standard mic.
+    func goOnInStandard() {
+        if !mayGoOn() { run(state.handle(.pause)) }
         if state.phase == .paused { syncSurface(); return }
         run(state.handle(.start))
     }
@@ -465,7 +507,7 @@ final class HandsFreeSession {
         if Self.fakeInput { fakeInputIfListening() }
     }
 
-    private func liveEvent(_ event: LiveEvent) {
+    func liveEvent(_ event: LiveEvent) {
         switch event {
         case .ready:
             if state.phase == .thinking, liveToolsPending == 0 { setLivePhase(.listening) }
@@ -523,6 +565,8 @@ final class HandsFreeSession {
     /// quiet moment, so the screen cannot stay on Speaking.
     private var liveAudioWatchdog: Task<Void, Never>?
     private func pushLiveAudio(_ chunk: AudioChunk) {
+        // Paused: what the model still sends isn't said. The rest of it plays once the person goes on.
+        guard state.phase != .paused else { return }
         liveAudioWatchdog?.cancel()
         liveAudioWatchdog = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2.5))
@@ -568,7 +612,7 @@ final class HandsFreeSession {
         let voice = VoiceTurn(context: joined, interrupted: interruptedLast)
         exchange.said(request)
         interruptedLast = false
-        let problem = await chat.send(request, voice: voice)
+        let problem = await chat.send(request, voice: voice)?.said
         clock.mark("sent")
         if let problem {
             liveToolsPending = max(0, liveToolsPending - 1)
@@ -600,7 +644,7 @@ final class HandsFreeSession {
         waiter.c.resume(returning: spoken.isEmpty ? "The bot answered with nothing to say aloud; it is in the chat." : String(spoken.prefix(4000)))
     }
 
-    private func liveMute(_ on: Bool) {
+    func liveMute(_ on: Bool) {
         guard state.phase != .ended else { return }
         state.isMuted = on
         liveMic.muted = on || state.phase == .paused
@@ -613,21 +657,21 @@ final class HandsFreeSession {
         syncSurface()
     }
 
-    private func livePause(_ on: Bool, by cause: HandsFreeState.PauseCause = .person) {
+    func livePause(_ on: Bool, by cause: HandsFreeState.PauseCause = .person) {
         guard state.phase != .ended else { return }
         if on {
+            // Before the phase is asked: paused, nothing is sent, however it came to be paused.
+            liveMic.muted = true
             guard state.phase != .paused else { return }
-            livePausedMute = state.isMuted
             state.pausedBy = cause
             state.phase = .paused
             state.hearing = false
-            liveMic.muted = true
             cutLivePlayback()
         } else {
             guard state.phase == .paused else { return }
             state.pausedBy = nil
             state.phase = liveIdlePhase
-            liveMic.muted = livePausedMute
+            liveMic.muted = state.isMuted
         }
         syncSurface()
     }
@@ -886,7 +930,7 @@ final class HandsFreeSession {
             transcript.write(UUID(), isPerson: true, text: text, final: true)
             clock.mark("words")
             Task { [weak self] in
-                let problem = await chat.send(text, voice: voice)
+                let problem = await chat.send(text, voice: voice)?.said
                 self?.clock.mark("sent")
                 if let problem { self?.run(self?.state.handle(.sendFailed(problem)) ?? []) }
                 else { self?.run(self?.state.handle(.sent) ?? []) }

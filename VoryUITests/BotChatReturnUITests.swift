@@ -8,7 +8,7 @@ import XCTest
 final class BotChatReturnUITests: XCTestCase {
     private var app: XCUIApplication!
     private var pill: XCUIElement { app.descendants(matching: .any).matching(identifier: "chat.titlePill").firstMatch }
-    private var back: XCUIElement { app.descendants(matching: .any).matching(identifier: "chat.back").firstMatch }
+    private var back: XCUIElement { app.appBack(timeout: 0) ?? app.buttons["BackButton"].firstMatch }
     private var more: XCUIElement { app.descendants(matching: .any).matching(identifier: "chat.more").firstMatch }
     private var notice: XCUIElement { app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Messaged work")).firstMatch }
     private var sent: XCUIElement { app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Can you look at the log host")).firstMatch }
@@ -23,14 +23,41 @@ final class BotChatReturnUITests: XCTestCase {
     /// What the bar shows, for the log.
     private func bar(_ step: String) {
         print("BOTCHAT-BAR \(step): pill=\(pill.exists ? pill.label : "none") back=\(back.exists) more=\(more.exists) "
-              + "listControls=\(app.buttons["chats.newBot"].exists)")
+              + "listControls=\(app.chatsFilterButton(timeout: 0) != nil)")
+    }
+
+    /// The chat just made, as a row of the list (still New chat, or named for the log host). Not `chats.new`: on the Duo
+    /// that is the strip's Compose. Not a `chat.` element: the open chat's title pill carries its title too.
+    private var chatRow: XCUIElement {
+        app.buttons.matching(NSPredicate(format: "(label BEGINSWITH %@ OR label CONTAINS %@) AND identifier != 'chats.new' AND NOT (identifier BEGINSWITH 'chat.')", "New chat", "Can you look at the log host")).firstMatch
+    }
+
+    /// The list in front: the chat's row is hittable and no chat's title pill is up.
+    private var listShowing: Bool { chatRow.exists && chatRow.isHittable && !pill.exists }
+
+    /// The list not in front, a check that can fail while a chat's pill is up: on a one-column window the chat covers the
+    /// list, so the chat's row is not hittable. On a two-column window the list stands beside the chat by design: NOT
+    /// TESTED by name, printed.
+    private func assertListNotInFront(_ message: String) {
+        if app.windows.firstMatch.frame.width > 700 {
+            print("NOT TESTED BotChatReturn list-not-in-front (\(message)): two columns, the list stands beside the chat")
+            return
+        }
+        XCTAssertFalse(chatRow.exists && chatRow.isHittable, message)
+    }
+
+    /// Whether the list comes to the front within `timeout` seconds.
+    private func waitForList(timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !listShowing && Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.25)) }
+        return listShowing
     }
 
     /// A new chat whose turn messages the work bot, its notice on screen; the chat's pill.
     private func chatWithANotice() throws -> String {
         let e = ProcessInfo.processInfo.environment
         guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty else {
-            throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN / HERMES_E2E_BUNDLE not set")
+            throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN / HERMES_E2E_BUNDLE not set")
         }
         continueAfterFailure = false
         app = XCUIApplication(bundleIdentifier: bundle)
@@ -96,10 +123,10 @@ final class BotChatReturnUITests: XCTestCase {
         XCTAssertEqual(pill.exists ? pill.label : "", firstChat, "the swipe did not return to the chat it came from")
         XCTAssertTrue(back.exists, "after the swipe the chat has no Back")
         XCTAssertTrue(more.exists, "after the swipe the chat has no ⋯")
-        XCTAssertFalse(app.buttons["chats.newBot"].exists, "the list's controls are up over the chat")
+        assertListNotInFront("the list is up over the chat")
         // And its Back still goes to the list.
         back.tap()
-        XCTAssertTrue(app.buttons["chats.newBot"].waitForExistence(timeout: 5), "Back from the chat did not reach the list")
+        XCTAssertTrue(waitForList(timeout: 5), "Back from the chat did not reach the list")
     }
 
     /// A swipe from the edge let go early: the Bot Chat stays, with its own bar.
@@ -118,7 +145,7 @@ final class BotChatReturnUITests: XCTestCase {
         sleep(2)
         bar("Back after the swipe called off")
         XCTAssertTrue(pill.exists && !pill.label.contains("Bot Chat"), "Back did not leave the Bot Chat")
-        XCTAssertFalse(app.buttons["chats.newBot"].exists, "Back went past the chat to the list")
+        assertListNotInFront("Back went past the chat to the list")
     }
 
     /// Back in a chat that began as a new chat: it is still that chat, its messages there. Each time the page came back

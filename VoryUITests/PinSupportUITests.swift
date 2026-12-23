@@ -12,6 +12,9 @@ import XCTest
 final class PinSupportUITests: XCTestCase {
     private var app: XCUIApplication!
     private func pause(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
+    /// The person's own unpinned chat (the mock's "tui" row). A scheduled task's chat is not a row since the list keeps
+    /// those in its Scheduled section (#673).
+    private static let chatTitle = "Rewrite the nightly export job"
 
     private func shot(_ name: String) {
         let s = XCUIScreen.main.screenshot()
@@ -41,8 +44,8 @@ final class PinSupportUITests: XCTestCase {
     }
 
     private func row(_ title: String) -> XCUIElement {
-        app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", title)).allElementsBoundByIndex.first { $0.isHittable }
-            ?? app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", title)).firstMatch
+        let rows = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND NOT (identifier BEGINSWITH 'chat.')", title))
+        return rows.allElementsBoundByIndex.first { $0.isHittable } ?? rows.firstMatch
     }
 
     /// The row's leading swipe: its actions, as labels, then closed again.
@@ -69,10 +72,10 @@ final class PinSupportUITests: XCTestCase {
 
     func testNoPinWhereTheGatewayKeepsNone() throws {
         try launch(mode: "no-pins")
-        let swipe = swipeActions("Weekly dependency audit")
+        let swipe = swipeActions(Self.chatTitle)
         XCTAssertFalse(swipe.contains("Pin") || swipe.contains("Unpin"), "the swipe offers a pin the gateway cannot keep: \(swipe)")
         XCTAssertTrue(swipe.contains("Archive"), "the swipe lost Archive: \(swipe)")
-        let menu = menuItems("Weekly dependency audit")
+        let menu = menuItems(Self.chatTitle)
         XCTAssertFalse(menu.contains("Pin") || menu.contains("Unpin"), "the menu offers a pin the gateway cannot keep: \(menu)")
         XCTAssertTrue(menu.contains("Archive"), "the menu lost Archive: \(menu)")
         // The audit on Chats, as it is shown on such a gateway.
@@ -88,7 +91,7 @@ final class PinSupportUITests: XCTestCase {
     func testARefusedPinSaysWhyOnceAndIsNotOfferedAgain() throws {
         try launch(mode: "refuse-pins")
         // The rows say "pinned", so Pin is offered at first.
-        row("Weekly dependency audit").swipeRight()
+        row(Self.chatTitle).swipeRight()
         let pin = app.buttons["Pin"].firstMatch
         XCTAssertTrue(pin.waitForExistence(timeout: 5), "no Pin on a gateway whose rows carry it")
         pin.tap()
@@ -100,9 +103,9 @@ final class PinSupportUITests: XCTestCase {
         alert.buttons["OK"].tap()
         pause(1.5)
         // Put back, and no Pin since: not in the swipe, not in the menu.
-        let swipe = swipeActions("Weekly dependency audit")
+        let swipe = swipeActions(Self.chatTitle)
         XCTAssertFalse(swipe.contains("Pin"), "Pin offered again after the gateway refused it: \(swipe)")
-        let menu = menuItems("Weekly dependency audit")
+        let menu = menuItems(Self.chatTitle)
         XCTAssertFalse(menu.contains("Pin"), "Pin in the menu after the gateway refused it: \(menu)")
         XCTAssertFalse(app.alerts.firstMatch.exists, "the alert came back")
     }

@@ -1,10 +1,11 @@
 import SwiftUI
 import VoryCore
 
-/// Settings › Projects, and Chats › Filters › Manage projects: the gateway's projects for the
+/// Settings › More › Projects, and Chats › Filters › Manage projects: the gateway's projects for the
 /// selected bot. A project is a name over folders on the gateway; a chat is in a project when
 /// it works inside one of those folders, so a new chat started in a project begins there.
 struct ProjectsView: View {
+    let rt: GatewayRuntime?
     /// Shown in Manage projects' sheet (Chats › Filters), not pushed: it keeps its own +.
     var inSheet = false
     @Environment(AppModel.self) private var model
@@ -20,7 +21,7 @@ struct ProjectsView: View {
     /// The Projects tab's root under the phone's morph bar, which draws the + (and asks for it
     /// by `pageRequest`). Pushed from Settings or in Manage projects' sheet, the page has its own.
     private var barDrawsPlus: Bool { MorphTopBar.active(model) && barTab == .projects }
-    /// Pushed (Settings › Projects) under the morph bar: the bar draws the + beside its Back, in
+    /// Pushed (Settings › More › Projects) under the morph bar: the bar draws the + beside its Back, in
     /// the one morph as the page comes in (#435).
     private var pushedUnderBar: Bool { MorphTopBar.active(model) && barTab != .projects && !inSheet }
 
@@ -28,7 +29,7 @@ struct ProjectsView: View {
         SettingsList {
             SettingsHeaderSection(title: "Projects", symbol: "folder.fill", color: .indigo,
                                   description: "A project is a name over one or more folders on the gateway. Chats that work inside a project's folder belong to it, and a new chat started in a project begins in that folder.")
-            if let rt = model.runtime {
+            if let rt {
                 let store = rt.projects
                 if store.available == false {
                     Section { Text("This gateway's Hermes has no projects yet. Update Hermes on the gateway to use them.").foregroundStyle(.secondary) }
@@ -58,37 +59,37 @@ struct ProjectsView: View {
                 #if os(iOS)
                 if barDrawsPlus || pushedUnderBar { EmptyView() } else {
                 Button { showCreate = true } label: { Label("Add project", systemImage: "plus") }
-                    .disabled(model.runtime?.projects.available != true)
+                    .disabled(rt?.projects.available != true)
                     .accessibilityIdentifier("projects.new")
                 }
                 #else
                 Button { showCreate = true } label: { Label("Add project", systemImage: "plus") }
-                    .disabled(model.runtime?.projects.available != true)
+                    .disabled(rt?.projects.available != true)
                     .accessibilityIdentifier("projects.new")
                 #endif
             }
         }
         .morphPageActions([MorphPageAction(id: "projects.new", symbol: "plus", label: "Add project",
-                                           enabled: model.runtime?.projects.available == true) { showCreate = true }],
+                                           enabled: rt?.projects.available == true) { showCreate = true }],
                           on: pushedUnderBar)
-        .sheet(isPresented: $showCreate) { if let rt = model.runtime { NewProjectSheet(runtime: rt).sheetFrame().withAppModel() } }
+        .sheet(isPresented: $showCreate) { if let rt { NewProjectSheet(runtime: rt).sheetFrame().withAppModel() } }
         .alert("Rename project", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $newName)
             Button("Rename") {
-                if let p = renaming, let store = model.runtime?.projects { run { try await store.rename(p, to: newName) } }
+                if let p = renaming, let store = rt?.projects { run { try await store.rename(p, to: newName) } }
                 renaming = nil
             }
             Button("Cancel", role: .cancel) { renaming = nil }
         }
         .alert("Delete project?", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } })) {
             Button("Delete", role: .destructive) {
-                if let p = pendingDelete, let store = model.runtime?.projects { run { try await store.delete(p) } }
+                if let p = pendingDelete, let store = rt?.projects { run { try await store.delete(p) } }
                 pendingDelete = nil
             }
             Button("Cancel", role: .cancel) { pendingDelete = nil }
         } message: { Text("The folders and the chats stay on the gateway. Only the grouping goes.") }
-        .task { await model.runtime?.projects.refresh() }
-        .reloadable { await model.runtime?.projects.refresh() }
+        .task { await rt?.projects.refresh() }
+        .reloadable { await rt?.projects.refresh() }
         .onChange(of: model.pageRequest) { _, r in
             guard barDrawsPlus, let r, r.kind == .projectsNew else { return }
             model.pageRequest = nil; showCreate = true

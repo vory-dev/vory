@@ -10,6 +10,9 @@ struct BotRenameSheet: View {
     /// Called with the new folder name once the gateway and Vory both have it; the caller
     /// closes whatever was showing the old name.
     var onRenamed: (String) -> Void
+    /// The bot's gateway, the one in use as the sheet opened. Once Vory has left it, the sheet closes (#933): the one in use
+    /// then can have a bot of the same name.
+    @State private var rt: GatewayRuntime
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
@@ -20,14 +23,17 @@ struct BotRenameSheet: View {
     @State private var connected: String?
     @FocusState private var focused: Bool
 
-    private var rt: GatewayRuntime? { model.runtime }
-    private var profiles: [ProfileInfo] { rt?.profiles ?? [] }
+    init(profileName: String, runtime: GatewayRuntime, onRenamed: @escaping (String) -> Void) {
+        self.profileName = profileName
+        self.onRenamed = onRenamed
+        _rt = State(initialValue: runtime)
+    }
+
+    private var profiles: [ProfileInfo] { rt.profiles }
     private var label: String { profiles.first { $0.name == profileName }?.label ?? profileName }
     private var clean: String { BotRename.cleaned(name) }
     private var refusal: BotRename.Refusal? {
-        guard let rt else { return .offline }
-        _ = rt
-        return BotRename.refusal(renaming: profileName, to: name, profiles: profiles, connected: connected)
+        BotRename.refusal(renaming: profileName, to: name, profiles: profiles, connected: connected)
     }
     private var canRename: Bool { refusal == nil && !busy }
 
@@ -82,18 +88,20 @@ struct BotRenameSheet: View {
             }
             .task {
                 focused = true
-                if let rt, let a: ActiveProfileResponse = try? await rt.api.get("/api/profiles/active") { connected = a.current ?? a.active }
+                if let a: ActiveProfileResponse = try? await rt.api.get("/api/profiles/active") { connected = a.current ?? a.active }
             }
         }
         .interactiveDismissDisabled(busy)
+        .leaves(with: rt)
     }
 
     private func rename() async {
-        guard let rt else { return }
         busy = true; defer { busy = false }
         error = nil
         do {
-            let final = try await BotRename.rename(profileName, to: name, on: rt)
+            // Not sent, or answered once Vory was on another gateway: the sheet is closed, and what it was opened over may
+            // be that gateway's by now.
+            guard let final = try await BotRename.rename(profileName, to: name, on: rt, inUse: model.runtime), model.runtime === rt else { return }
             onRenamed(final)
             dismiss()
         } catch { self.error = error.localizedDescription }

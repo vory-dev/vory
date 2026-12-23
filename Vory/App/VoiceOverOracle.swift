@@ -11,6 +11,13 @@ import SwiftUI
 enum VoiceOverOracle {
     nonisolated static let isOn = ProcessInfo.processInfo.arguments.contains("-vory-ax-oracle")
 
+    /// The pages' window and the lock's over it (`LockWindow`), whichever of them the readout is in.
+    static func windows(with window: UIWindow) -> [UIWindow] {
+        (window.windowScene?.windows ?? [window]).filter {
+            !$0.isHidden && ($0 === window || $0 is LockWindow.Window || (window is LockWindow.Window && $0.windowLevel == .normal))
+        }
+    }
+
     static func stops(in window: UIWindow) -> [String] {
         var out: [String] = []
         func visit(_ o: NSObject, depth: Int) {
@@ -43,7 +50,7 @@ enum VoiceOverOracle {
         override var accessibilityIdentifier: String? { get { "debug.voiceover" } set {} }
         override var accessibilityLabel: String? { get { "VoiceOver oracle" } set {} }
         override var accessibilityValue: String? {
-            get { window.map { VoiceOverOracle.stops(in: $0).joined(separator: "\n") } ?? "" }
+            get { window.map { VoiceOverOracle.windows(with: $0).flatMap { VoiceOverOracle.stops(in: $0) }.joined(separator: "\n") } ?? "" }
             set {}
         }
     }

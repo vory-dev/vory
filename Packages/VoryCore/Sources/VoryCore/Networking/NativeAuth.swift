@@ -14,6 +14,8 @@ public enum NativeAuthError: LocalizedError {
     case stateMismatch
     case invalidResponse(String)
     case providerRequired([AuthProvider])
+    /// The sign-in was redirected to another address and refused, so the password went nowhere else.
+    case signInRedirected(status: Int)
 
     public var errorDescription: String? {
         switch self {
@@ -21,6 +23,7 @@ public enum NativeAuthError: LocalizedError {
         case .noCallback: return "The sign-in finished in the browser, but the gateway never sent the app its code. Usual causes: Hermes on the gateway is older than native sign-in (update it), or a reverse proxy rule blocked the sign-in request. A session token from the dashboard always works as a fallback."
         case .stateMismatch: return "Sign-in state mismatch; try again."
         case .invalidResponse(let s): return s
+        case .signInRedirected: return "Your gateway's sign-in redirected to a different address, so Vory stopped. Check the gateway's address and any proxy in front of it."
         case .providerRequired(let p): return "Choose a sign-in provider: \(p.map(\.name).joined(separator: ", "))."
         }
     }
@@ -55,6 +58,7 @@ public final class NativeAuthClient: NSObject {
 
     public static func providers(gateway: GatewayURL, access: CloudflareAccess) async throws -> [AuthProvider] {
         let api = HermesAPI(gateway: gateway, signer: RequestSigner(authMode: .oauth, access: access))
+        defer { Task { await api.finish() } }
         let r: AuthProvidersResponse = try await api.get("/api/auth/providers", authenticated: false)
         return r.providers
     }
@@ -126,8 +130,10 @@ public final class NativeAuthClient: NSObject {
     public static func checkNativeSignIn(gateway: GatewayURL, access: CloudflareAccess) async throws {
         var req = URLRequest(url: gateway.api("/auth/native/authorize"))
         req.timeoutInterval = 15
+        req.httpShouldHandleCookies = false
+        req.cachePolicy = .reloadIgnoringLocalCacheData
         for (k, v) in access.headers { req.setValue(v, forHTTPHeaderField: k) }
-        guard let (data, resp) = try? await URLSession.shared.data(for: req), let http = resp as? HTTPURLResponse else { return }
+        guard let (data, resp) = try? await URLSession.shared.data(for: req, delegate: SameHostRedirects.shared), let http = resp as? HTTPURLResponse else { return }
         // Only a real 404 counts: an access login page in front of the gateway (Cloudflare
         // Access without a service token) also answers 200 with HTML, and the browser flow can
         // still get through that.
@@ -148,7 +154,8 @@ public final class NativeAuthClient: NSObject {
         cfg.httpCookieAcceptPolicy = .always
         cfg.httpShouldSetCookies = true
         cfg.timeoutIntervalForRequest = 30
-        let session = URLSession(configuration: cfg)
+        let session = URLSession(configuration: cfg, delegate: SameHostRedirects.shared, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
         let headers = access.headers
 
         // 1. Register a broker authorization (sets the gateway's PKCE cookie; redirects to /login for password providers).
@@ -160,6 +167,7 @@ public final class NativeAuthClient: NSObject {
             URLQueryItem(name: "state", value: state)]))
         for (k, v) in headers { authorize.setValue(v, forHTTPHeaderField: k) }
         let (aData, aResp) = try await session.data(for: authorize)
+        if let http = aResp as? HTTPURLResponse, HermesAPI.isRedirect(http) { throw Self.signInRedirectError(http) }
         if let http = aResp as? HTTPURLResponse, http.statusCode >= 400 { throw HermesAPI.error(for: http, data: aData) }
 
         // 2. Password login with the broker cookie → `{ok, next}` where next carries code+state.
@@ -171,6 +179,7 @@ public final class NativeAuthClient: NSObject {
         login.httpBody = try JSONEncoder().encode(["provider": provider, "username": username, "password": password])
         let (lData, lResp) = try await session.data(for: login)
         guard let http = lResp as? HTTPURLResponse else { throw HermesAPIError.transport("No HTTP response") }
+        if HermesAPI.isRedirect(http) { throw Self.signInRedirectError(http) }
         if http.statusCode >= 400 { throw HermesAPI.error(for: http, data: lData) }
         guard let obj = try? JSONDecoder().decode(JSONValue.self, from: lData), let next = obj["next"]?.stringValue,
               let comps = URLComponents(string: next), let code = comps.queryItems?.first(where: { $0.name == "code" })?.value else {
@@ -180,10 +189,21 @@ public final class NativeAuthClient: NSObject {
         return try await exchange(gateway: gateway, code: code, verifier: pkce.verifier, access: access)
     }
 
+    /// A refused redirect during password sign-in: Access's sign-in, a step down to http, or (anything else) another
+    /// address.
+    nonisolated static func signInRedirectError(_ http: HTTPURLResponse) -> Error {
+        switch HermesAPI.redirectError(http) {
+        case .cloudflareAccess(let status): return HermesAPIError.cloudflareAccess(status: status)
+        case .insecureRedirect(let status): return HermesAPIError.insecureRedirect(status: status)
+        default: return NativeAuthError.signInRedirected(status: http.statusCode)
+        }
+    }
+
     // MARK: Exchange / refresh
 
     public static func exchange(gateway: GatewayURL, code: String, verifier: String, access: CloudflareAccess) async throws -> GatewaySecrets {
         let api = HermesAPI(gateway: gateway, signer: RequestSigner(authMode: .oauth, access: access))
+        defer { Task { await api.finish() } }
         let r: NativeTokenResponse = try await api.send("POST", "/auth/native/token", body: ["code": code, "code_verifier": verifier])
         return GatewaySecrets(accessToken: r.accessToken, refreshToken: r.refreshToken, expiresAt: r.expiresAt, provider: r.provider, userId: r.userId, access: access)
     }
@@ -191,6 +211,7 @@ public final class NativeAuthClient: NSObject {
     public static func refresh(gateway: GatewayURL, secrets: GatewaySecrets) async throws -> GatewaySecrets {
         guard let rt = secrets.refreshToken, !rt.isEmpty else { throw HermesAPIError.sessionExpired }
         let api = HermesAPI(gateway: gateway, signer: RequestSigner(authMode: .oauth, access: secrets.access))
+        defer { Task { await api.finish() } }
         do {
             let r: NativeTokenResponse = try await api.send("POST", "/auth/native/refresh", body: ["refresh_token": rt, "provider": secrets.provider ?? ""])
             var s = secrets

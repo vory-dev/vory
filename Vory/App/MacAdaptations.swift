@@ -121,7 +121,9 @@ extension View {
         #if os(macOS)
         modifier(MacUntitledPage())
         #else
-        navigationTitle("").navigationBarTitleDisplayMode(.inline)
+        navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
+            .sheetChatDestination()
         #endif
     }
 
@@ -227,6 +229,7 @@ extension View {
         // One structure whether or not it is set, so a page whose answer changes (the Board, once
         // it knows it has several boards) keeps its state.
         background { if keepsOwnBar { OwnBarMarker().frame(width: 0, height: 0).accessibilityHidden(true) } }
+            .sheetChatDestination()
         #endif
     }
 }
@@ -285,8 +288,11 @@ extension EnvironmentValues {
     /// The tab this page is the root of (`tabRoot`): the phone's morph bar draws a root page's
     /// own actions (its +, its options) in its trailing capsule, and nowhere else. A page pushed
     /// from Settings, shown in a sheet, or on the Mac has nil, and keeps its own toolbar items
-    /// (#426: Settings › Projects said "Tap + to make one" with no + on the page).
+    /// (#426: Projects, pushed, said "Tap + to make one" with no + on the page).
     @Entry var barTab: AppModel.AppTab? = nil
+    /// The tab this page is on, at its root or pushed over it. It is nil on the iPhone Duo, where the page on show is always
+    /// on the tab in front.
+    @Entry var pageTab: AppModel.AppTab? = nil
 }
 
 /// A menu item's label with a system symbol. On the iPhone it is `Label(title, systemImage:)`.

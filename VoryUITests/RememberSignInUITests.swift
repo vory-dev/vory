@@ -102,16 +102,17 @@ final class RememberSignInUITests: XCTestCase {
         return e
     }
 
+    @MainActor
     func testTheSwitchRemembersAndAnExpiredSessionSignsInAgain() throws {
         let env = ProcessInfo.processInfo.environment
         guard let url = env["HERMES_E2E_URL"], !url.isEmpty, env["HERMES_E2E_TOKEN"] == "mock-token",
               let bundle = env["HERMES_E2E_BUNDLE"], bundle.hasSuffix(".demo") else {
-            throw XCTSkip("needs the mock gateway (HERMES_E2E_URL, HERMES_E2E_TOKEN=mock-token) and the demo copy (HERMES_E2E_BUNDLE)")
+            throw XCTSkip("NOT TESTED: needs the mock gateway (HERMES_E2E_URL, HERMES_E2E_TOKEN=mock-token) and the demo copy (HERMES_E2E_BUNDLE)")
         }
         continueAfterFailure = false
         gatewayURL = url
         let on = mock("POST", "/api/_mock/password-auth", ["enabled": true, "username": username, "password": password])
-        guard on?["enabled"] as? Bool == true else { throw XCTSkip("this mock has no password sign-in (update Tools/mock-gateway/mock_gateway.py)") }
+        guard on?["enabled"] as? Bool == true else { throw XCTSkip("NOT TESTED: this mock has no password sign-in (update Tools/mock-gateway/mock_gateway.py)") }
 
         // A fresh demo copy: no gateway yet, so the first screen leads to the form.
         app = XCUIApplication(bundleIdentifier: bundle)
@@ -171,14 +172,14 @@ final class RememberSignInUITests: XCTestCase {
         XCTAssertTrue(newChat.waitForExistence(timeout: 40), "the app did not open after Save")
         // With the software keyboard up at Save, iOS asks to save the password over the chat
         // list, and the tab bar is under it until it is answered (`hittable` does).
-        guard let settingsTab = hittable(app.buttons.matching(identifier: "tab.settings"), timeout: 20) else {
+        guard let settingsTab = app.appTab("settings", title: "Settings", timeout: 20) else {
             print("NO-SETTINGS-TREE \(app.debugDescription)")
             shot("remember-no-settings-tab")
             XCTFail("no Settings tab")
             return
         }
         settingsTab.tap()
-        guard let gateways = hittable(app.buttons.matching(identifier: "settings.row.gateways")) else {
+        guard let gateways = app.gatewaysRow(timeout: 10) else {
             // Seen once on a busy run, after two system password prompts: what was on screen.
             print("NO-GATEWAYS-TREE \(app.debugDescription)")
             shot("remember-no-gateways-row")

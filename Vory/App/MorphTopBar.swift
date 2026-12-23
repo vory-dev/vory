@@ -62,6 +62,7 @@ extension View {
 
 private struct MorphPageActions: ViewModifier {
     @Environment(AppModel.self) private var model
+    @Environment(\.pageTab) private var pageTab
     var actions: [MorphPageAction]
     var on: Bool
     @State private var token = UUID()
@@ -69,7 +70,8 @@ private struct MorphPageActions: ViewModifier {
     private func declare() {
         let state = MorphState.shared
         if on {
-            let tab = self.tab ?? model.selectedTab
+            // The page's own tab and not the one in front: a page is made anew behind Chats when the gateway changes there (#900).
+            let tab = self.tab ?? pageTab ?? model.selectedTab
             self.tab = tab
             state.pageActions[tab] = .init(token: token, actions: actions)
         } else if let tab, state.pageActions[tab]?.token == token {
@@ -168,7 +170,7 @@ private struct MorphPageActions: ViewModifier {
     var followed: CGFloat?
     @ObservationIgnored private var followLink: CADisplayLink?
     @ObservationIgnored private let followTicker = FollowTicker()
-    /// The transition has been seen moving; frames without one before it count down a grace.
+    /// The bar's own transition (`followSees`) has been seen moving; frames without one before it count down a grace.
     @ObservationIgnored private var followSeen = false
     @ObservationIgnored private var followIdle = 0
     /// `-vory-morph-timed`: the Chats morph on its own spring again, as in 1.5 (22), to compare. DEBUG only: Release
@@ -362,9 +364,22 @@ private struct MorphPageActions: ViewModifier {
         return true
     }
 
+    /// Where a follow ends once nothing moves in the Chats stack (0 the chat's set, 1 the list's): where the stack stands if
+    /// its transition was seen, and where the bar was heading if none was. Without one the stack may not have the page yet, or
+    /// may still have it (Back pressed, the pop not begun): asked then, it would turn the bar around, and nothing sets that right.
+    nonisolated static func followEnd(seen: Bool, heading: CGFloat, depth: Int) -> CGFloat {
+        if seen { return depth > 1 ? 0 : 1 }
+        return heading < 0.5 ? 0 : 1
+    }
+
+    /// Whether a transition in the Chats stack is the one the bar goes with: to the first page when it heads for the list, to
+    /// any other when it heads for a chat. The bar can turn around while one runs (Back pressed as the chat still slides in):
+    /// taken for its own, that one ended the follow before the pop began, and the closed chat's bar stayed over the list.
+    nonisolated static func followSees(toFirst: Bool, heading: CGFloat) -> Bool { toFirst == (heading >= 0.5) }
+
     /// Each frame of a followed transition: the bar is where the chat's page is. Once the stack
-    /// is still, the bar settles on it; a transition that never came (a path set without one)
-    /// gets the timed morph from where the bar stands.
+    /// is still, the bar settles in one step (`followEnd`). So it does when no transition was seen
+    /// (a path set without one): nothing moved that the bar could go along with.
     private func followTick() {
         guard let nav = chatsNav, nav.view.window != nil, !scrubbing, chat != nil || opening else { endFollow(); return }
         if let c = nav.transitionCoordinator {
@@ -377,7 +392,9 @@ private struct MorphPageActions: ViewModifier {
             let rtl = nav.view.effectiveUserInterfaceLayoutDirection == .rightToLeft
             guard let page = to !== root ? to : from, page !== root, abs(page.view.frame.minX) < 1,
                   let x = Self.slide(of: page.view, in: nav.view).map({ rtl ? -$0 : $0 }), x > -0.01 else { return }
-            followSeen = true; followIdle = 0
+            let goes = Self.followSees(toFirst: to === root, heading: t)
+            if goes { followSeen = true }
+            followIdle = 0
             var tr = Transaction(); tr.disablesAnimations = true
             withTransaction(tr) { followed = min(1, max(0, x)) }
             return
@@ -385,19 +402,13 @@ private struct MorphPageActions: ViewModifier {
         followIdle += 1
         // The push or the pop starts on a turn after the bar heard of it: a few frames' grace.
         guard followSeen || followIdle > 3 else { return }
-        let end: CGFloat = nav.viewControllers.count > 1 ? 0 : 1
-        let seen = followSeen
+        let end = Self.followEnd(seen: followSeen, heading: t, depth: nav.viewControllers.count)
         followLink?.invalidate(); followLink = nil
         var tr = Transaction(); tr.disablesAnimations = true
-        if seen {
-            withTransaction(tr) {
-                followed = nil
-                t = end
-                if end >= 1 { settleOnRoot() }
-            }
-        } else {
-            withTransaction(tr) { t = followed ?? t; followed = nil }
-            if end >= 1 { timedPop() } else { toAway() }
+        withTransaction(tr) {
+            followed = nil
+            t = end
+            if end >= 1 { settleOnRoot() }
         }
     }
 
@@ -409,8 +420,8 @@ private struct MorphPageActions: ViewModifier {
         withTransaction(tr) { t = f; followed = nil }
     }
 
-    /// Back in front (#780): a followed push or pop that no transition runs any more ends where the stack stands,
-    /// unanimated, as `followTick` ends one it saw. The display link that ends a follow does not fire while the app is
+    /// Back in front (#780): a followed push or pop that no transition runs any more ends where `followEnd` says,
+    /// unanimated, as `followTick` ends one. The display link that ends a follow does not fire while the app is
     /// away, and a `followed` left standing is what the bar draws: over a chat at rest it drew the list's end, so Back
     /// and More stood as empty glass in the closed column and the chat's name was gone, while the bar headed for the chat.
     func cameToFront() {
@@ -420,7 +431,7 @@ private struct MorphPageActions: ViewModifier {
         #endif
         guard !scrubbing, followed != nil, let nav = chatsNav, nav.transitionCoordinator == nil else { return }
         followLink?.invalidate(); followLink = nil
-        let end: CGFloat = nav.viewControllers.count > 1 ? 0 : 1
+        let end = Self.followEnd(seen: followSeen, heading: t, depth: nav.viewControllers.count)
         var tr = Transaction(); tr.disablesAnimations = true
         withTransaction(tr) {
             followed = nil
@@ -499,8 +510,9 @@ struct MorphTopBar: View {
     private var topPadding: CGFloat { TopBarRoom.barPadding(paneSafeTop: windowGeometry.paneSafeTop) }
     @Environment(\.windowGeometry) private var windowGeometry
     /// On by default (2026-10-12: "the morphing is perfect"); `-vory-morph-off` brings the
-    /// shipped chrome back for a comparison, in DEBUG only: Release never reads it.
+    /// shipped chrome back for a comparison, in DEBUG only: Release never reads it. Off with Apple's bars.
     static var on: Bool {
+        guard !StockBars.enabled else { return false }
         #if DEBUG
         return !ProcessInfo.processInfo.arguments.contains("-vory-morph-off")
         #else
@@ -533,6 +545,12 @@ struct MorphTopBar: View {
     @State private var listFrames: [MorphSlot: CGRect] = [:]
     /// Where a slot last was, so a page without it can fade its capsule out in place.
     @State private var lastListFrames: [MorphSlot: CGRect] = [:]
+    /// Context panel presented from the top bar's context ring (`chat.context`).
+    @State private var showContextPopover = false
+
+    private func showsBarContextRing(for chat: ChatSession) -> Bool {
+        ContextRingPlacement.current == .topBar
+    }
 
     /// The bar's progress as drawn this frame (`MorphProgress`): frames, opacities and which
     /// set is mounted follow it, so a push or a pop that starts mid-flight carries on from the
@@ -644,6 +662,9 @@ struct MorphTopBar: View {
             // its compose) took the bar, and after its Back the chat's bar stayed over the page
             // (#386). On another tab a chat gets the page's own Back.
             if id != nil, model.chatsPathOpen, model.selectedTab == .chats, let c = model.visibleChat, state.chat !== c { state.push(c) }
+        }
+        .onChange(of: state.chat?.runtimeID) { _, _ in
+            showContextPopover = false
         }
     }
 
@@ -779,17 +800,35 @@ struct MorphTopBar: View {
                 .accessibilityAction { model.chatRequest = .init(.profile) }
                 .accessibilityIdentifier("chat.titlePill")
         case .trail:
-            Menu {
-                ChatMenuItems(chat: chat, onProfile: { model.chatRequest = .init(.profile) }, onRename: { model.chatRequest = .init(.rename) },
-                              onContext: { model.chatRequest = .init(.context) }, onNewChat: { model.chatRequest = .init(.newChat) }, onClose: { model.chatRequest = .init(.close) })
-            } label: {
-                Image(systemName: "ellipsis").font(.title3.weight(.semibold)).frame(width: 44, height: 44).contentShape(.circle)
+            if ContextRingPlacement.current == .topBar {
+                HStack(spacing: 0) {
+                    BarContextRingButton(
+                        chat: chat,
+                        fill: chat.contextFill,
+                        isPresented: $showContextPopover,
+                        uncappedDynamicTypeSize: typeSize,
+                        useMorphPress: true
+                    )
+                    chatMoreMenu(chat)
+                }
+                .frame(height: 44)
+            } else {
+                chatMoreMenu(chat)
             }
-            .menuStyle(.button).buttonStyle(MorphPressStyle(kind: .circle))
-            .accessibilityLabel("Chat options")
-            .accessibilityShowsLargeContentViewer { Label("Chat options", systemImage: "ellipsis") }
-            .accessibilityIdentifier("chat.more")
         }
+    }
+
+    private func chatMoreMenu(_ chat: ChatSession) -> some View {
+        Menu {
+            ChatMenuItems(chat: chat, onProfile: { model.chatRequest = .init(.profile) }, onRename: { model.chatRequest = .init(.rename) },
+                          onContext: { model.chatRequest = .init(.context) }, onNewChat: { model.chatRequest = .init(.newChat) }, onClose: { model.chatRequest = .init(.close) })
+        } label: {
+            Image(systemName: "ellipsis").font(.title3.weight(.semibold)).frame(width: 44, height: 44).contentShape(.rect)
+        }
+        .menuStyle(.button).buttonStyle(MorphPressStyle(kind: .circle))
+        .accessibilityLabel("Chat options")
+        .accessibilityShowsLargeContentViewer { Label("Chat options", systemImage: "ellipsis") }
+        .accessibilityIdentifier("chat.more")
     }
 
     /// The Chats list's Select mode, while it is the page on show (#408).
@@ -1061,12 +1100,19 @@ struct MorphTopBar: View {
     private func seatedChatLayout(_ chat: ChatSession) -> some View {
         // The chat's row sits a little lower than the list's: the seated face rises over the
         // pill's top, and at the list's height it went up under the Dynamic Island.
-        HStack(spacing: 12) {
-            Color.clear.frame(width: 44, height: 44).measured(.lead, into: $chatFrames)
-            Spacer(minLength: 0)
-            pillText(chat).measured(.mid, into: $chatFrames)
-            Spacer(minLength: 0)
-            Color.clear.frame(width: 44, height: 44).measured(.trail, into: $chatFrames)
+        let leadWidth: CGFloat = 44
+        let trailWidth: CGFloat = showsBarContextRing(for: chat) ? ContextRingStyle.barButtonSide * 2 : leadWidth
+        let sideWidth = max(leadWidth, trailWidth)
+        return HStack(spacing: 12) {
+            Color.clear.frame(width: leadWidth, height: 44)
+                .measured(.lead, into: $chatFrames)
+                .frame(width: sideWidth, alignment: .leading)
+            pillText(chat)
+                .measured(.mid, into: $chatFrames)
+                .frame(maxWidth: .infinity)
+            Color.clear.frame(width: trailWidth, height: 44)
+                .measured(.trail, into: $chatFrames)
+                .frame(width: sideWidth, alignment: .trailing)
         }
         .padding(.top, 18)
     }

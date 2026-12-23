@@ -169,14 +169,14 @@ watch complications carry the same numbers and refresh themselves every half hou
 ## Projects, Files and Bots
 
 - **Projects** are the gateway's (`projects.list`, `projects.create`, `projects.tree`): Chats filters by project,
-  every chat shows its project chip, new chats can start inside one, and Settings › Projects manages them. A
+  every chat shows its project chip, new chats can start inside one, and Settings › More › Projects manages them. A
   gateway without projects answers `-32601` and the app hides the feature.
 - **Files** browses the gateway's folders (`GET /api/files`, downloads, uploads), hides dot files behind an eye
   button, loads big folders in pages and recovers when a listing stalls.
 - **Bots** lists the gateway's profiles with their faces, status, SOUL.md and model; each bot has a colour, a
   face and a finish of its own, and Settings › Bots sets how much they move (lively, calm or still) and whether
   they tilt with the phone.
-- **Plugins** (Settings › Plugins) lists what the gateway loads, Vory's own companion first, from
+- **Plugins** (Settings › More › Plugins) lists what the gateway loads, Vory's own companion first, from
   `GET /api/dashboard/plugins/hub`.
 
 ## Settings API map

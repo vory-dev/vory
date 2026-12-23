@@ -120,19 +120,19 @@ enum AppRestore {
         // DEBUG only (#799's gate 1b, `-vory-test-open-chat <stored id>`): the demo keeps no restore record (#494), so a
         // test names the chat, and it opens at this moment by the same route a restore takes. Nothing else changes.
         let args = ProcessInfo.processInfo.arguments
-        if let i = args.firstIndex(of: "-vory-test-open-chat"), i + 1 < args.count, !args[i + 1].isEmpty, model.pendingRoute == nil, model.visibleChatID == nil {
-            model.openStoredChat(id: args[i + 1], profile: nil)
+        if let i = args.firstIndex(of: "-vory-test-open-chat"), i + 1 < args.count, !args[i + 1].isEmpty, !model.chatIsComing, model.visibleChatID == nil {
+            model.openStoredChat(id: args[i + 1], profile: nil, reopening: true)
             return
         }
         #endif
         let saved = defaults.data(forKey: savedKey).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) }
         // Read once: what was open is only worth reopening after this one end.
         defaults.removeObject(forKey: savedKey)
-        guard model.pendingRoute == nil, model.visibleChatID == nil,
+        guard !model.chatIsComing, model.visibleChatID == nil,
               let chat = reopening(saved, now: Date(), connection: model.runtime?.connection.id, gateway: model.runtime?.connection.gateway.description,
                                    shortLaunches: defaults.integer(forKey: shortLaunchesKey)),
               sceneAgrees(chat, sceneChat: sceneChatAtLaunch) else { return }
-        model.openStoredChat(id: chat.storedID, profile: chat.profile, title: chat.title)
+        model.openStoredChat(id: chat.storedID, profile: chat.profile, title: chat.title, reopening: true)
     }
 }
 

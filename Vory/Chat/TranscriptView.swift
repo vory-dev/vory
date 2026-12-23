@@ -60,6 +60,8 @@ struct TranscriptView: View {
     /// Height of the floating header (the nav bar is hidden in a chat), used until the header
     /// has been measured.
     var topInset: CGFloat = 96
+    /// A bar over the thread brings its own top inset (the open Duo): the thread keeps it, and scrolls under the bar.
+    var keepsTopSafeArea = false
     /// The floating header's bottom edge in window space (0 = not measured): the thread's top
     /// margin ends there, however much safe area the header stands in.
     var headerBottom: CGFloat = 0
@@ -531,8 +533,9 @@ struct TranscriptView: View {
             .sheet(isPresented: $showModelSheet) { ModelSheet(chat: chat).sheetFrame().withAppModel() }
             .sheet(isPresented: $showAwayGrace) { AwayGraceSheet(runtime: chat.runtime).sheetFrame(.compact).withAppModel().modelConfirmationCover() }
             #if os(iOS)
-            // Under the status bar, behind the floating header. The Mac's toolbar is not a place to run under.
-            .ignoresSafeArea(.container, edges: .top)
+            // Under the status bar, behind the floating header; a bar with its own inset keeps it. The Mac's toolbar is not
+            // a place to run under.
+            .ignoresSafeArea(.container, edges: keepsTopSafeArea ? [] : .top)
             #endif
             .scrollDismissesKeyboard(.interactively)
             // Starts at the end and follows it. While a card opens or closes, size changes anchor at the top instead,
@@ -2263,7 +2266,8 @@ extension ChatStyle { static let headerShowsTitle = "chatHeaderShowsTitle" }
 enum ChatStyle {
     static let showToolCalls = "chat.showToolCalls"
     /// The on-screen keyboard's Return sends (as it did before 1.4) instead of adding a line; off
-    /// by default. A hardware keyboard's Return sends and Shift-Return adds a line either way.
+    /// by default. A hardware keyboard is not governed by it: its Return sends or steers the
+    /// running turn, Shift-Return queues, Option-Return adds a line, Cmd-Return sends (#816).
     static let returnSends = "chat.returnSends"
     /// A send puts the on-screen keyboard away (#350); off by default, so a quick follow-up needs no tap. The demo's
     /// and the tour's chats put it away either way (`ComposerFocusRule`).
@@ -2868,7 +2872,7 @@ struct StartFailureCard: View {
             } else {
                 Text(failure.reason).font(.footnote).foregroundStyle(.secondary)
             }
-            Text("Pick another model for this chat, or set the provider up on the gateway with hermes setup, or in Settings › Model.")
+            Text("Pick another model for this chat, or set the provider up on the gateway with hermes setup, or in \(SettingsPage.model.path).")
                 .font(.footnote).foregroundStyle(.secondary)
             HStack(spacing: 10) {
                 Button(action: onChooseModel) { Label("Choose another model", systemImage: "cpu") }

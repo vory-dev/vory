@@ -10,6 +10,8 @@ PyJWT (used only to sign APNs requests) is replaced by an empty module when it i
 from __future__ import annotations
 
 import asyncio
+import gc
+import http.client
 import importlib.util
 import io
 import json
@@ -57,6 +59,109 @@ def load_plugin():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+class SendStandIn:
+    """A socket whose send() does what it is told: fail as a 4401 close does, fail plainly, or take the message."""
+
+    def __init__(self, gw, how: str) -> None:
+        self.gw, self.how, self.sent = gw, how, []
+
+    async def send(self, raw: str) -> None:
+        if self.how == "4401":
+            # What the reader does on a 4401 close (it fails every waiting call, then clears the table), then the
+            # send's own failure.
+            for fut in self.gw._pending.values():
+                if not fut.done():
+                    fut.set_exception(ConnectionError("socket closed 4401"))
+            self.gw._pending.clear()
+            raise ConnectionError("closed 4401 during the send")
+        if self.how == "fail":
+            raise ConnectionError("closed during the send")
+        self.sent.append(json.loads(raw))
+
+
+class GatedSocket:
+    """The reader's side: it waits on a gate, then gives the lines it was handed, then ends."""
+
+    close_code = None
+
+    def __init__(self, gate: asyncio.Event, lines: list[str]) -> None:
+        self.gate, self.lines = gate, list(lines)
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self) -> str:
+        await self.gate.wait()
+        if not self.lines:
+            raise StopAsyncIteration
+        return self.lines.pop(0)
+
+
+class CallLeavesNothingTests(unittest.IsolatedAsyncioTestCase):
+    """4401 in 1.0.42: however an ask ends, its future leaves the table, an exception set on it is read, and a late
+    answer for it is ignored without ending the socket's reader."""
+
+    def record_reports(self) -> list[str]:
+        loop = asyncio.get_running_loop()
+        reports: list[str] = []
+        before = loop.get_exception_handler()
+        loop.set_exception_handler(lambda _loop, ctx: reports.append(str(ctx.get("message"))))
+        self.addCleanup(loop.set_exception_handler, before)
+        return reports
+
+    async def test_a_send_failed_by_a_4401_close_leaves_no_unread_exception(self) -> None:
+        reports = self.record_reports()
+        gw = hermes_push.Gateway()
+        gw.ws = SendStandIn(gw, "4401")
+        raised = False
+        try:
+            await gw.call("session.list")
+        except ConnectionError:
+            raised = True
+        self.assertTrue(raised)
+        gc.collect()
+        await asyncio.sleep(0)
+        self.assertEqual(gw._pending, {})
+        self.assertEqual([r for r in reports if "never retrieved" in r], [])
+
+    async def test_a_send_failed_by_another_close_leaves_nothing_pending(self) -> None:
+        gw = hermes_push.Gateway()
+        gw.ws = SendStandIn(gw, "fail")
+        with self.assertRaises(ConnectionError):
+            await gw.call("session.list")
+        self.assertEqual(gw._pending, {})
+
+    async def test_a_late_answer_after_a_cancel_is_ignored_and_the_reader_goes_on(self) -> None:
+        gw = hermes_push.Gateway()
+        gw.ws = SendStandIn(gw, "ok")
+        asking = asyncio.create_task(gw.call("session.list"))
+        for _ in range(20):
+            if gw._pending:
+                break
+            await asyncio.sleep(0)
+        self.assertEqual(len(gw._pending), 1, "the call never got as far as waiting on its answer")
+        rid = next(iter(gw._pending))
+        gate = asyncio.Event()
+        late = json.dumps({"jsonrpc": "2.0", "id": rid, "result": {}})
+        after = json.dumps({"jsonrpc": "2.0", "method": "event", "params": {"type": "after-the-late-answer"}})
+        sock = GatedSocket(gate, [late, after])
+        gw.ws = sock  # the reader's socket is the current one, as in a live relay
+        reading = asyncio.create_task(gw._reader(sock))
+        await asyncio.sleep(0)  # the reader is now waiting on the gate
+        with self.assertNoLogs("hermes-push", level="WARNING"):
+            # Order matters, and is fixed: the gate wakes the reader first; the cancel cancels the future at once
+            # but queues call()'s finally after the reader. So the reader meets the cancelled future still in the
+            # table: the window the reader's done() check closes.
+            gate.set()
+            asking.cancel()
+            await reading
+        with self.assertRaises(asyncio.CancelledError):
+            await asking
+        self.assertEqual(gw.events.get_nowait(), {"type": "after-the-late-answer"})
+        self.assertEqual(gw.events.get_nowait(), {"type": "__closed__"})
+        self.assertEqual(gw._pending, {})
 
 
 class FakeGateway:
@@ -502,9 +607,51 @@ class Answer:
     def __exit__(self, *a) -> None: return None
 
 
+class UrllibConnection:
+    """An `http.client.HTTPConnection` stood in for, sending through the `urllib.request.urlopen`
+    of the moment (Rest's or a test's own), so a faked URL answer still answers while the
+    companion's real keep-alive path runs over it: the same connection asked twice, a request
+    that got nothing retried once on a fresh connection, error statuses raised as urllib's."""
+
+    def __init__(self, base: str) -> None:
+        self._base = base
+        self._answer = None
+        self.closed = False
+
+    def request(self, method, url, body=None, headers=None) -> None:
+        import urllib.error
+        import urllib.request
+        req = urllib.request.Request(self._base + url, data=body, method=method, headers=dict(headers or {}))
+        self._answer = None
+        try:
+            resp = urllib.request.urlopen(req, timeout=20)
+            self._answer = (int(getattr(resp, "status", 200)), "", {}, resp.read())
+        except urllib.error.HTTPError as exc:
+            self._answer = (exc.code, exc.reason, {}, exc.read())
+
+    def getresponse(self):
+        if self._answer is None:
+            raise http.client.RemoteDisconnected("the stood-in connection answered nothing")
+        status, reason, headers, body = self._answer
+        return _PretendResponse(status, reason, headers, body)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _PretendResponse:
+    def __init__(self, status, reason, headers, body) -> None:
+        self.status, self.reason, self.headers, self._body = status, reason, headers, body
+
+    def read(self) -> bytes: return self._body
+    def getheader(self, name, default=None): return self.headers.get(name, default)
+
+
 class Rest:
     """urllib.request.urlopen stood in for, so nothing leaves the machine: each request answered as `answer(req)` says,
-    (status, body), and its session token kept."""
+    (status, body), and its session token kept. The companion's REST goes out over one kept-alive http.client
+    connection, so the stand-in for that (UrllibConnection) is installed here too, and every ask still arrives
+    through the faked urlopen."""
 
     def __init__(self, test: unittest.TestCase, answer) -> None:
         import urllib.request
@@ -520,6 +667,9 @@ class Rest:
 
         urllib.request.urlopen = urlopen
         test.addCleanup(setattr, urllib.request, "urlopen", real)
+        real_conn = hermes_push.Gateway._open_connection
+        hermes_push.Gateway._open_connection = lambda self: UrllibConnection(self._origin())
+        test.addCleanup(setattr, hermes_push.Gateway, "_open_connection", real_conn)
 
 
 def takes(token: str):
@@ -726,6 +876,40 @@ class MigratedGatewayTests(OwnHome, unittest.IsolatedAsyncioTestCase):
         self.assertIn("Cloudflare blocked it: the companion needs the Access service token", str(caught.exception))
         self.assertNotIn("connection refused", str(caught.exception))
 
+    # 18
+    async def test_the_socket_ignores_a_proxy_in_the_environment(self) -> None:
+        """The companion reaches the gateway directly. websockets 15 and later take a proxy from the
+        environment by default; here that proxy is a closed local port, so a socket that used it
+        would never open. The checks before the connect show the proxy would be picked for this URL."""
+        import urllib.request
+        if int(websockets.__version__.split(".", 1)[0]) < 15:
+            self.skipTest(f"websockets {websockets.__version__} takes no proxy from the environment: nothing to test")
+        names = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+                 "http_proxy", "https_proxy", "all_proxy", "no_proxy")
+        saved = {k: os.environ.get(k) for k in names}
+
+        def restore() -> None:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+        self.addCleanup(restore)
+        for k in names:
+            os.environ.pop(k, None)
+        dead = "http://127.0.0.1:9"
+        for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+            os.environ[k] = dead
+        port, fake = await self.serve(accepts=None)
+        # What websockets' own lookup (uri.get_proxy) reads: loopback isn't bypassed, and the
+        # https entry, which a ws:// URI takes when no ws or socks entry is set, is the dead proxy.
+        self.assertFalse(urllib.request.proxy_bypass(f"127.0.0.1:{port}"), "loopback bypassed the proxy: nothing to test")
+        self.assertEqual(urllib.request.getproxies().get("https"), dead, "the dead proxy isn't in force: nothing to test")
+        self.own_home({"HERMES_PUSH_GATEWAY_URL": f"http://127.0.0.1:{port}", "HERMES_PUSH_GATEWAY_TOKEN": "direct-token"})
+        await self.connected(self.gateway())
+        self.assertEqual(fake.tokens, ["direct-token"], "the socket didn't reach the gateway directly")
+
     def relay(self, home_conf: dict[str, str] | None = None):
         self.own_home(home_conf or {"HERMES_PUSH_GATEWAY_URL": "http://127.0.0.1:9", "HERMES_PUSH_GATEWAY_TOKEN": "t"})
         relay = hermes_push.Relay()
@@ -893,3 +1077,548 @@ class MigratedGatewayTests(OwnHome, unittest.IsolatedAsyncioTestCase):
         self.assertFalse(gw.token_refused)
         self.assertEqual(gw._http("GET", "/api/status"), {"ok": True})
         self.assertEqual(reads[0], 0, "the Webapp token's file was read after the conf change")
+
+
+def serve_rest(test: unittest.TestCase, answer, *, close_after_first: bool = False):
+    """A local HTTP/1.1 server that keeps its connections alive, for the companion's real REST path.
+    `answer(method, path, n)` gives (status, headers, body) for the server's n-th request, counted
+    from 1. With `close_after_first`, each connection is closed after its first reply without a
+    word, as a gateway that drops an idle keep-alive connection does. Returns (seen, url): `seen`
+    holds every (method, path) the server read under "requests", the same with each request's
+    headers and body under "details", and the connections it took."""
+    import http.server
+    import threading
+    seen = {"requests": [], "details": [], "connections": 0}
+    lock = threading.Lock()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def setup(self):
+            with lock:
+                seen["connections"] += 1
+            super().setup()
+
+        def reply(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length) if length else b""
+            with lock:
+                seen["requests"].append((self.command, self.path))
+                seen["details"].append((self.command, self.path, dict(self.headers.items()), raw))
+                n = len(seen["requests"])
+            status, headers, body = answer(self.command, self.path, n)
+            self.send_response(status)
+            for k, v in headers.items():
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            if close_after_first:
+                self.close_connection = True
+
+        do_GET = do_POST = reply
+
+        def log_message(self, format, *a) -> None:  # noqa: A002
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    srv.handle_error = lambda request, address: None   # a reply to an ask that gave up: no traceback
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
+    test.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
+    return seen, f"http://127.0.0.1:{srv.server_address[1]}"
+
+
+class GatewayUnderAPathTests(OwnHome, unittest.TestCase):
+    """A gateway served under a path (https://host/hermes) is asked there: every ask keeps the
+    configured path, a relative redirect inside it is not given the path twice, and an error names
+    the URL that was asked, once."""
+
+    @staticmethod
+    def answer(method, path, n):
+        if path.endswith("/api/old"):
+            return 302, {"Location": "new"}, b""
+        if path.endswith("/missing"):
+            return 404, {}, b"{}"
+        return 200, {}, json.dumps({"path": path}).encode()
+
+    def gateway(self, suffix: str = ""):
+        seen, url = serve_rest(self, self.answer)
+        self.own_home({"HERMES_PUSH_GATEWAY_URL": url + suffix})
+        gw = hermes_push.Gateway()
+        self.addCleanup(gw._drop_connection)
+        return seen, url, gw
+
+    def test_a_url_with_a_path_keeps_it(self) -> None:
+        _, _, gw = self.gateway("/hermes")
+        self.assertEqual(gw._http("GET", "/api/status"), {"path": "/hermes/api/status"})
+
+    def test_a_url_with_a_trailing_slash_keeps_one(self) -> None:
+        _, _, gw = self.gateway("/hermes/")
+        self.assertEqual(gw._http("GET", "/api/status"), {"path": "/hermes/api/status"})
+
+    def test_a_url_without_a_path(self) -> None:
+        _, _, gw = self.gateway()
+        self.assertEqual(gw._http("GET", "/api/status"), {"path": "/api/status"})
+
+    def test_a_relative_redirect_is_not_given_the_path_twice(self) -> None:
+        seen, _, gw = self.gateway("/hermes")
+        self.assertEqual(gw._http("GET", "/api/old"), {"path": "/hermes/api/new"})
+        self.assertEqual([p for _, p in seen["requests"]], ["/hermes/api/old", "/hermes/api/new"])
+
+    def test_an_error_names_the_url_once(self) -> None:
+        _, url, gw = self.gateway("/hermes")
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            gw._http("GET", "/api/missing")
+        self.assertEqual(caught.exception.filename, url + "/hermes/api/missing")
+
+
+class OneAskAtATimeTests(OwnHome, unittest.TestCase):
+    """The kept connection carries one ask at a time. The relay loop, connect()'s ticket thread and
+    the executor that fetches a reply's thread (whose 1.4 s cap can walk away from an ask still
+    reading) all ask. A second ask while the first still reads goes out on a connection of its
+    own, and a close() while a reply comes in lets that reply finish, then drops the connection."""
+
+    def gateway(self):
+        import threading
+        self.started, self.release = threading.Event(), threading.Event()
+
+        def answer(method, path, n):
+            if path == "/api/slow":
+                self.started.set()
+                self.release.wait(5)
+            return 200, {}, json.dumps({"path": path}).encode()
+
+        seen, url = serve_rest(self, answer)
+        self.own_home({"HERMES_PUSH_GATEWAY_URL": url})
+        gw = hermes_push.Gateway()
+        self.addCleanup(gw._drop_connection)
+        self.addCleanup(self.release.set)
+        return seen, gw
+
+    def slow_in_background(self, gw):
+        import threading
+        out: dict = {}
+
+        def ask() -> None:
+            try:
+                out["reply"] = gw._http("GET", "/api/slow")
+            except Exception as exc:  # noqa: BLE001
+                out["error"] = exc
+
+        thread = threading.Thread(target=ask, daemon=True)
+        thread.start()
+        self.assertTrue(self.started.wait(5), "the slow ask never reached the server")
+        return thread, out
+
+    def test_a_second_ask_while_one_reads_gets_its_own_connection(self) -> None:
+        seen, gw = self.gateway()
+        thread, out = self.slow_in_background(gw)
+        self.assertEqual(gw._http("GET", "/api/fast"), {"path": "/api/fast"})
+        self.release.set()
+        thread.join(5)
+        self.assertEqual(out.get("reply"), {"path": "/api/slow"}, "the slow ask got another ask's reply")
+        self.assertEqual(seen["connections"], 2, "the second ask did not get a connection of its own")
+        self.assertEqual(gw._http("GET", "/api/after"), {"path": "/api/after"})
+        self.assertEqual(seen["connections"], 2, "the kept connection was not kept for the next ask")
+
+    def test_a_close_while_a_reply_comes_in_lets_it_finish(self) -> None:
+        seen, gw = self.gateway()
+        thread, out = self.slow_in_background(gw)
+        asyncio.run(gw.close())
+        self.assertTrue(gw._close_after, "close() did not leave the drop to the ask holding the connection")
+        self.release.set()
+        thread.join(5)
+        self.assertEqual(out.get("reply"), {"path": "/api/slow"}, "close() broke the reply it came during")
+        self.assertIsNone(gw._conn, "the connection close() asked to drop outlived its reply")
+        self.assertFalse(gw._close_after)
+        self.assertEqual(gw._http("GET", "/api/after"), {"path": "/api/after"})
+        self.assertEqual(seen["connections"], 2, "the next ask did not open a fresh connection")
+
+
+class OneKeptAliveConnectionTests(OwnHome, unittest.TestCase):
+    """The companion's REST asks go out over one kept-alive connection. They arrive in bursts a
+    second apart, and a fresh connection per ask made a busy dashboard accept and tear down
+    hundreds of sockets an hour for this companion alone. A local HTTP server counts what it sees:
+    two asks, one connection. When the gateway closes an idle connection under the companion,
+    a GET is retried once on a fresh one, never twice answered. A POST and a timed-out ask are not
+    retried."""
+
+    def serve(self):
+        import http.server
+        import threading
+        counts = {"connections": 0, "requests": 0}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def setup(self):
+                counts["connections"] += 1
+                super().setup()
+
+            def do_GET(self):
+                counts["requests"] += 1
+                body = b'{"ok": true}'
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format, *a) -> None:  # noqa: A002
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
+        return counts, f"http://127.0.0.1:{srv.server_address[1]}"
+
+    def test_two_asks_share_one_connection(self) -> None:
+        counts, url = self.serve()
+        self.own_home({"HERMES_PUSH_GATEWAY_URL": url})
+        gw = hermes_push.Gateway()
+        try:
+            self.assertEqual(gw._http("GET", "/api/status"), {"ok": True})
+            self.assertEqual(gw._http("GET", "/api/status"), {"ok": True})
+            self.assertEqual(counts["requests"], 2)
+            self.assertEqual(counts["connections"], 1, "every ask opened its own connection")
+        finally:
+            gw._drop_connection()
+
+    def kept_then_dropped(self, answer=None):
+        """A gateway that keeps the first connection alive by its headers, then closes it idle."""
+        seen, url = serve_rest(self, answer or (lambda m, p, n: (200, {}, b'{"ok": true}')), close_after_first=True)
+        self.own_home({"HERMES_PUSH_GATEWAY_URL": url})
+        gw = hermes_push.Gateway()
+        self.addCleanup(gw._drop_connection)
+        self.assertEqual(gw._http("GET", "/api/status"), {"ok": True})
+        self.assertIsNotNone(gw._conn, "the first ask's connection was not kept")
+        time.sleep(0.1)     # the server closes the idle connection under the companion
+        return seen, gw
+
+    def test_a_get_on_a_connection_the_gateway_closed_is_retried_once(self) -> None:
+        seen, gw = self.kept_then_dropped()
+        kept = gw._conn
+        self.assertEqual(gw._http("GET", "/api/status"), {"ok": True},
+                         "the ask died with the connection it was reused onto")
+        self.assertEqual(len(seen["requests"]), 2, "the second ask went out twice, or never went out")
+        self.assertEqual(seen["connections"], 2)
+        self.assertIsNot(gw._conn, kept, "the dead connection was kept")
+
+    def test_a_post_on_a_connection_the_gateway_closed_is_not_sent_again(self) -> None:
+        seen, gw = self.kept_then_dropped()
+        with self.assertRaises(urllib.error.URLError) as caught:
+            gw._http("POST", "/api/thing", {})
+        self.assertNotIsInstance(caught.exception, urllib.error.HTTPError)
+        self.assertEqual(seen["requests"], [("GET", "/api/status")], "the POST was sent again on a fresh connection")
+        self.assertIsNone(gw._conn)
+
+    def test_a_timeout_is_not_retried(self) -> None:
+        def answer(method, path, n):
+            if n == 2:
+                time.sleep(1.0)
+            return 200, {}, b'{"ok": true}'
+
+        seen, url = serve_rest(self, answer)
+        self.own_home({"HERMES_PUSH_GATEWAY_URL": url})
+        gw = hermes_push.Gateway()
+        self.addCleanup(gw._drop_connection)
+        self.assertEqual(gw._http("GET", "/api/status"), {"ok": True})
+        gw._conn.sock.settimeout(0.2)
+        with self.assertRaises(urllib.error.URLError) as caught:
+            gw._http("GET", "/api/status")
+        self.assertNotIsInstance(caught.exception, urllib.error.HTTPError)
+        self.assertEqual(len(seen["requests"]), 2, "the timed-out ask was sent again")
+
+
+class RefreshGoesStraightTests(OwnHome, unittest.TestCase):
+    """refresh() goes out like every other ask: to the configured gateway under its path, on a
+    connection of its own (a POST is never put on the kept one, which an idle close can kill), with
+    its headers as before (no Authorization, the refresh token only in the body), and a redirect to
+    another host or scheme is refused, so the refresh token never follows one."""
+
+    def gateway(self, answer, suffix: str = ""):
+        seen, url = serve_rest(self, answer)
+        home = self.own_home({"HERMES_PUSH_GATEWAY_URL": url + suffix, "HERMES_PUSH_GATEWAY_BEARER": "old-bearer",
+                              "HERMES_PUSH_GATEWAY_REFRESH_TOKEN": "old-refresh"})
+        gw = hermes_push.Gateway()
+        self.addCleanup(gw._drop_connection)
+        return seen, url, gw, home
+
+    def test_refresh_refuses_a_redirect_to_another_host(self) -> None:
+        def answer(method, path, n):
+            port = urllib.parse.urlsplit(url).port
+            return 307, {"Location": f"http://localhost:{port}/auth/native/refresh"}, b""
+
+        seen, url, gw, _ = self.gateway(answer)
+        self.assertFalse(gw.refresh(), "a refresh redirected to another host was followed")
+        self.assertEqual(seen["requests"], [("POST", "/auth/native/refresh")], "the refresh token went to the other host")
+        self.assertEqual(gw.bearer, "old-bearer")
+
+    def test_refresh_refuses_a_redirect_from_http_to_https(self) -> None:
+        def answer(method, path, n):
+            return 301, {"Location": url.replace("http://", "https://", 1) + "/auth/native/refresh"}, b""
+
+        seen, url, gw, _ = self.gateway(answer)
+        self.assertFalse(gw.refresh(), "a refresh redirected from http to https was followed")
+        self.assertEqual(seen["requests"], [("POST", "/auth/native/refresh")])
+        self.assertEqual(gw.bearer, "old-bearer")
+
+    def test_refresh_goes_on_its_own_connection_with_its_headers(self) -> None:
+        def answer(method, path, n):
+            if path.endswith("/auth/native/refresh"):
+                return 200, {}, json.dumps({"access_token": "new-bearer", "refresh_token": "new-refresh"}).encode()
+            return 200, {}, b'{"ok": true}'
+
+        seen, _, gw, home = self.gateway(answer, "/hermes")
+        self.assertEqual(gw._http("GET", "/api/status"), {"ok": True})
+        kept = gw._conn
+        self.assertIsNotNone(kept, "the first ask's connection was not kept")
+        self.assertTrue(gw.refresh())
+        self.assertIs(gw._conn, kept, "the refresh took or dropped the kept connection")
+        self.assertEqual(seen["connections"], 2, "the refresh did not go out on a connection of its own")
+        method, path, headers, body = seen["details"][-1]
+        self.assertEqual((method, path), ("POST", "/hermes/auth/native/refresh"))
+        self.assertNotIn("authorization", {k.lower() for k in headers}, "the refresh sent the old bearer")
+        self.assertEqual(json.loads(body), {"refresh_token": "old-refresh"})
+        self.assertEqual((gw.bearer, gw.refresh_token), ("new-bearer", "new-refresh"))
+        self.assertEqual(gw.headers["Authorization"], "Bearer new-bearer")
+        conf = (home / "push" / "hermes-push.conf").read_text(encoding="utf-8")
+        self.assertIn("HERMES_PUSH_GATEWAY_BEARER=new-bearer", conf)
+        self.assertIn("HERMES_PUSH_GATEWAY_REFRESH_TOKEN=new-refresh", conf)
+
+
+class DozingDiscoveryTests(OwnHome, unittest.IsolatedAsyncioTestCase):
+    """Discovery dozes until the gateway says something moved. A live session no store keeps (a
+    kanban worker's own session, a `local-` run) used to cost a probe of every profile on every
+    pass, around the clock. Those runs are now never probed, the dead ends every store answered
+    404 are remembered, the hits are too, a store that did not answer is no verdict, and a
+    `sessions.changed` is what wakes discovery."""
+
+    class Gw:
+        """The RPCs and REST a discovery pass asks, scripted: the aggregate list naming only what
+        `listed` says (stored id to profile; nothing at first), stores holding only what `stores`
+        says, stores named in `errors` not answering at all, and every other ask answered 404."""
+
+        def __init__(self, profiles, live, stores=None, errors=None) -> None:
+            self.profiles, self.live, self.stores = profiles, live, stores or {}
+            self.errors = errors or set()
+            self.listed: dict[str, str] = {}
+            self.http: list[str] = []
+
+        async def call(self, method, params):
+            if method == "profiles.list":
+                return {"profiles": [{"name": n} for n in self.profiles]}
+            if method == "session.active_list":
+                return {"sessions": self.live}
+            return {}
+
+        def _http(self, method, path, body=None, *, _retry=True):
+            self.http.append(path)
+            if path.startswith("/api/profiles/sessions"):
+                return {"sessions": [{"id": k, "profile": v} for k, v in self.listed.items()]}
+            head, _, query = path[len("/api/sessions/"):].partition("?")
+            stored = urllib.parse.unquote(head)
+            profile = urllib.parse.parse_qs(query).get("profile", [""])[0]
+            if profile in self.errors:
+                raise urllib.error.URLError("the store does not answer")
+            if self.stores.get(profile) == stored:
+                return {"id": stored, "session": {"id": stored}}
+            raise urllib.error.HTTPError("http://gateway" + path, 404, "not found", {}, io.BytesIO(b"{}"))
+
+    def relay(self, gw):
+        self.own_home({"HERMES_PUSH_GATEWAY_URL": "http://127.0.0.1:9"})
+        relay = hermes_push.Relay()
+        relay.gw = gw
+        relay.push_all = lambda *a, **k: None
+        relay.update_live_activities = lambda *a, **k: set()
+        relay.end_live_activities = lambda *a, **k: None
+        return relay
+
+    @staticmethod
+    def probes(gw, stored: str) -> list[str]:
+        return [p for p in gw.http if p.startswith("/api/sessions/" + urllib.parse.quote(stored))]
+
+    async def test_an_unplaceable_id_is_asked_about_once_then_shielded(self) -> None:
+        stored = "chat-past-the-limit-1"
+        gw = self.Gw(["alpha", "beta"], [{"id": "run-7", "session_key": stored}])
+        relay = self.relay(gw)
+        await relay.discover()
+        self.assertEqual(len(self.probes(gw, stored)), 2, "the profiles were not each asked once")
+        self.assertTrue(relay._probe_shielded(stored), "the dead end was not remembered")
+        asked = len(gw.http)
+        await relay.discover()
+        await relay.discover()
+        self.assertEqual(self.probes(gw, stored), self.probes(gw, stored)[:2], "a shielded dead end was probed again")
+        self.assertEqual(len(gw.http), asked, "a shielded id still cost the gateway requests")
+
+    async def test_the_shield_ages_out(self) -> None:
+        stored = "chat-past-the-limit-2"
+        gw = self.Gw(["alpha", "beta"], [{"id": "run-8", "session_key": stored}])
+        relay = self.relay(gw)
+        await relay.discover()
+        relay._probe_miss[stored] -= hermes_push.PROBE_MISS_SECONDS + 1
+        await relay.discover()
+        self.assertEqual(len(self.probes(gw, stored)), 4, "an aged-out dead end was not asked about again")
+
+    async def test_a_worker_run_is_never_asked_about(self) -> None:
+        """A kanban worker's own session and a `local-` run live in no store: discovery must not
+        spend one request per profile on them, not even the first time, and a turn they finish
+        must not buy a list ask either. Mirroring one could never attach."""
+        gw = self.Gw(["alpha", "beta"], [
+            {"id": "run-11", "session_key": "local-dead0003beef0000"},
+            {"id": "run-12", "session_key": "worker-44", "source": "kanban"},
+        ])
+        relay = self.relay(gw)
+        finished = self.finishes(relay)
+        await relay.discover()
+        await relay.discover()
+        self.assertEqual(self.probes(gw, "local-dead0003beef0000"), [], "a local- run was probed")
+        self.assertEqual(self.probes(gw, "worker-44"), [], "a kanban worker session was probed")
+        self.assertEqual(relay.attached, {}, "a run no store keeps was mirrored anyway")
+        before = self.lists(gw)
+        await relay._attach_then_handle("run-12", self.complete("run-12"))
+        self.assertEqual(self.lists(gw), before, "a worker's finished turn still cost a list ask past discovery")
+        self.assertEqual(finished, [])
+
+    async def test_a_worker_run_on_a_one_profile_box_is_still_mirrored_unprobed(self) -> None:
+        """With one profile there is nothing to choose between: such a run is mirrored under it as
+        before, so its first pending approval and finished turn still reach the phone. Only the
+        probe is skipped."""
+        stored = "local-dead0004beef0000"
+        gw = self.Gw(["alpha"], [{"id": "run-14", "session_key": stored}])
+        relay = self.relay(gw)
+        await relay.discover()
+        self.assertEqual(relay.attached.get("run-14", {}).get("profile"), "alpha", "the one profile's run was not mirrored")
+        self.assertEqual(self.probes(gw, stored), [], "a local- run was probed")
+
+    async def test_a_store_that_cannot_answer_is_not_a_refusal(self) -> None:
+        """404 from every store shields the id; a store that never answered at all is no verdict:
+        the id may be kept and only unreadable right now, so the next pass asks again."""
+        stored = "chat-maybe-in-beta"
+        gw = self.Gw(["alpha", "beta"], [{"id": "run-13", "session_key": stored}], errors={"alpha"})
+        relay = self.relay(gw)
+        await relay.discover()
+        self.assertFalse(relay._probe_shielded(stored), "a store failure was taken for a refusal")
+        await relay.discover()
+        self.assertEqual(len(self.probes(gw, stored)), 4, "the unreadable id was not asked about again")
+
+    async def test_a_store_that_never_answers_is_shielded_after_the_limit(self) -> None:
+        """A store that keeps failing gives no verdict each time, but only PROBE_NO_VERDICT_LIMIT
+        passes in a row: then the id is shielded for PROBE_MISS_SECONDS, as a refusal would be,
+        instead of costing a list ask and a sweep of every store on every pass."""
+        stored = "chat-in-stores-that-never-answer"
+        gw = self.Gw(["alpha", "beta"], [{"id": "run-15", "session_key": stored}], errors={"alpha", "beta"})
+        relay = self.relay(gw)
+        limit = hermes_push.PROBE_NO_VERDICT_LIMIT
+        for n in range(1, limit + 1):
+            self.assertFalse(relay._probe_shielded(stored), f"the id was shielded before pass {n}")
+            await relay.discover()
+            self.assertEqual(len(self.probes(gw, stored)), 2 * n, f"pass {n} did not ask each store once")
+        self.assertTrue(relay._probe_shielded(stored), "the id was not shielded after the limit")
+        self.assertNotIn(stored, relay._probe_no_verdict, "the count outlived the shield")
+        asked = len(gw.http)
+        await relay.discover()
+        self.assertEqual(len(self.probes(gw, stored)), 2 * limit, "a shielded id was asked about again")
+        self.assertEqual(len(gw.http), asked, "a shielded id still cost the gateway requests")
+
+    async def test_a_probe_answer_is_reused(self) -> None:
+        stored = "old-chat-past-the-list"
+        gw = self.Gw(["alpha", "beta"], [{"id": "run-9", "session_key": stored}], stores={"beta": stored})
+        relay = self.relay(gw)
+        await relay.discover()
+        self.assertEqual(relay.attached.get("run-9", {}).get("profile"), "beta")
+        self.assertEqual(relay._probed_hit(stored), "beta")
+        relay.attached.clear()          # the next pass must place it from the remembered answer alone
+        asked = len(gw.http)
+        await relay.discover()
+        self.assertEqual(relay.attached.get("run-9", {}).get("profile"), "beta")
+        self.assertEqual(len(self.probes(gw, stored)), 2, "the profiles were asked again about a known hit")
+        self.assertEqual(len(gw.http), asked, "placing a known session cost the gateway requests")
+
+    async def test_a_probe_answer_ages_out(self) -> None:
+        stored = "old-chat-that-may-move"
+        gw = self.Gw(["alpha", "beta"], [{"id": "run-10", "session_key": stored}], stores={"beta": stored})
+        relay = self.relay(gw)
+        await relay.discover()
+        self.assertEqual(len(self.probes(gw, stored)), 2)
+        pname, at = relay._probed_hits[stored]
+        relay._probed_hits[stored] = (pname, at - hermes_push.PROBE_MISS_SECONDS - 1)
+        relay.attached.clear()
+        await relay.discover()
+        self.assertEqual(len(self.probes(gw, stored)), 4, "an old probe answer was trusted past its age")
+        self.assertEqual(relay._probed_hit(stored), "beta")
+
+    def test_the_poll_beat_holds_until_the_first_sessions_changed(self) -> None:
+        relay = self.relay(self.Gw(["alpha"], []))
+        relay.poll, relay.discover_every = 3.0, 60.0
+        self.assertTrue(relay._discovery_now(3.5), "an older gateway's new chats waited for the backstop")
+        self.assertAlmostEqual(relay._discovery_in(1.0), 2.0)
+        relay._heard_changes = True
+        self.assertFalse(relay._discovery_now(3.5))
+        self.assertTrue(relay._discovery_now(60.5))
+        self.assertAlmostEqual(relay._discovery_in(1.0), 59.0)
+
+    def test_passes_a_sessions_changed_asks_for_are_floored(self) -> None:
+        relay = self.relay(self.Gw(["alpha"], []))
+        relay.poll, relay.discover_every, relay._heard_changes = 3.0, 60.0, True
+        relay._discover_due = True
+        self.assertFalse(relay._discovery_now(0.5), "a burst of notices chased discovery")
+        self.assertAlmostEqual(relay._discovery_in(0.5), hermes_push.DISCOVERY_FLOOR_SECONDS - 0.5)
+        self.assertTrue(relay._discovery_now(hermes_push.DISCOVERY_FLOOR_SECONDS))
+
+    async def test_a_sessions_changed_earns_a_discovery_pass(self) -> None:
+        gw = self.Gw(["alpha"], [])
+        relay = self.relay(gw)
+        relay.on_event({"type": "approval.request", "session_id": "s", "payload": {"prompt_id": "p"}})
+        self.assertFalse(relay._discover_due, "an ordinary event demands a discovery pass")
+        self.assertFalse(relay._heard_changes)
+        relay.on_event({"type": "sessions.changed", "payload": {}})
+        self.assertTrue(relay._discover_due, "a sessions.changed did not call for discovery")
+        self.assertTrue(relay._heard_changes, "the gateway's first sessions.changed was not noted")
+        await asyncio.sleep(0)          # let the bot-chat look the event started run down
+
+    @staticmethod
+    def lists(gw) -> int:
+        return len([p for p in gw.http if p.startswith("/api/profiles/sessions")])
+
+    @staticmethod
+    def complete(sid: str) -> dict:
+        return {"type": "message.complete", "session_id": sid, "payload": {"text": "Done."}}
+
+    def finishes(self, relay) -> list:
+        finished: list = []
+
+        async def finish(sid, a, p) -> None:
+            finished.append((sid, a.get("profile")))
+
+        relay._finish_turn = finish
+        return finished
+
+    async def test_a_shielded_new_chat_still_gets_its_first_alert(self) -> None:
+        stored = "new-chat-the-list-was-late-for"
+        gw = self.Gw(["alpha", "beta"], [{"id": "run-1", "session_key": stored}])
+        relay = self.relay(gw)
+        finished = self.finishes(relay)
+        await relay.discover()          # the list doesn't have it yet: a probe miss shields it
+        self.assertTrue(relay._probe_shielded(stored))
+        gw.listed[stored] = "beta"      # then the list catches up, and the turn ends
+        await relay._attach_then_handle("run-1", self.complete("run-1"))
+        await asyncio.sleep(0)
+        self.assertEqual(relay.attached.get("run-1", {}).get("profile"), "beta", "the shielded chat was not attached")
+        self.assertEqual(finished, [("run-1", "beta")], "the chat's first alert never went out")
+        self.assertEqual(len(self.probes(gw, stored)), 2, "a shielded id was probed per profile")
+
+    async def test_a_shielded_unlisted_run_costs_one_list_ask_a_minute(self) -> None:
+        stored = "run-no-store-lists-0003"
+        gw = self.Gw(["alpha", "beta"], [{"id": "run-2", "session_key": stored}])
+        relay = self.relay(gw)
+        finished = self.finishes(relay)
+        await relay.discover()
+        before = self.lists(gw)
+        for _ in range(3):
+            await relay._attach_then_handle("run-2", self.complete("run-2"))
+        self.assertEqual(self.lists(gw), before + 1, "a shielded run's turns cost more than one list ask a minute")
+        self.assertEqual(len(self.probes(gw, stored)), 2, "a shielded run was probed per profile")
+        self.assertEqual(finished, [])
+        relay._attach_refresh_at[stored] -= 61
+        await relay._attach_then_handle("run-2", self.complete("run-2"))
+        self.assertEqual(self.lists(gw), before + 2, "a minute on, the list was not asked again")

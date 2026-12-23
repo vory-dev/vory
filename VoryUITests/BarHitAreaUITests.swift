@@ -3,6 +3,7 @@ import XCTest
 /// The top bar's capsule controls (+, sort and filters on Chats; a page's own on a pushed page) are the capsule's
 /// full height to hit and pass the audit's hit region. The sort arrows' glyph alone (24 × 19) was the hit area and
 /// failed it (#340's run, on the closed Duo and the iPhone). Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set.
+@MainActor
 final class BarHitAreaUITests: XCTestCase {
     private var app: XCUIApplication!
 
@@ -25,8 +26,8 @@ final class BarHitAreaUITests: XCTestCase {
     }
 
     func testTheChatsCapsulesControlsAreTheBarsHeightToHit() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
-        let args = ["-companionPromptShown", "YES", "-launchTab", "chats", "-colorSchemePreference", "light"]
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        let args = ["-vory-custom-bars", "-companionPromptShown", "YES", "-launchTab", "chats", "-colorSchemePreference", "light"]
         if let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"], !bundle.isEmpty {
             app = XCUIApplication(bundleIdentifier: bundle)
             app.launchArguments = ["-vory-demo-gateway", url, token, "Workshop"] + args
@@ -35,10 +36,12 @@ final class BarHitAreaUITests: XCTestCase {
             app.launchArguments = args
         }
         app.launch()
+        // The capsules are the morph bar's: NOT TESTED by name where the system draws the bars.
+        try app.requireMorphBar()
         let sort = any("chats.sort")
         guard sort.waitForExistence(timeout: 30) else {
             // The wide layout keeps sort and filters in the View menu, with the system's own bar.
-            if app.windows.firstMatch.frame.width > 700 { throw XCTSkip("the morph bar is the phone's") }
+            if app.windows.firstMatch.frame.width > 700 { throw XCTSkip("NOT TESTED: the morph bar is the phone's") }
             return XCTFail("no sort control on Chats")
         }
         RunLoop.current.run(until: Date().addingTimeInterval(2))

@@ -349,7 +349,7 @@ struct ApprovalCardView: View {
             Button("Always allow") { onChoice("always") }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This adds a rule to \(botName.isEmpty ? "this bot" : botName)'s gateway profile: every chat with \(botName.isEmpty ? "it" : botName) runs \(approval.alwaysScope) without asking, until you remove the rule in Settings › Approvals › Always allowed.")
+            Text("This adds a rule to \(botName.isEmpty ? "this bot" : botName)'s gateway profile: every chat with \(botName.isEmpty ? "it" : botName) runs \(approval.alwaysScope) without asking, until you remove the rule in \(SettingsPage.approvals.path) › Always allowed.")
         }
     }
 
@@ -357,7 +357,7 @@ struct ApprovalCardView: View {
         let who = botName.isEmpty ? "this bot" : botName
         var parts = ["Allow once: this command only."]
         if approval.offeredChoices.contains("session") { parts.append("Allow for this chat: \(approval.alwaysScope) in this chat.") }
-        if approval.offeredChoices.contains("always") { parts.append("Always allow: \(approval.alwaysScope) for \(who), every chat, until revoked in Settings › Approvals.") }
+        if approval.offeredChoices.contains("always") { parts.append("Always allow: \(approval.alwaysScope) for \(who), every chat, until revoked in \(SettingsPage.approvals.path).") }
         return parts.joined(separator: " ")
     }
 

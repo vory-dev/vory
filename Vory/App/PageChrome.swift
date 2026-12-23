@@ -181,7 +181,22 @@ struct PullRefreshWheel: View {
 struct PageHeading: ViewModifier {
     let title: String
     var on = true
+    /// A column with no room to spare (the list over the chat on the open Duo upright, with Compose in its bar too): the
+    /// title shrinks at large text sizes before it pushes a button out.
+    var narrow = false
     @State private var pullBelow: PullRefreshState?
+
+    @ViewBuilder private var heading: some View {
+        if narrow {
+            Text(title).font(.headline).lineLimit(1).minimumScaleFactor(0.7).layoutPriority(1)
+                .accessibilityShowsLargeContentViewer { Text(title) }
+                .accessibilityAddTraits(.isHeader)
+        } else {
+            // Its whole width: squeezed by the trailing group on a phone it read "Ch…".
+            Text(title).font(.headline).fixedSize().accessibilityAddTraits(.isHeader)
+        }
+    }
+
     func body(content: Content) -> some View {
         if on, !title.isEmpty {
             content
@@ -190,9 +205,8 @@ struct PageHeading: ViewModifier {
                 .toolbar(removing: .title)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
-                        // Its whole width: squeezed by the trailing group on a phone it read "Ch…".
                         HStack(spacing: 0) {
-                            Text(title).font(.headline).fixedSize().accessibilityAddTraits(.isHeader)
+                            heading
                             PullRefreshWheel(fromBelow: pullBelow)
                         }
                     }
@@ -209,6 +223,8 @@ extension View {
     func pullRefresh(ownWheel: Bool = false, _ action: @escaping @MainActor () async -> Void) -> some View {
         modifier(PullRefresh(action: action, ownWheel: ownWheel))
     }
-    func pageHeading(_ title: String, on: Bool = true) -> some View { modifier(PageHeading(title: title, on: on)) }
+    func pageHeading(_ title: String, on: Bool = true, narrow: Bool = false) -> some View {
+        modifier(PageHeading(title: title, on: on, narrow: narrow))
+    }
 }
 #endif

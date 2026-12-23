@@ -25,7 +25,7 @@ final class ColdOpenUITests: XCTestCase {
     func testAChatOpenedColdLandsWithoutBeingThrown() throws {
         let e = ProcessInfo.processInfo.environment
         guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty, !token.isEmpty else {
-            throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
+            throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
         }
         continueAfterFailure = true
         let cycles = Int(e["HERMES_E2E_CYCLES"] ?? "") ?? 6
@@ -40,7 +40,6 @@ final class ColdOpenUITests: XCTestCase {
             app.launch()
             let rows = ["long": app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup' AND NOT (identifier BEGINSWITH 'chat.')")).firstMatch,
                         "botchat": app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Bot Chat' AND NOT (identifier BEGINSWITH 'chat.')")).firstMatch]
-            let back = app.buttons["chat.back"].firstMatch
             XCTAssertTrue(rows["long"]!.waitForExistence(timeout: 40), "no chat list")
             pause(2)
             for kind in ["long", "botchat"] {
@@ -49,14 +48,14 @@ final class ColdOpenUITests: XCTestCase {
                 pause(6)
                 guard let r = reading(app) else { XCTFail("no reading for \(kind) in cycle \(c)"); continue }
                 print("COLD-OPEN \(kind) \(c): \(r.title), \(r.items) items, shown at \(r.shown) ms, \(r.moves) moves, settled at \(r.settle) ms, thrown \(r.thrown) pt")
-                if r.items < 100 { throw XCTSkip("the chat is short (\(r.items) items): run the mock with MOCK_CODING") }
+                if r.items < 100 { throw XCTSkip("NOT TESTED: the chat is short (\(r.items) items): run the mock with MOCK_CODING") }
                 // Out of sight while its history lands (#449), but not for long: shown within 1.2 s on the mock.
                 XCTAssertTrue((0...1200).contains(r.shown), "\(kind) \(c): shown at \(r.shown) ms (-1: never in sight)")
                 XCTAssertLessThanOrEqual(r.thrown, 100, "\(kind) \(c): thrown \(r.thrown) pt up the thread as it opened")
                 XCTAssertLessThanOrEqual(r.moves, most[kind]!, "\(kind) \(c): \(r.moves) moves as it opened")
                 XCTAssertLessThanOrEqual(r.settle, 1600, "\(kind) \(c): still moving at \(r.settle) ms")
                 settles[kind, default: []].append(r.settle)
-                if back.waitForExistence(timeout: 5) { back.tap() }
+                if let back = app.appBack(timeout: 5) { back.tap() }
                 pause(1.5)
             }
             app.terminate()
@@ -83,7 +82,7 @@ final class ColdOpenUITests: XCTestCase {
     func testAStalledHistoryShowsTheStoredRowsThenLandsUnseen() throws {
         let e = ProcessInfo.processInfo.environment
         guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty, !token.isEmpty else {
-            throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
+            throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
         }
         continueAfterFailure = true
         let app = XCUIApplication(bundleIdentifier: e["HERMES_E2E_BUNDLE"].flatMap { $0.isEmpty ? nil : $0 } ?? "com.vorantx.vory.demo")
@@ -99,7 +98,7 @@ final class ColdOpenUITests: XCTestCase {
         pause(2.2)
         guard let early = reading(app) else { XCTFail("no reading while the history is held up"); return }
         print("COLD-OPEN stalled, before the history: \(early.items) items, shown at \(early.shown) ms")
-        if early.items >= 20 { throw XCTSkip("the chat opened with \(early.items) rows kept: not the stalled path") }
+        if early.items >= 20 { throw XCTSkip("NOT TESTED: the chat opened with \(early.items) rows kept: not the stalled path") }
         XCTAssertTrue((1400...1800).contains(early.shown), "the stored rows were shown at \(early.shown) ms, not after 1.5 s")
         // The history lands when the slow answer comes, about 4 s after the open.
         var landed: (title: String, items: Int, moves: Int, settle: Int, thrown: Int, shown: Int)?
@@ -111,7 +110,7 @@ final class ColdOpenUITests: XCTestCase {
         pause(3)
         guard let r = reading(app) else { XCTFail("no reading after the history"); return }
         print("COLD-OPEN stalled, after the history: \(r.items) items, shown at \(r.shown) ms, \(r.moves) moves, thrown \(r.thrown) pt")
-        if r.items < 100 { throw XCTSkip("the chat is short (\(r.items) items): run the mock with MOCK_CODING") }
+        if r.items < 100 { throw XCTSkip("NOT TESTED: the chat is short (\(r.items) items): run the mock with MOCK_CODING") }
         XCTAssertGreaterThan(r.shown, early.shown, "the whole history was never in sight")
         XCTAssertLessThanOrEqual(r.thrown, 100, "thrown \(r.thrown) pt up the thread as the held-up history landed")
     }

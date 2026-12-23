@@ -12,6 +12,14 @@ public enum SocketState: Sendable, Equatable {
     case failed(String)
 
     public var isOpen: Bool { self == .open }
+    /// The attempts fail for a reason other than a gateway out of reach: a refused sign-in, or a problem that isn't one.
+    public var failsThoughAnswered: Bool {
+        switch self {
+        case .authRejected: return true
+        case .unreachable(let problem, _): return !problem.isAway
+        case .idle, .connecting, .open, .reconnecting, .failed: return false
+        }
+    }
     public var label: String {
         switch self {
         case .idle: return "Offline"
@@ -34,6 +42,8 @@ public enum SocketError: LocalizedError, Sendable {
     /// sign-in): `location`, where a redirect pointed or the address it ended at; whether Cloudflare answered; whether
     /// it was a web page.
     case refused(status: Int, location: String?, cloudflare: Bool, html: Bool)
+    /// The upgrade was redirected from wss to plain ws (or https to http) on the gateway's own host: refused.
+    case insecureRedirect(status: Int)
 
     public var errorDescription: String? {
         switch self {
@@ -42,6 +52,7 @@ public enum SocketError: LocalizedError, Sendable {
         case .closed(let code, let reason): return "WebSocket closed (\(code))\(reason.isEmpty ? "" : ": \(reason)")"
         case .cancelled: return "Canceled."
         case .refused(let status, _, let cloudflare, _): return "The gateway's address answered the WebSocket with HTTP \(status)\(cloudflare ? " from Cloudflare" : "")."
+        case .insecureRedirect: return "Your gateway redirected to an unencrypted (http) address, so Vory stopped to keep your sign-in private."
         }
     }
 }
@@ -82,6 +93,9 @@ public actor GatewaySocket {
 
     private var task: (any GatewayFramePipe)?
     private var receiveLoop: Task<Void, Never>?
+    /// When a frame of any kind last arrived. A gateway still answering calls made before a ping is alive, even
+    /// when the ping waits behind them (`checkAlive`).
+    private var lastInbound: ContinuousClock.Instant?
     private var heartbeat: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
     /// The re-attach hook of the last reconnect, which runs beside the connect loop (#641). A newer one, or a disconnect,
@@ -468,7 +482,7 @@ public actor GatewaySocket {
         cfg.httpShouldSetCookies = false
         cfg.waitsForConnectivity = false
         cfg.timeoutIntervalForRequest = GatewaySocket.statusAskTimeout
-        let session = URLSession(configuration: cfg)
+        let session = URLSession(configuration: cfg, delegate: SameHostRedirects.shared, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         guard let (data, response) = try? await session.data(for: request),
               let http = response as? HTTPURLResponse else { return nil }
@@ -526,10 +540,45 @@ public actor GatewaySocket {
     /// for the next heartbeat to find out: every resume and send would queue on the dead
     /// socket until then and fail together when it was finally torn down ("Reconnected, but
     /// the chat could not be re-attached", a tester coming back after a while).
-    public func checkAlive(timeout: Double = 5) async {
-        guard task != nil, state == .open else { return }
-        do { _ = try await call("ping", params: [:], timeout: timeout) }
-        catch { connectionLost(reason: "no answer to a ping after coming back") }
+    ///
+    /// Silence through `timeout` is a lost connection: a socket that died while the app was away hears nothing at
+    /// all. But a gateway that sent anything after the check began is alive and busy, answering in turn calls made
+    /// before the ping (a chat list reloading on the way back measured pings over 6 s), so the ping then gets up to
+    /// `busyLimit`, the heartbeat's own limit. A frame from before the check began doesn't count. One ping, whose
+    /// place in the gateway's queue is kept; a watchdog at `timeout` ends the check early only on silence. A check
+    /// that is itself canceled, or whose socket is gone by the time its ping fails, loses nothing.
+    public func checkAlive(timeout: Double = 5, busyLimit: Double = 20) async {
+        guard let pipe = task, state == .open else { return }
+        let began = ContinuousClock.now
+        let watchdog = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(timeout))
+            guard !Task.isCancelled else { return }
+            await self?.lostIfSilent(since: began, on: pipe)
+        }
+        defer { watchdog.cancel() }
+        do { _ = try await call("ping", params: [:], timeout: max(timeout, busyLimit)) }
+        catch {
+            // Only this check's socket is lost here. The watchdog's loss tears it down and fails this ping, and by
+            // the time this runs the reconnect may have opened a new socket, which must be left alone.
+            guard !Task.isCancelled, task === pipe, state == .open else { return }
+            connectionLost(reason: "no answer to a ping after coming back")
+        }
+    }
+
+    /// The watchdog of `checkAlive`: nothing heard on this socket since the check began is a lost connection.
+    private func lostIfSilent(since began: ContinuousClock.Instant, on pipe: any GatewayFramePipe) {
+        guard Self.silenceIsLoss(cancelled: Task.isCancelled, sameSocket: task === pipe, open: state == .open,
+                                 heard: lastInbound, since: began) else { return }
+        connectionLost(reason: "no answer to a ping after coming back")
+    }
+
+    /// The watchdog's decision: silence is a lost connection only for a check still running, on the socket the check
+    /// began on, while it is open, with nothing heard since the check began.
+    nonisolated static func silenceIsLoss(cancelled: Bool, sameSocket: Bool, open: Bool,
+                                          heard: ContinuousClock.Instant?, since began: ContinuousClock.Instant) -> Bool {
+        guard !cancelled, sameSocket, open else { return false }
+        if let heard, heard > began { return false }
+        return true
     }
 
     private func connectionLost(reason: String) {
@@ -550,6 +599,11 @@ public actor GatewaySocket {
         while !Task.isCancelled, task === t {
             do {
                 let text = try await t.receive()
+                // A pipe can hand back a frame already in flight after the socket let it go (a teardown, a newer
+                // socket): it reaches nothing, neither the last-heard time a check on a newer socket reads nor the frame
+                // handling. Nothing below suspends, so one check here holds for every line of the frame.
+                guard !Task.isCancelled, task === t else { return }
+                lastInbound = .now
                 for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
                     handle(InboundFrame.parse(String(line)))
                 }
@@ -583,10 +637,17 @@ public actor GatewaySocket {
     /// whether Cloudflare sent it and it was a web page.
     nonisolated static func refusal(of response: HTTPURLResponse?) -> SocketError? {
         guard let http = response, http.statusCode != 101, http.statusCode != 0 else { return nil }
+        let pointed = HermesAPI.isRedirect(http) ? HermesAPI.redirectTarget(http) : nil
+        if let pointed, !ConnectProblem.isAccessSignIn(pointed.absoluteString), HermesAPI.isDowngrade(from: http.url, to: pointed) {
+            return .insecureRedirect(status: http.statusCode)
+        }
         let server = (http.value(forHTTPHeaderField: "Server") ?? "").lowercased()
         let cloudflare = server.contains("cloudflare") || http.value(forHTTPHeaderField: "CF-RAY") != nil
         let type = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
-        let location = http.value(forHTTPHeaderField: "Location") ?? http.url?.absoluteString
+        // Where it pointed, or the address that answered, never with its query or fragment: an Access Location can carry
+        // the token back in redirect_url, and the socket's own address carries ?token= or ?ticket=.
+        let target = http.value(forHTTPHeaderField: "Location").flatMap { URL(string: $0, relativeTo: http.url)?.absoluteURL } ?? http.url
+        let location = target.flatMap(HermesAPI.withoutQuery)?.absoluteString
         return .refused(status: http.statusCode, location: location, cloudflare: cloudflare, html: type.contains("text/html"))
     }
 

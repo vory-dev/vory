@@ -1810,7 +1810,7 @@
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				MARKETING_VERSION = 1.5.1;
-				PRODUCT_BUNDLE_IDENTIFIER = com.vorantx.vory;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.vorantx.vory$(VORY_ID_SUFFIX)";
 				PRODUCT_NAME = Vory;
 				SDKROOT = macosx;
 				SUPPORTED_PLATFORMS = macosx;
@@ -1838,7 +1838,7 @@
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				MARKETING_VERSION = 1.5.1;
-				PRODUCT_BUNDLE_IDENTIFIER = com.vorantx.vory;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.vorantx.vory$(VORY_ID_SUFFIX)";
 				PRODUCT_NAME = Vory;
 				SDKROOT = macosx;
 				SUPPORTED_PLATFORMS = macosx;
@@ -1864,7 +1864,7 @@
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				MARKETING_VERSION = 1.5.1;
-				PRODUCT_BUNDLE_IDENTIFIER = com.vorantx.vory.notifications;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.vorantx.vory$(VORY_ID_SUFFIX).notifications";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
 				SKIP_INSTALL = YES;
@@ -1890,7 +1890,7 @@
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				MARKETING_VERSION = 1.5.1;
-				PRODUCT_BUNDLE_IDENTIFIER = com.vorantx.vory.notifications;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.vorantx.vory$(VORY_ID_SUFFIX).notifications";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
 				SKIP_INSTALL = YES;
@@ -1918,7 +1918,7 @@
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				MARKETING_VERSION = 1.5.1;
-				PRODUCT_BUNDLE_IDENTIFIER = com.vorantx.vory.widgets;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.vorantx.vory$(VORY_ID_SUFFIX).widgets";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
 				SKIP_INSTALL = YES;
@@ -1945,7 +1945,7 @@
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				MARKETING_VERSION = 1.5.1;
-				PRODUCT_BUNDLE_IDENTIFIER = com.vorantx.vory.widgets;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.vorantx.vory$(VORY_ID_SUFFIX).widgets";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
 				SKIP_INSTALL = YES;

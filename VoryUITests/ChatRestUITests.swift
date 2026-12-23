@@ -80,14 +80,14 @@ final class ChatRestUITests: XCTestCase {
 
     /// Shorter than the screen: it stays at the bottom, over the composer, not pulled to the top.
     func testAShortChatRestsAndHolds() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         open("Bot Chat")
         check("short")
     }
 
     func testALongChatRestsAndHolds() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         open("Disk cleanup")
         check("long")
@@ -95,7 +95,7 @@ final class ChatRestUITests: XCTestCase {
 
     /// About a screen: a new chat with a short marathon, opened again from the list.
     func testAOneScreenChatRestsAndHolds() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup'")).firstMatch.waitForExistence(timeout: 40), "no chat rows")
         any("chats.new").tap()
@@ -105,7 +105,7 @@ final class ChatRestUITests: XCTestCase {
         any("composer.send").tap()
         XCTAssertTrue(app.buttons["Dictate"].firstMatch.waitForExistence(timeout: 60), "the reply did not end")
         pause(1)
-        any("chat.back").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); pause(2)
+        try XCTUnwrap(app.appBack(), "no Back button").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); pause(2)
         open("marathon")
         check("one-screen")
     }
@@ -116,7 +116,7 @@ final class ChatRestUITests: XCTestCase {
     /// the footer, sits over the composer with the designed margin, as the turn ends and when the
     /// chat is opened again, and a small drag in the band does not move it.
     func testAReasoningOnlyReplyRestsAndHolds() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup'")).firstMatch.waitForExistence(timeout: 40), "no chat rows")
         any("chats.new").tap()
@@ -126,7 +126,7 @@ final class ChatRestUITests: XCTestCase {
         any("composer.send").tap()
         XCTAssertTrue(app.buttons["Dictate"].firstMatch.waitForExistence(timeout: 60), "the reply did not end")
         check("reasoning-only")
-        any("chat.back").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); pause(2)
+        try XCTUnwrap(app.appBack(), "no Back button").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); pause(2)
         open("power rankings")
         check("reasoning-only-reopened")
     }

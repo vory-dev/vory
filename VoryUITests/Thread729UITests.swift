@@ -52,7 +52,6 @@ final class Thread729UITests: XCTestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "thread.row."))
     }
     private var listRow: XCUIElementQuery { app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", chat)) }
-    private var back: XCUIElementQuery { app.descendants(matching: .any).matching(identifier: "chat.back") }
 
     private func void(_ why: String) {
         say("VOID \(why); window \(f(app.windows.firstMatch.frame))")
@@ -69,7 +68,7 @@ final class Thread729UITests: XCTestCase {
         return true
     }
     private func goBack(_ leg: String) -> Bool {
-        guard let b = hittable(back, timeout: 10) else { void("\(leg): no back button"); return false }
+        guard let b = app.appBack(timeout: 10) else { void("\(leg): no back button"); return false }
         b.tap()
         say("MARK \(leg) back")
         pause(1)
@@ -85,7 +84,7 @@ final class Thread729UITests: XCTestCase {
 
     func testThread729() throws {
         guard let url = env["HERMES_E2E_URL"], let token = env["HERMES_E2E_TOKEN"], !url.isEmpty, !token.isEmpty else {
-            throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
+            throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
         }
         guard let bundle = env["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { XCTFail("T729 VOID: HERMES_E2E_BUNDLE not set"); return }
         app = XCUIApplication(bundleIdentifier: bundle)

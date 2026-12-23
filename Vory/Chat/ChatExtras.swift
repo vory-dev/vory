@@ -8,7 +8,7 @@ import AppKit
 import VoryCore
 
 /// Last known session list per gateway + profile, so the Chats tab draws instantly on launch
-/// and refreshes behind it. Small JSON in UserDefaults; Settings › Appearance can clear it. Never the demo's (#493):
+/// and refreshes behind it. Small JSON in UserDefaults; Settings › Troubleshooting can clear it. Never the demo's (#493):
 /// nothing of it is kept, and a list an older build saved for it kept its chats' first times, so they aged.
 enum SessionCache {
     static let prefix = "sessions.cache."

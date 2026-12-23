@@ -58,4 +58,39 @@ import Testing
         let bare = ApprovalRequest(requestId: "r3", sessionId: "s1")
         #expect(SiriWords.approvalQuestion(bot: "work", request: bare, answer: .approve) == "work wants to run: a command. Allow it?")
     }
+
+    @Test func theAnswersWordsSayWhatCameOfIt() {
+        #expect(SiriWords.answered(.approve, .taken) == "Allowed.")
+        #expect(SiriWords.answered(.deny, .taken) == "Denied.")
+        for answer in [ApprovalAnswer.approve, .deny] {
+            #expect(SiriWords.answered(answer, .over) == "That approval isn't waiting anymore.")
+            #expect(SiriWords.answered(answer, .notTaken) == "Your answer didn't go through. The approval is still waiting.")
+            #expect(SiriWords.answered(answer, .unknown) == "The gateway hasn't answered, so I don't know if your answer went through.")
+        }
+    }
+
+    @MainActor @Test func anAnswerInSirisTimeIsGivenBack() async {
+        let taken = await SiriAsk.outcome { .taken }
+        let notTaken = await SiriAsk.outcome { .notTaken }
+        #expect(taken == .taken)
+        #expect(notTaken == .notTaken)
+    }
+
+    /// Whether an answer's work ran to its end; nil until it ended.
+    @MainActor final class Work {
+        var finished: Bool?
+    }
+
+    @MainActor @Test func anAnswerThatTakesTooLongIsUnknownAndGoesOn() async throws {
+        let work = Work()
+        let outcome = await SiriAsk.outcome(within: .milliseconds(50)) {
+            // Canceled, the sleep throws.
+            let slept: Void? = try? await Task.sleep(for: .seconds(2))
+            work.finished = slept != nil
+            return .taken
+        }
+        #expect(outcome == .unknown)
+        for _ in 0..<100 where work.finished == nil { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(work.finished == true)
+    }
 }

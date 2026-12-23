@@ -530,12 +530,27 @@ def reasoning_echo(content: str) -> str:
 # at a high fill, for pictures); None keeps the figure that follows from the output.
 CONTEXT_PERCENT_OVERRIDE = None
 
+# `--context-breakdown-only` and `--context-none`: no usage the mock sends carries a context figure, as Hermes's
+# usage frames carry none until the chat's agent has called the model. Then:
+# - "breakdown-only": session.context_breakdown answers an estimated fill, MOCK_BREAKDOWN_PERCENT (default 37), as a
+#   resumed chat's resident agent does before its first call;
+# - "none": session.context_breakdown answers with no window (context_max 0), as a chat no agent holds gets.
+# None keeps the default: every usage carries its context.
+CONTEXT_MODE = None
+BREAKDOWN_PERCENT = int(os.environ.get("MOCK_BREAKDOWN_PERCENT") or 37)
+CONTEXT_KEYS = ("context_used", "context_max", "context_percent", "context_source", "context_estimated")
+
+
+def context_used_for(output: int) -> int:
+    """The default mode's context figure: 18400 plus four a token of output, or the `--context-percent` fill."""
+    if CONTEXT_PERCENT_OVERRIDE is not None:
+        return int(CONTEXT_MAX * CONTEXT_PERCENT_OVERRIDE / 100)
+    return 18_400 + output * 4
+
 
 def usage(output: int, calls: int = 1) -> dict:
-    used = 18_400 + output * 4
-    if CONTEXT_PERCENT_OVERRIDE is not None:
-        used = int(CONTEXT_MAX * CONTEXT_PERCENT_OVERRIDE / 100)
-    return {
+    used = context_used_for(output)
+    u = {
         "model": MODEL, "input": 17_900, "output": output, "reasoning": 0,
         "total": 17_900 + output, "calls": calls, "compressions": 0,
         "context_used": used, "context_max": CONTEXT_MAX,
@@ -544,6 +559,10 @@ def usage(output: int, calls: int = 1) -> dict:
         "cache_hit_pct": 62, "cache_read": 11_040, "cache_write": 6_860,
         "avg_tps": 48.2, "cost_usd": 0.0231, "cost_status": "estimated",
     }
+    if CONTEXT_MODE is not None:
+        for key in CONTEXT_KEYS:
+            u.pop(key, None)
+    return u
 
 
 def session_info(title: str, running: bool, profile: str) -> dict:
@@ -662,6 +681,9 @@ CONFIG_SCHEMA = {
         "model": {"type": "string", "description": "Default model (e.g. anthropic/claude-sonnet-4.6)", "category": "general"},
         "model_context_length": {"type": "number", "description": "Context window override (0 = auto-detect from model metadata)", "category": "general"},
         "max_live_sessions": {"type": "number", "description": "Max Live Sessions", "category": "general"},
+        # Two lists, as the real gateway types them: the always-allowed rules and the commands that never run.
+        "command_allowlist": {"type": "list", "description": "Command Allowlist", "category": "general"},
+        "approvals.deny": {"type": "list", "description": "Approvals → Deny", "category": "security"},
         "approvals.mode": {"type": "select", "description": "Dangerous command approval mode", "category": "security", "options": ["manual", "smart", "off"]},
         "approvals.timeout": {"type": "number", "description": "Seconds before an unanswered prompt fails closed", "category": "security"},
         # As the real gateway has it (#319): the agent's level is a plain field with no options;
@@ -960,6 +982,8 @@ def rest(path: str, query: dict) -> tuple[int, object] | None:
         return 200, {"name": "gateway-restart", "running": running, "exit_code": None if running else 0, "pid": 4243,
                      "lines": ["=== hermes gateway restart ===", "stopping gateway (pid 4242)", "starting gateway"] + ([] if running else ["gateway up (pid 4243)"])}
     if base == "/api/model/options":
+        if RESTART_REQUIRED[0]:
+            return 503, {"detail": "Restart required"}
         return 200, model_options()
     if base == "/api/model/auxiliary":
         return 200, {"main": {"provider": PROVIDER, "model": MODEL}, "tasks": [
@@ -1064,6 +1088,10 @@ COMPANION: dict = {"version": None, "restart": False, "files": {}, "uploaded_at"
 COMPANION_OLD_SCRIPT = b"# vory-push companion: an older build, as the mock serves it\n"
 COMPANION_FILES = ("/plugins/vory-push/plugin.yaml", "/plugins/vory-push/hermes_push.py", "/plugins/vory-push/__init__.py",
                    "/push/status.json")
+# The restart-required skew (#824, test only; off unless --restart-required is given): GET /api/model/options answers
+# a 503 whose detail starts with "Restart required", the words the app checks for (MaintenanceModel.isRestartRequired).
+# It holds for the mock's life.
+RESTART_REQUIRED = [False]
 
 
 def _companion_file(p: str) -> str | None:
@@ -1934,6 +1962,105 @@ SESSIONS_HOLD = {"seconds": 0.0, "empty": False, "held": 0, "sent": [], "set": 0
 # Test only: the next N /api/profiles answer 500 (GET /mock/profiles-fail?count=N), with the
 # socket staying up: the Chats refresh has to ask for the bots again (#338).
 PROFILES_FAIL = [0]
+# Test only: one bot's requests late or refused while the others answer as ever, and every bot's counted (#871, #874, #890).
+# POST /api/_mock/bot-faults sets it and starts the counts again, GET reads it back, and POST {} turns it off:
+#   {"bots": {"work": {"seconds": 3, "status": 503, "routes": ["sessions", "search"]}}, "own": true, "shared": "<chat id>"}
+# The bot is the request's `profile` ("default" without one). seconds: that much later (9 at most, as the sessions hold);
+# status: that answer in place of the real one; routes: which requests, every read when left out.
+#   sessions  GET /api/sessions, which the app asks twice a bot (its chats, then its scheduled ones)
+#   search    GET /api/sessions/search
+#   config    GET /api/config
+#   save      PUT /api/config, only when named. This mock answers a save and keeps nothing, as before.
+# own: a bot lists and finds its own chats only, where this mock otherwise gives every chat to every bot. shared: one chat
+# every bot still lists, with no `profile` on its row. "seen" has asked, held, failed and the times sent, by bot and route;
+# "saves" has every PUT with its bot and the body it carried, refused ones too. The sessions hold doesn't apply meanwhile.
+# With own on, each bot but "default" has one project of its own too (`projects_of`), where every bot otherwise has the same.
+# projects: what that project is called, by bot, in place of "Work project": {"own": true, "projects": {"work": "i"}}.
+# config: what one bot's config reads, over the usual one, group by group: {"config": {"work": {"approvals": {"mode": "manual"}}}}.
+BOT_ROUTES = {("GET", "/api/sessions"): "sessions", ("GET", "/api/sessions/search"): "search",
+              ("GET", "/api/config"): "config", ("PUT", "/api/config"): "save"}
+BOT_FAULTS: dict = {"on": False, "bots": {}, "own": False, "shared": "", "projects": {}, "config": {}, "seen": {}, "saves": []}
+
+
+def set_bot_faults(raw: bytes) -> tuple[int, object]:
+    """POST /api/_mock/bot-faults. A body it can't read is refused, so a slip in a test never passes for no fault."""
+    try:
+        spec = json.loads(raw)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        spec = None
+    if not isinstance(spec, dict) or not isinstance(spec.get("bots", {}), dict):
+        return 400, {"detail": "the body is an object, and so is bots"}
+    configs = spec.get("config", {})
+    if not isinstance(configs, dict) or not all(isinstance(c, dict) for c in configs.values()):
+        return 400, {"detail": "config is an object for each bot"}
+    projects = spec.get("projects", {})
+    if not isinstance(projects, dict) or not all(isinstance(n, str) and n for n in projects.values()):
+        return 400, {"detail": "projects is a name for each bot"}
+    if "default" in projects or (projects and not spec.get("own")):
+        return 400, {"detail": "projects names the bots' own projects: it needs own, and default has none of its own"}
+    unknown = set(spec) - {"bots", "own", "shared", "projects", "config"}
+    bots = {}
+    for bot, fault in spec.get("bots", {}).items():
+        if not isinstance(fault, dict):
+            return 400, {"detail": f"{bot}: not an object"}
+        unknown |= set(fault) - {"seconds", "status", "routes"}
+        routes = fault.get("routes", ["sessions", "search", "config"])
+        seconds, status = fault.get("seconds", 0), fault.get("status", 0)
+        if not isinstance(routes, list) or not routes or not set(map(str, routes)) <= set(BOT_ROUTES.values()):
+            return 400, {"detail": f"{bot}: routes are any of {sorted(BOT_ROUTES.values())}"}
+        if type(seconds) not in (int, float) or not 0 <= seconds <= 9:
+            return 400, {"detail": f"{bot}: seconds is from 0 to 9"}
+        if type(status) is not int or not (status == 0 or 400 <= status <= 599):
+            return 400, {"detail": f"{bot}: status is from 400 to 599"}
+        bots[bot] = {"seconds": seconds, "status": status, "routes": routes}
+    if unknown:
+        return 400, {"detail": f"unknown: {sorted(unknown)}"}
+    # New counts each time: an answer still out from the last set adds to the last set's.
+    BOT_FAULTS.update(on=bool(spec), bots=bots, own=bool(spec.get("own")), shared=str(spec.get("shared") or ""), projects=projects,
+                      config=configs, seen={}, saves=[])
+    print(f"[mock] bot faults: {bots if spec else 'off'}{', own chats only' if BOT_FAULTS['own'] else ''}", flush=True)
+    return 200, BOT_FAULTS
+
+
+async def bot_answer(connection, request, route: str):
+    """One bot's request while bot faults are set: counted, held, refused or cut to its own chats as they say."""
+    query = dict(pair.partition("=")[::2] for pair in request.path.partition("?")[2].split("&"))
+    bot = unquote(query.get("profile", "")) or "default"
+    own, shared, saves = BOT_FAULTS["own"], BOT_FAULTS["shared"], BOT_FAULTS["saves"]
+    fault = BOT_FAULTS["bots"].get(bot, {})
+    if route not in fault.get("routes", []):
+        fault = {}
+    count = BOT_FAULTS["seen"].setdefault(bot, {}).setdefault(route, {"asked": 0, "held": 0, "failed": 0, "sent": []})
+    count["asked"] += 1
+    if route == "save":
+        try:
+            body = json.loads(getattr(request, "body", b"") or b"null")
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            body = None
+        saves.append({"bot": bot, "body": body, "at": round(time.time(), 3)})
+    if fault.get("seconds"):
+        await asyncio.sleep(fault["seconds"])
+        count["held"] += 1
+    if fault.get("status"):
+        count["failed"] += 1
+        response = _json_response(fault["status"], {"detail": f"mock: {bot}'s {route} failed on purpose"})
+    else:
+        answer = _process_request(connection, request)
+        response = await answer if asyncio.iscoroutine(answer) else answer
+        if route == "config" and bot in BOT_FAULTS["config"] and response.status_code == 200:
+            config = {**CONFIG}
+            for key, value in BOT_FAULTS["config"][bot].items():
+                config[key] = {**CONFIG[key], **value} if isinstance(value, dict) and isinstance(CONFIG.get(key), dict) else value
+            response = _json_response(200, {"config": config})
+        if own and route in ("sessions", "search") and response.status_code == 200:
+            rows = [{k: v for k, v in r.items() if k != "profile"} if r["id"] == shared else r
+                    for r in json.loads(response.body)["sessions"]
+                    if r["id"] == shared or (r.get("profile") or "default") == bot]
+            response = _json_response(200, {"sessions": rows, "total": len(rows), "limit": 100, "offset": 0})
+    count["sent"] = (count["sent"] + [round(time.time(), 3)])[-50:]
+    if fault:
+        print(f"[mock] {bot}'s {route}: held {fault['seconds']:g} s, answered {response.status_code}", flush=True)
+    return response
 
 
 # Test only (#401): a long model list (--extra-models N, across two providers that list hundreds, as OpenRouter and
@@ -2065,6 +2192,7 @@ async def _fault(request) -> Response | None:
 
 
 async def process_request(connection, request):
+    global CONTEXT_MODE, CONTEXT_PERCENT_OVERRIDE
     base = request.path.split("?")[0]
     if base == "/mock/drop-model":
         q = dict(pair.partition("=")[::2] for pair in request.path.split("?", 1)[1].split("&")) if "?" in request.path else {}
@@ -2075,6 +2203,18 @@ async def process_request(connection, request):
         print(f"[mock] models no longer offered: {sorted(DROPPED_MODELS)}", flush=True)
         body = json.dumps({"dropped": sorted(DROPPED_MODELS)}).encode()
         return Response(200, "OK", Headers([("Content-Type", "application/json"), ("Content-Length", str(len(body)))]), body)
+    if base == "/mock/context":
+        # Test only: the context mode the next reads answer with, set without a restart (the start-up flags' modes).
+        q = dict(pair.partition("=")[::2] for pair in request.path.split("?", 1)[1].split("&")) if "?" in request.path else {}
+        mode = q.get("mode", "")
+        if mode not in ("usage", "breakdown-only", "none"):
+            return _json_response(400, {"error": "mode must be usage, breakdown-only or none"})
+        CONTEXT_MODE = None if mode == "usage" else mode
+        if mode == "usage" and q.get("percent", "").isdigit():
+            CONTEXT_PERCENT_OVERRIDE = int(q["percent"])
+        percent = CONTEXT_PERCENT_OVERRIDE if mode == "usage" else None
+        print(f"[mock] context mode {mode} percent {percent if percent is not None else '-'}", flush=True)
+        return _json_response(200, {"mode": mode, "percent": percent})
     if base == "/mock/fault":
         q = dict(pair.partition("=")[::2] for pair in request.path.split("?", 1)[1].split("&")) if "?" in request.path else {}
         FAULT["mode"] = q.get("mode", "none") or "none"
@@ -2165,11 +2305,15 @@ async def process_request(connection, request):
             print(f"[mock] /api/profiles failed on purpose ({PROFILES_FAIL[0]} more)", flush=True)
             body = json.dumps({"error": "mock: profiles failed on purpose"}).encode()
             return Response(500, "Internal Server Error", Headers([("Content-Type", "application/json"), ("Content-Length", str(len(body)))]), body)
+    bot_route = BOT_ROUTES.get((getattr(request, "method", "GET") or "GET", base))
+    if bot_route and BOT_FAULTS["on"]:
+        return await bot_answer(connection, request, bot_route)
     if base == "/api/sessions" and (getattr(request, "method", "GET") or "GET") == "GET" and SESSIONS_HOLD["seconds"] > 0:
         # Held as the hold stood when the request came; counted only if that hold still stands when it goes out.
         seconds, empty, was = SESSIONS_HOLD["seconds"], SESSIONS_HOLD["empty"], SESSIONS_HOLD["set"]
         await asyncio.sleep(seconds)
-        response = _process_request(connection, request)
+        answer = _process_request(connection, request)
+        response = await answer if asyncio.iscoroutine(answer) else answer
         if empty and getattr(response, "status_code", 0) == 200:
             response = _json_response(200, {"sessions": [], "total": 0, "limit": 100, "offset": 0})
         if SESSIONS_HOLD["set"] == was:
@@ -2177,7 +2321,8 @@ async def process_request(connection, request):
             SESSIONS_HOLD["sent"] = (SESSIONS_HOLD["sent"] + [round(time.time(), 3)])[-50:]
         print(f"[mock] /api/sessions held {seconds:g} s{' and answered empty' if empty else ''}", flush=True)
         return response
-    return _process_request(connection, request)
+    answer = _process_request(connection, request)
+    return await answer if asyncio.iscoroutine(answer) else answer
 
 
 def _process_request(connection, request):
@@ -2352,6 +2497,8 @@ def _process_request(connection, request):
             SESSIONS_HOLD.update(seconds=seconds, empty=bool(spec.get("empty")), held=0, sent=[], set=SESSIONS_HOLD["set"] + 1)
             print(f"[mock] the chat list is held {seconds:g} s{' and answers empty' if SESSIONS_HOLD['empty'] else ''}", flush=True)
         result = (200, {k: SESSIONS_HOLD[k] for k in ("seconds", "empty", "held", "sent")})
+    elif base == "/api/_mock/bot-faults" and method in ("GET", "POST"):
+        result = set_bot_faults(getattr(request, "body", b"") or b"") if method == "POST" else (200, BOT_FAULTS)
     elif method == "POST" and base == "/api/_mock/rooms":
         # A group chat made here, for a test that needs one the app's New Message cannot make: a
         # long name, or bots this mock does not list. Body: {"name", "handles": [...]}.
@@ -2478,6 +2625,19 @@ PROJECTS: list[dict] = [
      "folders": [{"path": "/home/hermes/homelab", "label": None, "is_primary": True, "added_at": int(time.time()) - 3600}]},
 ]
 PROJECT_META: dict = {"active_id": None}
+
+
+def projects_of(bot: str) -> list[dict]:
+    """The projects `bot` is told of: every bot's the same, but while bot faults have own on, one of its own for each but
+    the default bot (#887)."""
+    if not BOT_FAULTS["own"] or bot in ("", "default"):
+        return PROJECTS
+    path, at = f"/srv/{bot}", int(time.time()) - 86400
+    return [{"id": f"p_own_{bot}", "slug": bot, "name": BOT_FAULTS["projects"].get(bot) or f"{bot.capitalize()} project", "description": None, "icon": None,
+             "color": "hsl(120 70% 50%)", "board_slug": None, "primary_path": path, "archived": False, "created_at": at,
+             "folders": [{"path": path, "label": None, "is_primary": True, "added_at": at}]}]
+
+
 if len(STORED_SESSIONS) > 1:
     STORED_SESSIONS[1]["cwd"] = "/home/hermes/homelab"
 
@@ -2700,13 +2860,27 @@ class Gateway:
                 return refused("invalid_params")
             out_tokens = live.output_tokens if live else 0
             u = usage(out_tokens, 1)
-            return ok({"input_tokens": u["input"], "output_tokens": out_tokens, "cache_read_tokens": u["cache_read"],
-                       "cache_write_tokens": u["cache_write"], "prompt_tokens": u["input"], "completion_tokens": out_tokens,
-                       "total_tokens": u["input"] + out_tokens, "reasoning_tokens": 0, "api_calls": 1,
-                       "last_prompt_tokens": u["context_used"], "context_tokens": u["context_used"],
-                       "context_length": CONTEXT_MAX, "config_context_length": None, "context_source": u["context_source"],
-                       "compression_count": 0, "avg_latency_s": 1.4, "tokens_per_s": u["avg_tps"], "last_turn_tokens": out_tokens,
-                       "rate_limit": None, "active_subagents": 0, "model": MODEL, "provider": PROVIDER})
+            # The context as Hermes's session.stats says it: after a real call, the provider's figure; before one, a
+            # window with no last prompt (breakdown-only); with no agent at all, neither (none).
+            if CONTEXT_MODE is None:
+                last_prompt, window, source = context_used_for(out_tokens), CONTEXT_MAX, "provider_usage"
+            elif CONTEXT_MODE == "breakdown-only":
+                last_prompt, window, source = 0, CONTEXT_MAX, None
+            else:
+                last_prompt, window, source = 0, None, None
+            stats = {"input_tokens": u["input"], "output_tokens": out_tokens, "cache_read_tokens": u["cache_read"],
+                     "cache_write_tokens": u["cache_write"], "prompt_tokens": u["input"], "completion_tokens": out_tokens,
+                     "total_tokens": u["input"] + out_tokens, "reasoning_tokens": 0, "api_calls": 1,
+                     "last_prompt_tokens": last_prompt, "context_tokens": last_prompt,
+                     "context_length": window, "config_context_length": None, "context_source": source,
+                     "compression_count": 0, "avg_latency_s": 1.4, "tokens_per_s": u["avg_tps"], "last_turn_tokens": out_tokens,
+                     "rate_limit": None, "active_subagents": 0, "model": MODEL, "provider": PROVIDER}
+            if CONTEXT_MODE == "none":
+                # No agent holds the chat: its counters are all 0.
+                stats.update({"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0,
+                              "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "api_calls": 0,
+                              "last_turn_tokens": 0})
+            return ok(stats)
 
         if method == "session.detach":
             end = p.get("end_reason")
@@ -3583,6 +3757,11 @@ class Gateway:
 
         rid, method, p = msg.get("id"), msg.get("method", ""), msg.get("params") or {}
         profile = p.get("profile") or "default"
+        if method in ("session.resume", "session.stats", "session.usage", "session.context_breakdown"):
+            # Test only: which chat each context read was for, so a run can count them.
+            rpc_session = self.sessions.get(p.get("session_id", ""))
+            rpc_stored = p.get("session_id", "") if method == "session.resume" else (rpc_session.stored if rpc_session else "")
+            print(f"[mock] rpc {method} stored={rpc_stored or '-'}", flush=True)
 
         def ok(result: dict) -> dict:
             if AUTHORITY and method in ("session.create", "session.resume") and isinstance(result, dict) and result.get("session_id"):
@@ -3826,7 +4005,18 @@ class Gateway:
             return ok(usage(s.output_tokens if s else 0, 1))
         if method == "session.context_breakdown":
             s = self.sessions.get(p.get("session_id", ""))
-            used = usage(s.output_tokens if s else 0)["context_used"]
+            if CONTEXT_MODE == "breakdown-only":
+                # A resident agent before its first call: the window is known, the used tokens estimated.
+                window = CONTEXT_MAX
+                used = CONTEXT_MAX * BREAKDOWN_PERCENT // 100
+                percent, estimated, source = BREAKDOWN_PERCENT, True, "local_estimate"
+            elif CONTEXT_MODE == "none":
+                # No agent: the stored row's zeros, with the categories still from the prompt.
+                window, used, percent, estimated, source = 0, 0, 0, False, "provider_usage"
+            else:
+                window = CONTEXT_MAX
+                used = context_used_for(s.output_tokens if s else 0)
+                percent, estimated, source = int(used / CONTEXT_MAX * 100), False, "models.dev"
             return ok({"categories": [
                 {"id": "system", "label": "System prompt", "tokens": 4_820, "color": "blue"},
                 {"id": "tools", "label": "Tools", "tokens": 6_140, "color": "purple"},
@@ -3834,10 +4024,10 @@ class Gateway:
                 {"id": "memory", "label": "Memory", "tokens": 1_180, "color": "green"},
                 {"id": "mcp", "label": "MCP", "tokens": 940, "color": "indigo"},
                 {"id": "conversation", "label": "Conversation", "tokens": max(0, used - 15_340), "color": "orange"},
-                {"id": "free", "label": "Free", "tokens": CONTEXT_MAX - used, "color": "gray"}],
-                "context_max": CONTEXT_MAX, "context_percent": int(used / CONTEXT_MAX * 100),
-                "context_used": used, "estimated_total": used, "context_estimated": False,
-                "context_source": "models.dev", "model": MODEL, "context_files": []})
+                {"id": "free", "label": "Free", "tokens": max(0, window - used), "color": "gray"}],
+                "context_max": window, "context_percent": percent,
+                "context_used": used, "estimated_total": used, "context_estimated": estimated,
+                "context_source": source, "model": MODEL, "context_files": []})
         if method == "session.workspace.move":
             # Re-home a stored chat: its folder decides which project it is in.
             row = next((r for r in STORED_SESSIONS if r["id"] == p.get("session_key")), None)
@@ -3853,10 +4043,12 @@ class Gateway:
             print(f"moved {row['id']} to {p['cwd']}", flush=True)
             return ok({"cwd": p["cwd"], "branch": None, "git_repo_root": None})
         if method == "projects.list":
-            return ok({"projects": PROJECTS, "active_id": PROJECT_META["active_id"]})
+            own = projects_of(p.get("profile") or "")
+            return ok({"projects": own, "active_id": PROJECT_META["active_id"] if own is PROJECTS else None})
         if method == "projects.tree":
             nodes = [{"id": "__no_project__", "label": "Home", "isAuto": False, "isNoProject": True, "sessionCount": 0, "sessionIds": []}]
-            for pr in PROJECTS:
+            own = projects_of(p.get("profile") or "")
+            for pr in own:
                 if pr["archived"]:
                     continue
                 paths = [f["path"] for f in pr["folders"]]
@@ -3865,7 +4057,7 @@ class Gateway:
                               "isNoProject": False, "sessionCount": len(ids), "sessionIds": ids})
             placed = {i for n in nodes[1:] for i in n["sessionIds"]}
             nodes[0]["sessionIds"] = [s["id"] for s in STORED_SESSIONS if s["id"] not in placed]
-            return ok({"projects": nodes, "active_id": PROJECT_META["active_id"], "scoped_session_ids": []})
+            return ok({"projects": nodes, "active_id": PROJECT_META["active_id"] if own is PROJECTS else None, "scoped_session_ids": []})
         if method == "projects.create":
             name = (p.get("name") or "").strip(); folders = p.get("folders") or []
             if not name or not folders:
@@ -4052,9 +4244,14 @@ class Gateway:
             # words ("queued": the agent adds them as their own user row after its current tool calls, nothing streamed)
             # and keeps them on the inflight turn for a resume ("corrections").
             text = str(p.get("text") or "").strip()
+            s = self.sessions.get(p.get("session_id", ""))
+            # Every steer request, before its answer: the words, the session as sent, and how it is answered (taken,
+            # rejected, or the error code). It starts "[mock] " so the taken line below stays the only "session.steer ".
+            outcome = ("error 4002" if not text else "error 4006" if s is None
+                       else "rejected" if not s.running or FAULT["mode"] == "steer-rejected" else "taken")
+            print(f"[mock] steer request {text!r} session={p.get('session_id', '')!r}: {outcome}", flush=True)
             if not text:
                 return err(4002, "text is required")
-            s = self.sessions.get(p.get("session_id", ""))
             if s is None:
                 return {"jsonrpc": "2.0", "id": rid, "error": {"code": 4006, "message": "unknown session"}}
             if not s.running or FAULT["mode"] == "steer-rejected":
@@ -4281,10 +4478,14 @@ async def main() -> None:
     ap.add_argument("--extra-bots", type=int, default=0, metavar="N", help="N more bots, each with a handful of stored chats (a heavy list, for the smoothness checks)")
     ap.add_argument("--extra-models", type=int, default=0, metavar="N", help="N more models across two big providers (a long model list, #401)")
     ap.add_argument("--context-percent", type=int, default=None, metavar="N", help="every session's context this full, 0 to 100 (the message bar's ring at a high fill)")
+    ap.add_argument("--context-breakdown-only", action="store_true", help="no usage carries a context figure; session.context_breakdown answers an estimated fill, MOCK_BREAKDOWN_PERCENT (default 37): a resumed chat before its first model call. Run with --authority")
+    ap.add_argument("--context-none", action="store_true", help="no usage carries a context figure; session.context_breakdown answers with no window: a chat no agent holds. Run with --authority")
     ap.add_argument("--companion", default=None, metavar="VERSION", help="the gateway has this older companion, and Software Update's install over it is served (test only, #635)")
     ap.add_argument("--companion-restart", action="store_true", help="with --companion: the new companion reports in only after a gateway restart")
+    ap.add_argument("--restart-required", action="store_true", help="GET /api/model/options answers 503 'Restart required' (test only, #824)")
     args = ap.parse_args()
     COMPANION.update(version=args.companion, restart=args.companion_restart)
+    RESTART_REQUIRED[0] = args.restart_required
     PROFILES_DELAY[0] = args.profiles_delay
     EXTRA_MODELS[0] = args.extra_models
     titles = ["Rename the staging bucket", "Backup verification", "Standup notes", "Rotate the API keys", "Trim the CI cache", "Plan the migration"]
@@ -4303,6 +4504,8 @@ async def main() -> None:
     bot_names = ["ops", "research", "writer", "builder", "support", "data", "design", "finance", "legal", "qa", "infra", "growth"]
     global CONTEXT_PERCENT_OVERRIDE
     CONTEXT_PERCENT_OVERRIDE = args.context_percent
+    global CONTEXT_MODE
+    CONTEXT_MODE = "none" if args.context_none else ("breakdown-only" if args.context_breakdown_only else None)
     for b in range(args.extra_bots):
         name = bot_names[b % len(bot_names)] + ("" if b < len(bot_names) else str(b // len(bot_names) + 1))
         PROFILES.append(name)

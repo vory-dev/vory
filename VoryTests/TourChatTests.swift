@@ -130,6 +130,7 @@ import Testing
         #expect(AddressMemory().lastGood(for: GatewayConnection.demoID) == nil)
         #expect(AddressMemory().identity(for: GatewayConnection.demoID) == nil)
         #expect(TranscriptCache.load(connection: GatewayConnection.demoID, storedID: storedID) == nil, "the tour's chat was cached")
+        #expect(TranscriptCache.loadFill(connection: GatewayConnection.demoID, storedID: storedID) == nil, "the tour's chat fill was cached")
         #expect(WidgetSnapshot.load() == snapshotBefore, "the widgets' snapshot changed")
         #expect(Self.files(in: Self.sharedMedia) == mediaBefore, "the shared media cache changed")
         // The bots' looks as stored, and as mirrored for the extensions (the store iCloud syncs from).

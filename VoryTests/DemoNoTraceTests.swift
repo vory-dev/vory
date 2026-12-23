@@ -36,9 +36,9 @@ import Testing
             .appendingPathComponent("vory-media", isDirectory: true)
     }
 
+    /// Where the app keeps them: on the Mac that's the test host's own folder.
     private static var botPhotos: URL {
-        (FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory)
-            .appending(path: "BotAvatars", directoryHint: .isDirectory)
+        BotAvatarStore.photoFolder ?? FileManager.default.temporaryDirectory.appending(path: "BotAvatars", directoryHint: .isDirectory)
     }
 
     private static func files(in dir: URL) -> Set<String> {
@@ -62,8 +62,8 @@ import Testing
         return UserDefaults.standard.dictionaryRepresentation().keys.filter { k in ids.contains { k.uppercased().contains($0) } }.sorted()
     }
 
-    /// The app's own folders under Caches and Application Support (the transcripts, the media and the pictures), walked
-    /// through: whatever in them is named after the demo's gateway.
+    /// The app's own folders under Caches (the transcripts and the media) and the bots' photos, walked through: whatever in
+    /// them is named after the demo's gateway.
     private static func demoFiles() -> [String] {
         let id = GatewayConnection.demoID.uuidString
         let fm = FileManager.default
@@ -71,9 +71,7 @@ import Testing
         if let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first {
             roots += ["transcripts", "vory-media", "vory-web-images", "vory-voice-previews"].map { caches.appending(path: $0, directoryHint: .isDirectory) }
         }
-        if let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
-            roots.append(support.appending(path: "BotAvatars", directoryHint: .isDirectory))
-        }
+        roots.append(botPhotos)
         var out: [String] = []
         for root in roots {
             guard let walk = fm.enumerator(at: root, includingPropertiesForKeys: nil) else { continue }
@@ -82,14 +80,18 @@ import Testing
         return out
     }
 
-    /// Each demo chat's transcript cache file, by path, with when it was last written (none: absent). A copy an older
-    /// build left there (one without the guard) is not this run's: what counts is that nothing writes it now.
+    /// Each demo chat's transcript cache file and context fill file, by path, with when each was last written (none:
+    /// absent). A copy an older build left there (one without the guard) is not this run's: what counts is that nothing
+    /// writes it now.
     private static func cacheStamps() -> [String: Date] {
         var out: [String: Date] = [:]
         for c in DemoContent.chats {
-            guard let u = TranscriptCache.url(connection: GatewayConnection.demoID, storedID: c.id),
-                  let d = (try? FileManager.default.attributesOfItem(atPath: u.path))?[.modificationDate] as? Date else { continue }
-            out[u.path] = d
+            let files = [TranscriptCache.url(connection: GatewayConnection.demoID, storedID: c.id),
+                         TranscriptCache.fillURL(connection: GatewayConnection.demoID, storedID: c.id)].compactMap { $0 }
+            for u in files {
+                guard let d = (try? FileManager.default.attributesOfItem(atPath: u.path))?[.modificationDate] as? Date else { continue }
+                out[u.path] = d
+            }
         }
         return out
     }
@@ -98,6 +100,7 @@ import Testing
     /// own for a moment, not on the demo connection, and every store's check (`isEphemeral`) covers it as it covers the
     /// demo. The same connection over the network is an ordinary gateway.
     @Test func aRuntimeOnTheDemoTransportIsEphemeralWhateverItsConnection() async throws {
+        try await SharedSessionGate.run {
         let store = ConnectionStore(defaults: UserDefaults(suiteName: "dev.vory.tests.demotrace." + UUID().uuidString)!, connections: [])
         let own = GatewayConnection(name: "tour", gateway: try GatewayURL.normalize("https://127.0.0.1:1"), authMode: .sessionToken)
         #expect(!own.isDemo)
@@ -108,9 +111,11 @@ import Testing
         let net = GatewayRuntime(connection: own, store: store)
         #expect(!net.isEphemeral)
         #expect(net.scratchDirectory.path == FileManager.default.temporaryDirectory.path)
+        }
     }
 
     @Test func aDemoUsedAndLeftLeavesNoTraceAndSendsNothingAnywhere() async throws {
+        try await SharedSessionGate.run {
         // Nothing else writes the stores read here: the test host connects no gateway of its own (#494; a used
         // simulator's saved gateway did, and rewrote the widgets' snapshot mid-test).
         #expect(AppModel.isUnitTestHost && AppModel.shared.runtime == nil, "the test host runs \(AppModel.shared.runtime?.connection.name ?? "a gateway"), which writes the stores this test reads")
@@ -201,6 +206,7 @@ import Testing
         #expect(renamed == renamedBefore, "the demo's rename was recorded")
         #expect(Self.cacheStamps() == cacheBefore, "a demo chat was written to the transcript cache")
         #expect(TranscriptCache.load(connection: GatewayConnection.demoID, storedID: chat.storedID) == nil, "the new chat was cached")
+        #expect(TranscriptCache.loadFill(connection: GatewayConnection.demoID, storedID: chat.storedID) == nil, "the new chat's fill was cached")
         #expect(Self.files(in: Self.sharedMedia) == mediaBefore, "the shared media cache changed")
         let snapshotAfter = WidgetSnapshot.load()
         #expect(snapshotAfter == snapshotBefore, "the widgets' snapshot changed: \(snapshotBefore.map { "\($0.gatewayName) \($0.connectionID) at \($0.updatedAt.timeIntervalSince1970)" } ?? "none") -> \(snapshotAfter.map { "\($0.gatewayName) \($0.connectionID) at \($0.updatedAt.timeIntervalSince1970)" } ?? "none")")
@@ -214,6 +220,7 @@ import Testing
         // Nothing sent anywhere.
         #expect(SharedSessionWatch.seen.isEmpty, "the shared session was asked for \(SharedSessionWatch.seen)")
         #expect(DemoURLProtocol.refused == refusedBefore, "a demo session asked for another host")
+        }
     }
 
     /// Home's "since you were here" mark is kept from the person's own visits only: a visit in the demo writes none, so
@@ -221,7 +228,8 @@ import Testing
     /// The chat list's cache never keeps the demo's list, and never reads back one an older build kept (#493): read back,
     /// the list kept its chats' first times (a chat keeps its time until it has new messages), so the demo's chats aged
     /// a day at a time. The sweep at launch and on leaving the demo takes such a list away; a gateway's own list is kept.
-    @Test func theChatListsCacheNeverKeepsTheDemos() throws {
+    @Test func theChatListsCacheNeverKeepsTheDemos() async throws {
+        try await SharedSessionGate.run {
         let demo = GatewayConnection.demoID
         let key = SessionCache.key(connection: demo, profile: "default")
         defer { UserDefaults.standard.removeObject(forKey: key) }
@@ -240,13 +248,15 @@ import Testing
         #expect(SessionCache.load(connection: own, profile: "default").map(\.id) == [DemoContent.botChatID])
         DemoTraces.sweep()
         #expect(SessionCache.load(connection: own, profile: "default").map(\.id) == [DemoContent.botChatID], "the sweep took a gateway's own list")
+        }
     }
 
     #if os(iOS)
     /// The replay's fingerprint (#487) holds still across a Home load (`HomeCache`, #720): Home's kept numbers count by
     /// being there and its kept chats by what they list, as the chat lists' do, so a load that only brings new numbers
     /// changes no part, and a chat that comes or goes still shows.
-    @Test func theReplaysFingerprintHoldsStillAcrossAHomeLoad() throws {
+    @Test func theReplaysFingerprintHoldsStillAcrossAHomeLoad() async throws {
+        try await SharedSessionGate.run {
         let own = UUID()
         defer { HomeCache.forget(connection: own) }
         let m = AppModel()
@@ -256,7 +266,7 @@ import Testing
         }
         HomeCache.save(sessions: list, connection: own, profile: "default", allBots: false, ephemeral: false)
         HomeCache.save(usage: try usage(2), connection: own, profile: "default", days: 30, ephemeral: false)
-        func home() -> [String] { AppFingerprint.lines(m).filter { $0.contains(own.uuidString) } }
+        @MainActor func home() -> [String] { AppFingerprint.lines(m).filter { $0.contains(own.uuidString) } }
         let before = home()
         #expect(before.count == 3, "Home's kept chats (hash and ids) and numbers: \(before)")
         HomeCache.save(usage: try usage(3), connection: own, profile: "default", days: 30, ephemeral: false)
@@ -265,12 +275,14 @@ import Testing
         let more = list + [StoredSession(id: "20261015_080000_extra", title: "Another", lastActive: 2, messageCount: 1)]
         HomeCache.save(sessions: more, connection: own, profile: "default", allBots: false, ephemeral: false)
         #expect(home() != before, "a chat that came went unseen")
+        }
     }
     #endif
 
     /// The sweep at launch leaves a demo that is already running alone (a test build started in it, `-vory-demo`), and
     /// takes the demo's keys when it isn't; leaving the demo sweeps either way. It takes the demo's gateway id only.
-    @Test func theLaunchSweepSkipsADemoThatRuns() throws {
+    @Test func theLaunchSweepSkipsADemoThatRuns() async throws {
+        try await SharedSessionGate.run {
         let suite = "dev.vory.tests.demotrace." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -301,12 +313,14 @@ import Testing
         try plant()
         DemoTraces.sweep(defaults: defaults, caches: caches)
         #expect(defaults.object(forKey: demoKey) == nil && !FileManager.default.fileExists(atPath: folder.path))
+        }
     }
 
     /// What an older build kept for the demo inside the app's values and in the Keychain goes too (#494): its favourite
     /// models (iCloud would get them), the pin and scheduled-task refusals by its id, its secrets, its Companion's and a
     /// sign-in remembered for it. A gateway's own entries stay.
-    @Test func theSweepTakesTheDemosEntriesInsideValuesAndTheKeychain() throws {
+    @Test func theSweepTakesTheDemosEntriesInsideValuesAndTheKeychain() async throws {
+        try await SharedSessionGate.run {
         let keychainWas = Self.useWorkingKeychain()
         defer { Keychain.memoryOnly = keychainWas }
         let suite = "dev.vory.tests.demotrace." + UUID().uuidString
@@ -330,11 +344,13 @@ import Testing
         DemoTraces.sweepKeychain(store: store)
         #expect(!store.remembered.contains(GatewayConnection.demoID), "a sign-in remembered for the demo stayed")
         #expect(Keychain.get(account: "secrets." + demo) == nil && Keychain.get(account: "companion-secrets." + demo) == nil)
+        }
     }
 
     /// A demo's scratch folder left by an app that ended in the demo is taken away at the next launch (#494), unless a
     /// demo runs, and not one written in the last hour (a test build's temporary folder can be another copy's).
-    @Test func theLaunchSweepTakesAStaleDemoFolder() throws {
+    @Test func theLaunchSweepTakesAStaleDemoFolder() async throws {
+        try await SharedSessionGate.run {
         let suite = "dev.vory.tests.demotrace." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -356,11 +372,13 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: stale.path), "a stale demo folder stayed")
         #expect(FileManager.default.fileExists(atPath: fresh.path), "a demo folder written in the last hour was taken")
         #expect(FileManager.default.fileExists(atPath: other.path), "a folder not the demo's was taken")
+        }
     }
 
     /// Home's month reaches the widgets' snapshot from a gateway only, never from the demo (#493): the demo's numbers
     /// stayed on the saved gateway's widget after leaving it.
     @Test func homesNumbersReachTheWidgetsFromAGatewayOnly() async throws {
+        try await SharedSessionGate.run {
         let keychainWas = Self.useWorkingKeychain()
         defer { Keychain.memoryOnly = keychainWas }
         let before = WidgetSnapshot.load()
@@ -377,11 +395,13 @@ import Testing
         let own = GatewayRuntime(connection: GatewayConnection(name: "own", gateway: try GatewayURL.normalize("https://127.0.0.1:1"), authMode: .sessionToken), store: store)
         DashboardView.keepForWidgets(month, sessions: nil, runtime: own)
         #expect(WidgetSnapshot.load()?.usage != nil, "a gateway's numbers did not reach the widgets")
+        }
     }
 
     /// The looks the extensions and the Watch read are never copied while the demo runs (#494): its colours come first
     /// then, and its bots' names went along.
-    @Test func theLooksMirrorWaitsOutTheDemo() throws {
+    @Test func theLooksMirrorWaitsOutTheDemo() async throws {
+        try await SharedSessionGate.run {
         let keychainWas = Self.useWorkingKeychain()
         defer { Keychain.memoryOnly = keychainWas }
         func now() throws -> Data {
@@ -400,12 +420,14 @@ import Testing
         DemoLooks.set(on: false)
         BotLooksMirror.mirrorIfOwed()
         #expect(try now() != planted, "the copy held back during the demo was not made when it ended")
+        }
     }
 
     /// A demo that changed none of the person's looks writes nothing to the extensions' copy as it ends (#494): written on
     /// every leave, it was a first write of their default looks, which #487's replay check saw as the demo's doing. The
     /// copy stays byte for byte as it was, an absent one absent.
-    @Test func leavingADemoThatChangedNoLookWritesNoCopy() throws {
+    @Test func leavingADemoThatChangedNoLookWritesNoCopy() async throws {
+        try await SharedSessionGate.run {
         let keychainWas = Self.useWorkingKeychain()
         defer { Keychain.memoryOnly = keychainWas }
         let before = Keychain.get(account: BotLooks.account)
@@ -424,11 +446,13 @@ import Testing
         DemoLooks.set(on: false)
         BotLooksMirror.mirrorIfOwed()
         #expect(Keychain.get(account: BotLooks.account) == kept, "leaving the demo rewrote the looks' copy")
+        }
     }
 
     /// A default bot chosen in the demo is the demo's, for its life (#494): the setting is the person's own, kept and
     /// synced, and a demo bot chosen there stayed after leaving. A gateway's choice is kept as before.
     @Test func theDemosDefaultBotIsItsOwn() async throws {
+        try await SharedSessionGate.run {
         let key = GatewayRuntime.defaultProfileKey
         let before = UserDefaults.standard.string(forKey: key)
         defer { if let before { UserDefaults.standard.set(before, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) } }
@@ -449,11 +473,13 @@ import Testing
         #expect(own.defaultProfileChoice == "mine")
         own.defaultProfileChoice = "work"
         #expect(UserDefaults.standard.string(forKey: key) == "work")
+        }
     }
 
     /// The chat list's filter by project, folded projects and archived rooms are the demo's while it runs (#494): kept,
     /// they left the person's list filtered to a project they don't have. Leaving it brings the person's own back.
-    @Test func theChatListsProjectFilterIsTheDemosForItsLife() {
+    @Test func theChatListsProjectFilterIsTheDemosForItsLife() async throws {
+        try await SharedSessionGate.run {
         let prefs = ChatListPrefs.shared
         let keys = ["chats.filter.project", "chats.byProject.collapsed", "chats.archivedRooms"]
         let before = keys.map { UserDefaults.standard.object(forKey: $0) }
@@ -479,12 +505,14 @@ import Testing
         prefs.inDemo = false
         #expect(keys.allSatisfy { UserDefaults.standard.object(forKey: $0) == nil }, "leaving the demo wrote \(keys.compactMap { k in UserDefaults.standard.object(forKey: k).map { "\(k)=\($0)" } })")
         #expect(prefs.projectFilter == "" && prefs.collapsedRaw == "" && prefs.archivedRoomsRaw == "")
+        }
     }
 
     /// A number or a Bool under one of the chat list's own keys (#512) reads as no value, and leaving a demo that had set
     /// its own wrote "" over it: the prefs read each key as a String or nothing, and the write compared against
     /// `string(forKey:)`, which turns a number into "1". Each key keeps what it held.
-    @Test func aNumberUnderTheChatListsOwnKeysIsNotWrittenOverOnLeavingTheDemo() {
+    @Test func aNumberUnderTheChatListsOwnKeysIsNotWrittenOverOnLeavingTheDemo() async throws {
+        try await SharedSessionGate.run {
         let prefs = ChatListPrefs.shared
         let d = UserDefaults.standard
         let keys = ["chats.filter.project", "chats.byProject.collapsed", "chats.archivedRooms"]
@@ -504,11 +532,13 @@ import Testing
                         "\(k) was written over on leaving the demo: now \(d.string(forKey: k).map { "\"\($0)\"" } ?? "absent")")
             }
         }
+        }
     }
 
     /// Leaving the demo puts the person's own back from the defaults, and that writes nothing (#512), with their values
     /// there and with none: no write of the three keys goes through the prefs, as their write trace counts them.
-    @Test func puttingThePersonsOwnBackFromTheDefaultsWritesNothing() {
+    @Test func puttingThePersonsOwnBackFromTheDefaultsWritesNothing() async throws {
+        try await SharedSessionGate.run {
         let prefs = ChatListPrefs.shared
         let d = UserDefaults.standard
         let keys = ["chats.filter.project", "chats.byProject.collapsed", "chats.archivedRooms"]
@@ -528,34 +558,41 @@ import Testing
             #expect([prefs.projectFilter, prefs.collapsedRaw, prefs.archivedRoomsRaw] == (own ?? ["", "", ""]), "the person's own didn't come back")
             #expect(keys.map { d.string(forKey: $0) } == (own.map { $0.map { Optional($0) } } ?? [nil, nil, nil]), "the defaults changed")
         }
+        }
     }
 
     #if os(iOS)
     /// Nothing of a demo chat is kept as the app leaves the screen (#494): the record of the chat to reopen held the demo's
     /// chat under its gateway's id until the next launch. A gateway's chat is kept as before.
-    @Test func theChatOnScreenIsNotKeptForTheDemo() throws {
+    @Test func theChatOnScreenIsNotKeptForTheDemo() async throws {
+        try await SharedSessionGate.run {
         let store = ConnectionStore(defaults: UserDefaults(suiteName: "dev.vory.tests.demotrace." + UUID().uuidString)!, connections: [])
         let demo = GatewayRuntime(connection: .demo, store: store, transport: .demo(DemoGateway(pace: .quick)))
         #expect(AppRestore.kept(id: DemoContent.botChatID, chat: nil, runtime: demo) == nil, "a demo chat was kept to reopen")
         let own = GatewayRuntime(connection: GatewayConnection(name: "own", gateway: try GatewayURL.normalize("https://127.0.0.1:1"), authMode: .sessionToken), store: store)
         #expect(AppRestore.kept(id: "20261013_101500_abc123", chat: nil, runtime: own)?.storedID == "20261013_101500_abc123")
+        }
     }
     #endif
 
     /// A bot card has no Look in the demo (#494): edited there, a look went to the person's own bot of the same name.
-    @Test func aBotCardHasNoLookInTheDemo() {
+    @Test func aBotCardHasNoLookInTheDemo() async throws {
+        try await SharedSessionGate.run {
         #expect(!ProfileTab.available(withChat: true, look: false).contains(.look))
         #expect(!ProfileTab.available(withChat: false, look: false).contains(.look))
         #expect(ProfileTab.available(withChat: false, look: false).first == .instructions)
         #expect(ProfileTab.available(withChat: false) == [.look, .instructions, .model, .display])
+        }
     }
 
     /// This device registers for push only with a gateway of the person's own saved, and never in the demo (#501).
-    @Test func pushRegistersOnlyWithAGatewayOfThePersonsOwnAndNeverInTheDemo() {
+    @Test func pushRegistersOnlyWithAGatewayOfThePersonsOwnAndNeverInTheDemo() async throws {
+        try await SharedSessionGate.run {
         #expect(PushRegistrar.mayRegister(inDemo: false, hasOwnGateway: true))
         #expect(!PushRegistrar.mayRegister(inDemo: true, hasOwnGateway: true))
         #expect(!PushRegistrar.mayRegister(inDemo: false, hasOwnGateway: false))
         #expect(!PushRegistrar.mayRegister(inDemo: true, hasOwnGateway: false))
+        }
     }
 
     /// The demo registers nowhere, and leaving it with no gateway of the person's own registers nowhere either (#501): a
@@ -565,6 +602,7 @@ import Testing
     /// relay, a request to its host through the shared session. Debug builds have no relay, so the test sets one
     /// (`PushRelay.testURL`, an `.invalid` host the watch catches) and fails without it.
     @Test func theDemoRegistersNowhere() async throws {
+        try await SharedSessionGate.run {
         PushRelay.testURL = URL(string: "https://relay.test.invalid")
         let keychainWas = Self.useWorkingKeychain()
         let credsBefore = Keychain.get(account: PushRelay.credentialsAccount)
@@ -616,6 +654,7 @@ import Testing
         await push.registerForRemoteNotificationsIfAuthorized()
         try? await Task.sleep(for: .milliseconds(500))
         #expect(toRelay().isEmpty, "with no gateway of the person's own the relay was asked: \(toRelay())")
+        }
     }
 
     /// The demo's notification question goes with a message on the app's own demo runtime only (#501): a
@@ -627,6 +666,7 @@ import Testing
     /// (`demoNotificationsAskForTests`, here as slow as the system's after a boot): the real one would put up an alert the
     /// host never answers. That it is asked once, while unanswered, is the system's part (DemoNotificationsUITests).
     @Test func onlyTheDemosOwnMessagesAskForNotificationsOneAtATime() async throws {
+        try await SharedSessionGate.run {
         final class Asks { var n = 0 }
         let model = AppModel.shared, asks = Asks()
         AppModel.demoNotificationsAskForTests = { asks.n += 1; try? await Task.sleep(for: .milliseconds(800)) }
@@ -663,6 +703,7 @@ import Testing
         // Out of the demo, a message asks nothing.
         await sent(chat, wait: 0.3)
         #expect(asks.n == 2)
+        }
     }
 
     /// The relay forgets this device with the last of the person's gateways only (#509). Its record is one per install,
@@ -672,6 +713,7 @@ import Testing
     /// whatever is saved, with no gateway open too. Debug builds have no relay, so the test sets one (`PushRelay.testURL`, an `.invalid` host the
     /// watch catches).
     @Test func theRelayForgetsThisDeviceWithItsLastGatewayOnly() async throws {
+        try await SharedSessionGate.run {
         #expect(!PushRegistrar.relayForgets(everywhere: false, otherOwnGateways: true))
         #expect(PushRegistrar.relayForgets(everywhere: false, otherOwnGateways: false))
         #expect(PushRegistrar.relayForgets(everywhere: true, otherOwnGateways: true))
@@ -694,7 +736,7 @@ import Testing
             SharedSessionWatch.seen.filter { $0.hasPrefix(method + " ") && $0.contains("relay.test.invalid") }
         }
         let store = ConnectionStore(defaults: UserDefaults(suiteName: "dev.vory.tests.relay." + UUID().uuidString)!, connections: [])
-        func gateway(_ name: String) throws -> GatewayRuntime {
+        @MainActor func gateway(_ name: String) throws -> GatewayRuntime {
             GatewayRuntime(connection: GatewayConnection(name: name, gateway: try GatewayURL.normalize("https://127.0.0.1:1"), authMode: .sessionToken), store: store)
         }
         let a = try gateway("a"), b = try gateway("b")
@@ -743,12 +785,15 @@ import Testing
         await push.removeEverywhere(runtime: nil)
         #expect(!toRelay("DELETE").isEmpty, "a reset with no gateway open left this device on the relay")
         #expect(push.relayRegisteredAt == nil)
+        }
     }
 
-    @Test func homesVisitMarkIsNeverTheDemos() {
+    @Test func homesVisitMarkIsNeverTheDemos() async throws {
+        try await SharedSessionGate.run {
         #expect(HomeVisit.mark(kept: 100, visitStart: 200, inDemo: true) == nil)
         #expect(HomeVisit.mark(kept: 0, visitStart: 200, inDemo: true) == nil)
         #expect(HomeVisit.mark(kept: 100, visitStart: 200, inDemo: false) == 200)
         #expect(HomeVisit.mark(kept: 300, visitStart: 200, inDemo: false) == 300)
+        }
     }
 }

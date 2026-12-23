@@ -26,14 +26,14 @@ final class HomeRangeUITests: XCTestCase {
     private func home(_ extra: [String] = []) throws -> XCUIElement {
         let e = ProcessInfo.processInfo.environment
         guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty, !token.isEmpty else {
-            throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
+            throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
         }
         app = XCUIApplication(bundleIdentifier: e["HERMES_E2E_BUNDLE"].flatMap { $0.isEmpty ? nil : $0 } ?? "com.vorantx.vory.demo")
         // No range in the launch arguments: the argument domain would outrank the app's writes.
         app.launchArguments = ["-vory-demo-gateway", url, token, "Workshop", "-companionPromptShown", "YES"] + extra
         app.launch()
         XCTAssertTrue(app.buttons["chats.new"].firstMatch.waitForExistence(timeout: 40), "no chat list")
-        any("tab.dashboard").tap()
+        try XCTUnwrap(app.appTab("dashboard", title: "Home", timeout: 10), "no Home tab").tap()
         let picker = app.segmentedControls.firstMatch
         XCTAssertTrue(picker.waitForExistence(timeout: 20), "no range control")
         for label in ["7 days", "30 days", "90 days"] {

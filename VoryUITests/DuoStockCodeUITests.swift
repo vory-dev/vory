@@ -1,6 +1,6 @@
 import XCTest
 
-/// Verification UI tests for CODE-DUOSTOCK (Apple's stock vertical navigation bar items for chat Back and More on the
+/// Verification UI tests for the Duo's stock chat items (Apple's stock vertical navigation bar items for chat Back and More on the
 /// iPhone Duo, keeping Vory's custom top name header on the Duo and keeping `MorphTopBar` unchanged everywhere else).
 ///
 /// Covers:
@@ -16,9 +16,10 @@ import XCTest
 ///      - `MorphTopBar` draws custom Back, title pill and More in the top horizontal row (`minY < 150`),
 ///        `debug.stripitems == "none"`, VoiceOver reaches Back and More once each (Back before More, labels `"Back"`,
 ///        `"Chat options"`), menu & Back work.
-///   3. `testChatAccessibilityAudit`: `performAccessibilityAudit` on the chat screen (closed Duo light/dark and iPhone 17 Pro),
-///      launched without `-vory-geometry-probe`, failing only on issues whose element is `chat.back`, `chat.more`,
-///      UIKit's own strip or overflow buttons, or any element CODE-DUOSTOCK adds (logging every other issue without failing).
+///   3. `testChatAccessibilityAudit`: `performAccessibilityAudit` on the chat screen (closed Duo, open Duo upright and
+///      on its side/book from Device Hub, and iPhone 17 Pro, light/dark), launched without `-vory-geometry-probe`,
+///      failing only on issues whose element is `chat.back`, `chat.more`, UIKit's own strip or overflow buttons, or
+///      any element the stock chat items add (logging every other issue without failing).
 ///   4. `testClosedDuoLiveActivityKeyboardUp`: closed Duo (light & dark) with a real demo Live Activity (`-vory-demo-slow`,
 ///      `-liveActivitiesEnabled YES`, `-vory-live-activity-count`, VOID if not live within 15 s) and the keyboard up:
 ///      asserts More appears once (either as Vory's item or inside UIKit's own overflow), Back appears once, and both are
@@ -40,10 +41,62 @@ final class DuoStockCodeUITests: XCTestCase {
         app.buttons.matching(identifier: "BackButton").firstMatch
     }
 
+    /// System sidebar toggle in the Chats split view ("Show Sidebar" or "Hide Sidebar").
+    private var sidebarToggle: XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label IN %@", ["Show Sidebar", "Hide Sidebar"])).firstMatch
+    }
+
     /// Valid VoiceOver / accessibility label for UIKit's stock Back button pushed over Chats.
     private func isStockBackLabel(_ label: String) -> Bool {
         let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed == "Back" || trimmed == "Chats"
+    }
+
+    /// The pose a chat opens in, read on the Chats list (no chat shown yet) with no DEBUG geometry readout (the audits
+    /// run without it): morph.bar is the standard iPhone's top bar while no chat is shown (the Duo has none); on the
+    /// Duo, the window's shape decides: closed only under 550 pt with UIKit strip items read on the list, open upright
+    /// 600 to 699 pt wide and taller than wide, on its side wider than tall and under 700 pt high. Nil for anything
+    /// else (a narrow window with no strip, an iPad either way up), which the caller VOIDs.
+    private enum ChatPose: String { case closed, openUpright = "open-upright", openSide = "open-side", phone }
+
+    private func readChatPose(stripItems: Int) -> ChatPose? {
+        let f = app.windows.firstMatch.frame
+        if byID("morph.bar").exists { return f.width < 550 ? .phone : nil }
+        if f.width < 550 {
+            if stripItems > 0 { return .closed }
+            if app.tabBars.firstMatch.exists { return .phone }
+            return nil
+        }
+        if f.width >= 600, f.width < 700, f.height > f.width { return .openUpright }
+        if f.width > f.height, f.height < 700 { return .openSide }
+        return nil
+    }
+
+    /// A chat's way back in each pose.
+    /// Single column on the closed Duo: UIKit's BackButton, no custom chat.back.
+    /// Open Duo (upright or on its side): Chats split detail column, where a chat is selected rather than pushed
+    /// (no BackButton and no chat.back) and the split's system sidebar toggle returns to the list.
+    /// Standard iPhone: MorphTopBar's chat.back.
+    private func assertWayBack(_ pose: ChatPose, look: String, stage: String, listRow: XCUIElement? = nil, timeout: TimeInterval = 15) {
+        let tag = "\(stage) \(pose.rawValue)-\(look)"
+        switch pose {
+        case .closed:
+            XCTAssertTrue(stockChatBack.waitForExistence(timeout: timeout), "\(tag): stock BackButton missing")
+            XCTAssertFalse(byID("chat.back").exists, "\(tag): custom chat.back must be absent in one column on the Duo")
+        case .openUpright, .openSide:
+            XCTAssertTrue(byID("chat.more").waitForExistence(timeout: timeout), "\(tag): the chat didn't open in the detail column")
+            if pose == .openSide, let listRow {
+                XCTAssertTrue(listRow.exists && listRow.isHittable, "\(tag): the list isn't beside the chat")
+            }
+            XCTAssertFalse(stockChatBack.exists, "\(tag): no BackButton in the split's detail column")
+            XCTAssertFalse(byID("chat.back").exists, "\(tag): no chat.back in the split's detail column")
+            if pose == .openUpright, !sidebarToggle.waitForExistence(timeout: 5) {
+                print("DUOSTOCK_CODE WAYBACK NOT TESTED \(tag): no Show Sidebar or Hide Sidebar label")
+                XCTFail("NOT TESTED: \(tag): no Show Sidebar or Hide Sidebar label")
+            }
+        case .phone:
+            XCTAssertNotNil(app.appBack(ids: ["chat.back", "BackButton"], timeout: timeout), "\(tag): chat Back button missing")
+        }
     }
 
     private func elementText(_ id: String) -> String? {
@@ -67,7 +120,7 @@ final class DuoStockCodeUITests: XCTestCase {
 
     private func voidAndSkip(_ reason: String) throws -> Never {
         print("DUOSTOCK_CODE VOID: \(reason)")
-        throw XCTSkip("VOID: \(reason)")
+        throw XCTSkip("NOT TESTED: VOID: \(reason)")
     }
 
     private func parseStripRange(geometry: String, windowFrame: CGRect) -> (minX: CGFloat, maxX: CGFloat)? {
@@ -134,7 +187,7 @@ final class DuoStockCodeUITests: XCTestCase {
         return app.keyboards.count == 0 && (keyboardOverlap() ?? 0) <= 0.5
     }
 
-    private func launchDemo(look: String, geometryProbe: Bool = true) {
+    private func launchDemo(look: String, geometryProbe: Bool = true, extra: [String] = []) {
         let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"].flatMap { $0.isEmpty ? nil : $0 }
         app = bundle.map { XCUIApplication(bundleIdentifier: $0) } ?? XCUIApplication()
         var args = [
@@ -149,6 +202,7 @@ final class DuoStockCodeUITests: XCTestCase {
         if geometryProbe {
             args.append("-vory-geometry-probe")
         }
+        args += extra
         app.launchArguments = args
         app.launch()
     }
@@ -218,7 +272,12 @@ final class DuoStockCodeUITests: XCTestCase {
         return "text=(\(tvDesc)) pill=(\(pillDesc)) kb=\(app.keyboards.count) ov=\(keyboardOverlap() ?? -1)"
     }
 
-    private func assertBarVoiceOverOrder(stage: String, strip: (minX: CGFloat, maxX: CGFloat)? = nil, backFrame: CGRect? = nil) throws {
+    private func assertBarVoiceOverOrder(
+        stage: String,
+        strip: (minX: CGFloat, maxX: CGFloat)? = nil,
+        backFrame: CGRect? = nil,
+        stockBack: Bool = false
+    ) throws {
         let stops = try XCTUnwrap(voiceOverStops(), "no VoiceOver oracle (-vory-ax-oracle)")
         let backIndices: [Int]
         if let strip {
@@ -226,6 +285,11 @@ final class DuoStockCodeUITests: XCTestCase {
             backIndices = stops.indices.filter { idx in
                 let stop = stops[idx]
                 return inStrip(stop.frame) && (isStockBackLabel(stop.label) || (backFrame.map { nearFrame(stop.frame, $0) } ?? false))
+            }
+        } else if stockBack {
+            backIndices = stops.indices.filter { idx in
+                let stop = stops[idx]
+                return stop.frame.minY < 150 && (isStockBackLabel(stop.label) || (backFrame.map { nearFrame(stop.frame, $0) } ?? false))
             }
         } else {
             backIndices = stops.indices.filter { stops[$0].label == "Back" }
@@ -237,7 +301,7 @@ final class DuoStockCodeUITests: XCTestCase {
         XCTAssertEqual(moreIndices.count, 1, "\(stage): expected Chat options reachable exactly once in VoiceOver order, got \(moreIndices)")
         let b = try XCTUnwrap(backIndices.first, "\(stage): Back missing from VoiceOver stops")
         let m = try XCTUnwrap(moreIndices.first, "\(stage): Chat options missing from VoiceOver stops")
-        if strip != nil {
+        if strip != nil || stockBack {
             XCTAssertTrue(isStockBackLabel(stops[b].label), "\(stage): VoiceOver label for stock Back must be 'Back' or 'Chats', got '\(stops[b].label)'")
             let xcBackLabel = stockChatBack.label
             XCTAssertFalse(xcBackLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -262,15 +326,18 @@ final class DuoStockCodeUITests: XCTestCase {
             "\(stage): expected 1 UIKit stock BackButton item in strip, got \(rawUIKit)"
         )
         XCTAssertEqual(uikitLines.filter { $0.contains("|chat.back|") }.count, 0, "\(stage): custom chat.back must be absent on closed Duo, got \(rawUIKit)")
+        XCTAssertEqual(uikitLines.filter { $0.contains("|chat.context|") || $0.hasPrefix("Context ") }.count, 1, "\(stage): expected 1 UIKit Context ring item in strip, got \(rawUIKit)")
         XCTAssertEqual(uikitLines.filter { $0.contains("|chat.more|") || $0.hasPrefix("Chat options|") }.count, 1, "\(stage): expected 1 UIKit More item in strip, got \(rawUIKit)")
 
         let buttons = stripButtons(stripRange: strip, windowWidth: windowWidth)
         let backs = buttons.filter { $0.id == "BackButton" }
         let customBacks = buttons.filter { $0.id == "chat.back" }
+        let contexts = buttons.filter { isContext(id: $0.id, label: $0.label) }
         let mores = buttons.filter { $0.id == "chat.more" || $0.label == "Chat options" }
-        print("DUOSTOCK_CODE BTN \(stage) | backs=\(backs.count) mores=\(mores.count) total=\(buttons.count)")
+        print("DUOSTOCK_CODE BTN \(stage) | backs=\(backs.count) contexts=\(contexts.count) mores=\(mores.count) total=\(buttons.count)")
         XCTAssertEqual(backs.count, 1, "\(stage): expected exactly 1 stock BackButton in strip, got \(backs)")
         XCTAssertTrue(customBacks.isEmpty, "\(stage): custom chat.back must be absent in strip, got \(customBacks)")
+        XCTAssertEqual(contexts.count, 1, "\(stage): expected exactly 1 Context ring button in strip, got \(contexts)")
         XCTAssertEqual(mores.count, 1, "\(stage): expected exactly 1 More button in strip, got \(mores)")
         if let b = backs.first, let m = mores.first {
             XCTAssertFalse(b.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "\(stage): XCUITest snapshot BackButton.label must be non-empty")
@@ -280,6 +347,10 @@ final class DuoStockCodeUITests: XCTestCase {
             XCTAssertTrue(isStockBackLabel(xcBackLabel), "\(stage): XCUITest BackButton.label must be 'Back' or 'Chats', got '\(xcBackLabel)'")
             XCTAssertEqual(m.label, "Chat options", "\(stage): VoiceOver label for More")
             XCTAssertLessThanOrEqual(b.frame.maxY, m.frame.minY, "\(stage): Back \(formatRect(b.frame)) must stand above More \(formatRect(m.frame))")
+            if let c = contexts.first {
+                XCTAssertLessThanOrEqual(b.frame.maxY, c.frame.minY + 1, "\(stage): Back \(formatRect(b.frame)) must stand above Context \(formatRect(c.frame))")
+                XCTAssertLessThanOrEqual(c.frame.maxY, m.frame.minY + 1, "\(stage): Context \(formatRect(c.frame)) must stand above More \(formatRect(m.frame))")
+            }
         }
     }
 
@@ -302,9 +373,10 @@ final class DuoStockCodeUITests: XCTestCase {
             try voidAndSkip("not closed Duo pose (\(Int(winFrame.width))x\(Int(winFrame.height)), \(geoText))")
         }
 
-        // Before opening a chat: neither BackButton, chat.back nor chat.more should exist.
+        // Before opening a chat: neither BackButton, chat.back, chat.context nor chat.more should exist.
         XCTAssertFalse(stockChatBack.exists, "stock BackButton must be absent on Chats list")
         XCTAssertFalse(byID("chat.back").exists, "chat.back must be absent on Chats list")
+        XCTAssertFalse(byID("chat.context").exists, "chat.context must be absent on Chats list")
         XCTAssertFalse(byID("chat.more").exists, "chat.more must be absent on Chats list")
 
         row.tap()
@@ -312,7 +384,9 @@ final class DuoStockCodeUITests: XCTestCase {
         XCTAssertTrue(pill.waitForExistence(timeout: 20), "Custom top chat header missing")
         XCTAssertTrue(stockChatBack.waitForExistence(timeout: 10), "Stock UIKit BackButton missing")
         XCTAssertFalse(byID("chat.back").exists, "Closed Duo must use UIKit's stock BackButton, not custom chat.back")
+        XCTAssertTrue(byID("chat.context").waitForExistence(timeout: 10), "Stock chat.context missing")
         XCTAssertTrue(byID("chat.more").waitForExistence(timeout: 10), "Stock chat.more missing")
+        XCTAssertFalse(byID("composer.context").exists, "Closed Duo must not show composer.context in message bar")
         pause(1.5)
 
         // State 1: keyboard down.
@@ -368,7 +442,77 @@ final class DuoStockCodeUITests: XCTestCase {
         pause(0.8)
         XCTAssertFalse(stockChatBack.exists, "stock BackButton must be absent after popping to list")
         XCTAssertFalse(byID("chat.back").exists, "chat.back must be absent after popping to list")
+        XCTAssertFalse(byID("chat.context").exists, "chat.context must be absent after popping to list")
         XCTAssertFalse(byID("chat.more").exists, "chat.more must be absent after popping to list")
+    }
+
+    /// The closed Duo's chat has the pill bar, as the open Duo on its side does: the chat's name in a glass pill centered
+    /// over the thread, where the old header stood it at the top left. Back, the context ring and More stay on the strip.
+    func testClosedDuoChatHasThePillBar() throws {
+        let look = ProcessInfo.processInfo.environment["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"
+        launchDemo(look: look)
+        defer { app.terminate() }
+
+        guard byID("geometry.window").waitForExistence(timeout: 30) else { try voidAndSkip("no geometry.window readout") }
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Packing list' AND NOT (identifier BEGINSWITH 'chat.')")).firstMatch
+        guard row.waitForExistence(timeout: 30) else { try voidAndSkip("no demo chat row") }
+        pause(1.0)
+
+        let winFrame = app.windows.firstMatch.frame
+        let geoText = elementText("geometry.window") ?? ""
+        print("DUOSTOCK_CODE POSE closed-check window \(Int(winFrame.width))x\(Int(winFrame.height)) geometry '\(geoText)'")
+        guard winFrame.width < 550, let strip = parseStripRange(geometry: geoText, windowFrame: winFrame) else {
+            try voidAndSkip("not closed Duo pose (\(Int(winFrame.width))x\(Int(winFrame.height)), \(geoText))")
+        }
+
+        row.tap()
+        let pill = byID("chat.titlePill")
+        XCTAssertTrue(pill.waitForExistence(timeout: 20), "no chat.titlePill in the open chat")
+        XCTAssertTrue(stockChatBack.waitForExistence(timeout: 10), "no stock BackButton on the strip")
+        pause(1.5)
+
+        // The chat's width: the window less the side strip, on whichever side the strip stands.
+        let stripTrailing = strip.minX > winFrame.midX
+        let lane = stripTrailing ? (minX: winFrame.minX, maxX: strip.minX) : (minX: strip.maxX, maxX: winFrame.maxX)
+        let center = (lane.minX + lane.maxX) / 2
+        let header = byID("chat.header")
+        // The thread's first row on screen: the topmost `thread.row.*` whose top is in the window.
+        let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'thread.row.'")).allElementsBoundByIndex
+        let firstRowTop = rows.map(\.frame).filter { !$0.isEmpty && $0.minY >= winFrame.minY }.map(\.minY).min()
+        print("DUOSTOCK_CODE PILLBAR closed-\(look) pill \(formatRect(pill.frame)) header \(header.exists ? formatRect(header.frame) : "-") height \(header.exists ? Int(header.frame.height) : -1) top \(header.exists ? Int(header.frame.minY - winFrame.minY) : -1) firstRowTop \(firstRowTop.map { String(Int($0)) } ?? "-") lane \(Int(lane.minX))-\(Int(lane.maxX)) center \(Int(center))")
+        XCTAssertGreaterThan(pill.frame.minX, lane.minX + 40, "the chat's name stands at the leading edge: the old header, not the pill bar")
+        XCTAssertLessThanOrEqual(abs(pill.frame.midX - center), 12, "the chat's name isn't centered over the thread: not the pill bar")
+        XCTAssertTrue(pill.frame.maxX <= lane.maxX + 1 && pill.frame.minX >= lane.minX - 1, "chat.titlePill must stay clear of the strip")
+        // The pill's bar: `chat.header` reports the pill's frame (the id is on the bar's container, its children
+        // contained), 8 pt under the safe top (`DuoStripTitlePill`'s vertical padding).
+        let safeTop = geoText.firstMatch(of: /safe t(\d+)/).flatMap { Double($0.1) }.map { CGFloat($0) }
+        if let safeTop, header.exists {
+            XCTAssertLessThanOrEqual(abs(header.frame.minY - (winFrame.minY + safeTop + 8)), 1,
+                                     "chat.header isn't 8 pt under the safe top (t\(Int(safeTop))): not the pill's bar")
+        } else {
+            XCTFail("NOT TESTED: no safe top in the geometry readout, or no chat.header ('\(geoText)')")
+        }
+        // No navigation bar wider than half the chat's lane stands above the pill's bar (the strip's own bar is narrow).
+        let laneWidth = lane.maxX - lane.minX
+        let wideAbove = header.exists ? app.navigationBars.allElementsBoundByIndex.filter {
+            $0.exists && !$0.frame.isEmpty && $0.frame.width > laneWidth / 2 && $0.frame.minY < header.frame.minY
+        } : []
+        print("DUOSTOCK_CODE PILLBAR-TOP closed-\(look) safeTop \(safeTop.map { String(Int($0)) } ?? "-") header \(header.exists ? formatRect(header.frame) : "-") wideNavsAbove \(wideAbove.map { formatRect($0.frame) })")
+        XCTAssertTrue(wideAbove.isEmpty, "a navigation bar wider than half the lane stands above chat.header: \(wideAbove.map { formatRect($0.frame) })")
+
+        assertClosedStripOnceEach(stage: "pillbar-closed-\(look)", strip: strip, windowWidth: winFrame.width)
+        XCTAssertTrue(byID("chat.context").waitForExistence(timeout: 10), "no context ring (chat.context) on the strip")
+        XCTAssertTrue(byID("chat.more").exists, "no chat.more on the strip")
+        attachStill("duostock-code-pillbar-closed-\(look)")
+
+        // A tap on the pill opens Bot info, judged as FaceTap judges it (its Close button within 3 s).
+        let closeBefore = app.buttons["Close"].exists
+        pill.tap()
+        let botInfo = app.buttons["Close"].waitForExistence(timeout: 3)
+        print("DUOSTOCK_CODE PILLTAP closed-\(look) closeBefore \(closeBefore) botInfo \(botInfo)")
+        XCTAssertFalse(closeBefore, "a Close button stood before the tap, so the tap can't be judged")
+        XCTAssertTrue(botInfo, "a tap on chat.titlePill did not open Bot info")
+        if !closeBefore, botInfo { app.buttons["Close"].tap() }
     }
 
     /// Standard iPhone (17 Pro): confirms MorphTopBar stays completely unchanged and no vertical strip items exist.
@@ -385,15 +529,15 @@ final class DuoStockCodeUITests: XCTestCase {
         let winFrame = app.windows.firstMatch.frame
         let geoText = elementText("geometry.window") ?? ""
         print("DUOSTOCK_CODE POSE phone-check window \(Int(winFrame.width))x\(Int(winFrame.height)) geometry '\(geoText)'")
-        guard geoText.contains("bar bottom") else {
-            try voidAndSkip("expected horizontal bar bottom on standard iPhone, got '\(geoText)'")
+        guard geoText.contains("bar bottom"), winFrame.width < 550 else {
+            try voidAndSkip("expected horizontal bar bottom on standard iPhone (\(Int(winFrame.width))x\(Int(winFrame.height)), '\(geoText)')")
         }
 
         row.tap()
-        let back = byID("chat.back"), more = byID("chat.more"), pill = byID("chat.titlePill")
-        XCTAssertTrue(back.waitForExistence(timeout: 20), "MorphTopBar chat.back missing")
-        XCTAssertTrue(more.waitForExistence(timeout: 10), "MorphTopBar chat.more missing")
-        XCTAssertTrue(pill.waitForExistence(timeout: 10), "MorphTopBar chat.titlePill missing")
+        let back = try XCTUnwrap(app.appBack(ids: ["chat.back", "BackButton"], timeout: 20), "standard iPhone chat Back missing")
+        let more = byID("chat.more"), pill = byID("chat.titlePill")
+        XCTAssertTrue(more.waitForExistence(timeout: 10), "chat.more missing")
+        XCTAssertTrue(pill.waitForExistence(timeout: 10), "chat.titlePill missing")
         pause(1.0)
 
         let rawUIKit = byID("debug.stripitems").exists ? ((byID("debug.stripitems").value as? String) ?? "none: nil value") : "missing"
@@ -401,36 +545,68 @@ final class DuoStockCodeUITests: XCTestCase {
         attachStill("duostock-code-17pro-\(look)")
 
         XCTAssertTrue(rawUIKit.hasPrefix("none: no strip"), "Standard iPhone must have no vertical strip items, got '\(rawUIKit)'")
-        XCTAssertEqual(back.label, "Back")
         XCTAssertEqual(more.label, "Chat options")
-        XCTAssertLessThan(back.frame.minY, 150, "MorphTopBar Back must remain in top horizontal row")
-        XCTAssertLessThan(more.frame.minY, 150, "MorphTopBar More must remain in top horizontal row")
-        XCTAssertEqual(back.frame.height, 44, accuracy: 2, "MorphTopBar Back must keep 44 pt circle")
-        XCTAssertEqual(more.frame.height, 44, accuracy: 2, "MorphTopBar More must keep 44 pt circle")
-        try assertBarVoiceOverOrder(stage: "phone-\(look)")
+        XCTAssertLessThan(back.frame.minY, 150, "Back must remain in top horizontal row")
+        XCTAssertLessThan(more.frame.minY, 150, "More must remain in top horizontal row")
+        if app.hasStockBars {
+            XCTAssertTrue(isStockBackLabel(back.label), "Stock Back label must be 'Back' or 'Chats', got '\(back.label)'")
+            XCTAssertGreaterThanOrEqual(back.frame.height, 43.5, "Stock Back must keep >= 44 pt hit height (\(formatRect(back.frame)))")
+            XCTAssertGreaterThanOrEqual(more.frame.height, 43.5, "Stock More must keep >= 44 pt hit height (\(formatRect(more.frame)))")
+            XCTAssertLessThan(back.frame.maxX, more.frame.minX, "Stock Back must sit left of More")
+            try assertBarVoiceOverOrder(stage: "phone-\(look)", backFrame: back.frame, stockBack: true)
+        } else {
+            XCTAssertEqual(back.label, "Back")
+            XCTAssertEqual(back.frame.height, 44, accuracy: 2, "MorphTopBar Back must keep 44 pt circle")
+            XCTAssertEqual(more.frame.height, 44, accuracy: 2, "MorphTopBar More must keep 44 pt circle")
+            try assertBarVoiceOverOrder(stage: "phone-\(look)")
+        }
 
         more.tap()
-        XCTAssertTrue(app.buttons["Rename chat"].firstMatch.waitForExistence(timeout: 5), "MorphTopBar More menu missing Rename chat")
+        XCTAssertTrue(app.buttons["Rename chat"].firstMatch.waitForExistence(timeout: 5), "More menu missing Rename chat")
         app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).tap()
         pause(0.6)
 
         back.tap()
-        XCTAssertTrue(row.waitForExistence(timeout: 10), "MorphTopBar Back did not pop to list")
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "Back did not pop to list")
     }
 
-    /// Accessibility audit on the chat screen (runs on closed Duo light/dark and iPhone 17 Pro).
+    /// Accessibility audit on the chat screen (runs on closed Duo, open Duo upright and on its side (from Device Hub),
+    /// and iPhone 17 Pro, light/dark).
     /// Launches without the DEBUG geometry readout (`-vory-geometry-probe`) and fails only on issues whose
-    /// element is `chat.back`, `chat.more`, UIKit's own strip or overflow buttons, or any element CODE-DUOSTOCK adds;
+    /// element is `chat.back`, `chat.more`, UIKit's own strip or overflow buttons, or any element the stock chat items add;
     /// every other issue is logged with its type, id, label and frame and not failed.
     func testChatAccessibilityAudit() throws {
+        try runChatAudit(sizeTag: "", extra: [])
+    }
+
+    /// The same audit at the largest accessibility text size (AccessibilityXXXL), set by launch argument.
+    func testChatAccessibilityAuditAtLargestText() throws {
+        try runChatAudit(sizeTag: "-ax5", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+    }
+
+    /// The chat's audit, at the text size `extra` sets; `sizeTag` follows the look in its printed lines and still names.
+    private func runChatAudit(sizeTag: String, extra: [String]) throws {
         let look = ProcessInfo.processInfo.environment["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"
-        launchDemo(look: look, geometryProbe: false)
+        launchDemo(look: look, geometryProbe: false, extra: extra)
         defer { app.terminate() }
 
-        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Packing list' AND NOT (identifier BEGINSWITH 'chat.')")).firstMatch
-        guard row.waitForExistence(timeout: 30) else { try voidAndSkip("no demo chat row") }
+        let rows = app.chatListRows(NSPredicate(format: "label CONTAINS[c] 'Packing list'"))
+        // Read the hittable cell at each use (a closed overlay column can keep a non-hittable cell with the same title).
+        var row: XCUIElement { rows.allElementsBoundByIndex.first(where: { $0.isHittable }) ?? rows.firstMatch }
+        guard rows.firstMatch.waitForExistence(timeout: 30) else { try voidAndSkip("no demo chat row") }
         XCTAssertFalse(byID("geometry.window").exists, "DEBUG geometry.window readout must be absent during audit")
         XCTAssertFalse(byID("geometry.regions").exists, "DEBUG geometry.regions readout must be absent during audit")
+        // The pose is read on the list, so the strip items it needs are read here too, before the chat opens.
+        guard byID("debug.stripitems").waitForExistence(timeout: 5) else {
+            try voidAndSkip("no debug.stripitems readout on the list (-vory-strip-finder)")
+        }
+        pause(1.2)
+        let listItems = readUIKitStripItems(stage: "audit-chats-\(look)").items
+        guard let pose = readChatPose(stripItems: listItems.count) else {
+            let f = app.windows.firstMatch.frame
+            try voidAndSkip("pose not known (\(Int(f.width))x\(Int(f.height)), morph.bar \(byID("morph.bar").exists), strip items \(listItems.count))")
+        }
+        print("DUOSTOCK_CODE AUDIT-POSE-READ \(pose.rawValue)-\(look)\(sizeTag)")
 
         row.tap()
         let more = byID("chat.more"), pill = byID("chat.titlePill")
@@ -443,16 +619,25 @@ final class DuoStockCodeUITests: XCTestCase {
 
         let winFrame = app.windows.firstMatch.frame
         let uikitItems = readUIKitStripItems(stage: "audit-\(look)").items
-        let deviceTag = uikitItems.isEmpty ? "17pro" : "duo"
-        let back = deviceTag == "duo" ? stockChatBack : byID("chat.back")
-        XCTAssertTrue(back.waitForExistence(timeout: 10), deviceTag == "duo" ? "stock BackButton missing" : "chat.back missing")
-        if deviceTag == "duo" {
-            XCTAssertFalse(byID("chat.back").exists, "Closed Duo must use stock BackButton, not custom chat.back")
+        let deviceTag = pose == .phone ? "17pro" : "duo"
+        assertWayBack(pose, look: look, stage: "audit", listRow: row)
+        // Standard iPhone uses chat.back; closed Duo uses BackButton; open Duo split detail column has no back button.
+        let back: XCUIElement?
+        switch pose {
+        case .phone: back = app.appBack(ids: ["chat.back", "BackButton"], timeout: 1)
+        case .closed: back = stockChatBack
+        case .openUpright, .openSide: back = nil
         }
-        print("DUOSTOCK_CODE AUDIT-POSE \(deviceTag)-\(look) window \(Int(winFrame.width))x\(Int(winFrame.height)) uikitItems=\(uikitItems.count) geometryProbe=off")
-        attachStill("duostock-code-audit-\(deviceTag)-\(look)")
+        print("DUOSTOCK_CODE AUDIT-POSE \(deviceTag)-\(look)\(sizeTag) window \(Int(winFrame.width))x\(Int(winFrame.height)) uikitItems=\(uikitItems.count) geometryProbe=off")
+        attachStill("duostock-code-audit-\(deviceTag)-\(look)\(sizeTag)")
+        if !sizeTag.isEmpty {
+            print("DUOSTOCK_CODE PILLBAR-AX5 \(pose.rawValue)-\(look) pill \(pill.exists ? formatRect(pill.frame) : "-")")
+        }
 
-        let backFrame = back.exists ? back.frame : nil
+        let backFrame = back.flatMap { $0.exists ? $0.frame : nil }
+        let toggleFrame: CGRect? = sidebarToggle.exists ? sidebarToggle.frame : nil
+        let contextEl = byID("chat.context")
+        let contextFrame = contextEl.exists ? contextEl.frame : nil
         let moreFrame = more.exists ? more.frame : nil
         let uikitFrames = uikitItems.map(\.frame)
         let uikitIDs = Set(uikitItems.map(\.id).filter { !$0.isEmpty })
@@ -467,27 +652,33 @@ final class DuoStockCodeUITests: XCTestCase {
                 return (winFrame.minX, maxX)
             }
         }()
-        let addedIDs: Set<String> = ["BackButton", "chat.back", "chat.more", "debug.liveactivity.count"]
+        // The Duo's title pill counts too (the standard iPhone's morph bar title is separate), and anything inside its frame.
+        let pillFrame: CGRect? = pose != .phone && pill.exists ? pill.frame : nil
+        let addedIDs = Set(["BackButton", "chat.back", "chat.context", "chat.more", "debug.liveactivity.count"])
+            .union(pose == .phone ? [] : ["chat.titlePill"])
         let buttonTypes: Set<XCUIElement.ElementType> = [.button, .menuButton, .popUpButton]
 
         func isTouchedElement(id: String, label: String, frame: CGRect?, type: XCUIElement.ElementType?) -> Bool {
             if addedIDs.contains(id) || uikitIDs.contains(id) { return true }
             let isButton = type.map { buttonTypes.contains($0) } ?? false
-            let matchesBarLabel = isBack(id: id, label: label) || isMoreOrOverflow(id: id, label: label)
+            let matchesBarLabel = isBack(id: id, label: label) || isContext(id: id, label: label) || isMoreOrOverflow(id: id, label: label)
             if isButton && matchesBarLabel { return true }
             if let f = frame, !f.isEmpty {
                 // Any element (including icon/label children) inside a UIKit side-strip control on Duo.
                 if uikitFrames.contains(where: { $0.insetBy(dx: -2, dy: -2).contains(f) }) { return true }
                 // Any button or labeled bar control standing in UIKit's side strip on Duo.
                 if let band = stripBand, f.midX >= band.minX, f.midX <= band.maxX, isButton || matchesBarLabel { return true }
-                // Direct match on chat.back or chat.more frame (matching origin + size, not scrolled transcript text behind them).
+                // Direct match on chat.back, chat.context, or chat.more frame (matching origin + size, not scrolled transcript text behind them).
                 if let bf = backFrame, nearFrame(f, bf) || (isButton && bf.insetBy(dx: -2, dy: -2).contains(f)) { return true }
+                if let cf = contextFrame, nearFrame(f, cf) || (isButton && cf.insetBy(dx: -2, dy: -2).contains(f)) { return true }
                 if let mf = moreFrame, nearFrame(f, mf) || (isButton && mf.insetBy(dx: -2, dy: -2).contains(f)) { return true }
+                if let pf = pillFrame, nearFrame(f, pf) || pf.insetBy(dx: -2, dy: -2).contains(f) { return true }
             }
             return false
         }
 
         var totalIssues = 0
+        var noFrameIssues = 0
         var touchedIssues: [String] = []
         try app.performAccessibilityAudit { issue in
             totalIssues += 1
@@ -497,15 +688,52 @@ final class DuoStockCodeUITests: XCTestCase {
             let f = el?.frame
             let elType = el?.elementType
             let line = "\(issue.auditType) '\(issue.compactDescription)' id '\(id)' label '\(label)' frame \(f.map { self.formatRect($0) } ?? "-")"
+            // System sidebar toggle findings are logged as NOT TESTED rather than counted as touched app controls.
+            let lowLabel = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            var onToggle = lowLabel == "show sidebar" || lowLabel == "hide sidebar"
+            if !onToggle, let tf = toggleFrame, let ef = f, !ef.isEmpty {
+                onToggle = self.nearFrame(ef, tf) || tf.insetBy(dx: -4, dy: -4).contains(ef)
+            }
+            if onToggle {
+                print("DUOSTOCK_CODE AUDIT \(deviceTag)-\(look)\(sizeTag) [TOGGLE] | \(line)")
+                print("DUOSTOCK_CODE AUDIT-TOGGLE NOT TESTED \(deviceTag)-\(look)\(sizeTag) | \(line)")
+                return true
+            }
             let touched = isTouchedElement(id: id, label: label, frame: f, type: elType)
-            print("DUOSTOCK_CODE AUDIT \(deviceTag)-\(look) [\(touched ? "TOUCHED" : "OTHER")] | \(line)")
+            print("DUOSTOCK_CODE AUDIT \(deviceTag)-\(look)\(sizeTag) [\(touched ? "TOUCHED" : "OTHER")] | \(line)")
             if touched {
                 touchedIssues.append(line)
+            } else if f.map({ $0.isEmpty }) ?? true {
+                // An issue the audit can't place stays OTHER, and is counted.
+                noFrameIssues += 1
             }
             return true
         }
-        print("DUOSTOCK_CODE AUDIT-DONE \(deviceTag)-\(look) | total=\(totalIssues) touched=\(touchedIssues.count)")
-        XCTAssertTrue(touchedIssues.isEmpty, "Accessibility audit flagged touched bar/strip controls on \(deviceTag)-\(look): \(touchedIssues)")
+        print("DUOSTOCK_CODE AUDIT-DONE \(deviceTag)-\(look)\(sizeTag) | total=\(totalIssues) touched=\(touchedIssues.count) noframe=\(noFrameIssues)")
+        if noFrameIssues > 0 {
+            print("DUOSTOCK_CODE AUDIT-NOFRAME NOT TESTED \(deviceTag)-\(look)\(sizeTag) | \(noFrameIssues) issue(s) the audit could not place")
+        }
+        XCTAssertTrue(touchedIssues.isEmpty, "Accessibility audit flagged touched bar/strip controls on \(deviceTag)-\(look)\(sizeTag): \(touchedIssues)")
+        assertRowTopClearsChrome(pose: pose, look: look, deviceTag: deviceTag, sizeTag: sizeTag)
+    }
+
+    /// Verifies on Duo poses that scrolling to the top of the thread leaves the first row clear of the chat column's
+    /// top chrome (title pill or horizontal chat navigation bar) within 0.5 pt. Logs NOT TESTED and returns early on
+    /// non-Duo phones and with a size tag (the largest text sizes); otherwise fails with NOT TESTED whenever chrome, rows,
+    /// or required downward scrolling on overflowed threads cannot be judged.
+    private func assertRowTopClearsChrome(pose: ChatPose, look: String, deviceTag: String, sizeTag: String) {
+        let poseTag = "\(pose.rawValue)-\(look)\(sizeTag)"
+        if pose == .phone {
+            print("DUOSTOCK_CODE ROWTOP NOT TESTED \(poseTag) | \(deviceTag): Duo poses only")
+            return
+        }
+        // At the largest text sizes the thread is longer than the shared check's swipes reach; it isn't judged there.
+        if !sizeTag.isEmpty {
+            print("DUOSTOCK_CODE ROWTOP NOT TESTED \(poseTag) | \(deviceTag): the top isn't within reach at this text size")
+            return
+        }
+
+        app.assertRowTopClearsChrome(log: "DUOSTOCK_CODE", pose: poseTag, beside: pose == .openSide)
     }
 
     private func liveActivityCount() -> Int? {
@@ -519,6 +747,12 @@ final class DuoStockCodeUITests: XCTestCase {
         let lowLabel = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let lowID = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return lowLabel == "back" || lowLabel == "chats" || lowID == "backbutton"
+    }
+
+    private func isContext(id: String, label: String) -> Bool {
+        if id == "chat.context" { return true }
+        let lowLabel = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lowLabel.hasPrefix("context ") && lowLabel.hasSuffix(" percent used")
     }
 
     private func isMoreOrOverflow(id: String, label: String) -> Bool {
@@ -656,23 +890,28 @@ final class DuoStockCodeUITests: XCTestCase {
         let buttons = stripButtons(stripRange: strip, windowWidth: winFrame.width)
         let uikitBacks = uikitItems.filter { isBack(id: $0.id, label: $0.label) }
         let uikitNonBacks = uikitItems.filter { !isBack(id: $0.id, label: $0.label) }
+        let uikitContexts = uikitNonBacks.filter { isContext(id: $0.id, label: $0.label) }
+        let uikitMoresOrOverflow = uikitNonBacks.filter { !isContext(id: $0.id, label: $0.label) }
         let snapBacks = buttons.filter { isBack(id: $0.id, label: $0.label) }
+        let snapContexts = buttons.filter { isContext(id: $0.id, label: $0.label) }
         let snapMores = buttons.filter { isMoreOrOverflow(id: $0.id, label: $0.label) }
-        let uikitExtraMores = uikitNonBacks.filter { item in !snapMores.contains { nearFrame($0.frame, item.frame) } }
+        let uikitExtraMores = uikitMoresOrOverflow.filter { item in !snapMores.contains { nearFrame($0.frame, item.frame) } }
         let totalMores = snapMores.count + uikitExtraMores.count
-        print("DUOSTOCK_CODE LA-BTN \(stage) | uikitBacks=\(uikitBacks.count) uikitNonBacks=\(uikitNonBacks.count) snapBacks=\(snapBacks.count) snapMores=\(snapMores.count) totalMores=\(totalMores)")
+        print("DUOSTOCK_CODE LA-BTN \(stage) | uikitBacks=\(uikitBacks.count) uikitContexts=\(uikitContexts.count) uikitMores=\(uikitMoresOrOverflow.count) snapBacks=\(snapBacks.count) snapContexts=\(snapContexts.count) snapMores=\(snapMores.count) totalMores=\(totalMores)")
         attachStill("duostock-code-\(stage)")
 
         XCTAssertEqual(uikitBacks.count, 1, "\(stage): expected 1 UIKit Back item in strip, got \(uikitBacks) (raw: \(uikitRaw))")
         XCTAssertEqual(snapBacks.count, 1, "\(stage): expected 1 Back button in strip, got \(snapBacks)")
-        XCTAssertEqual(uikitNonBacks.count, 1, "\(stage): expected 1 More/overflow UIKit item in strip (no duplicate More), got \(uikitNonBacks) (raw: \(uikitRaw))")
+        XCTAssertLessThanOrEqual(uikitContexts.count, 1, "\(stage): expected at most 1 UIKit Context ring item in strip, got \(uikitContexts) (raw: \(uikitRaw))")
+        XCTAssertLessThanOrEqual(snapContexts.count, 1, "\(stage): expected at most 1 Context ring button in strip, got \(snapContexts)")
+        XCTAssertEqual(uikitMoresOrOverflow.count, 1, "\(stage): expected 1 More/overflow UIKit item in strip (no duplicate More), got \(uikitMoresOrOverflow) (raw: \(uikitRaw))")
         XCTAssertEqual(totalMores, 1, "\(stage): expected exactly 1 More/overflow button in strip (no duplicate More), got \(totalMores) (snapMores=\(snapMores), uikitExtra=\(uikitExtraMores))")
 
         // Prove both Back and More/overflow are reachable once each in the VoiceOver order (Back before More/overflow).
         let stops = try XCTUnwrap(voiceOverStops(), "no VoiceOver oracle (-vory-ax-oracle)")
         let inStrip: (CGRect) -> Bool = { $0.midX >= strip.minX - 2 && $0.midX <= strip.maxX + 2 }
         let backFrame = snapBacks.first?.frame ?? uikitBacks.first?.frame
-        let moreFrame = snapMores.first?.frame ?? uikitNonBacks.first?.frame
+        let moreFrame = snapMores.first?.frame ?? uikitMoresOrOverflow.first?.frame
         let backIndices = stops.indices.filter { idx in
             let stop = stops[idx]
             return inStrip(stop.frame) && (isStockBackLabel(stop.label) || (backFrame.map { nearFrame(stop.frame, $0) } ?? false))

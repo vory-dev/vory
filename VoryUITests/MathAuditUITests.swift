@@ -22,7 +22,7 @@ final class MathAuditUITests: XCTestCase {
     private func launch(tab: String) throws {
         let e = ProcessInfo.processInfo.environment
         guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty, !token.isEmpty else {
-            throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
+            throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
         }
         app = XCUIApplication(bundleIdentifier: e["HERMES_E2E_BUNDLE"].flatMap { $0.isEmpty ? nil : $0 } ?? "com.vorantx.vory.demo")
         var args = ["-vory-demo-gateway", url, token, "Workshop", "-companionPromptShown", "YES", "-launchTab", tab,
@@ -185,7 +185,7 @@ final class MathAuditUITests: XCTestCase {
         var findings: [Finding] = [], regions: [Int: CGRect] = [:], cardsOn: [Int: [CGRect]] = [:]
         for screen in 1...12 {
             pause(1)
-            regions[screen] = region(screen, top: ["chat.back", "chat.titlePill"], bottom: ["chat.dock"])
+            regions[screen] = region(screen, top: ["BackButton", "chat.back", "chat.titlePill"], bottom: ["chat.dock"])
             collectStops(in: regions[screen]!)
             let views = app.webViews.allElementsBoundByIndex.filter { $0.exists && $0.frame.intersects(win) }
             for v in views {
@@ -247,6 +247,7 @@ final class MathAuditUITests: XCTestCase {
 
     func testTheAcknowledgementsPassTheAudit() throws {
         try launch(tab: "settings")
+        _ = app.goToPage(with: "about")
         let about = app.buttons.matching(identifier: "settings.row.about").firstMatch
         // Up to 24 swipes: at the largest accessibility size the rows are many screens long.
         var swipes = 0
@@ -270,7 +271,7 @@ final class MathAuditUITests: XCTestCase {
         for screen in 1...80 {
             used = screen
             pause(0.8)
-            regions[screen] = region(screen, top: ["morph.title", "Back"], bottom: ["tab.chats", "tab.settings", "chats.voice", "chats.new"])
+            regions[screen] = region(screen, top: ["morph.title", "BackButton", "Back"], bottom: ["tab.chats", "tab.settings", "chats.voice", "chats.new", "Chats", "More"])
             collectStops(in: regions[screen]!)
             findings += try audit(screen)
             if end.exists && end.isHittable && end.frame.maxY <= win.maxY { break }

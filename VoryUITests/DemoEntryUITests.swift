@@ -63,7 +63,7 @@ final class DemoEntryUITests: XCTestCase {
     /// (chats.profile); on a wide window, the toolbar's.
     func testTryADemoOnTheFirstScreenAndLeaveDemoFromTheChatsMenu() throws {
         let e = ProcessInfo.processInfo.environment
-        guard let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("HERMES_E2E_BUNDLE not set") }
+        guard let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("NOT TESTED: HERMES_E2E_BUNDLE not set") }
         continueAfterFailure = false
         let size = e["HERMES_E2E_SIZE"].flatMap { $0.isEmpty ? nil : $0 }
         let scheme = e["HERMES_E2E_SCHEME"].flatMap { $0.isEmpty ? nil : $0 }
@@ -121,7 +121,7 @@ final class DemoEntryUITests: XCTestCase {
 
     func testTryADemoOpensTheDemoAndLeavingItGoesBack() throws {
         guard let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"], !bundle.isEmpty else {
-            throw XCTSkip("HERMES_E2E_BUNDLE not set")
+            throw XCTSkip("NOT TESTED: HERMES_E2E_BUNDLE not set")
         }
         continueAfterFailure = false
         app = XCUIApplication(bundleIdentifier: bundle)
@@ -138,14 +138,14 @@ final class DemoEntryUITests: XCTestCase {
         tryDemo.tap()
         XCTAssertTrue(text("Packing list for the lake weekend").firstMatch.waitForExistence(timeout: 30), "the demo's chats did not load")
 
-        let settings = app.buttons["tab.settings"].firstMatch
-        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        let settings = try XCTUnwrap(app.appTab("settings", title: "Settings", timeout: 10), "no Settings tab")
         settings.tap()
         XCTAssertTrue(text("Vory demo").firstMatch.waitForExistence(timeout: 10), "Settings does not name the demo's gateway")
         XCTAssertTrue(app.staticTexts["Demo"].firstMatch.exists, "no Demo tag by the gateway's name")
-        let leave = app.buttons["settings.leaveDemo"].firstMatch
+        let leave = app.buttons.matching(NSPredicate(format: "identifier IN {'settings.leaveDemo', 'more.leaveDemo'}")).firstMatch
         XCTAssertTrue(leave.waitForExistence(timeout: 10), "no Leave demo")
-        XCTAssertTrue(app.buttons["settings.connectGateway"].firstMatch.exists, "no Connect your gateway")
+        let connect = app.buttons.matching(NSPredicate(format: "identifier IN {'settings.connectGateway', 'more.connectGateway'}")).firstMatch
+        XCTAssertTrue(connect.exists, "no Connect your gateway")
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         shot.name = "demo-settings"; shot.lifetime = .keepAlways; add(shot)
         leave.tap()
@@ -159,7 +159,7 @@ final class DemoEntryUITests: XCTestCase {
     /// in Status: the demo has none, and its form could remember one under the demo's id.
     func testTheDemoOffersNoCompanionOrSignIn() throws {
         guard let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"], !bundle.isEmpty else {
-            throw XCTSkip("HERMES_E2E_BUNDLE not set")
+            throw XCTSkip("NOT TESTED: HERMES_E2E_BUNDLE not set")
         }
         continueAfterFailure = false
         app = XCUIApplication(bundleIdentifier: bundle)
@@ -176,21 +176,22 @@ final class DemoEntryUITests: XCTestCase {
         XCTAssertFalse(text("Unlock Vory's full potential").firstMatch.exists, "the Companion prompt showed for the demo")
         XCTAssertFalse(text("The Companion is already here").firstMatch.exists, "the Companion prompt showed for the demo")
 
-        let settings = app.buttons["tab.settings"].firstMatch
-        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        let settings = try XCTUnwrap(app.appTab("settings", title: "Settings", timeout: 10), "no Settings tab")
         settings.tap()
         XCTAssertTrue(text("Vory demo").firstMatch.waitForExistence(timeout: 10))
         XCTAssertFalse(text("Unlock Vory's full potential").firstMatch.exists, "Settings offered the Companion for the demo")
 
-        // Status is in the App section, below the fold: a row of a lazy list is only there once scrolled to.
-        let status = app.buttons["settings.row.status"].firstMatch
-        for _ in 0..<8 where !(status.exists && status.isHittable && status.frame.maxY < app.windows.firstMatch.frame.maxY - 120) {
-            app.swipeUp(velocity: .slow)
+        // Status stands under the gateways: a row of a lazy list is only there once scrolled to. Sign-in's would be between the
+        // Gateway row and the Companion's, so both of those are on screen when it is looked for.
+        try XCTUnwrap(app.gatewaysRow(timeout: 10), "no Gateways row").tap()
+        func line(_ name: String) -> XCUIElement { app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", name + ":")).firstMatch }
+        XCTAssertTrue(app.descendants(matching: .any)["settings.addGateway"].firstMatch.waitForExistence(timeout: 10), "Gateways and Status did not open")
+        for _ in 0..<8 where !(line("Gateway").exists && line("Companion").exists && line("Companion").isHittable) {
+            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+            from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: -120)), withVelocity: .slow, thenHoldForDuration: 0.3)
         }
-        XCTAssertTrue(status.waitForExistence(timeout: 5), "no Status in Settings")
-        status.tap()
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Gateway:'")).firstMatch.waitForExistence(timeout: 10), "Status did not open")
-        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Sign-in'")).firstMatch.exists, "Status offered a sign-in for the demo")
+        XCTAssertTrue(line("Gateway").exists && line("Companion").exists, "no Gateway row and Companion row of Status together on screen")
+        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Sign-in'")).firstMatch.exists, "Status offered a sign-in for the demo")
         // The demo is never kept, so the next launch starts without it.
         app.terminate()
     }
@@ -200,7 +201,7 @@ final class DemoEntryUITests: XCTestCase {
     /// Bots page's +.
     func testTheDemoHasNoLookEditorOrNewBot() throws {
         guard let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"], !bundle.isEmpty else {
-            throw XCTSkip("HERMES_E2E_BUNDLE not set")
+            throw XCTSkip("NOT TESTED: HERMES_E2E_BUNDLE not set")
         }
         continueAfterFailure = true
         app = XCUIApplication(bundleIdentifier: bundle)

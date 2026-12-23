@@ -31,7 +31,7 @@ enum ImageTranscode {
     }
 }
 
-/// A soft tick as reply text arrives, like a typewriter under the thumb. Settings › Notifications
+/// A soft tick as reply text arrives, like a typewriter under the thumb. Settings › Haptics
 /// › Typing haptics (beta). Throttled so a fast stream is a purr, not a rattle; only for the chat
 /// on screen, only while the app is in front.
 @MainActor

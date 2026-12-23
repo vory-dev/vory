@@ -111,10 +111,11 @@ final class Top537UITests: XCTestCase {
         if !FileManager.default.fileExists(atPath: done), !stillMissed { stillMissed = true; say("STILL \(name): not taken in 8 s (no more is said of later ones)") }
     }
     private var stillMissed = false
-    /// One column (T537_COLUMNS=one): the two-columns rules are not asked. Strict (T537_STRICT=1): the test fails on a
-    /// judged MOVED and, in two columns, on any read without the search field.
+    /// One column (T537_COLUMNS=one): the two-columns rules are not asked. Strict (on by default; set T537_STRICT=0
+    /// for a read-only probe that ends with XCTSkip("NOT TESTED: ..."): the test fails on a judged MOVED and, in two
+    /// columns, on any read without the search field.
     private var oneColumn = false
-    private var strict = false
+    private var strict = true
     /// The open Duo on its side (HERMES_E2E_POSE=side), the only pose where a trip can be KNOWN: on the iPad and in
     /// one column the two known moves were not read, and a MOVED there fails the strict gate as before.
     private var openDuo = false
@@ -350,7 +351,7 @@ final class Top537UITests: XCTestCase {
 
     private func launch() throws {
         guard let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"], !bundle.isEmpty else {
-            throw XCTSkip("HERMES_E2E_BUNDLE not set")
+            throw XCTSkip("NOT TESTED: HERMES_E2E_BUNDLE not set")
         }
         app = XCUIApplication(bundleIdentifier: bundle)
         app.launchArguments = ["-vory-demo", "-companionPromptShown", "YES", "-launchTab", "chats"] + launchExtras
@@ -520,16 +521,18 @@ final class Top537UITests: XCTestCase {
     private func setUpState(_ setup: String) -> Bool {
         switch setup {
         case "filter":
-            let view = app.buttons["chats.view"].firstMatch
-            guard view.waitForExistence(timeout: 20) else { say("VOID SETUP filter: no View button in the list column's bar"); return false }
+            guard let view = app.chatsFilterButton(timeout: 20) else { say("VOID SETUP filter: no View/Filter button in the list column's bar"); return false }
+            let combined = view.identifier == "chats.view"
             // The menu's own item, never a button of that name already on the page: the ones there before the menu
             // opened are counted, and the item is the last of those found after it.
             let named = app.buttons.matching(NSPredicate(format: "label == 'Home lab'"))
             let already = named.count
             pause(2); view.tap(); pause(1)
-            let filters = app.buttons["chats.filters"].firstMatch
-            guard filters.waitForExistence(timeout: 5) else { say("VOID SETUP filter: no Filters in the View menu"); return false }
-            pause(0.5); filters.tap()
+            if combined {
+                let filters = app.buttons["chats.filters"].firstMatch
+                guard filters.waitForExistence(timeout: 5) else { say("VOID SETUP filter: no Filters in the View menu"); return false }
+                pause(0.5); filters.tap()
+            }
             let deadline = Date().addingTimeInterval(5)
             while named.count <= already, Date() < deadline { pause(0.5) }
             let found = named.count
@@ -726,7 +729,7 @@ final class Top537UITests: XCTestCase {
 
         let setup = env["T537_SETUP"] ?? ""
         oneColumn = env["T537_COLUMNS"] == "one"
-        strict = env["T537_STRICT"] == "1"
+        strict = env["T537_STRICT"] != "0"
         openDuo = env["HERMES_E2E_POSE"] == "side"
         // The refresh leg keeps the spinner up long enough to leave under it (the app's own test hold, DEBUG builds).
         // The fold leg and the plain app leg (no setup, no scroll), on any device, end with one read under a refresh
@@ -740,7 +743,7 @@ final class Top537UITests: XCTestCase {
         if scheduledOpen { launchExtras += ["-chats.scheduled.open", "YES"] }
         try launch()
         say("LEG way=\(way) setup=\(setup.isEmpty ? "none" : setup) scheduled=\(scheduledOpen ? "open" : "as saved") columns=\(oneColumn ? "one" : "two") strict=\(strict) scroll=\(env["T537_SCROLL"] == "1") waits=\(waits.map { String(Int($0)) }.joined(separator: ",")) trips=\(trips) pose=\(env["HERMES_E2E_POSE"] ?? "unknown")")
-        guard var before = atRest("BEFORE", setup: setup) else { XCTFail("VOID: no BEFORE read"); return }
+        guard var before = atRest("BEFORE", setup: setup) else { XCTFail("NOT TESTED: VOID: no BEFORE read"); return }
         still("before")
 
         var total = 0, moved = 0, unsettled = 0, noField = 0, known = 0, extraLeading = 0
@@ -758,21 +761,21 @@ final class Top537UITests: XCTestCase {
                         app.terminate(); pause(2)
                         try launch()
                         say("BEFORE again for trip=\(trip): a new launch, since the trip before it pulled and left")
-                        guard let again = atRest("BEFORE", setup: setup) else { XCTFail("VOID: no BEFORE read for trip \(trip)"); return }
+                        guard let again = atRest("BEFORE", setup: setup) else { XCTFail("NOT TESTED: VOID: no BEFORE read for trip \(trip)"); return }
                         before = again; previous = again
                     }
                     // The pull, then PRE: one read at once, not waited to settle, which must show the refresh running.
-                    guard let p = pullToRefresh(trip: trip, before: before) else { XCTFail("VOID: trip \(trip) had no refresh in flight"); return }
+                    guard let p = pullToRefresh(trip: trip, before: before) else { XCTFail("NOT TESTED: VOID: trip \(trip) had no refresh in flight"); return }
                     pre = p
                 }
-                guard awayAndBack(trip: trip, wait: wait, dir: dir) else { XCTFail("VOID: trip \(trip) could not be made"); return }
+                guard awayAndBack(trip: trip, wait: wait, dir: dir) else { XCTFail("NOT TESTED: VOID: trip \(trip) could not be made"); return }
                 let back = Date()
                 let stateAtReturn = app.state
                 let front = app.wait(for: .runningForeground, timeout: 15)
                 say("BACK trip=\(trip) state at the return=\(stateName(stateAtReturn)) foreground=\(front) after \(String(format: "%.2f", Date().timeIntervalSince(back))) s")
-                guard front else { say("VOID trip=\(trip): the app did not come to the front in 15 s"); XCTFail("VOID: trip \(trip) did not return"); return }
+                guard front else { say("VOID trip=\(trip): the app did not come to the front in 15 s"); XCTFail("NOT TESTED: VOID: trip \(trip) did not return"); return }
                 let s = settledRead(since: back, limit: 5)
-                guard let first = s.first, let last = s.last else { say("VOID trip=\(trip): no snapshot after the return"); XCTFail("VOID: no AFTER read"); return }
+                guard let first = s.first, let last = s.last else { say("VOID trip=\(trip): no snapshot after the return"); XCTFail("NOT TESTED: VOID: no AFTER read"); return }
                 say("BACK trip=\(trip) first read \(String(format: "%.2f", s.firstAt)) s after the return, \(s.reads) reads, settled=\(s.settled)")
                 show("AFTER", trip, last)
                 if trip == 1 { showHits("AFTER", trip, last) }
@@ -829,10 +832,11 @@ final class Top537UITests: XCTestCase {
         var scroll = (read: false, away: false)
         if scrollAsked { scroll = scrollOnce() }
 
-        // The strict mode (T537_STRICT=1), in two columns: the field in every read and no judged MOVED but by the two
-        // known moves alone (the open Duo only), or the test fails. In one column and on the iPad any judged MOVED
-        // fails it (no trip is KNOWN there).
-        // Without the flag the test reads and fails on a VOID alone.
+        // Assert the stability verdict when strict is on (the default); an explicit T537_STRICT=0 read-only probe
+        // finishes its readings and ends with NOT TESTED rather than passing silently.
+        if total == 0 && !scrollAsked {
+            throw XCTSkip("NOT TESTED: no trips made (T537_TRIPS=0) and T537_SCROLL not set")
+        }
         if strict {
             var faults: [String] = []
             if moved > known { faults.append(known == 0 ? "\(moved) of \(total) trips MOVED" : "\(moved - known) of \(total) trips MOVED by more than the two known moves (\(known) by those alone)") }
@@ -860,8 +864,11 @@ final class Top537UITests: XCTestCase {
             say(d.judged.isEmpty ? "RELAUNCH SAME" : "RELAUNCH MOVED | " + d.judged.joined(separator: "; "))
             if !setup.isEmpty { say("RELAUNCH NOTE setup=\(setup): a relaunch of the demo starts with no project filter and is read with no tap, so the filter's row or the open chat gone is the setup's, not a finding") }
         } else {
-            XCTFail("VOID: no RELAUNCH read")
+            XCTFail("NOT TESTED: VOID: no RELAUNCH read")
         }
         say(total == 0 ? "RESULT no trips made (a scroll read only)" : (moved > 0 ? "RESULT MOVED \(moved) of \(total) (unsettled \(unsettled))" : "RESULT SAME \(total) of \(total) (unsettled \(unsettled))"))
+        if !strict {
+            throw XCTSkip("NOT TESTED: T537_STRICT=0 read-only probe (no verdict asserted)")
+        }
     }
 }

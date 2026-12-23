@@ -179,7 +179,7 @@ struct CloudSyncTests {
     @Test func thisDevicesOwnSettingsNeverLeaveIt() {
         let cloud = MemoryCloudStore(), clock = Clock()
         let (phone, phoneDefaults) = device(cloud, clock, id: "phone")
-        for key in [TabLayout.storageKey, PushRegistrar.enabledKey, PushRegistrar.installIDKey, PushRegistrar.muteDesktopOriginKey,
+        for key in [TabLayout.storageKey, TabLayout.duoStorageKey, PushRegistrar.enabledKey, PushRegistrar.installIDKey, PushRegistrar.muteDesktopOriginKey,
                     AppLock.enabledKey, ApprovalConfirm.modeKey, ChatStyle.textSize, "launchTab", "activeConnectionID", "companionPromptShown",
                     ComposeAction.tapKey, ComposeAction.holdKey] {
             phoneDefaults.set("x", forKey: key)

@@ -7,6 +7,7 @@ import XCTest
 /// (the last reply of a long chat does) and wins it there means a finger on Back hears the
 /// message behind it. 1.4 (8)'s per-message groups did that to all three circles.
 /// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set (the mock gateway).
+@MainActor
 final class HeaderHittableUITests: XCTestCase {
     private var app: XCUIApplication!
     private lazy var shotDir: URL = {
@@ -88,8 +89,10 @@ final class HeaderHittableUITests: XCTestCase {
     }
 
     func testHeaderButtonsAreHittableOverALongThread() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         connectIfNeeded(url: url, token: token)
+        let w = app.windows.firstMatch.frame
+        print("POSE HeaderHittableUITests window \(Int(w.width))x\(Int(w.height))")
         let text = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup'")).firstMatch
         XCTAssertTrue(text.waitForExistence(timeout: 40), "the chat list never showed the mock's chats")
         // Every tab stays mounted, so the Home page's "Since you were here" carries the same
@@ -100,8 +103,7 @@ final class HeaderHittableUITests: XCTestCase {
         } else {
             text.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         }
-        let back = app.buttons["chat.back"].firstMatch
-        XCTAssertTrue(back.waitForExistence(timeout: 15), "the chat did not open")
+        let back = try XCTUnwrap(app.appBack(timeout: 15), "the chat did not open")
         // The thread: the seeded history's last reply, which ends the long chat.
         let lastReply = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] '4.2 GB freed'")).firstMatch
         XCTAssertTrue(lastReply.waitForExistence(timeout: 30), "the thread never showed the chat's history")
@@ -112,7 +114,7 @@ final class HeaderHittableUITests: XCTestCase {
 
         let more = app.buttons["chat.more"].firstMatch
         let pill = app.buttons["chat.titlePill"].firstMatch
-        for (name, e) in [("chat.back", back), ("chat.more", more), ("chat.titlePill", pill)] {
+        for (name, e) in [("back", back), ("chat.more", more), ("chat.titlePill", pill)] {
             XCTAssertTrue(e.exists, "\(name) is not in the header")
             let hit = becomesHittable(e)
             print("HEADER-HITTABLE \(name) \(hit) frame \(e.frame)")

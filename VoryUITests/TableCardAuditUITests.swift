@@ -22,10 +22,10 @@ final class TableCardAuditUITests: XCTestCase {
     func testTheTableCardsHeaderPassesTheAudit() throws {
         let e = ProcessInfo.processInfo.environment
         guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty, !token.isEmpty else {
-            throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
+            throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
         }
         guard let wrapSetting = e["HERMES_E2E_TABLE_WRAP"], wrapSetting == "1" || wrapSetting == "0" else {
-            throw XCTSkip("no wrap mode to audit (HERMES_E2E_TABLE_WRAP 1 or 0)")
+            throw XCTSkip("NOT TESTED: no wrap mode to audit (HERMES_E2E_TABLE_WRAP 1 or 0)")
         }
         let wrap = wrapSetting == "1"
         app = XCUIApplication(bundleIdentifier: e["HERMES_E2E_BUNDLE"].flatMap { $0.isEmpty ? nil : $0 } ?? "com.vorantx.vory.demo")
@@ -58,7 +58,8 @@ final class TableCardAuditUITests: XCTestCase {
         // step (none to close at all, against a tap that missed).
         let win = app.windows.firstMatch.frame
         let spot = { at(composer.frame.minX + 10, win.minY + win.height * 0.4) }
-        let backBottom = app.buttons["chat.back"].firstMatch.exists ? "\(app.buttons["chat.back"].firstMatch.frame.maxY)" : "-"
+        let backEl = app.appBack(timeout: 1)
+        let backBottom = backEl.map { "\($0.frame.maxY)" } ?? "-"
         Self.note("TABLES keyboard before: \(app.keyboards.count) keyboard(s); spot \(spot().screenPoint), composer \(composer.frame), Back's bottom \(backBottom), window \(win)")
         if app.keyboards.firstMatch.exists { spot().tap(); pause(1); Self.note("TABLES keyboard after the tap: \(app.keyboards.count)") }
         if app.keyboards.firstMatch.exists {
@@ -73,8 +74,7 @@ final class TableCardAuditUITests: XCTestCase {
         // eight at most; else the run fails before any audit, since an audit with no header in sight passes on nothing.
         let firstTitle = app.staticTexts.matching(NSPredicate(format: "label == 'Table'")).firstMatch
         let window = app.windows.firstMatch.frame
-        let back = app.buttons["chat.back"].firstMatch
-        let barBottom = back.exists ? back.frame.maxY : window.minY + 100
+        let barBottom = app.appBack(timeout: 1)?.frame.maxY ?? window.minY + 100
         // The header stands about 16 pt above its title's top, in a 44 pt row.
         let headerTop = { firstTitle.frame.minY - 16 }, headerBottom = { firstTitle.frame.minY + 28 }
         let onScreen = { firstTitle.exists && headerTop() >= barBottom + 8 && headerBottom() <= composer.frame.minY - 8 }

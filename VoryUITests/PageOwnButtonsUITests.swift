@@ -7,7 +7,7 @@ import XCTest
 /// the Board pushed from Settings had no New Task, and Sessions no Options. The Scheduled Tasks
 /// tab's + asked a page that was not there and did nothing; it went, and came back with its form (#428).
 ///
-/// #428: every Settings page that can make something has its + at the top, "Add …" to VoiceOver: Profile, Gateways
+/// #428: every page of Settings and of More that can make something has its + at the top, "Add …" to VoiceOver: Gateways
 /// and Scheduled Tasks join API Keys, Projects and the Board. Scheduled Tasks' + makes a task through its new form, and
 /// a gateway that answers a create as a route it doesn't know loses the + (run with MOCK_NO_CRON_CREATE=404 and
 /// HERMES_E2E_ARGS=no-cron-create).
@@ -61,14 +61,44 @@ final class PageOwnButtonsUITests: XCTestCase {
         return inBar.waitForExistence(timeout: 5) ? inBar : barButton(label)
     }
 
-    /// Under the morph bar: the control is in the bar's band, after the Back (VoiceOver reads Back first),
-    /// once (the page's own bar item is not there too), and the audit finds nothing in the band.
+    /// Under the morph bar or stock nav bar: the control is in the bar's band, after Back, and passes the audit.
     private func checkBar(_ id: String, _ label: String, page: String) throws {
-        guard any("page.back").exists else { return }
-        let c = any(id), back = any("page.back")
-        XCTAssertTrue(c.exists && c.frame.minY < 120, "\(page): \(label) is not in the bar: \(c.frame)")
-        XCTAssertLessThan(back.frame.midX, c.frame.midX, "\(page): \(label) comes before Back")
-        XCTAssertFalse(barButton(label).exists && barButton(label).isHittable, "\(page): \(label) is in the page's own bar as well")
+        if app.sideStrip() != nil {
+            throw XCTSkip("NOT TESTED: \(page): side strip layout puts pushed controls in the vertical strip")
+        }
+        let winMidX = app.windows.firstMatch.frame.midX
+        let navLeadingBack: XCUIElement? = app.hasStockBars
+            ? app.navigationBars.buttons.allElementsBoundByIndex.first(where: {
+                $0.exists && $0.isHittable && !$0.frame.isEmpty && $0.frame.minY < 120 && $0.frame.midX < winMidX
+            })
+            : nil
+        guard let back = app.appBack(ids: ["page.back", "BackButton"], timeout: 5) ?? navLeadingBack else {
+            print("NOT TESTED \(page): no Back button in bar")
+            XCTFail("NOT TESTED: \(page): no top bar Back button found (wide=\(wide), stockBars=\(app.hasStockBars))")
+            return
+        }
+        let isMorph = back.identifier == "page.back"
+        let c = any(id)
+        let target = c.exists ? c : barButton(label)
+        XCTAssertTrue(target.exists && target.isHittable && target.frame.minY < 120, "\(page): \(label) is not hittable in the top bar: \(target.frame)")
+        XCTAssertLessThan(back.frame.midX, target.frame.midX, "\(page): \(label) comes before Back")
+        if isMorph {
+            XCTAssertFalse(barButton(label).exists && barButton(label).isHittable, "\(page): \(label) is in the page's own bar as well")
+        } else {
+            let topControls = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", id, label))
+                .allElementsBoundByIndex
+                .filter { $0.exists && $0.isHittable && !$0.frame.isEmpty && $0.frame.minY < 120 }
+            let uniqueControls = topControls.reduce(into: [CGRect]()) { acc, b in
+                if !acc.contains(where: { abs($0.minX - b.frame.minX) <= 2 && abs($0.minY - b.frame.minY) <= 2 }) {
+                    acc.append(b.frame)
+                }
+            }
+            XCTAssertEqual(uniqueControls.count, 1, "\(page): expected exactly one \(label) in stock top bar, found \(uniqueControls.count) (\(uniqueControls))")
+            XCTAssertTrue(barButton(label).exists && barButton(label).isHittable, "\(page): \(label) must live in the stock navigation bar")
+            XCTAssertFalse(any("morph.bar").exists, "\(page): custom morph.bar must not appear under stock bars")
+            XCTAssertLessThan(back.frame.minY, 120, "\(page): stock Back is not in the top bar: \(back.frame)")
+            XCTAssertFalse(any("page.back").exists, "\(page): custom page.back must not appear under stock bars")
+        }
         try app.performAccessibilityAudit(for: [.sufficientElementDescription, .hitRegion, .elementDetection]) { issue in
             print("PAGE-AUDIT \(page) '\(issue.compactDescription)' label '\(issue.element?.label ?? "")' id '\(issue.element?.identifier ?? "")'")
             return (issue.element?.frame.minY ?? 1000) > 120
@@ -76,8 +106,8 @@ final class PageOwnButtonsUITests: XCTestCase {
     }
 
     /// One drag on Settings in window coordinates, the finger up the window's middle (`up`, toward the list's end) or down
-    /// it, held at its end so the list doesn't fling. `app.swipeUp` didn't move the list on the open Duo, where the first
-    /// screen ends at Skills, so the Board's row was never built.
+    /// it, held at its end so the list doesn't fling. `app.swipeUp` didn't move the list on the open Duo, so a row below the
+    /// first screen was never built.
     private func drag(up: Bool) {
         let w = app.windows.firstMatch
         let (from, to) = up ? (0.75, 0.3) : (0.3, 0.75)
@@ -85,36 +115,40 @@ final class PageOwnButtonsUITests: XCTestCase {
             .press(forDuration: 0.05, thenDragTo: w.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: to)), withVelocity: .slow, thenHoldForDuration: 0.2)
     }
 
-    /// Settings' row `id`, scrolled to and opened.
+    /// Settings' or More's row `id`, scrolled to and opened.
     private func openSettingsRow(_ id: String) {
+        XCTAssertTrue(app.waitForSettingsRoot(timeout: 20), "no Settings rows")
+        if id == "gateways" {
+            guard let gw = app.gatewaysRow(timeout: 10) else { XCTFail("no Gateways row"); return }
+            gw.tap(); pause(1.5)
+            return
+        }
         let row = any("settings.row.\(id)")
-        XCTAssertTrue(any("settings.row.profile").waitForExistence(timeout: 20), "no Settings rows")
+        XCTAssertTrue(app.goToPage(with: id), "no More page for \(id)")
         // Clear of the tab bar: a row behind it reads as hittable, and the tap goes to the bar.
         let limit = app.windows.firstMatch.frame.maxY - 150
         for _ in 0..<12 where !(row.exists && row.isHittable && row.frame.maxY < limit) { drag(up: true); pause(0.5) }
-        XCTAssertTrue(row.exists && row.isHittable, "no \(id) row on Settings")
+        XCTAssertTrue(row.exists && row.isHittable, "no \(id) row")
         row.tap(); pause(1.5)
     }
 
-    /// Back to Settings' root: the bar's Back on the phone, the system's elsewhere.
+    /// Back to Settings' or More's root.
     private func back() {
-        if any("page.back").exists { any("page.back").tap() }
-        else if app.navigationBars.buttons.firstMatch.exists { app.navigationBars.buttons.element(boundBy: 0).tap() }
-        pause(1.5)
-        for _ in 0..<10 where !(any("settings.row.profile").exists && any("settings.row.profile").isHittable) { drag(up: false); pause(0.3) }
+        app.backToSettings()
+        for _ in 0..<10 where !((any("settings.row.gateways").exists && any("settings.row.gateways").isHittable) || (any("more.row.gateways").exists && any("more.row.gateways").isHittable)) { drag(up: false); pause(0.3) }
     }
 
-    /// The four pages opened from Settings each have their own control, and it does what it says.
+    /// The four pages opened from Settings and from More each have their own control, and it does what it says.
     func testPagesOpenedFromSettingsKeepTheirOwnButtons() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = true
         launch(url: url, token: token, tab: "settings")
         let device = wide ? "ipad" : "iphone"
 
-        // Settings › Projects: its own +, which opens New Project (#426's screen).
+        // Settings › More › Projects: its own +, which opens New Project (#426's screen).
         openSettingsRow("projects")
         let plus = control("projects.new", "Add project")
-        XCTAssertTrue(plus.waitForExistence(timeout: 10) && plus.isHittable, "Settings › Projects has no +")
+        XCTAssertTrue(plus.waitForExistence(timeout: 10) && plus.isHittable, "More › Projects has no +")
         shot("426-\(device)-settings-projects")
         try checkBar("projects.new", "Add project", page: "Projects")
         if plus.exists {
@@ -126,10 +160,10 @@ final class PageOwnButtonsUITests: XCTestCase {
 
         // Settings › API Keys & Environment: its own Add, which asks for the variable.
         openSettingsRow("env")
-        let add = control("env.add", "Add")
+        let add = control("env.add", "Add variable")
         XCTAssertTrue(add.waitForExistence(timeout: 10) && add.isHittable, "API Keys & Environment has no Add")
         shot("426-\(device)-settings-env")
-        try checkBar("env.add", "Add", page: "API Keys")
+        try checkBar("env.add", "Add variable", page: "API Keys")
         if add.exists {
             add.tap()
             XCTAssertTrue(app.alerts["Add variable"].waitForExistence(timeout: 5), "Add did not ask for a variable")
@@ -137,7 +171,7 @@ final class PageOwnButtonsUITests: XCTestCase {
         }
         back()
 
-        // Settings › Board: its own New Task (the mock has the kanban plugin).
+        // Settings › More › Board: its own New Task (the mock has the kanban plugin).
         openSettingsRow("kanban")
         let newTask = control("board.new", "Add task")
         XCTAssertTrue(newTask.waitForExistence(timeout: 10) && newTask.isHittable, "the Board from Settings has no New Task")
@@ -150,7 +184,7 @@ final class PageOwnButtonsUITests: XCTestCase {
         }
         back()
 
-        // Settings › Sessions: its own Options, with Advanced in it.
+        // Settings › More › Sessions: its own Options, with Advanced in it.
         openSettingsRow("sessions")
         let options = control("sessions.options", "Options")
         XCTAssertTrue(options.waitForExistence(timeout: 10) && options.isHittable, "Sessions from Settings has no Options")
@@ -165,17 +199,17 @@ final class PageOwnButtonsUITests: XCTestCase {
         back()
     }
 
-    /// The Projects tab's + (the bar's) opens one New Project, on that tab, with Settings ›
+    /// The Projects tab's + (the bar's) opens one New Project, on that tab, with Settings › More ›
     /// Projects open on the Settings tab; and the Scheduled Tasks tab's + opens its form (#428).
     func testTheProjectsTabsPlusOpensOneSheetAndScheduledTasksHasItsOwn() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "settings")
-        if wide { throw XCTSkip("the morph bar is the phone's") }
+        try app.requireMorphBar(allowStock: true)
         openSettingsRow("projects")
-        XCTAssertTrue(control("projects.new", "Add project").waitForExistence(timeout: 10), "Settings › Projects has no +")
+        XCTAssertTrue(control("projects.new", "Add project").waitForExistence(timeout: 10), "More › Projects has no +")
 
         // The Projects tab: the bar's +, one sheet.
-        any("tab.projects").tap(); pause(1.5)
+        try XCTUnwrap(app.appTab("projects", title: "Projects", timeout: 10), "no Projects tab").tap(); pause(1.5)
         let barPlus = any("projects.new")
         XCTAssertTrue(barPlus.waitForExistence(timeout: 10) && barPlus.isHittable, "the Projects tab has no + in the bar")
         barPlus.tap()
@@ -185,12 +219,12 @@ final class PageOwnButtonsUITests: XCTestCase {
         shot("426-projects-tab-sheet")
         app.buttons["Cancel"].firstMatch.tap(); pause(1.5)
         // Settings' copy of the page did not answer the bar too: no New Project waiting there.
-        any("tab.settings").tap(); pause(2)
-        XCTAssertFalse(app.navigationBars["New Project"].exists, "Settings › Projects opened a New Project for the Projects tab's +")
+        try XCTUnwrap(app.appTab("settings", title: "Settings", timeout: 10), "no Settings tab").tap(); pause(2)
+        XCTAssertFalse(app.navigationBars["New Project"].exists, "More › Projects opened a New Project for the Projects tab's +")
         shot("426-settings-after-projects-tab-plus")
 
         // Scheduled Tasks: the bar's + opens the new-task form, once (#428).
-        any("tab.cron").tap(); pause(2)
+        try XCTUnwrap(app.appTab("cron", title: "Tasks", timeout: 10), "no Tasks tab").tap(); pause(2)
         shot("428-scheduled-tasks-tab")
         let cronPlus = any("cron.add")
         XCTAssertTrue(cronPlus.waitForExistence(timeout: 10) && cronPlus.isHittable, "the Scheduled Tasks tab has no +")
@@ -201,26 +235,15 @@ final class PageOwnButtonsUITests: XCTestCase {
         app.buttons["Cancel"].firstMatch.tap(); pause(1)
     }
 
-    /// #428: Profile, Gateways and Scheduled Tasks, opened from Settings, each have their + at the top, read "Add …",
+    /// #428: Gateways and Scheduled Tasks, opened from Settings and from More, each have their + at the top, read "Add …",
     /// pass the audit in the bar's band, and open their form; Scheduled Tasks' makes a task that the list then shows.
     func testSettingsPagesThatMakeSomethingHaveTheirPlus() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
-        if (ProcessInfo.processInfo.environment["HERMES_E2E_ARGS"] ?? "").contains("no-cron-create") { throw XCTSkip("the refusing mock") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        if (ProcessInfo.processInfo.environment["HERMES_E2E_ARGS"] ?? "").contains("no-cron-create") { throw XCTSkip("NOT TESTED: the refusing mock") }
         launch(url: url, token: token, tab: "settings")
         let device = wide ? "ipad" : "iphone"
 
-        openSettingsRow("profile")
-        let addProfile = control("profile.add", "Add profile")
-        XCTAssertTrue(addProfile.waitForExistence(timeout: 10), "Settings › Profile has no +")
-        XCTAssertEqual(addProfile.label, "Add profile")
-        try checkBar("profile.add", "Add profile", page: "Profile")
-        addProfile.tap()
-        XCTAssertTrue(app.alerts["New profile"].waitForExistence(timeout: 5), "Add profile did not open New profile")
-        shot("428-\(device)-profile-new")
-        app.alerts["New profile"].buttons["Cancel"].tap(); pause(1)
-        back()
-
-        any("settings.row.gateways").tap(); pause(1.5)
+        openSettingsRow("gateways")
         let addGateway = control("gateways.add", "Add gateway")
         XCTAssertTrue(addGateway.waitForExistence(timeout: 10), "Settings › Gateways has no +")
         XCTAssertEqual(addGateway.label, "Add gateway")
@@ -233,7 +256,7 @@ final class PageOwnButtonsUITests: XCTestCase {
 
         openSettingsRow("cron")
         let addTask = control("cron.add", "Add scheduled task")
-        XCTAssertTrue(addTask.waitForExistence(timeout: 10), "Settings › Scheduled Tasks has no +")
+        XCTAssertTrue(addTask.waitForExistence(timeout: 10), "More › Scheduled Tasks has no +")
         XCTAssertEqual(addTask.label, "Add scheduled task")
         try checkBar("cron.add", "Add scheduled task", page: "Scheduled Tasks")
         addTask.tap()
@@ -265,8 +288,8 @@ final class PageOwnButtonsUITests: XCTestCase {
     /// #428: a gateway that answers a create as a route it doesn't know (an older Hermes; the mock with
     /// MOCK_NO_CRON_CREATE=404) says so once, in plain words, and has no + from then on.
     func testAGatewayThatCantMakeTasksLosesItsPlus() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
-        guard (ProcessInfo.processInfo.environment["HERMES_E2E_ARGS"] ?? "").contains("no-cron-create") else { throw XCTSkip("needs the refusing mock") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard (ProcessInfo.processInfo.environment["HERMES_E2E_ARGS"] ?? "").contains("no-cron-create") else { throw XCTSkip("NOT TESTED: needs the refusing mock") }
         launch(url: url, token: token, tab: "settings")
         openSettingsRow("cron")
         let addTask = control("cron.add", "Add scheduled task")
@@ -292,10 +315,16 @@ final class PageOwnButtonsUITests: XCTestCase {
 
     /// Chats › Filters › Manage projects…: the sheet's page has its own +.
     func testManageProjectsSheetHasItsPlus() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "chats")
-        if wide {
-            // The wide layout keeps sort and filters in one View menu beside the column's title.
+        // Read the bar first, so a slow system tab bar isn't taken for the phone's.
+        let bar = app.barRead(timeout: 15)
+        print("BARFRAME PageOwnButtons manage-projects \(bar.readout)")
+        var isStrip = false
+        if case .strip = bar { isStrip = true }
+        if wide || isStrip || app.tabBars.firstMatch.exists || app.hasStockBars {
+            // Sort and filters stand in one View menu (chats.view) at the page's top right: on a wide window, under the
+            // system's tab bar, and on the closed Duo, whose side strip carries no Filters of its own.
             let view = any("chats.view")
             XCTAssertTrue(view.waitForExistence(timeout: 20), "no View menu on Chats")
             pause(2)
@@ -322,14 +351,26 @@ final class PageOwnButtonsUITests: XCTestCase {
     /// #435 with one board (the mock's MOCK_ONE_BOARD=1, named "one-board" in HERMES_E2E_ARGS): the Board pushed from
     /// Settings has no picker and no bar of its own, so the morph bar draws its options and New Task beside its Back.
     func testTheBoardWithOneBoardHasItsControlsInTheBar() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
-        guard (ProcessInfo.processInfo.environment["HERMES_E2E_ARGS"] ?? "").contains("one-board") else { throw XCTSkip("the mock is not in its one-board mode") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard (ProcessInfo.processInfo.environment["HERMES_E2E_ARGS"] ?? "").contains("one-board") else { throw XCTSkip("NOT TESTED: the mock is not in its one-board mode") }
         launch(url: url, token: token, tab: "settings")
-        if wide { throw XCTSkip("the morph bar is the phone's") }
+        try app.requireMorphBar(allowStock: true)
         openSettingsRow("kanban")
         let newTask = any("board.new"), options = any("board.options")
         XCTAssertTrue(newTask.waitForExistence(timeout: 10) && newTask.isHittable, "no New Task in the bar")
         XCTAssertTrue(options.exists && options.isHittable, "no Board options in the bar")
+        // One board, so no board picker (KanbanView.swift:230): a second board would add "Choose a board". The page's
+        // title is the chosen board's name only once the gateway's list of boards is read (KanbanView.swift:47; "Board"
+        // before), and an empty list shows no picker either: so the board's name first, then the picker's absence.
+        let named = NSPredicate(format: "label == 'Default' OR identifier == 'Default'")
+        func titled() -> Bool {
+            app.navigationBars.matching(named).firstMatch.exists || app.navigationBars.staticTexts["Default"].exists
+                || (any("morph.title").exists && any("morph.title").label == "Default")
+        }
+        let until = Date().addingTimeInterval(15)
+        while !titled() && Date() < until { pause(0.5) }
+        XCTAssertTrue(titled(), "the Board's title never read the mock's board name, so its list of boards wasn't shown read")
+        XCTAssertFalse(app.buttons["Choose a board"].firstMatch.exists, "the board picker shows with one board")
         shot("435-iphone-settings-board-one")
         try checkBar("board.new", "Add task", page: "Board, one board")
         XCTAssertLessThan(options.frame.midX, newTask.frame.midX, "Board options comes after New Task")

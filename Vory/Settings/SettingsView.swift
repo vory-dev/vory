@@ -4,168 +4,131 @@ import VoryCore
 
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
-    /// The first-run "set up notifications" card: shown once, until it is tapped or dismissed.
-    @AppStorage("notificationsSetupCardDone") private var setupCardDone = false
+    var asRoot = true
     @State private var search = ""
     @State private var searchPresented = false
-
-    private struct Row: Identifiable { let id: String; let title: String; let symbol: String; let color: Color; let destination: AnyView }
-
-    private var hermesRows: [Row] {
-        [
-            Row(id: "profile", title: "Profile", symbol: "person.crop.circle", color: .indigo, destination: AnyView(ProfileView())),
-            Row(id: "projects", title: "Projects", symbol: "folder.fill", color: .indigo, destination: AnyView(ProjectsView())),
-            Row(id: "plugins", title: "Plugins", symbol: "puzzlepiece.extension.fill", color: .orange, destination: AnyView(PluginsView())),
-            Row(id: "model", title: "Model", symbol: "cpu", color: .blue, destination: AnyView(ModelSettingsView())),
-            Row(id: "config", title: "Config", symbol: "slider.horizontal.3", color: .gray, destination: AnyView(ConfigFormView())),
-            Row(id: "env", title: "API Keys & Environment", symbol: "key.fill", color: .orange, destination: AnyView(EnvView())),
-            Row(id: "tools", title: "Tools", symbol: "wrench.and.screwdriver", color: .teal, destination: AnyView(ToolsView())),
-            Row(id: "skills", title: "Skills", symbol: "sparkles", color: .purple, destination: AnyView(SkillsView())),
-            Row(id: "mcp", title: "MCP Servers", symbol: "point.3.connected.trianglepath.dotted", color: .mint, destination: AnyView(MCPView())),
-            Row(id: "approvals", title: "Approvals", symbol: "checkmark.shield", color: .green, destination: AnyView(ApprovalsView())),
-            Row(id: "cron", title: "Scheduled Tasks", symbol: "timer", color: .pink, destination: AnyView(CronView())),
-            Row(id: "kanban", title: "Board", symbol: "rectangle.split.3x1", color: .orange, destination: AnyView(KanbanView(embedded: true))),
-            Row(id: "sessions", title: "Sessions", symbol: "list.bullet.rectangle", color: .cyan, destination: AnyView(SessionsView())),
-            Row(id: "channels", title: "Channels", symbol: "antenna.radiowaves.left.and.right", color: .brown, destination: AnyView(ChannelsView())),
-            Row(id: "system", title: "System", symbol: "server.rack", color: .secondary, destination: AnyView(SystemView())),
-        ]
-    }
-    private var appRows: [Row] {
-        [
-            Row(id: "status", title: "Status", symbol: "waveform.path.ecg", color: .green, destination: AnyView(StatusView())),
-            Row(id: "notifications", title: "Notifications", symbol: "bell.badge", color: .red, destination: AnyView(NotificationsView())),
-            Row(id: "security", title: "Security", symbol: "faceid", color: .green, destination: AnyView(SecurityView())),
-            Row(id: "icloud", title: "iCloud Sync", symbol: "icloud.fill", color: .cyan, destination: AnyView(CloudSyncView())),
-            Row(id: "bots", title: "Bots", symbol: "cloud.fill", color: .indigo, destination: AnyView(BotsSettingsView())),
-            Row(id: "appearance", title: "Appearance", symbol: "circle.lefthalf.filled", color: .black, destination: AnyView(AppearanceView())),
-            Row(id: "home", title: "Home", symbol: "house.fill", color: .blue, destination: AnyView(HomeSettingsView())),
-            Row(id: "summaries", title: "Vory Summaries", symbol: "sparkles", color: .purple, destination: AnyView(SummariesSettingsView())),
-            Row(id: "voice", title: "Voice", symbol: "waveform", color: .pink, destination: AnyView(VoiceSettingsView())),
-            Row(id: "siri", title: "Siri", symbol: "mic.circle.fill", color: .purple, destination: AnyView(SiriSettingsView())),
-            Row(id: "companion", title: "Companion", symbol: "puzzlepiece.fill", color: .blue, destination: AnyView(CompanionView())),
-            Row(id: "troubleshooting", title: "Troubleshooting", symbol: "wrench.and.screwdriver", color: .orange, destination: AnyView(TroubleshootingView())),
-            Row(id: "about", title: "About", symbol: "info.circle", color: .blue, destination: AnyView(AboutView())),
-        ]
-    }
-
-    /// The search, and the Board only when the gateway has its kanban plugin.
-    private func filtered(_ rows: [Row]) -> [Row] {
-        let shown = rows.filter { $0.id != "kanban" || model.runtime?.kanban.isPresent == true }
-        return search.isEmpty ? shown : shown.filter { $0.title.localizedCaseInsensitiveContains(search) }
-    }
-    @AppStorage(BotColors.storageKey) private var botColorsRaw = ""
-    @AppStorage(BotAvatarStore.storageKey) private var botAvatarsRaw = ""
-    @AppStorage(BotAvatarStore.glassAllKey) private var glassAll = false
-    @Environment(\.colorScheme) private var colorScheme
-    /// The Profile picker's faces grow with the row's text: drawn at 24 pt at every size, they stayed small beside the
-    /// largest text (#526). 24 at the default size, so nothing changes there. Whole points, for the face cache.
-    @ScaledMetric(relativeTo: .body) private var pickerFace: CGFloat = 24
+    /// No page is open over this one.
+    @State private var inFront = false
 
     var body: some View {
-        DuoTabNavigationStack(tab: .settings) {
-            SettingsList {
-                // A gateway of the person's own only (#494): dismissed in the demo, it never showed for theirs.
-                if search.isEmpty, !setupCardDone, model.runtime.map({ !$0.isEphemeral }) == true, model.push.registeredAt == nil {
-                    Section {
-                        NavigationLink { CompanionView().pushedPage() } label: {
-                            HStack(spacing: 12) {
-                                // A picture that blinks: the live face kept the page redrawing at rest (#248).
-                                BotStill(spec: AboutView.voryBot, size: 46)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Unlock Vory's full potential").font(.headline)
-                                    Text("Install the Companion for \(DeviceWords.companionBrings).").font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Button { withAnimation(.snappy) { setupCardDone = true } } label: {
-                                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Dismiss")
-                            }
-                            .padding(.vertical, 4)
-                        }
-                        .simultaneousGesture(TapGesture().onEnded { setupCardDone = true })
-                    }
-                }
-                if search.isEmpty {
-                    Section {
-                        NavigationLink { GatewaysView().pushedPage() } label: {
-                            HStack(spacing: 12) {
-                                GatewayTile()
-                                VStack(alignment: .leading) {
-                                    HStack(spacing: 6) {
-                                        Text(model.runtime?.connection.name ?? "No gateway").font(.headline)
-                                        if model.isInDemo { DemoTag() }
-                                    }
-                                    // The address in use: with a backup (#283), the one that answered.
-                                    Text(model.runtime.map { rt in [rt.addressLabel, rt.address.description].compactMap { $0 }.joined(separator: " · ") } ?? "Add a gateway").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                }
-                                Spacer()
-                                if let s = model.runtime?.socketState { ConnectionPill(state: s) }
-                            }
-                            .padding(.vertical, 4)
-                        }
-                        .accessibilityIdentifier("settings.row.gateways")
-                        // Demo mode (#392): the way out, and the way to a gateway of one's own; with a gateway saved, the
-                        // way in (it switches back with Leave demo).
-                        if model.isInDemo {
-                            Button { Task { await model.endDemo() } } label: { Label("Leave demo", systemImage: "rectangle.portrait.and.arrow.right") }
-                                .accessibilityIdentifier("settings.leaveDemo")
-                            NavigationLink { GatewayFormView(existing: nil).pushedPage(keepsOwnBar: true) } label: {
-                                Label("Connect your gateway", systemImage: "network")
-                            }
-                            .accessibilityIdentifier("settings.connectGateway")
-                        } else if !model.store.connections.isEmpty {
-                            Button { Task { await model.startDemo() } } label: { Label("Try the demo", systemImage: "sparkles") }
-                                .accessibilityHint("Opens Vory with demo bots. Leave demo in Settings brings your gateway back.")
-                                .accessibilityIdentifier("settings.tryDemo")
-                        }
-                        if let rt = model.runtime, !rt.profiles.isEmpty {
-                            Picker("Profile", selection: Binding(get: { rt.selectedProfile ?? "" }, set: { rt.selectedProfile = $0 })) {
-                                ForEach(rt.profiles) { p in
-                                    Label { Text(p.label) } icon: { Image(uiImage: BotAvatarImage.cached(profile: p.name, size: pickerFace.rounded(), scheme: colorScheme)).renderingMode(.original) }.tag(p.name)
-                                }
-                            }
-                            // The menu's icons are rendered images; a new identity redraws them when a look changes.
-                            .id("profile-picker|\(botColorsRaw)|\(botAvatarsRaw)|\(glassAll)|\(colorScheme == .light)")
-                            #if os(macOS)
-                            // The Mac's form shows "Profile" beside the pop-up as separate text: the
-                            // pop-up itself had no name.
-                            .accessibilityLabel("Profile")
-                            #endif
-                        }
-                    } header: { Text("Gateway") }
-                }
-                Section("Hermes") {
-                    ForEach(filtered(hermesRows)) { row in
-                        NavigationLink { row.destination.untitledPage() } label: { SettingsLabel(row.title, row.symbol, row.color) }
-                            .accessibilityIdentifier("settings.row.\(row.id)")
-                    }
-                }
-                .disabled(model.runtime == nil)
-                Section("App") {
-                    ForEach(filtered(appRows)) { row in
-                        NavigationLink { row.destination.untitledPage() } label: {
-                            HStack {
-                                SettingsLabel(row.title, row.symbol, row.color)
-                                Spacer(minLength: 8)
-                                if row.id == "companion", model.companionUpdateAvailable { CountBadge(1) }
-                            }
-                        }
-                        .accessibilityIdentifier("settings.row.\(row.id)")
-                    }
+        if asRoot {
+            DuoTabNavigationStack(tab: .settings) {
+                if StockBars.usesMore(isDuo: model.isDuo) {
+                    MoreView(asRoot: true)
+                } else {
+                    settingsList
+                        .navigationTitle("Settings")
+                        .tabRoot(.settings)
+                        .background(InteractivePopEnabler())
+                        .pageSearchable(text: $search, isPresented: $searchPresented, prompt: "Search settings")
                 }
             }
-            .navigationTitle("Settings")
-            .tabRoot(.settings)
-            .background(InteractivePopEnabler())
-            .pageSearchable(text: $search, isPresented: $searchPresented, prompt: "Search settings")
-            .onChange(of: DuoState.shared.tabSearchRequest?.id) { _, _ in
-                guard DuoState.shared.tabSearchRequest?.tab == .settings else { return }
-                DuoState.shared.tabSearchRequest = nil
-                searchPresented = true
+        } else {
+            settingsList
+                .navigationTitle("Settings")
+                .pageSearchable(text: $search, isPresented: $searchPresented, prompt: "Search More and Settings", always: true)
+        }
+    }
+
+    private var settingsList: some View {
+        SettingsList {
+            // Why the tab's badge is lit, with what to do (#824): first, so the page says what the badge does.
+            if search.isEmpty { SettingsAttentionSection() }
+            if search.isEmpty, asRoot { SettingsCompanionCard() }
+            if search.isEmpty {
+                SettingsGatewaySection(on: .settings)
+                if asRoot {
+                    Section {
+                        NavigationLink { MoreView().untitledPage() } label: { SettingsLabel("More", "ellipsis", .gray) }
+                            .accessibilityIdentifier("settings.row.more")
+                    } footer: {
+                        Text("What your bots work on, what they can do, and System.")
+                    }
+                }
+                SettingsPageGroups(place: .settings)
+            } else {
+                SettingsSearchResults(text: search)
             }
         }
+        .onAppear { inFront = true }
+        .onDisappear { inFront = false }
+        .onChange(of: DuoState.shared.tabSearchRequest?.id) { _, _ in
+            // Only when in front: More has a search of its own and takes the request there.
+            guard inFront, DuoState.shared.tabSearchRequest?.tab == .settings else { return }
+            DuoState.shared.tabSearchRequest = nil
+            searchPresented = true
+        }
+    }
+}
+
+/// The first-run "set up notifications" card: shown once, until it is tapped or dismissed.
+struct SettingsCompanionCard: View {
+    @Environment(AppModel.self) private var model
+    @AppStorage("notificationsSetupCardDone") private var setupCardDone = false
+
+    var body: some View {
+        // A gateway of the person's own only (#494): dismissed in the demo, it never showed for theirs.
+        if !setupCardDone, model.runtime.map({ !$0.isEphemeral }) == true, model.push.registeredAt == nil {
+            Section {
+                NavigationLink { CompanionView().pushedPage() } label: {
+                    HStack(spacing: 12) {
+                        // A picture that blinks: the live face kept the page redrawing at rest (#248).
+                        BotStill(spec: AboutView.voryBot, size: 46)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Unlock Vory's full potential").font(.headline)
+                            Text("Install the Companion for \(DeviceWords.companionBrings).").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button { withAnimation(.snappy) { setupCardDone = true } } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Dismiss")
+                    }
+                    .padding(.vertical, 4)
+                }
+                .simultaneousGesture(TapGesture().onEnded { setupCardDone = true })
+            }
+        }
+    }
+}
+
+/// The gateway in use, at the top of Settings and of More: how it's doing and the way to its page, and in the demo the ways
+/// out of it.
+struct SettingsGatewaySection: View {
+    @Environment(AppModel.self) private var model
+    /// The page it stands on, which its rows are named after.
+    let on: SettingsPage.Place
+
+    var body: some View {
+        Section {
+            NavigationLink { SettingsPage.gateways.destination.pushedPage() } label: {
+                HStack(spacing: 12) {
+                    GatewayTile()
+                    VStack(alignment: .leading) {
+                        HStack(spacing: 6) {
+                            Text(model.runtime?.connection.name ?? "No gateway").font(.headline)
+                            if model.isInDemo { DemoTag() }
+                        }
+                        // The address in use: with a backup (#283), the one that answered.
+                        Text(model.runtime.map { rt in [rt.addressLabel, rt.address.description].compactMap { $0 }.joined(separator: " · ") } ?? "Add a gateway").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer()
+                    if let s = model.runtime?.socketState { ConnectionPill(state: s) }
+                }
+                .padding(.vertical, 4)
+            }
+            .accessibilityIdentifier("\(on.rawValue).row.gateways")
+            // Demo mode (#392): the way out, and the way to a gateway of one's own. The way in is on the gateway's page.
+            if model.isInDemo {
+                Button { Task { await model.endDemo() } } label: { Label("Leave demo", systemImage: "rectangle.portrait.and.arrow.right") }
+                    .accessibilityIdentifier("\(on.rawValue).leaveDemo")
+                NavigationLink { GatewayFormView(existing: nil).pushedPage(keepsOwnBar: true) } label: {
+                    Label("Connect your gateway", systemImage: "network")
+                }
+                .accessibilityIdentifier("\(on.rawValue).connectGateway")
+            }
+        } header: { Text("Gateway") }
     }
 }
 
@@ -209,8 +172,16 @@ struct SettingsLabel: View {
 
 // MARK: Gateways
 
+/// Settings › Gateways and Status: the gateways, and under them whether each part of Vory is working.
+struct GatewaysAndStatusView: View {
+    @State private var status = StatusReading()
+    var body: some View { GatewaysView(status: status) }
+}
+
+/// The gateways. With `status`, Status stands under them.
 struct GatewaysView: View {
     @Environment(AppModel.self) private var model
+    var status: StatusReading?
     @State private var showAdd = false
     @State private var pendingDelete: GatewayConnection?
     /// The gateway whose form is open as a sheet: the Mac's way.
@@ -218,7 +189,11 @@ struct GatewaysView: View {
 
     var body: some View {
         SettingsList {
-            SettingsHeaderSection(title: "Gateways", symbol: "network", color: .blue, description: "The gateways \(DeviceWords.this) can reach, and which one is active.")
+            if status == nil {
+                SettingsHeaderSection(title: "Gateways", symbol: "network", color: .blue, description: "The gateways \(DeviceWords.this) can reach, and which one is active.")
+            } else {
+                SettingsHeaderSection(title: "Gateways and Status", symbol: "network", color: .blue, description: "The gateways \(DeviceWords.this) can reach, which one is active, and whether each part of Vory is working right now.")
+            }
             Section {
                 ForEach(model.store.connections) { c in
                     HStack {
@@ -255,7 +230,7 @@ struct GatewaysView: View {
                     .rowActions { Button(role: .destructive) { pendingDelete = c } label: { Label("Delete", systemImage: "trash") } }
                 }
             } footer: {
-                Text("One saved gateway covers every profile on that machine; switch profiles from the Chats or Settings tab. Approvals always go to the gateway that owns the session.")
+                Text("One saved gateway covers every bot on that machine. Switch bots in Chats. Approvals always go to the gateway that owns the session.")
             }
             // Sign-ins remembered behind Face ID, one row each, to forget without removing the gateway.
             let remembered = model.store.connections.filter { model.store.remembered.contains($0.id) }
@@ -283,11 +258,19 @@ struct GatewaysView: View {
                     if case .authRejected(let why) = rt.socketState {
                         Text(ConnectProblem.refusedWords(why: why, authMode: rt.connection.authMode, refreshRefused: rt.refreshRefused))
                             .font(.footnote).foregroundStyle(.red)
-                        NavigationLink("Sign in again") { GatewayFormView(existing: rt.connection).pushedPage(keepsOwnBar: true) }
+                        NavigationLink("Sign in again") { GatewayFormView(existing: rt.connection).id(rt.connection.id).pushedPage(keepsOwnBar: true) }
                     }
                 }
+                // The way into the demo with a gateway saved (#392): Leave demo switches back.
+                if !model.isInDemo, !model.store.connections.isEmpty {
+                    Button { Task { await model.startDemo() } } label: { Label("Try the demo", systemImage: "sparkles") }
+                        .accessibilityHint("Opens Vory with demo bots. Leave demo in \(StockBars.usesMore(isDuo: model.isDuo) ? "More" : "Settings") brings your gateway back.")
+                        .accessibilityIdentifier("settings.tryDemo")
+                }
             }
+            if let status { StatusSections(status: status, underGateways: true) }
         }
+        .readsStatus(status)
         .untitledPage()
         // Add gateway at the top as on every page that can make something (#428): the bar draws it beside its Back where the
         // morph bar is up; the page's own toolbar has it elsewhere. The row in the list stays.
@@ -306,118 +289,18 @@ struct GatewaysView: View {
     private func addGateway() { Smooth.animate("gatewaySheet"); showAdd = true }
 }
 
-// MARK: Profile
-
-struct ProfileView: View {
-    @Environment(AppModel.self) private var model
-    @State private var showCreate = false
-    @State private var newName = ""
-    @State private var cloneFrom = ""
-    @State private var error: String?
-    @State private var pendingDelete: ProfileInfo?
-    @State private var deleting = false
-
-    var body: some View {
-        SettingsList {
-            SettingsHeaderSection(title: "Profile", symbol: "person.crop.circle", color: .indigo, description: "Which bot the Settings screens read and write, and new bots on this gateway.")
-            // In the demo no bot is made or removed here (#392): the demo keeps neither, and the list read the old one
-            // back. Choosing which bot the Settings screens show stays: that is the app's own.
-            DemoReadOnlyNote()
-            if let rt = model.runtime {
-                Section("Active profile in this app") {
-                    ForEach(rt.profiles) { p in
-                        Button { rt.selectedProfile = p.name } label: {
-                            HStack(spacing: 12) {
-                                BotAvatar(profile: p.name, size: 36)
-                                VStack(alignment: .leading) {
-                                    Text(p.label)
-                                    Text([p.model, p.description].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if rt.selectedProfile == p.name { Image(systemName: "checkmark").foregroundStyle(.tint) }
-                            }
-                        }
-                        .tint(.primary)
-                        .accessibilityIdentifier("profile.row")
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            // The default profile is the gateway's own home; Hermes refuses to delete it.
-                            if p.isDefault != true, p.name != "default", !model.isInDemo {
-                                Button(role: .destructive) { pendingDelete = p } label: { Label("Delete", systemImage: "trash") }
-                            }
-                        }
-                        .contextMenu {
-                            if p.isDefault != true, p.name != "default", !model.isInDemo {
-                                Button(role: .destructive) { pendingDelete = p } label: { Label("Delete profile…", systemImage: "trash") }
-                            }
-                        }
-                    }
-                }
-                Section {
-                    if !model.isInDemo { Button { showCreate = true } label: { Label("Create Profile", systemImage: "plus") } }
-                    if let error { Text(error).foregroundStyle(.red).font(.footnote) }
-                } footer: { Text("Profiles are separate Hermes homes on the gateway machine (config, skills, sessions). Settings screens read and write the profile selected here.") }
-            }
-        }
-        .reloadable { await model.runtime?.loadProfiles() }
-        // Add profile at the top as on every page that can make something (#428), with a gateway to make it on: the bar
-        // draws it beside its Back where the morph bar is up; the page's own toolbar has it elsewhere. The row stays.
-        .pageToolbar { ToolbarItem(placement: .primaryAction) { if !MorphTopBar.active(model), model.runtime != nil, !model.isInDemo { Button { showCreate = true } label: { Label("Add profile", systemImage: "plus") }.accessibilityIdentifier("profile.add") } } }
-        .morphPageActions(model.isInDemo ? [] : [MorphPageAction(id: "profile.add", symbol: "plus", label: "Add profile") { showCreate = true }],
-                          on: MorphTopBar.active(model) && model.runtime != nil)
-        .alert("Delete \(pendingDelete?.label ?? "profile")?", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } })) {
-            Button(deleting ? "Deleting…" : "Delete", role: .destructive) { if let p = pendingDelete { Task { await delete(p) } } }.disabled(deleting)
-            Button("Cancel", role: .cancel) { pendingDelete = nil }
-        } message: {
-            Text("This removes the profile's folder on the gateway: its config, skills, chats and API keys. Its gateway and bots are stopped first. This cannot be undone.")
-        }
-        .alert("New profile", isPresented: $showCreate) {
-            TextField("Name", text: $newName)
-            TextField("Clone from (optional)", text: $cloneFrom)
-            Button("Create") { Task { await create() } }
-            Button("Cancel", role: .cancel) {}
-        }
-    }
-
-    private func delete(_ p: ProfileInfo) async {
-        guard let rt = model.runtime else { return }
-        deleting = true; defer { deleting = false; pendingDelete = nil }
-        do {
-            // Stopping the profile's gateway and backends can take ten seconds or more.
-            let r: JSONValue = try await rt.api.send("DELETE", "/api/profiles/\(p.name)", json: .object([:]))
-            if r["ok"]?.boolValue == false { throw HermesAPIError.transport(r["error"]?.stringValue ?? "The gateway refused") }
-            for chat in rt.chats where chat.profileName == p.name { rt.closeChat(chat) }
-            if rt.selectedProfile == p.name { rt.selectedProfile = "default" }
-            await rt.loadProfiles()
-            error = nil
-        } catch { self.error = "Could not delete \(p.label): \(error.localizedDescription)" }
-    }
-
-    private func create() async {
-        guard let rt = model.runtime else { return }
-        var body: [String: JSONValue] = ["name": .string(newName)]
-        if !cloneFrom.isEmpty { body["clone_from"] = .string(cloneFrom) }
-        do {
-            let _: JSONValue = try await rt.api.send("POST", "/api/profiles", json: .object(body))
-            await rt.loadProfiles()
-            newName = ""; cloneFrom = ""; error = nil
-        } catch { self.error = error.localizedDescription }
-    }
-}
-
 // MARK: Notifications / Security / Appearance / About
 
 struct NotificationsView: View {
     @Environment(AppModel.self) private var model
     @AppStorage("liveActivitiesEnabled") private var liveActivities = true
-    @AppStorage("hapticsEnabled") private var haptics = true
-    @AppStorage(TypingHaptics.key) private var typingHaptics = false
     @AppStorage(PushRegistrar.enabledKey) private var notificationsOn = true
     @AppStorage(PushRegistrar.muteDesktopOriginKey) private var muteDesktopOrigin = false
 
     var body: some View {
         let push = model.push
         SettingsList {
-            SettingsHeaderSection(title: "Notifications", symbol: "bell.badge", color: .red, description: "Permission\(!DeviceWords.isMac ? ", Live Activities and haptics" : "") on \(DeviceWords.this).")
+            SettingsHeaderSection(title: "Notifications", symbol: "bell.badge", color: .red, description: "Permission\(!DeviceWords.isMac ? " and Live Activities" : "") on \(DeviceWords.this).")
             Section {
                 // In the demo (#392) it reads off and can't be turned: it registers with the person's own gateway and the
                 // relay, and the demo has neither (its notifications are the app's own, on this device).
@@ -455,20 +338,9 @@ struct NotificationsView: View {
                 }
                 #if os(iOS)
                 Toggle("Live Activity", isOn: $liveActivities)
-                Toggle("Haptics", isOn: $haptics)
-                Toggle(isOn: $typingHaptics) {
-                    HStack(spacing: 6) {
-                        Text("Typing haptics")
-                        Text("BETA").font(.caption2.weight(.bold)).padding(.horizontal, 5).padding(.vertical, 1)
-                            .background(Capsule().fill(Color.vory.opacity(0.15))).foregroundStyle(Color.vory)
-                    }
-                }
-                .disabled(!haptics)
                 #endif
             } header: { Text("Permission") } footer: {
-                #if os(iOS)
-                Text("Typing haptics: a soft tick under your thumb as the reply's text arrives, for the chat on screen. Beta.")
-                #else
+                #if os(macOS)
                 Text("Running turns and waiting approvals also sit in the menu bar, with a badge on the Dock icon.")
                 #endif
             }
@@ -494,7 +366,13 @@ struct SecurityView: View {
         SettingsList {
             SettingsHeaderSection(title: "Security", symbol: "faceid", color: .green, description: "\(!DeviceWords.isMac ? "Face ID" : "Touch ID") lock, a second step for approvals, and how \(DeviceWords.this) keeps its credentials.")
             Section {
-                Toggle("Require \(model.lock.biometryName)", isOn: Binding(get: { model.lock.isEnabled }, set: { model.lock.isEnabled = $0 }))
+                Toggle("Require \(model.lock.biometryName)", isOn: Binding(get: { model.lock.isEnabled }, set: {
+                    model.lock.isEnabled = $0
+                    #if os(macOS)
+                    // The Mac's menus are followed only with the lock on.
+                    LockedWindows.shared.followMenus()
+                    #endif
+                }))
             } footer: { Text("\(DeviceWords.isMac ? "Locks the app when the Mac sleeps or its screen locks." : "Locks the app after it has been in the background.") Gateway credentials are stored in the Keychain (device-only).") }
             Section {
                 Picker(DeviceWords.isMac ? "Confirm from notifications" : "Confirm from the Lock Screen", selection: $confirmMode) {
@@ -510,8 +388,8 @@ struct SecurityView: View {
     }
 }
 
-/// Settings › Bots: what applies to every bot at once. Each bot's own look lives in its Creator
-/// Studio (Bots tab › bot › Profile).
+/// Settings › Bots: what applies to every bot at once, and the bots themselves: each one's sheet has its look, its name and
+/// Delete.
 struct BotsSettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
@@ -524,6 +402,7 @@ struct BotsSettingsView: View {
     @AppStorage(MacBotMotion.styleKey) private var style = "lively"
     #endif
     @AppStorage(GatewayRuntime.defaultProfileKey) private var defaultProfile = ""
+    @State private var asked: BotSheetAsked?
 
     var body: some View {
         SettingsList {
@@ -564,7 +443,7 @@ struct BotsSettingsView: View {
                 .disabled(!motion)
                 .onChange(of: tilt) { _, _ in BotMotionSource.shared.apply() }
             } footer: {
-                Text("Lively is every turn, lean and glance. Calm is half of it. Still keeps only the poses and the blinks, so a bot still shows what it is doing. With tilt on, they also lean with \(DeviceWords.the) and, on the Bots page, follow its angle with their eyes.")
+                Text("Lively is every turn, lean and glance. Calm is half of it. Still keeps only the poses and the blinks, so a bot still shows what it is doing. With tilt on, they also lean with \(DeviceWords.the) and, in the Bots tab, follow its angle with their eyes.")
             }
             #else
             // The same styles on the Mac (decision E); the gyroscope lean is the phone's. No
@@ -598,20 +477,10 @@ struct BotsSettingsView: View {
             } footer: {
                 Text("Every bot becomes a piece of glass, like the app icon — in chats, \(DeviceWords.isMac ? "the menu bar and notifications" : "the Island, notifications and the reply window"). Off, each bot keeps the finish chosen in its Creator Studio.")
             }
-            if let profiles = model.runtime?.profiles, !profiles.isEmpty {
-                Section("Your bots") {
-                    ForEach(profiles) { p in
-                        HStack(spacing: 12) {
-                            BotAvatar(profile: p.name, size: 34)
-                            Text(p.label)
-                            Spacer()
-                            if glassAll || BotAvatarStore.choice(for: p.name).isGlass { Image(systemName: "sparkles").foregroundStyle(.secondary).accessibilityLabel("Glass") }
-                        }
-                    }
-                }
-            }
+            if let rt = model.runtime { YourBotsSection(runtime: rt, glassAll: glassAll, asked: $asked) }
         }
         .onChange(of: glassAll) { _, _ in BotLooksMirror.mirror() }
+        .sheet(item: $asked) { a in NewBotSheet(runtime: a.runtime, editing: a.bot).sheetFrame().withAppModel() }
     }
 
     /// The default bot setting, or in the demo the demo's own for its life (#494): a demo bot chosen here was kept, and
@@ -718,6 +587,7 @@ struct AppearanceView: View {
     @Environment(AppModel.self) private var model
     @AppStorage("colorSchemePreference") private var scheme = "system"
     @AppStorage(TabLayout.storageKey) private var layoutRaw = ""
+    @AppStorage(TabLayout.duoStorageKey) private var duoLayoutRaw = ""
     @AppStorage(ChatStyle.showToolCalls) private var showToolCalls = true
     @AppStorage(ChatStyle.showReasoning) private var showReasoning = true
     @AppStorage(ChatStyle.showTurnStats) private var showTurnStats = true
@@ -743,7 +613,13 @@ struct AppearanceView: View {
     @AppStorage(ComposeAction.holdKey) private var composeHold = ComposeAction.holdDefault.rawValue
     @Environment(\.editMode) private var editMode
 
-    private var layout: TabLayout { TabLayout.parse(layoutRaw) }
+    private var layout: TabLayout { TabLayout.resolved(raw: layoutRaw, duoRaw: duoLayoutRaw, isDuo: model.isDuo) }
+
+    #if !os(macOS)
+    private func saveLayout(_ next: TabLayout) {
+        TabLayout.store(next, raw: &layoutRaw, duoRaw: &duoLayoutRaw, isDuo: model.isDuo)
+    }
+    #endif
 
     @AppStorage(ChatStyle.headerShowsTitle) private var headerShowsTitle = false
     #if os(macOS)
@@ -820,22 +696,22 @@ struct AppearanceView: View {
                     // the gateway cannot show right now (the Board without its plugin) says so.
                     let unavailable = model.hiddenTabs.contains(tab)
                     VStack(alignment: .leading, spacing: 2) {
-                        Label(tab.title, systemImage: tab.symbol).foregroundStyle(unavailable ? .secondary : .primary)
+                        Label(tab.title(isDuo: model.isDuo), systemImage: tab.symbol(isDuo: model.isDuo)).foregroundStyle(unavailable ? .secondary : .primary)
                         if unavailable, let plugin = tab.needsPlugin {
                             Text("Off the bar until the \(plugin) plugin is turned on on the gateway.").font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     .deleteDisabled(TabLayout.required.contains(tab))
                 }
-                .onMove { from, to in var l = layout; l.move(fromOffsets: from, toOffset: to); layoutRaw = l.encoded }
+                .onMove { from, to in var l = layout; l.move(fromOffsets: from, toOffset: to); saveLayout(l) }
                 .onDelete { offsets in
                     var l = layout
                     for i in offsets.sorted(by: >) { l.set(l.tabs[i], enabled: false) }
-                    layoutRaw = l.encoded
+                    saveLayout(l)
                 }
             } header: {
                 HStack {
-                    Text("Tab bar · \(layout.tabs.count) of \(TabLayout.maxTabs)"); Spacer()
+                    Text("Tab bar · \(layout.tabs.count) of \(layout.maxTabs)"); Spacer()
                     // Edit and Done as EditButton had them, at their own size in the header, with a 44 pt hit area of the
                     // button's own laid over it (the audit's minimum; a frame around EditButton left its own 22 by 14): the
                     // header keeps its height and the word its place.
@@ -848,8 +724,11 @@ struct AppearanceView: View {
                         }
                 }
             } footer: {
+                let usesMore = StockBars.usesMore(isDuo: model.isDuo)
                 Text(editMode?.wrappedValue.isEditing == true
-                     ? "Drag to reorder, swipe or − to remove. Chats and Settings can move but not go."
+                     ? "Drag to reorder, swipe or − to remove. Chats and \(usesMore ? "More" : "Settings") can move but not go."
+                     : usesMore
+                     ? "\(DeviceWords.Tap) Edit to reorder or add tabs. Five fit on the bar."
                      : "\(DeviceWords.Tap) Edit to reorder or add tabs. Four fit on the bar; New Chat floats beside it.")
             }
             // Hidden tabs only appear while editing, like the Messages/Music tab editors.
@@ -861,11 +740,11 @@ struct AppearanceView: View {
                         // A page the gateway cannot show (the Board without its plugin) is listed
                         // greyed, with the one line that says what it needs.
                         let unavailable = model.hiddenTabs.contains(tab)
-                        Button { var l = layout; l.set(tab, enabled: true); layoutRaw = l.encoded } label: {
+                        Button { var l = layout; l.set(tab, enabled: true); saveLayout(l) } label: {
                             HStack {
                                 Image(systemName: "plus.circle.fill").foregroundStyle(layout.isFull || unavailable ? .gray : .green)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Label(tab.title, systemImage: tab.symbol)
+                                    Label(tab.title(isDuo: model.isDuo), systemImage: tab.symbol(isDuo: model.isDuo))
                                     if unavailable, let plugin = tab.needsPlugin {
                                         Text("Needs the \(plugin) plugin turned on on the gateway.").font(.caption).foregroundStyle(.secondary)
                                     }
@@ -886,9 +765,9 @@ struct AppearanceView: View {
                 Toggle("Close keyboard after sending", isOn: $closeKeyboardAfterSend)
                     .accessibilityIdentifier("settings.closeKeyboardAfterSend")
             } header: { Text("Composer") } footer: {
-                Text("Return key sends: off, the on-screen keyboard's Return adds a line, as in Messages, and the arrow sends; on, Return sends. On a hardware keyboard Return sends and Shift-Return adds a line either way; ⌘-Return sends too. Close keyboard after sending: on, the keyboard goes down when a message goes; off, it stays up for the next one. A tap in the chat closes it either way.")
+                Text("Return key sends: off, the on-screen keyboard's Return adds a line, as in Messages, and the arrow sends; on, Return sends. A hardware keyboard keeps its own rules either way: Return sends (or steers the reply in progress), Shift-Return queues the message behind it, Option-Return adds a line, and ⌘-Return sends too. Close keyboard after sending: on, the keyboard goes down when a message goes; off, it stays up for the next one; with a hardware keyboard attached the caret stays in the field either way. A tap in the chat closes it either way.")
             }
-            if !model.isDuo {
+            if !StockBars.usesMore(isDuo: model.isDuo) {
                 Section {
                     Toggle("Voice button", isOn: $showVoiceButton)
                 } footer: {
@@ -919,14 +798,17 @@ struct AppearanceView: View {
                     ))
                     .accessibilityIdentifier("settings.duoComposeMenu")
                 } header: { Text("New Chat button") } footer: {
-                    Text("Tap runs your Tap Default (Start a chat, Voice mode, or Show options). Turn Compose menu on so pressing and holding New Chat opens the menu (including Voice mode and New chat with options); turn it off, or pick Tap Default › Skip menu (tap only), to tap straight through. With no separate mic button on Duo, Voice mode stays reachable through the Compose menu or as your Tap default.")
+                    Text(model.isDuo
+                         ? "Tap runs your Tap Default (Start a chat, Voice mode, or Show options). Turn Compose menu on so pressing and holding New Chat opens the menu (including Voice mode and New chat with options); turn it off, or pick Tap Default › Skip menu (tap only), to tap straight through. With no separate mic button on Duo, Voice mode stays reachable through the Compose menu or as your Tap default."
+                         : "Tap runs your Tap Default (Start a chat, Voice mode, or Show options). Turn Compose menu on so pressing and holding New Chat opens the menu (including Voice mode and New chat with options); turn it off, or pick Tap Default › Skip menu (tap only), to tap straight through. With no separate mic button, Voice mode stays reachable through the Compose menu or as your Tap default.")
                 }
             }
             #endif
             if let rt = model.runtime, !rt.profiles.isEmpty {
                 Section {
                     ForEach(rt.profiles) { p in
-                        BotColorRow(profile: p.name, label: p.label)
+                        // Anew with another gateway: the row reads its colour as it appears, and this bot's there is another (#933).
+                        BotColorRow(profile: p.name, label: p.label).id("\(rt.connection.id) \(p.name)")
                     }
                 } header: { Text("Bot colors") } footer: { Text("Shown in chat headers, the Bots list and \(DeviceWords.isMac ? "the menu bar" : "each bot's Live Activity"). Stored on this device.") }
             }
@@ -968,9 +850,8 @@ struct AppearanceView: View {
                 Text("Wide replies let a reply run to the right edge instead of leaving a margin. Text size is one step down or up from \(DeviceWords.your)'s own text size, in chats only.")
             }
             Section {
-                Button("Clear chat list cache") { SessionCache.clearAll() }
                 Button("Reset to default") { layoutRaw = ""; scheme = "system"; showToolCalls = true; showReasoning = true; showTurnStats = true; showSystemNotes = true; collapseAfterTurn = false; showToolOutput = true; compactTools = false; currentStepOnly = false; wideReplies = false; textSize = "default"; bubbleStyle = "tailed"; botTint = false }
-            } footer: { Text("The Chats tab remembers its last list so it opens instantly; clearing it just forces a fresh fetch.") }
+            }
         }
     }
 }
@@ -988,7 +869,7 @@ struct ResetView: View {
                 Button(role: .destructive) { confirmReset = true } label: { Label("Reset Vory…", systemImage: "arrow.counterclockwise").foregroundStyle(.red) }
                     .accessibilityIdentifier("settings.reset")
             } footer: {
-                Text("Every saved gateway and sign-in, every setting and every bot look is removed from \(DeviceWords.this). Your chats and bots live on the gateway and are not touched. You are asked once more before anything happens.")
+                Text("Every saved gateway and sign-in, every setting, every bot look and the cached chats are removed from \(DeviceWords.this). Your chats and bots live on the gateway and are not touched. You are asked once more before anything happens.")
             }
         }
         // An alert, not an action sheet: its Cancel is on screen on every device (a popover
@@ -998,7 +879,7 @@ struct ResetView: View {
             Button("Reset and Erase iCloud Data", role: .destructive) { Task { await model.resetApp(eraseCloud: true) } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Every saved gateway and sign-in, every setting and every bot look is removed from \(DeviceWords.this), and it stops receiving notifications. Your chats and bots live on the gateway and are not touched. What is in iCloud stays, so Restore from iCloud can bring it back, unless you erase that too; your other devices then stop syncing until you turn it on again there.")
+            Text("Every saved gateway and sign-in, every setting, every bot look and the cached chats are removed from \(DeviceWords.this), and it stops receiving notifications. Your chats and bots live on the gateway and are not touched. What is in iCloud stays, so Restore from iCloud can bring it back, unless you erase that too; your other devices then stop syncing until you turn it on again there.")
         }
         .untitledPage()
     }
@@ -1179,18 +1060,27 @@ struct RainOverlay: View {
     }
 }
 
-/// Settings › Software Update: the companion plugin on the gateway, updated in place like an iOS update.
+/// Settings › Companion › Software Update: the companion plugin on the gateway, updated in place like an iOS update.
 struct SoftwareUpdateView: View {
+    var body: some View { SavedGatewayPage { SoftwareUpdatePage(gateway: $0) } }
+}
+
+private struct SoftwareUpdatePage: View {
     @Environment(AppModel.self) private var model
+    let gateway: UUID?
     @State private var setup = PushSetupModel()
+
+    private var rt: GatewayRuntime? { model.runtime(of: gateway) }
 
     var body: some View {
         SettingsList {
             SettingsHeaderSection(title: "Software Update", symbol: "arrow.down.circle", color: .gray, description: "The Companion version on the gateway, updated in place.")
-            if let rt = model.runtime {
+            if let rt {
                 Section {
-                    if setup.companionCheckedAt == nil {
+                    if setup.stillChecking {
                         Label { Text("Checking for updates…") } icon: { ProgressView() }.foregroundStyle(.secondary)
+                    } else if !setup.companionRead {
+                        CompanionNotReadRow(setup: setup)
                     } else if setup.installedVersion == nil {
                         NavigationLink { SetupWizardHost().pushedPage() } label: {
                             HStack(spacing: 12) {
@@ -1202,11 +1092,15 @@ struct SoftwareUpdateView: View {
                             }
                         }
                     } else if CompanionUpdatePhase.of(available: setup.updateAvailable, updating: setup.updating,
-                                                      console: setup.showUpdateConsole, outcome: setup.updateOutcome) == .upToDate {
+                                                      console: setup.showUpdateConsole, outcome: setup.updateOutcome,
+                                                      restartDue: setup.restartDue) == .upToDate {
                         // "Up to date" and the update card are two rows (#635), swapped inside the closing transaction:
                         // the List animates a row deleted and one inserted, where a row's change of height jumps.
-                        CompanionUpToDateRow(setup: setup)
-                            .updateProbe("card")
+                        // Not beside "Couldn't check the gateway", except while the next check is on its way.
+                        if !setup.recheckFailed || setup.checkingCompanion {
+                            CompanionUpToDateRow(setup: setup)
+                                .updateProbe("card")
+                        }
                     } else {
                         CompanionUpdateRows(setup: setup, runtime: rt)
                             .updateProbe("card")
@@ -1216,6 +1110,7 @@ struct SoftwareUpdateView: View {
                             CompanionInstalledRow().listRowSeparator(.hidden, edges: .top)
                         }
                     }
+                    if setup.recheckFailed { CompanionNotReadRow(setup: setup) }
                 } header: { sectionHeader("Vory Companion") } footer: {
                     Text("A small plugin on your gateway. It sends replies as notifications, \(DeviceWords.keepsActivity)and gets approval cards to \(DeviceWords.your) the moment a bot needs a yes. Installs in place; no restart unless it says so.")
                 }
@@ -1225,7 +1120,7 @@ struct SoftwareUpdateView: View {
                     if let hb = setup.heartbeat { LabeledContent("Running", value: "v\(hb.version)") }
                     LabeledContent("This build ships", value: "v\(PushSetupModel.bundledPluginVersion)")
                     Button { Task { await setup.checkCompanion(runtime: rt) } } label: {
-                        Label("Check again\(setup.companionCheckedAt.map { " (last \($0.formatted(date: .omitted, time: .shortened)))" } ?? "")", systemImage: "arrow.triangle.2.circlepath")
+                        Label("Check again\(setup.companionReadAt.map { " (last \($0.formatted(date: .omitted, time: .shortened)))" } ?? "")", systemImage: "arrow.triangle.2.circlepath")
                     }
                     .disabled(setup.checkingCompanion)
                 }
@@ -1238,11 +1133,14 @@ struct SoftwareUpdateView: View {
         #if DEBUG && os(iOS)
         .overlay(alignment: .topLeading) { if UpdateMotionProbe.isOn { UpdateMotionProbe.Readout().frame(width: 1, height: 1) } }
         #endif
-        .task { if let rt = model.runtime { await setup.prepare(runtime: rt) } }
-        .reloadable { if let rt = model.runtime { await setup.checkCompanion(runtime: rt) } }
+        .reads(setup, from: rt)
+        // As on the Companion's page: one loop while a companion is loading its new files by itself.
+        .task(id: setup.reloadingItself) { if let rt { await setup.letItReload(runtime: rt) } }
+        .reloadable { if let rt { await setup.checkCompanion(runtime: rt) } }
         // The cloud squints while it checks and turns once the answer is in.
         .onChange(of: setup.checkingCompanion) { was, now in if was, !now { BotAmbient.shared.turnFinished(profile: "vory-update") } }
         .onChange(of: setup.companionCheckedAt) { _, _ in
+            guard setup.companionRead else { return }   // a check that failed says nothing about the gateway
             model.companionUpdateAvailable = setup.updateAvailable
             model.companionInstalledVersion = setup.installedVersion
         }
@@ -1251,12 +1149,13 @@ struct SoftwareUpdateView: View {
 
 /// The notifications wizard, opened straight from the first-run card in Settings.
 struct SetupWizardHost: View {
-    @Environment(AppModel.self) private var model
+    var body: some View { SavedGatewayPage { SetupWizardPage(gateway: $0) } }
+}
+
+private struct SetupWizardPage: View {
+    let gateway: UUID?
     @State private var setup = PushSetupModel()
-    var body: some View {
-        PushSetupView(setup: setup)
-            .task { if let rt = model.runtime { await setup.prepare(runtime: rt) } }
-    }
+    var body: some View { PushSetupView(setup: setup, gateway: gateway) }
 }
 
 struct BotColorRow: View {

@@ -12,6 +12,15 @@ enum ComposerFocusRule {
     static func afterSend(placeKeepsFocus: Bool, closeAfterSending: Bool) -> Bool {
         placeKeepsFocus && !closeAfterSending
     }
+
+    /// A brand-new chat opens with the cursor already in the box when a hardware keyboard is attached (#969): the
+    /// Mac's onAppear rule (#212) on the phone and the tablet, so opening a chat and typing is one step. Only a chat
+    /// with nothing in it takes the cursor (a chat with a history keeps the remembered path, and the New Message
+    /// sheet drives its own focus). Without a hardware keyboard nothing changes: opening a chat must not pop the
+    /// on-screen keyboard over the thread.
+    static func opensFocused(emptyChat: Bool, isDraft: Bool, hardwareKeyboard: Bool) -> Bool {
+        emptyChat && !isDraft && hardwareKeyboard
+    }
 }
 
 #if os(iOS)

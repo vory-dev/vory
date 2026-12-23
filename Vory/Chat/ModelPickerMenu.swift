@@ -127,7 +127,7 @@ struct ModelMenuContent: View {
             } else if loading {
                 Text("Loading models…")
             } else if let error {
-                Text(RestartRequiredCallout.matches(error) ? "Hermes needs a restart — see Settings › System" : error)
+                Text(RestartRequiredCallout.matches(error) ? "Hermes needs a restart: see \(SettingsPage.system.path)" : error)
             }
             Divider()
             // Reasoning effort is its own item in the chat's menu (ReasoningEffortMenu, #301).
@@ -271,68 +271,643 @@ struct ReasoningEffortMenu: View {
     }
 }
 
-struct ContextBreakdownSheet: View {
-    var chat: ChatSession
-    @Environment(\.dismiss) private var dismiss
-    @State private var breakdown: ContextBreakdown?
-    @State private var error: String?
-
-    var body: some View {
-        NavigationStack {
-            SettingsList {
-                if let b = breakdown {
-                    Section {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("\(b.contextUsed.formatted()) of \(b.contextMax.formatted()) tokens (\(b.contextPercent)%)").font(.headline)
-                            GeometryReader { geo in
-                                HStack(spacing: 1) {
-                                    ForEach(b.categories.filter { $0.tokens > 0 }) { c in
-                                        Rectangle().fill(color(c)).frame(width: max(2, geo.size.width * CGFloat(c.tokens) / CGFloat(max(1, b.contextMax))))
-                                    }
-                                    Spacer(minLength: 0)
-                                }
-                            }
-                            .frame(height: 10).clipShape(.capsule).background(Color(.tertiarySystemFill), in: .capsule)
-                            if let m = b.model { Text(m).font(.caption).foregroundStyle(.secondary) }
-                        }
-                        .padding(.vertical, 4)
-                    }
-                    Section("By category") {
-                        ForEach(b.categories) { c in
-                            HStack {
-                                Circle().fill(color(c)).frame(width: 10, height: 10)
-                                Text(c.label)
-                                Spacer()
-                                Text(c.tokens.formatted()).monospacedDigit().foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-                if let u = chat.usage {
-                    Section("Session") {
-                        LabeledContent("Input tokens", value: (u.input ?? 0).formatted())
-                        LabeledContent("Output tokens", value: (u.output ?? 0).formatted())
-                        if let r = u.reasoning, r > 0 { LabeledContent("Reasoning tokens", value: r.formatted()) }
-                        LabeledContent("Model calls", value: "\(u.calls ?? 0)")
-                        if let c = u.compressions, c > 0 { LabeledContent("Compressions", value: "\(c)") }
-                        if let p = u.cacheHitPct { LabeledContent("Cache hit", value: "\(p)%") }
-                        if let cost = u.costUsd { LabeledContent("Cost", value: String(format: "$%.4f%@", cost, u.costStatus == "estimated" ? " (est.)" : "")) }
-                    }
-                }
-                if let error { Text(error).foregroundStyle(.red) }
-            }
-            .navigationTitle("Context")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .task {
-                do { breakdown = try await chat.contextBreakdown() } catch { self.error = error.localizedDescription }
-            }
-        }
-        .presentationDetents([.medium, .large])
+/// Pure sizing and segment rules for `ContextBreakdownSheet`, kept apart from the view so unit tests cover them directly.
+enum ContextPanelLayout {
+    struct Summary: Equatable, Sendable {
+        var used: Int
+        var maximum: Int
+        var percent: Int
+        var model: String?
+        var estimated: Bool
     }
 
-    private func color(_ c: ContextCategory) -> Color {
-        switch c.id {
+    struct Segment: Identifiable, Equatable, Sendable {
+        var id: String
+        var label: String
+        var tokens: Int
+        var share: CGFloat
+    }
+
+    nonisolated static let standardPopoverWidth: CGFloat = 340
+    nonisolated static let accessibilityPopoverWidth: CGFloat = 380
+    nonisolated static let minPopoverHeight: CGFloat = 240
+    nonisolated static let maxPopoverHeight: CGFloat = 500
+    nonisolated static let maxAccessibilityPopoverHeight: CGFloat = 540
+    nonisolated static let minSheetHeight: CGFloat = 280
+    /// Caps the fitted sheet high enough for the summary, breakdown, and session cards to sit
+    /// completely above the floating sheet's bottom safe area and corner rounding at rest.
+    nonisolated static let maxSheetHeight: CGFloat = 680
+    /// Local hit-target size for Close and Refresh on iOS. Partial-detent floating sheets
+    /// scale content by `(W - 16) / W` on iPhones (e.g. `386 / 402 = 0.9602` on iPhone 17 Pro),
+    /// shrinking a 44 pt view to 42.2 pt; 48 pt keeps the visible 44 pt circle intact while
+    /// landing at >= 45.9 pt even on 375 pt iPhones.
+    nonisolated static let sheetChromeTapSide: CGFloat = 48
+
+    /// True when presented as an anchored popover rather than a bottom sheet:
+    /// opened from a ring on macOS or in a regular-width, regular-height iOS window.
+    nonisolated static func usePopover(
+        asPopover: Bool,
+        horizontalCompact: Bool,
+        verticalCompact: Bool,
+        isMac: Bool
+    ) -> Bool {
+        guard asPopover else { return false }
+        if isMac { return true }
+        return !horizontalCompact && !verticalCompact
+    }
+
+    nonisolated static func popoverWidth(accessibilityType: Bool) -> CGFloat {
+        accessibilityType ? accessibilityPopoverWidth : standardPopoverWidth
+    }
+
+    nonisolated static func popoverHeight(forContent height: CGFloat, accessibilityType: Bool = false) -> CGFloat {
+        let cap = accessibilityType ? maxAccessibilityPopoverHeight : maxPopoverHeight
+        return min(max(height, minPopoverHeight), cap)
+    }
+
+    nonisolated static func sheetHeight(forContent height: CGFloat) -> CGFloat {
+        min(max(height, minSheetHeight), maxSheetHeight)
+    }
+
+    /// The usage summary, built from the chat's fill: the same figures the ring draws, with the same precedence (the
+    /// usage, then a breakdown with a window, else nil). Only the model name comes from the breakdown, else the usage,
+    /// else the chat's own model.
+    nonisolated static func summary(
+        fill: ContextFill,
+        breakdown: ContextBreakdown?,
+        usage: Usage?,
+        fallbackModel: String = ""
+    ) -> Summary? {
+        guard case .known(let percent, let used, let maximum, let estimated) = fill else { return nil }
+        let model = (breakdown?.model?.isEmpty == false ? breakdown?.model : nil)
+            ?? (usage?.model?.isEmpty == false ? usage?.model : nil)
+            ?? (fallbackModel.isEmpty ? nil : fallbackModel)
+        return Summary(
+            used: used,
+            maximum: maximum,
+            percent: percent,
+            model: model,
+            estimated: estimated
+        )
+    }
+
+    /// Filled categories for the usage bar, skipping "free" and zero-token rows so the empty track shows free space.
+    nonisolated static func barSegments(from categories: [ContextCategory], contextMax: Int) -> [Segment] {
+        let filled = categories.filter { $0.id != "free" && $0.tokens > 0 }
+        guard !filled.isEmpty else { return [] }
+        let usedSum = filled.reduce(0) { $0 + $1.tokens }
+        let denominator = max(contextMax, usedSum, 1)
+        return filled.map { c in
+            let share = min(1, max(0, CGFloat(c.tokens) / CGFloat(denominator)))
+            return Segment(id: c.id, label: c.label, tokens: c.tokens, share: share)
+        }
+    }
+}
+
+/// Context usage breakdown presented as a floating glass popover anchored to the tapped ring on wide
+/// layouts and macOS, or as a fitted bottom sheet on narrow screens and from the chat options menu.
+struct ContextBreakdownSheet: View {
+    var chat: ChatSession
+    var asPopover = false
+    /// iOS: whether the view that presents this panel is in a regular-width window, read by that presenter and passed
+    /// in. Inside a presented sheet on the iPad the size class can read compact, so the panel doesn't read it for
+    /// `stockBar`. Only the More sheet passes it (ConversationView); every other presenter leaves it false.
+    var presenterRegularWidth = false
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @ScaledMetric(relativeTo: .body) private var textClipPad: CGFloat = 2
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    #endif
+    /// The chat's own last breakdown, the one the ring reads too.
+    private var breakdown: ContextBreakdown? { chat.contextBreakdownSnapshot }
+    @State private var error: String?
+    @State private var loading = false
+    @State private var headerHeight: CGFloat = 60
+    @State private var cardsHeight: CGFloat = 340
+
+    private var isPopover: Bool {
+        #if os(macOS)
+        ContextPanelLayout.usePopover(
+            asPopover: asPopover,
+            horizontalCompact: false,
+            verticalCompact: false,
+            isMac: true
+        )
+        #else
+        ContextPanelLayout.usePopover(
+            asPopover: asPopover,
+            horizontalCompact: horizontalSizeClass == .compact,
+            verticalCompact: verticalSizeClass == .compact,
+            isMac: false
+        )
+        #endif
+    }
+
+    /// iOS: true only for the panel the chat's More menu presents as a sheet (`asPopover` false), on an iPad whose
+    /// presenter is in a regular-width window (`presenterRegularWidth`, read by the presenter). That sheet alone draws its
+    /// title over the sheet's own glass with no card behind it; there the system's inline title and toolbar items replace
+    /// the custom header. Every ring path (`asPopover` true, popover or adapted to a sheet), every iPhone and Duo path,
+    /// and a compact-width iPad keep the custom header.
+    private var stockBar: Bool {
+        #if os(iOS)
+        !asPopover && UIDevice.current.userInterfaceIdiom == .pad && presenterRegularWidth
+        #else
+        false
+        #endif
+    }
+
+    private var totalHeight: CGFloat { headerHeight + cardsHeight }
+
+    private var chromeSide: CGFloat {
+        #if os(iOS)
+        44
+        #else
+        30
+        #endif
+    }
+
+    private var chromeTapSide: CGFloat {
+        #if os(iOS)
+        ContextPanelLayout.sheetChromeTapSide
+        #else
+        30
+        #endif
+    }
+
+    private var chromeInset: CGFloat { (chromeTapSide - chromeSide) / 2 }
+
+    private static var cardFill: Color {
+        #if os(iOS)
+        Color(.secondarySystemGroupedBackground)
+        #else
+        Color(nsColor: .controlBackgroundColor)
+        #endif
+    }
+
+    var body: some View {
+        let accessibilityType = dynamicTypeSize.isAccessibilitySize
+        content
+            .frame(
+                width: isPopover ? ContextPanelLayout.popoverWidth(accessibilityType: accessibilityType) : nil,
+                height: isPopover ? ContextPanelLayout.popoverHeight(forContent: totalHeight, accessibilityType: accessibilityType) : nil
+            )
+            .frame(maxWidth: isPopover ? nil : .infinity)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("context.panel")
+            #if os(iOS)
+            .presentationCompactAdaptation(horizontal: .sheet, vertical: .sheet)
+            .presentationDetents([.height(ContextPanelLayout.sheetHeight(forContent: totalHeight)), .large])
+            .presentationDragIndicator(.visible)
+            #endif
+            .task { await reload() }
+    }
+
+    /// iOS: on the stock bar's sheet (`stockBar`), the cards under a stock inline navigation title, close and refresh
+    /// in the toolbar, so the system draws the title and its controls with its own contrast handling. Every other path,
+    /// the Mac included, keeps `panelStack`.
+    @ViewBuilder private var content: some View {
+        #if os(iOS)
+        if stockBar {
+            NavigationStack {
+                ScrollView {
+                    cards
+                        .padding(.horizontal, 16)
+                        .padding(.top, 4)
+                        .padding(.bottom, 16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardsHeight = $0 }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                // The bar's height, for the fitted detent (`totalHeight`). A zero read (before the bar is laid out)
+                // keeps the last height, so the default 60 stands until the bar is measured.
+                .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { if $0 > 0 { headerHeight = $0 } }
+                .navigationTitle("Context")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { stockCloseButton }
+                    ToolbarItem(placement: .topBarTrailing) { stockRefreshButton }
+                }
+            }
+        } else {
+            panelStack
+        }
+        #else
+        panelStack
+        #endif
+    }
+
+    private var panelStack: some View {
+        VStack(spacing: 0) {
+            topBar
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
+            ScrollView {
+                cards
+                    .padding(.horizontal, 16)
+                    .padding(.top, 4)
+                    .padding(.bottom, 16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardsHeight = $0 }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+    }
+
+    private var topBar: some View {
+        let accessibilityType = dynamicTypeSize.isAccessibilitySize
+        let sheetTopPad: CGFloat = accessibilityType ? 26 : 16
+        return GlassEffectContainer(spacing: 12) {
+            HStack(alignment: accessibilityType ? .top : .center, spacing: 10) {
+                customCloseButton
+                panelTextRow(isHeader: true) {
+                    Text("Context")
+                        .font(.headline)
+                }
+                customRefreshButton
+            }
+        }
+        .padding(.horizontal, 16 - chromeInset)
+        .padding(.top, (isPopover ? 12 : sheetTopPad) - chromeInset)
+        .padding(.bottom, max(4, 8 - chromeInset))
+    }
+
+    private var customCloseButton: some View {
+        Button { dismiss() } label: {
+            chromeGlyph("xmark")
+                .frame(width: chromeSide, height: chromeSide)
+                .modifier(ContextChromeSurface(shape: Circle(), reduceTransparency: reduceTransparency, fill: Self.cardFill))
+                .frame(width: chromeTapSide, height: chromeTapSide)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut(.cancelAction)
+        .accessibilityLabel("Close")
+        .accessibilityIdentifier("context.close")
+        .accessibilityShowsLargeContentViewer { Label("Close", systemImage: "xmark") }
+    }
+
+    private var customRefreshButton: some View {
+        Button { Task { await reload() } } label: {
+            Group {
+                if loading {
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                } else {
+                    chromeGlyph("arrow.clockwise")
+                }
+            }
+            .frame(width: chromeSide, height: chromeSide)
+            .modifier(ContextChromeSurface(shape: Circle(), reduceTransparency: reduceTransparency, fill: Self.cardFill))
+            .frame(width: chromeTapSide, height: chromeTapSide)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .disabled(loading)
+        .keyboardShortcut("r", modifiers: .command)
+        .help("Refresh context usage")
+        .accessibilityLabel("Refresh context usage")
+        .accessibilityIdentifier("context.refresh")
+        .accessibilityShowsLargeContentViewer { Label("Refresh", systemImage: "arrow.clockwise") }
+    }
+
+    #if os(iOS)
+    /// The system's own close button: its glyph, its label and its toolbar styling.
+    private var stockCloseButton: some View {
+        Button(role: .close) { dismiss() }
+            .keyboardShortcut(.cancelAction)
+            .accessibilityIdentifier("context.close")
+    }
+
+    /// Refresh has no system role: a plain symbol, styled by the toolbar. The label keeps one size while loading (the
+    /// arrow stays in place, hidden, under the spinner), so the item doesn't resize between states.
+    private var stockRefreshButton: some View {
+        Button { Task { await reload() } } label: {
+            ZStack {
+                Image(systemName: "arrow.clockwise").opacity(loading ? 0 : 1)
+                if loading { ProgressView().controlSize(.small).accessibilityHidden(true) }
+            }
+        }
+        .disabled(loading)
+        .keyboardShortcut("r", modifiers: .command)
+        .help("Refresh context usage")
+        .accessibilityLabel("Refresh context usage")
+        .accessibilityIdentifier("context.refresh")
+        .accessibilityShowsLargeContentViewer { Label("Refresh", systemImage: "arrow.clockwise") }
+    }
+    #endif
+
+    private var cards: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let summary = ContextPanelLayout.summary(
+                fill: chat.contextFill,
+                breakdown: breakdown,
+                usage: chat.usage,
+                fallbackModel: chat.modelName
+            ) {
+                summaryCard(summary)
+            } else if !loading {
+                // No figure from any source: said plainly, in place of the summary.
+                sectionCard(id: "context.unavailable") {
+                    panelTextRow {
+                        Text("Context usage isn't available yet.")
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+                    }
+                }
+            }
+            categoriesSection
+            sessionSection
+            if let error {
+                sectionCard(id: "context.errorCard") {
+                    panelTextRow {
+                        Text(error)
+                            .font(.footnote)
+                            .foregroundStyle(ContextRingStyle.criticalTint)
+                    }
+                }
+            }
+        }
+    }
+
+    private func summaryCard(_ summary: ContextPanelLayout.Summary) -> some View {
+        let segments = breakdown.map {
+            ContextPanelLayout.barSegments(from: $0.categories, contextMax: $0.contextMax)
+        } ?? []
+        return sectionCard(id: "context.summaryCard") {
+            VStack(alignment: .leading, spacing: 10) {
+                summaryHeader(summary)
+                usageBar(segments: segments, fallbackPercent: summary.percent)
+                if let model = summary.model {
+                    panelTextRow {
+                        Text(model)
+                            .font(.caption)
+                            .foregroundStyle(.primary)
+                    }
+                }
+                if summary.estimated {
+                    panelTextRow {
+                        Text("Token counts are estimated.")
+                            .font(.caption2)
+                            .foregroundStyle(.primary)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var categoriesSection: some View {
+        if let b = breakdown {
+            sectionCard(title: "What fills it", id: "context.categoriesCard") {
+                VStack(spacing: 0) {
+                    ForEach(Array(b.categories.enumerated()), id: \.element.id) { index, c in
+                        categoryRow(c)
+                        if index < b.categories.count - 1 {
+                            Divider().padding(.vertical, 6)
+                        }
+                    }
+                }
+            }
+        } else if loading {
+            sectionCard(title: "What fills it", id: "context.categoriesCard") {
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                    panelTextRow {
+                        Text("Loading breakdown…")
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var sessionSection: some View {
+        if let u = chat.usage {
+            let rows = Self.sessionRows(u)
+            if !rows.isEmpty {
+                sectionCard(title: "Session", id: "context.sessionCard") {
+                    VStack(spacing: 0) {
+                        ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                            metricRow(row.title, value: row.value)
+                            if index < rows.count - 1 {
+                                Divider().padding(.vertical, 6)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Wraps standalone panel text in a full-width, vertically padded combined row so it grows
+    /// cleanly at every Dynamic Type size and its accessibility frame stays larger than its
+    /// unscaled font metrics under iPhone partial-detent floating sheet scaling.
+    @ViewBuilder private func panelTextRow<Content: View>(
+        isHeader: Bool = false,
+        @ViewBuilder _ content: () -> Content
+    ) -> some View {
+        let row = HStack(spacing: 0) {
+            content()
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, textClipPad)
+        .accessibilityElement(children: .combine)
+        if isHeader {
+            row.accessibilityAddTraits(.isHeader)
+        } else {
+            row
+        }
+    }
+
+    private func sectionCard<Content: View>(
+        title: String? = nil,
+        id: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        return VStack(alignment: .leading, spacing: 10) {
+            if let title {
+                panelTextRow(isHeader: true) {
+                    Text(title)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.primary)
+                }
+            }
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(Self.cardFill, in: shape)
+        .overlay {
+            if reduceTransparency {
+                shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(id)
+    }
+
+    @ViewBuilder private func summaryHeader(_ s: ContextPanelLayout.Summary) -> some View {
+        let tokensLine = s.maximum > 0
+            ? "\(s.used.formatted()) of \(s.maximum.formatted()) tokens"
+            : "\(s.used.formatted()) tokens"
+        let percentLine = "\(s.percent)% used"
+        let tint = ContextRingStyle.labelTint(for: s.percent)
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(percentLine)
+                    .font(.headline.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(tint)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(tokensLine)
+                    .font(.subheadline)
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(tokensLine)
+                    .font(.headline)
+                    .monospacedDigit()
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Text(percentLine)
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(tint)
+                    .fixedSize()
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private func usageBar(segments: [ContextPanelLayout.Segment], fallbackPercent: Int) -> some View {
+        GeometryReader { geo in
+            HStack(spacing: 1) {
+                if !segments.isEmpty {
+                    let available = max(0, geo.size.width - CGFloat(max(0, segments.count - 1)))
+                    ForEach(segments) { s in
+                        Rectangle()
+                            .fill(color(for: s.id))
+                            .frame(width: max(2, available * s.share))
+                    }
+                } else if fallbackPercent > 0 {
+                    let fill = ContextRingStyle.fillFraction(for: fallbackPercent)
+                    Rectangle()
+                        .fill(barFallbackTint(fallbackPercent))
+                        .frame(width: max(2, geo.size.width * fill))
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .frame(height: 12)
+        .clipShape(.capsule)
+        .background(Color(.tertiarySystemFill), in: .capsule)
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder private func categoryRow(_ c: ContextCategory) -> some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 8) {
+                    Circle().fill(color(for: c.id)).frame(width: 10, height: 10).accessibilityHidden(true)
+                    Text(c.label)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text(c.tokens.formatted())
+                    .font(.subheadline)
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 18)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+        } else {
+            HStack(spacing: 8) {
+                Circle().fill(color(for: c.id)).frame(width: 10, height: 10).accessibilityHidden(true)
+                Text(c.label)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Text(c.tokens.formatted())
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    @ViewBuilder private func metricRow(_ title: String, value: String) -> some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(value)
+                    .font(.subheadline)
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+        } else {
+            HStack(spacing: 8) {
+                Text(title)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Text(value)
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private func chromeGlyph(_ systemName: String) -> some View {
+        Image(systemName: systemName)
+            .font(.body.weight(.semibold))
+            .foregroundStyle(.primary)
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .accessibilityHidden(true)
+    }
+
+    private func reload() async {
+        guard !loading else { return }
+        loading = true
+        defer { loading = false }
+        error = nil
+        // A gateway that doesn't serve the breakdown returns no error here: the unavailable card says enough.
+        let failure = await chat.refreshUsageAndContext()
+        guard !Task.isCancelled, let failure, !(failure is CancellationError) else { return }
+        self.error = failure.localizedDescription
+    }
+
+    private func barFallbackTint(_ pct: Int) -> Color {
+        switch ContextRingStyle.level(for: pct) {
+        case .critical: return .red
+        case .warning: return .orange
+        case .quiet: return Color.vory
+        }
+    }
+
+    private func color(for id: String) -> Color {
+        switch id {
         case "system", "system_prompt": return .blue
         case "tools": return .purple
         case "skills": return .teal
@@ -341,6 +916,38 @@ struct ContextBreakdownSheet: View {
         case "conversation", "messages": return .orange
         case "free": return Color(.systemFill)
         default: return .gray
+        }
+    }
+
+    private static func sessionRows(_ u: Usage) -> [(title: String, value: String)] {
+        var rows: [(title: String, value: String)] = [
+            ("Input tokens", (u.input ?? 0).formatted()),
+            ("Output tokens", (u.output ?? 0).formatted()),
+        ]
+        if let r = u.reasoning, r > 0 { rows.append(("Reasoning tokens", r.formatted())) }
+        rows.append(("Model calls", "\(u.calls ?? 0)"))
+        if let c = u.compressions, c > 0 { rows.append(("Compressions", "\(c)")) }
+        if let p = u.cacheHitPct { rows.append(("Cache hit", "\(p)%")) }
+        if let cost = u.costUsd {
+            let suffix = u.costStatus == "estimated" ? " (est.)" : ""
+            rows.append(("Cost", String(format: "$%.4f%@", cost, suffix)))
+        }
+        return rows
+    }
+}
+
+private struct ContextChromeSurface<S: InsettableShape>: ViewModifier {
+    var shape: S
+    var reduceTransparency: Bool
+    var fill: Color
+
+    func body(content: Content) -> some View {
+        if reduceTransparency {
+            content.background(
+                shape.fill(fill).overlay(shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 1))
+            )
+        } else {
+            content.glassEffect(.regular.interactive(), in: shape)
         }
     }
 }

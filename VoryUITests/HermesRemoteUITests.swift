@@ -24,13 +24,14 @@ final class VoryUITests: XCTestCase {
         let h = XCTAttachment(string: app.debugDescription); h.name = "\(name)-hierarchy"; h.lifetime = .keepAlways; add(h)
     }
 
-    /// Opens a Settings row (`settings.row.<id>`) without letting the floating tab bar eat the tap.
+    /// Opens a row of Settings or of More (`settings.row.<id>`) without letting the floating tab bar eat the tap.
     /// XCUITest taps the centre of an element; a row scrolled under the bar is "hittable" yet the tap lands on
     /// the bar and switches tab. So scroll until the whole row is above the bar, tap, and check Settings is still
     /// the selected tab afterwards.
-    private func openSettingsRow(_ id: String, file: StaticString = #filePath, line: UInt = #line) {
+    @MainActor private func openSettingsRow(_ id: String, file: StaticString = #filePath, line: UInt = #line) {
         let row = app.descendants(matching: .any)["settings.row.\(id)"].firstMatch
-        let tab = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tab.' AND label == 'Settings'")).firstMatch
+        let tab = app.appTab("settings", title: "Settings", timeout: 5)
+        XCTAssertTrue(app.goToPage(with: id), "no More page for \(id). \(hittableSummary())", file: file, line: line)
         XCTAssertTrue(row.waitForExistence(timeout: 15), "settings.row.\(id) missing. \(hittableSummary())", file: file, line: line)
         let window = app.windows.firstMatch.frame
         func drag(from y0: CGFloat, to y1: CGFloat) {
@@ -40,16 +41,16 @@ final class VoryUITests: XCTestCase {
         var clear = false
         for _ in 0..<10 {
             let f = row.frame
-            let barTop = tab.exists ? tab.frame.minY : window.maxY
+            let barTop = (tab?.exists == true && (tab?.frame.minY ?? 0) > window.midY) ? tab!.frame.minY : window.maxY
             // Whole row above the bar (with a margin) and below the status/navigation area.
             if f.maxY < barTop - 12 && f.minY > window.minY + 110 { clear = true; break }
             if f.minY <= window.minY + 110 { drag(from: 0.3, to: 0.6) }   // row too high: scroll down
             else { drag(from: 0.6, to: 0.3) }                              // row under the bar: scroll up
         }
-        XCTAssertTrue(clear, "settings.row.\(id) could not be scrolled clear of the tab bar (row \(row.frame), bar top \(tab.frame.minY)). \(hittableSummary())", file: file, line: line)
+        XCTAssertTrue(clear, "settings.row.\(id) could not be scrolled clear of the tab bar (row \(row.frame), bar top \(tab?.frame.minY ?? -1)). \(hittableSummary())", file: file, line: line)
         row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         // The tap must not have been taken by the tab bar.
-        if tab.exists, !tab.isSelected {
+        if let tab, tab.exists, !tab.isSelected {
             XCTFail("tap intercepted by tab bar: Settings is no longer the selected tab after tapping settings.row.\(id). \(hittableSummary())", file: file, line: line)
         }
     }
@@ -72,14 +73,17 @@ final class VoryUITests: XCTestCase {
 
     /// The tab bar must not hide the last row of a long list: Settings, scrolled to the very end, keeps its
     /// last row above the floating bar. Needs a saved gateway (the previous test leaves one) so the app is past onboarding.
+    @MainActor
     func testLastSettingsRowClearsTheTabBar() throws {
-        let settingsTab = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tab.' AND label == 'Settings'")).firstMatch
-        try XCTSkipUnless(settingsTab.waitForExistence(timeout: 45), "no tab bar: app is on onboarding, no saved gateway")
+        guard let settingsTab = app.appTab("settings", title: "Settings", timeout: 45) else {
+            throw XCTSkip("NOT TESTED: no tab bar: app is on onboarding, no saved gateway")
+        }
         for _ in 0..<2 where !settingsTab.isSelected {
             settingsTab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
             _ = XCTWaiter().wait(for: [expectation(for: NSPredicate(format: "isSelected == true"), evaluatedWith: settingsTab)], timeout: 5)
         }
         XCTAssertTrue(settingsTab.isSelected, "Settings did not become the selected tab")
+        _ = app.goToPage(with: "about")
         let last = app.descendants(matching: .any)["settings.row.about"].firstMatch
         // A SwiftUI List renders lazily: the last row does not exist until it is scrolled near.
         for _ in 0..<14 {
@@ -165,8 +169,8 @@ final class VoryUITests: XCTestCase {
         return (u, t, user, pw)
     }
 
-    func testOnboardingConnectChatAndSettings() throws {
-        guard let cfg = env else { throw XCTSkip("HERMES_E2E settings not found: \(envDiagnosis)") }
+    @MainActor func testOnboardingConnectChatAndSettings() throws {
+        guard let cfg = env else { throw XCTSkip("NOT TESTED: HERMES_E2E settings not found: \(envDiagnosis)") }
         shot("01-onboarding")
         // A fresh install opens on the first screen (Get Started / Restore from iCloud), then the
         // tour; both stand between it and the gateway form.
@@ -248,20 +252,16 @@ final class VoryUITests: XCTestCase {
         shot("06-conversation")
 
         // Back out of the chat: the tab bar is hidden while a conversation is open.
-        let back = app.buttons["chat.back"].firstMatch
-        if back.waitForExistence(timeout: 5) { back.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+        if let back = app.appBack(timeout: 5) { back.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
 
-        // Settings
-        // The tab bar is our own overlay; each slot is tagged tab.<name> and carries the selected trait.
-        // Tap by identifier and prove the tab is selected before looking at its page.
-        let settingsTab = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tab.' AND label == 'Settings'")).firstMatch
-        XCTAssertTrue(settingsTab.waitForExistence(timeout: 15), "tab.settings missing. \(screenSummary())")
+        // Settings / More tab
+        let settingsTab = try XCTUnwrap(app.appTab("settings", title: "Settings", timeout: 15), "Settings tab missing. \(screenSummary())")
         let selected = NSPredicate(format: "isSelected == true")
         for _ in 0..<2 where !settingsTab.isSelected {
             settingsTab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
             _ = XCTWaiter().wait(for: [expectation(for: selected, evaluatedWith: settingsTab)], timeout: 5)
         }
-        XCTAssertTrue(settingsTab.isSelected, "Settings tab (\(settingsTab.identifier)) did not become selected. \(screenSummary())")
+        XCTAssertTrue(settingsTab.isSelected, "Settings tab (\(settingsTab.label)) did not become selected. \(screenSummary())")
         shot("07-settings")
         openSettingsRow("tools")
         // Tools lists toolsets as Toggle rows, each tagged tool.toggle.<name> (some may be off). SwiftUI can merge
@@ -269,7 +269,7 @@ final class VoryUITests: XCTestCase {
         let anyToggle = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tool.toggle.'")).firstMatch
         XCTAssertTrue(anyToggle.waitForExistence(timeout: 30), "Tools page has no tool.toggle.* rows. \(hittableSummary())")
         shot("08-tools")
-        goBack()
+        app.backToSettings()
         openSettingsRow("config")
         // "general" is the first category; approvals.* is further down and off-screen on a long list.
         // The Config page lists the schema's categories and humanised field names ("General", "Command Allowlist", ...);

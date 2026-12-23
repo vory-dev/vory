@@ -2,6 +2,7 @@ import XCTest
 
 /// Settings › About says where the source code is and under which license, as a link row. A
 /// screenshot of the row is kept. HERMES_E2E_BUNDLE=com.vorantx.vory.demo drives the demo copy.
+@MainActor
 final class AboutSourceUITests: XCTestCase {
     private var app: XCUIApplication!
 
@@ -55,9 +56,10 @@ final class AboutSourceUITests: XCTestCase {
         }
         app.launch()
         if hittable(app.buttons.matching(identifier: "settings.row.about"), timeout: 5) == nil,
-           let tab = hittable(app.buttons.matching(identifier: "tab.settings"), timeout: 20) {
+           let tab = app.appTab("settings", title: "Settings", timeout: 20) {
             tab.tap()
         }
+        _ = app.goToPage(with: "about")
         guard let about = scrolledTo(app.buttons.matching(identifier: "settings.row.about")) else { shot("about-no-row"); return XCTFail("no About row") }
         about.tap()
         // A link or a button, depending on how the list exposes it.

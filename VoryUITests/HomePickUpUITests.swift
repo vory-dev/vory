@@ -30,7 +30,7 @@ final class HomePickUpUITests: XCTestCase {
     private func any(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
 
     private func launch() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"].flatMap { $0.isEmpty ? nil : $0 } ?? "com.vorantx.vory.demo"
         app = XCUIApplication(bundleIdentifier: bundle)
         // Every bot's chats on Home, so another bot's Bot Chat is in Pick up.
@@ -46,21 +46,20 @@ final class HomePickUpUITests: XCTestCase {
         for at in [0.2, 0.5, 1.0, 2.0] {
             let wait = at - Date().timeIntervalSince(opened)
             if wait > 0 { Thread.sleep(forTimeInterval: wait) }
-            let seen = ["chat.header", "morph.bar", "page.back", "chat.back", "chat.dock"].filter { any($0).exists }
+            let seen = ["chat.header", "chat.titlePill", "morph.bar", "page.back", "chat.back", "BackButton", "chat.dock"].filter { any($0).exists }
             // The pill reads "Chat info: <title>, <subtitle>".
-            let pill = any("chat.header").buttons.matching(NSPredicate(format: "label BEGINSWITH 'Chat info: '")).firstMatch
+            let pill = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Chat info: '")).firstMatch
             let label = pill.exists ? pill.label : ""
             let stand = label.hasPrefix("Chat info: New chat")
             mark("\(name) +\(at) s: \(seen.joined(separator: " ")) [\(label)]")
             shot("c378-\(name)-\(at)")
             XCTAssertFalse(stand, "\(name): the header read New chat at +\(at) s")
-            if at >= 1.0 { XCTAssertTrue(any("chat.header").exists, "\(name): no chat bar at +\(at) s") }
+            if at >= 1.0 { XCTAssertTrue(any("chat.header").exists || any("chat.titlePill").exists, "\(name): no chat bar at +\(at) s") }
         }
     }
 
     private func openFromHome(_ fragment: String, _ name: String) {
-        let home = any("tab.dashboard")
-        XCTAssertTrue(home.waitForExistence(timeout: 10), "no Home tab")
+        guard let home = app.appTab("dashboard", title: "Home", timeout: 10) else { return XCTFail("no Home tab") }
         home.tap()
         XCTAssertTrue(app.staticTexts["Pick up where you left off"].firstMatch.waitForExistence(timeout: 20), "no Pick up card")
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", fragment)).firstMatch
@@ -72,8 +71,8 @@ final class HomePickUpUITests: XCTestCase {
     }
 
     private func back() {
-        for id in ["page.back", "chat.back"] where any(id).exists && any(id).isHittable {
-            any(id).tap(); sleep(2); return
+        if let b = app.appBack(timeout: 5) {
+            b.tap(); sleep(2); return
         }
     }
 
@@ -108,8 +107,7 @@ final class HomePickUpUITests: XCTestCase {
     /// described button a finger and VoiceOver can reach.
     func testHomePickUpAuditClean() throws {
         try launch()
-        let home = any("tab.dashboard")
-        XCTAssertTrue(home.waitForExistence(timeout: 10), "no Home tab")
+        let home = try XCTUnwrap(app.appTab("dashboard", title: "Home", timeout: 10), "no Home tab")
         home.tap()
         let card = app.staticTexts["Pick up where you left off"].firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 20), "no Pick up card")
@@ -137,13 +135,12 @@ final class HomePickUpUITests: XCTestCase {
     /// on Chats over the first, Back goes to the first with its bar, and Back again to Home.
     func testAChatFromHomeOverAnOpenChatGoesBackThroughIt() throws {
         try launch()
-        let chats = any("tab.chats")
-        XCTAssertTrue(chats.waitForExistence(timeout: 10), "no Chats tab")
+        let chats = try XCTUnwrap(app.appTab("chats", title: "Chats", timeout: 10), "no Chats tab")
         chats.tap()
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "nightly export")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 20), "no nightly export chat in the list")
         row.tap()
-        XCTAssertTrue(any("chat.header").waitForExistence(timeout: 10), "the first chat has no chat bar")
+        XCTAssertNotNil(app.chatHeaderFrame(timeout: 10), "the first chat has no chat bar")
         sleep(2)
         shot("c386-1-first-chat")
         // What the Overview widget opens: Home, with the chat left open on Chats.
@@ -152,7 +149,7 @@ final class HomePickUpUITests: XCTestCase {
         sleep(1)
         openFromHome("Disk cleanup", "over")
         back()
-        let first = any("chat.header").buttons.matching(NSPredicate(format: "label CONTAINS[c] 'nightly export'")).firstMatch
+        let first = app.buttons.matching(NSPredicate(format: "identifier == 'chat.titlePill' AND label CONTAINS[c] 'nightly export'")).firstMatch
         let onFirst = first.waitForExistence(timeout: 5)
         mark("over back: \(onFirst ? "on the first chat" : "not on the first chat")")
         shot("c386-2-first-again")

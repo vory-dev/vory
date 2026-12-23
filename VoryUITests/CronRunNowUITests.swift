@@ -1,6 +1,6 @@
 import XCTest
 
-/// Settings › Scheduled Tasks › a task › Run now, pressed twice in quick succession: the button
+/// Settings › More › Scheduled Tasks › a task › Run now, pressed twice in quick succession: the button
 /// reads Running… at once and is off while the gateway runs the task, the gateway is asked for
 /// one run, not two, and a confirmation follows; pressed while the task already runs, the
 /// gateway's refusal reads as plain words. Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN
@@ -77,16 +77,17 @@ final class CronRunNowUITests: XCTestCase {
         return try XCTUnwrap(count, "the mock gateway did not say how many runs it was asked for")
     }
 
-    func testRunNowPressedTwiceShowsRunningAndAsksForOneRun() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+    @MainActor func testRunNowPressedTwiceShowsRunningAndAsksForOneRun() throws {
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = false
         launch(url: url, token: token)
 
-        if hittable(app.buttons.matching(identifier: "settings.row.cron"), timeout: 8) == nil,
-           let tab = hittable(app.buttons.matching(identifier: "tab.settings"), timeout: 20) {
+        if !app.waitForSettingsRoot(timeout: 8),
+           let tab = app.appTab("settings", title: "Settings", timeout: 20) {
             tab.tap()
         }
-        // The Hermes rows are off until the gateway is connected.
+        guard app.goToPage(with: "cron") else { shot("cron-no-more"); return XCTFail("no More page") }
+        // More's rows are off until the gateway is connected.
         let rowQuery = app.buttons.matching(identifier: "settings.row.cron")
         guard let row = scrolledTo(rowQuery) else { shot("cron-no-row"); return XCTFail("no Scheduled Tasks row") }
         wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: row)], timeout: 60)

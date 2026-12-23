@@ -7,6 +7,7 @@ import VoryCore
 /// a reason, archive for a yes), reassign, priority, comment, stop the worker, delete. The
 /// detail sheet has the body, the comments, the runs and the worker's log.
 struct KanbanView: View {
+    let rt: GatewayRuntime?
     /// Pushed from Settings rather than living on a tab: it is on screen when it appears.
     var embedded = false
 
@@ -27,12 +28,12 @@ struct KanbanView: View {
     @State private var notice: String?
     @State private var appeared = false
 
-    private var store: KanbanStore? { model.runtime?.kanban }
+    private var store: KanbanStore? { rt?.kanban }
     private var column: KanbanStatus { KanbanStatus(rawValue: columnRaw) ?? .ready }
     private var active: Bool { embedded ? appeared : model.selectedTab == .kanban }
     /// The Board tab's root under the phone's morph bar, which draws New Task.
     private var barDrawsNew: Bool { MorphTopBar.active(model) && barTab == .kanban }
-    /// Pushed from Settings › Board with one board: its own bar goes to the morph bar's Back, and the
+    /// Pushed from Settings › More › Board with one board: its own bar goes to the morph bar's Back, and the
     /// bar draws its options and New Task beside it, in the one morph as the page comes in (#435).
     /// With several boards the page keeps its own bar (its board picker), and its items with it.
     private var pushedUnderBar: Bool { MorphTopBar.active(model) && barTab != .kanban && !(embedded && (store?.boards.count ?? 0) > 1) }
@@ -40,7 +41,7 @@ struct KanbanView: View {
     var body: some View {
         Group {
             if let store { content(store) } else {
-                ContentUnavailableView("No gateway", systemImage: "antenna.radiowaves.left.and.right.slash", description: Text("Connect a gateway in Settings to see its board."))
+                ContentUnavailableView("No gateway", systemImage: "antenna.radiowaves.left.and.right.slash", description: Text("Connect a gateway in \(StockBars.usesMore(isDuo: model.isDuo) ? "More" : "Settings") to see its board."))
             }
         }
         .navigationTitle(store?.selectedBoardMeta?.displayName ?? "Board")
@@ -55,7 +56,8 @@ struct KanbanView: View {
         #endif
         .onAppear { appeared = true }
         .onDisappear { appeared = false }
-        .task(id: active) { await follow() }
+        // Again once the gateway has said that it has a board: until then there is nothing to read, and no live socket.
+        .task(id: [active, store?.isPresent == true]) { await follow() }
         .reloadable { await store?.refresh() }
         .onChange(of: model.pageRequest) { _, r in
             guard barDrawsNew, let r else { return }
@@ -75,9 +77,9 @@ struct KanbanView: View {
             MorphPageAction(id: "board.new", symbol: "plus", label: "Add task", enabled: store?.isPresent == true) { showNew = true },
         ], on: pushedUnderBar)
         .sheet(item: $detailTask) { t in
-            KanbanTaskSheet(taskID: t.id, onOpenChat: { sid, profile in detailTask = nil; openChat(sid, profile: profile) }).sheetFrame(.wide).withAppModel()
+            KanbanTaskSheet(store: store, taskID: t.id, onOpenChat: { sid, profile in detailTask = nil; openChat(sid, profile: profile) }).sheetFrame(.wide).withAppModel()
         }
-        .sheet(isPresented: $showNew) { KanbanNewTaskSheet { warning in if let warning { notice = warning } }.sheetFrame().withAppModel() }
+        .sheet(isPresented: $showNew) { KanbanNewTaskSheet(rt: rt) { warning in if let warning { notice = warning } }.sheetFrame().withAppModel() }
         .alert(ask?.title ?? "", isPresented: Binding(get: { ask?.asksForText == true }, set: { if !$0 { ask = nil } }), presenting: ask) { a in
             TextField(a.placeholder, text: $answer)
             Button(a.verb) { Task { await answerAsk(a) } }
@@ -157,7 +159,7 @@ struct KanbanView: View {
                 Label("Live", systemImage: "dot.radiowaves.left.and.right").font(.caption2).foregroundStyle(.secondary)
                     .padding(.horizontal, 8).padding(.vertical, 4).background(.thinMaterial, in: .capsule).padding(12)
                     // Above the floating tab bar, which otherwise covered it on the phone.
-                    .padding(.bottom, Self.liveCapsuleLift(hidden: model.tabBarHidden || model.tabBarVertical, in: windowGeometry))
+                    .padding(.bottom, Self.liveCapsuleLift(hidden: model.tabBarHidden || model.tabBarVertical || StockBars.enabled, in: windowGeometry))
                     .accessibilityLabel("Live updates on")
             }
         }
@@ -243,9 +245,11 @@ struct KanbanView: View {
                 Button { Task { await store?.nudge() } } label: { Label("Nudge Dispatcher", systemImage: "hare") }
                 Button { Task { await store?.refresh() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
             } label: { Label("Board options", systemImage: "ellipsis.circle") }
+            // At the Board tab's root under the morph bar this one is hidden, and the bar's own has the name.
+            .accessibilityIdentifier(barDrawsNew ? "" : "board.options")
             }
             // The Board tab's root under the morph bar: the bar draws New Task. Pushed from
-            // Settings › Board the bar draws it too, beside its Back (#426, #435).
+            // Settings › More › Board the bar draws it too, beside its Back (#426, #435).
             if !barDrawsNew && !pushedUnderBar {
             Button { showNew = true } label: { Label("Add task", systemImage: "plus") }
                 .disabled(store?.isPresent != true)
@@ -334,7 +338,7 @@ struct KanbanView: View {
     }
 
     private func openChat(_ storedID: String, profile: String?) {
-        model.pendingRoute = PendingRoute(connectionID: model.runtime?.connection.id, storedSessionID: storedID, profile: profile?.isEmpty == false ? profile : nil)
+        model.pendingRoute = PendingRoute(connectionID: rt?.connection.id, storedSessionID: storedID, profile: profile?.isEmpty == false ? profile : nil)
         model.selectedTab = .chats
     }
 
@@ -469,10 +473,11 @@ struct KanbanCardRow: View {
 
 /// A task on its own: facts, body, result, comments with a composer, runs with their log, history.
 struct KanbanTaskSheet: View {
+    /// The board the task is on.
+    let store: KanbanStore?
     var taskID: String
     var onOpenChat: (String, String?) -> Void
 
-    @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var detail: KanbanTaskDetail?
     @State private var error: String?
@@ -484,8 +489,6 @@ struct KanbanTaskSheet: View {
     @State private var titleDraft = ""
     @State private var editingBody = false
     @State private var bodyDraft = ""
-
-    private var store: KanbanStore? { model.runtime?.kanban }
 
     var body: some View {
         NavigationStack {
@@ -612,7 +615,7 @@ struct KanbanTaskSheet: View {
                         if run.isOpen { ProgressView().controlSize(.small) }
                     }
                 }
-                NavigationLink { KanbanLogView(taskID: t.id, live: t.isWorking) } label: { Label("Worker log", systemImage: "doc.plaintext") }
+                NavigationLink { KanbanLogView(store: store, taskID: t.id, live: t.isWorking) } label: { Label("Worker log", systemImage: "doc.plaintext") }
             }
             Section("Comments") {
                 ForEach(d.comments) { c in
@@ -667,9 +670,9 @@ struct KanbanTaskSheet: View {
 
 /// The worker's stdout and stderr, re-read every few seconds while the task runs.
 struct KanbanLogView: View {
+    let store: KanbanStore?
     var taskID: String
     var live: Bool
-    @Environment(AppModel.self) private var model
     @State private var log: KanbanLog?
     @State private var error: String?
 
@@ -699,17 +702,18 @@ struct KanbanLogView: View {
     }
 
     private func read() async {
-        guard let store = model.runtime?.kanban else { return }
+        guard let store else { return }
         do { log = try await store.log(taskID); error = nil } catch { self.error = KanbanStore.message(error) }
     }
 }
 
 /// A new task: title, body, the bot, priority, and whether it starts in triage.
 struct KanbanNewTaskSheet: View {
+    /// The gateway the task is made on.
+    let rt: GatewayRuntime?
     /// Called once made, with the dispatcher's warning when nothing would pick the task up.
     var onMade: (String?) -> Void
 
-    @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var title = ""
     @State private var body_ = ""
@@ -719,10 +723,10 @@ struct KanbanNewTaskSheet: View {
     @State private var busy = false
     @State private var error: String?
 
-    private var store: KanbanStore? { model.runtime?.kanban }
+    private var store: KanbanStore? { rt?.kanban }
     private var bots: [String] {
         var names = store?.assignees.map(\.name) ?? []
-        for p in model.runtime?.profiles ?? [] where !names.contains(p.name) { names.append(p.name) }
+        for p in rt?.profiles ?? [] where !names.contains(p.name) { names.append(p.name) }
         return names
     }
 
@@ -758,7 +762,7 @@ struct KanbanNewTaskSheet: View {
                         .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty || busy)
                 }
             }
-            .task { await store?.loadAssignees(); if assignee.isEmpty, let p = model.runtime?.selectedProfile, bots.contains(p) { assignee = p } }
+            .task { await store?.loadAssignees(); if assignee.isEmpty, let p = rt?.selectedProfile, bots.contains(p) { assignee = p } }
         }
     }
 

@@ -1,13 +1,57 @@
 import SwiftUI
 import VoryCore
 
+/// What a chat's page says in place of a chat it couldn't open.
+struct ChatNotOpened: Equatable {
+    var title = "Could not open chat"
+    var detail: String
+    /// The words say the chat may be on another gateway.
+    private(set) var maybeElsewhere = false
+
+    /// `why`: the error's own words. `gateway`: the name of the gateway that was asked. `stray`: the chat was asked for by a
+    /// notification that matches no saved gateway. `state`: that gateway's socket now, while it's the one in use. With no name
+    /// to give, the words stay the plain ones.
+    init(why: String, failure: ChatSession.OpenFailure?, gateway: String, stray: Bool, state: SocketState? = nil) {
+        detail = why
+        guard !gateway.isEmpty else { return }
+        if failure == .noSuchChat, stray {
+            title = "This chat isn't on \(gateway)"
+            detail = "The notification may be from a gateway that isn't saved on this device, or that has a different address here."
+            maybeElsewhere = true
+        } else if failure == .noAnswer, state?.failsThoughAnswered != true {
+            title = "Couldn't reach \(gateway)"
+            detail = "Check that the gateway is running and that this device can connect to it."
+        }
+    }
+
+    /// Whether the dock's banner shows beside these words: not the one that the gateway no longer has the chat, which would say
+    /// something else about the same thing.
+    func allows(banner: String) -> Bool { !maybeElsewhere || banner != ChatSession.goneBanner }
+
+    @MainActor var page: some View {
+        ContentUnavailableView(title, systemImage: "exclamationmark.triangle", description: Text(detail))
+    }
+}
+
 struct ConversationView: View {
     @Environment(AppModel.self) private var model
     var route: ChatRoute
+    /// This page stands in the Chats path, where a chat asked for from outside opens; not on Home's stack or a bot's.
+    var inChats = false
+    /// This page stands in the Chats split view's detail column (`ChatDetailStack`).
+    var inDetailColumn = false
 
     @State private var chat: ChatSession?
     @State private var loadError: String?
+    @State private var loadFailure: ChatSession.OpenFailure?
+    /// The gateway that was asked when there's no chat. Another one may be in use by the time the page is read.
+    @State private var loadAsked: GatewayConnection?
     @State private var showContext = false
+    #if os(iOS)
+    @State private var showBarContextPopover = false
+    /// Flips true only after the vertical strip's push or pop-back transition completes (`transitionCoordinator` gone).
+    @State private var duoStripSettled = false
+    #endif
     @State private var showProfile = false
     /// The whole model list, searchable (#401): "All Models…" in a model menu.
     @State private var choosingModel = false
@@ -27,16 +71,28 @@ struct ConversationView: View {
     /// The tab bar's height under the chat, when it is there at rest and runs along the bottom. At rest, not as it is now:
     /// the bar steps aside for the keyboard, and a reserve that went with it moved the dock ahead of the keyboard (#777).
     /// The dock rides the keyboard's inset up from this rest place instead (`ReplyBarRules.dockDistance`).
-    /// On the Duo, Apple's stock TabView handles its own bottom inset, so custom reserve is 0.
-    private var barReserve: CGFloat { !model.isDuo && !model.tabBarVertical && model.tabBarReservedAtRest ? VoryTabBar.reservedHeight(in: windowGeometry) : 0 }
+    /// On the Duo and with stock bars enabled, Apple's stock TabView handles its own bottom inset, so custom reserve is 0.
+    private var barReserve: CGFloat { !model.isDuo && !StockBars.enabled && !model.tabBarVertical && model.tabBarReservedAtRest ? VoryTabBar.reservedHeight(in: windowGeometry) : 0 }
     /// Open Duo held upright (`669×951`): Apple's stock horizontal navigation bar carries Back, compact bot identity,
     /// and More, and hides the stock bottom tab bar.
     private var duoUpright: Bool { model.isDuo && !model.tabBarVertical }
+    /// The Duo with its bars in the side strip (closed, open on its side or as a book, or a split-screen pane of it): the
+    /// chat's name stands in a glass pill, centered over the thread in a bar of its own (`DuoOpenPillTopBar`).
+    private var duoOpenPillBar: Bool { model.isDuo && model.tabBarVertical }
+    /// The open Duo upright's bar on an iPhone and in an iPad's narrow window, with Apple's bars on there (`StockBars`).
+    private var nonDuoStockChatBar: Bool { StockBars.chatHasBar(isDuo: model.isDuo, wide: wide) }
+    /// Apple's bar stands along the top of this chat.
+    private var stockHorizontalChatBar: Bool { duoUpright || nonDuoStockChatBar }
+    /// The chat's controls are in Apple's bar, along the top or at the Duo's side.
+    private var usesStockNavBar: Bool { model.isDuo || nonDuoStockChatBar }
     /// The fold of a partly open Duo across the window (a laptop pose): the dock moves up above
     /// it, with Apple's margin, when the keyboard has pushed it onto the fold, and while an open
     /// list (+, "/", "@") would reach across it from under the fold (Duo stage 2;
     /// `ReservedRegions.dockLift`).
     @Environment(\.reservedRegions) private var regions
+    /// The chat's own width class, read here at the presenter for the context panel's stock bar (ContextBreakdownSheet
+    /// `presenterRegularWidth`): inside the presented sheet the iPad can report compact.
+    @Environment(\.horizontalSizeClass) private var contextPresenterSizeClass
     /// The bottom of the dock's slot (window space), for the DEBUG readout. The lift is worked out from where the dock
     /// stands unlifted (`foldLift(keyboard:)`), never from where the lift has put it: measured lifted, the dock was off the
     /// fold, the lift went to 0 and it dropped back.
@@ -48,7 +104,7 @@ struct ConversationView: View {
     /// The header's bottom in the window: the stock horizontal bar on open Duo upright, the morph bar's chat row on
     /// a non-Duo narrow iPhone, or this view's own header elsewhere; 0 until measured.
     private var chatHeaderBottom: CGFloat {
-        if duoUpright {
+        if stockHorizontalChatBar {
             return windowGeometry.safeArea.top
         }
         if MorphTopBar.active(model) {
@@ -99,6 +155,14 @@ struct ConversationView: View {
     }
     #endif
     #endif
+    /// The More sheet's context panel: whether this chat sits in a regular-width window (iOS); always false on the Mac.
+    private var contextPresenterRegular: Bool {
+        #if os(iOS)
+        contextPresenterSizeClass == .regular
+        #else
+        false
+        #endif
+    }
     /// The floating header's height on iOS; the Mac's header is the window toolbar, outside the thread.
     #if os(macOS)
     @State private var headerHeight: CGFloat = 0
@@ -118,6 +182,16 @@ struct ConversationView: View {
     /// This page's own id, for the chat on screen (`AppModel.chatAppeared`, `chatGone`): across a fold two pages can
     /// show the same chat, and each speaks only for itself.
     @State private var pageID = UUID()
+    @Environment(\.pageTab) private var pageTab
+    /// The tab this page is on. The Duo gives its pages none. There the tab in front is the page's own: a page reports itself
+    /// only as it comes up or while it's on screen (`ConversationChatSwap`), and the Duo takes it down with its tab.
+    private var ownTab: AppModel.AppTab {
+        if pageTab == nil, !model.isDuo { Perf.note("chat page: no pageTab, and this isn't a Duo") }
+        return pageTab ?? model.selectedTab
+    }
+    /// Non-observed reference holding screen presence between `onAppear` and `onDisappear` so
+    /// lifecycle callbacks never mutate `@State` or invalidate the view and toolbar mid-push.
+    @State private var pageLifecycle = ConversationPageLifecycle()
     /// The window as it is now, for the keyboard the dock moves up by (see `WindowGeometry`).
     @Environment(\.windowGeometry) private var windowGeometry
     /// The Mac keeps the Chats page mounted behind the others (`macPageShown`, MainSplitView).
@@ -127,9 +201,14 @@ struct ConversationView: View {
     /// transcript does for itself: SwiftUI's own avoidance hands the inset to any scroll view in
     /// the dock (the command list) instead of lifting the dock, which left the composer under
     /// the keyboard.
-    @State private var sentInitial = false
-    @State private var voiceStarted = false
     @State private var confirming: ApprovalConfirm?
+    /// The "Ask in a New Chat" words (#875) are seeded once: after the person edits or clears
+    /// the composer it is theirs, even when `open()` runs again as the page comes back (#450).
+    @State private var seededPrefill = false
+    /// This route's chat, and what it begins with: a new one's, made once for all its pages, or the one New Chat put in here.
+    @State private var start: ChatStart?
+    /// New Chat put its chat into this page, or into the one before it when the page was made anew (#949).
+    private var hasNewChat: Bool { (start ?? ChatStarts.shared.kept(for: route))?.isNewChats == true }
     private var confirmTitle: String { confirming?.choice == "deny" ? "Deny this action?" : "Allow this action?" }
     /// Read where the bot's name shows, so a name saved on its card (#315) redraws the pill.
     @AppStorage(BotNames.storageKey) private var namesRaw = ""
@@ -140,8 +219,51 @@ struct ConversationView: View {
     /// Resolves an already-open chat synchronously on frame 0 so returning to or opening a warm chat
     /// never flashes a loading state or mutates toolbar items mid-push.
     private var resolvedChat: ChatSession? {
-        chat ?? route.storedID.flatMap { model.runtime?.chatForStored($0) }
+        if let chat { return chat }
+        if let kept = start ?? ChatStarts.shared.kept(for: route) { return kept.chat(on: model.runtime) }
+        return route.storedID.flatMap { model.runtime?.chatForStored($0) }
     }
+
+    /// Whether `/new` typed in `posted` is for this page to pass on: the page shows that chat, and is on screen on the tab
+    /// `front`. The same chat can be open on another tab too, and the chat that came up last isn't always the one in front,
+    /// since hidden tabs stay mounted (#938).
+    static func passesOnNew(from posted: Any?, chat: ChatSession, onScreen: Bool, on tab: AppModel.AppTab?, front: AppModel.AppTab) -> Bool {
+        onScreen && (posted as? ChatSession) === chat && (tab ?? front) == front
+    }
+
+    #if os(iOS)
+    /// Whether the context ring item is in the trailing set. On the vertical strip (the Duo closed, or open on its
+    /// side), a ring item that is in the trailing set on the push's first frame drops both the ring and More from the
+    /// strip, so there the ring joins only once the push settles. `duoStripSettled` is tracked only while
+    /// `model.tabBarVertical` (`trackSettlement` in `duoTabBarHider`), so in the open upright pose it never turns true:
+    /// gating on it alone would hide the ring for good there. Off the vertical strip the ring stays from frame 0.
+    /// Opening upright delivers false (`updateSettlementHandlers`), so folding back to the strip with this chat open
+    /// also brings the ring in one turn after the strip forms. Reset it only through the hider: a reset here alone
+    /// would leave the hider's last delivered value true, and the ring would not come back on the strip.
+    private var ringItemDeclared: Bool { !model.tabBarVertical || duoStripSettled }
+
+    private var duoTabBarHider: DuoTabBarHider {
+        let base = DuoTabBarHider(
+            active: (model.isDuo && !wide && !inDetailColumn) || nonDuoStockChatBar,
+            trackSettlement: model.isDuo && model.tabBarVertical,
+            onStripSettledChanged: { settled in
+                if duoStripSettled != settled {
+                    duoStripSettled = settled
+                }
+            }
+        )
+        #if DEBUG
+        return base.debugOnAppearanceStart {
+            DuoUsageMidPushHook.schedulePushLanding(
+                pushName: model.selectedTab.title,
+                resolveChat: { resolvedChat }
+            )
+        }
+        #else
+        return base
+        #endif
+    }
+    #endif
 
     var body: some View {
         let _ = Perf.tick("conversation-body")
@@ -160,7 +282,7 @@ struct ConversationView: View {
                     .navigationTitle(pageShown ? chat.title : model.selectedTab.title)
                     .toolbar(.hidden, for: .navigationBar)
                     #endif
-                    .sheet(isPresented: $showContext) { ContextBreakdownSheet(chat: chat).sheetFrame().withAppModel().modelConfirmationCover() }
+                    .sheet(isPresented: $showContext) { ContextBreakdownSheet(chat: chat, asPopover: false, presenterRegularWidth: contextPresenterRegular).sheetFrame().withAppModel().modelConfirmationCover() }
                     // "All Models…" from a model menu for this chat (#401); the bot card opens it itself while it is up.
                     .onChange(of: model.modelChooser?.id) { _, _ in
                         guard let r = model.modelChooser, r.chat === chat, !showProfile else { return }
@@ -171,30 +293,41 @@ struct ConversationView: View {
                     // Approve/Deny from the Live Activity or a notification, with "Confirm
                     // approvals" on: asked once more here, on the card it concerns.
                     .alert(confirmTitle, isPresented: confirmShown) { confirmButtons(chat: chat) } message: { confirmMessage(chat: chat) }
-                    .onChange(of: model.approvalConfirm, initial: true) { _, c in if let c, c.storedID == chat.storedID { confirming = c } }
+                    // By the page in the Chats path, where the chat opens for it: the same chat may be open on Home's stack
+                    // or a bot's too, and would ask a second time.
+                    .onChange(of: model.approvalConfirm, initial: true) { _, c in if inChats, let c, c.storedID == chat.storedID { confirming = c } }
                     .onAppear {
+                        pageLifecycle.isOnScreen = true
                         // On screen while one of its views is up: its re-attach gets the schedule and the line (#641).
                         chat.cameOnScreen()
-                        model.chatAppeared(chat, page: pageID); LocalNotifier.clearDelivered(for: chat.storedID)
+                        model.chatAppeared(chat, page: pageID, tab: ownTab, chatsRoute: inChats ? route : nil, isNewChats: hasNewChat)
+                        LocalNotifier.clearDelivered(for: chat.storedID)
                         Perf.stamp("notifications: cleared for \(chat.storedID) (chat shown)")
                     }
                     // What arrived for this chat while it was away is read now: its notifications
                     // leave Notification Center (a tester: "notifications won't stop even after
                     // attending to chat"). In a view of its own: read here, the items made the whole
                     // page run again on every streamed token.
-                    .background { ClearsDelivered(chat: chat) }
+                    .background {
+                        ClearsDelivered(chat: chat)
+                    }
                     .onReceive(NotificationCenter.default.publisher(for: .hermesNewChatRequested)) { n in
-                        guard model.visibleChatID == chat.storedID else { return }
-                        model.composeProfile = (n.userInfo?["profile"] as? String) ?? chat.profileName
-                        model.newChatRequest = UUID()
+                        guard Self.passesOnNew(from: n.object, chat: chat, onScreen: pageLifecycle.isOnScreen && pageShown,
+                                               on: pageTab, front: model.selectedTab) else { return }
+                        model.newChatRequest = .init(profile: (n.userInfo?["profile"] as? String) ?? chat.profileName)
                     }
                     .onDisappear {
+                        pageLifecycle.isOnScreen = false
                         Perf.stamp("pop: conversation disappeared")
+                        #if os(iOS)
+                        showBarContextPopover = false
+                        #endif
                         chat.wentOffScreen()
                         // Another page still shows this chat (across a fold): it stays on screen, with its edit and its bot.
                         guard !model.chatGone(chat, page: pageID) else { return }
                         // Leaving the chat ends an edit: its words stay as the chat's draft, to send as a new message.
                         chat.cancelEdit()
+                        takeUnsent(chat)
                         // Leaving a chat: back to the default bot, when one is chosen.
                         model.runtime?.returnToDefaultProfile()
                     }
@@ -221,7 +354,6 @@ struct ConversationView: View {
                     .sheet(isPresented: Binding(get: { mentionedBot != nil }, set: { if !$0 { mentionedBot = nil } })) {
                         if let b = mentionedBot { ProfileInfoSheet(chat: nil, profileName: b).sheetFrame().withAppModel() }
                     }
-                    .onChange(of: model.pendingRoute) { _, r in handle(route: r, chat: chat) }
                     // The morph prototype's Back, drawn outside the stack (MorphTopBar).
                     // The morph prototype's bar, drawn outside the stack, asks for the chat's actions
                     // here; only the chat the bar shows answers.
@@ -237,36 +369,40 @@ struct ConversationView: View {
                         case .close: model.runtime?.closeChat(chat); dismiss()
                         }
                     }
-                    .onAppear { handle(route: model.pendingRoute, chat: chat) }
                     // Whatever was typed survives leaving the chat: saved per session as it changes,
                     // restored when the chat opens, cleared by a send (the composer empties the text).
-                    .onChange(of: composerText) { _, t in ComposerDrafts.save(t, for: chat) }
+                    .onChange(of: composerText) { _, t in
+                        if !t.isEmpty { pageLifecycle.barIsCurrent = true }
+                        ComposerDrafts.save(t, for: chat)
+                    }
             } else if let loadError {
-                ContentUnavailableView("Could not open chat", systemImage: "exclamationmark.triangle", description: Text(loadError))
+                notOpened(loadError, loadFailure, on: loadAsked).page
             } else {
                 ProgressView("Opening…")
             }
         }
         #if os(iOS)
         // Applied on the outer destination container so safe-area edges never flip mid-push while `open()` resolves.
-        .ignoresSafeArea(.container, edges: model.tabBarVertical ? .top : [])
+        // Under the pill's bar the window's own top inset is kept; with none, what a hidden bar would add is ignored too.
+        .ignoresSafeArea(.container, edges: model.tabBarVertical && !(duoOpenPillBar && windowGeometry.safeArea.top > 0) ? .top : [])
         // On the iPhone Duo in every pose (`model.isDuo`), declare the navigation bar and stock toolbar items
         // on the outer destination view (outside `if let chat`) with matching `DuoStripItemID` identifiers and
         // `.duoAxisVerticalPreferred(model.tabBarVertical)`.
         // Tab bar visibility on single-column Duo poses (`!wide`) is driven by UIKit's stock `hidesBottomBarWhenPushed`
         // (`DuoTabBarHider`) instead of SwiftUI's `.toolbar(.hidden, for: .tabBar)` so the tab bar hides with the push
         // and returns interactively alongside the pop (including swipe back) with no post-pop delay or strip re-layout.
-        // On single-column Duo poses (`!wide`: closed Duo and open Duo upright), keep UIKit's own system
-        // back button (`BackButton`) rather than hiding it with a custom `.topBarLeading` item, so UIKit
+        // Where a chat is pushed (the closed Duo, and the open Duo upright outside the Chats page), keep UIKit's own
+        // system back button (`BackButton`) rather than hiding it with a custom `.topBarLeading` item, so UIKit
         // owns the edge swipe, content swipe (iOS 26+), and Back/More morph both ways natively.
-        // On wide Duo (`wide`, inside `ChatDetailStack` which hides the system back button beside the list),
-        // only provide a `.topBarLeading` Back item when the sidebar is hidden (`VerticalChatBar.showsBack`).
-        // Everywhere else (standard iPhones, iPad) the navigation bar stays hidden as before.
-        .navigationTitle(model.isDuo ? "" : (pageShown ? (resolvedChat?.title ?? route.title ?? "") : model.selectedTab.title))
-        .toolbar(model.isDuo ? .visible : .hidden, for: .navigationBar)
+        // On a wide Chats page (`inChats`, always the split) there is no Back: the split view's own Show Sidebar brings the
+        // list. On a wide Duo elsewhere a `.topBarLeading` Back item comes by the pane's place (`VerticalChatBar.showsBack`).
+        // Everywhere else (standard iPhones, iPad) the navigation bar stays hidden as before, unless Apple's bars are on
+        // there (`nonDuoStockChatBar`): then it is the open Duo upright's bar.
+        .navigationTitle(usesStockNavBar ? "" : (pageShown ? (resolvedChat?.title ?? route.title ?? "") : model.selectedTab.title))
+        .toolbar(usesStockNavBar ? .visible : .hidden, for: .navigationBar)
         .toolbar {
-            if model.isDuo {
-                if wide, VerticalChatBar.showsBack(barsVertical: model.tabBarVertical, wide: wide, paneMeasured: paneMeasured, paneMinX: paneMinX, safeLeading: windowGeometry.safeArea.leading) {
+            if usesStockNavBar {
+                if model.isDuo, wide, VerticalChatBar.showsBack(barsVertical: model.tabBarVertical, wide: wide, paneMeasured: paneMeasured, paneMinX: paneMinX, safeLeading: windowGeometry.safeArea.leading, sidebarButton: inChats) {
                     ToolbarItem(id: DuoStripItemID.leading, placement: .topBarLeading) {
                         Button { dismiss() } label: { Label("Back", systemImage: "chevron.left") }
                             .accessibilityLabel("Back")
@@ -274,16 +410,35 @@ struct ConversationView: View {
                     }
                     .duoAxisVerticalPreferred(model.tabBarVertical)
                 }
-                if duoUpright {
+                if stockHorizontalChatBar {
                     ToolbarItem(placement: .principal) {
                         if let activeChat = resolvedChat {
-                            DuoChatPrincipalHeader(chat: activeChat, onProfile: { showProfile = true }, onRename: { renaming = true })
+                            DuoChatPrincipalHeader(
+                                chat: activeChat,
+                                onProfile: { showProfile = true },
+                                onRename: { renaming = true },
+                                showsLargeContentViewer: nonDuoStockChatBar
+                            )
                         } else {
                             Text(route.title ?? "Chat")
                                 .font(.subheadline.weight(.semibold))
                                 .lineLimit(1)
                         }
                     }
+                }
+                // Upright, the ring is declared from frame 0 beside More, so that trailing set never changes
+                // mid-transition. On the vertical strip it joins only once the push settles (`ringItemDeclared`), and
+                // More stands alone until then. A pop keeps it, since nothing marks the strip unsettled while the page
+                // leaves the stack. Before the chat resolves the ring is unknown and disabled. An iPad has its ring in the
+                // message bar, in a narrow window too.
+                if ringItemDeclared, model.isDuo || ContextRingPlacement.current == .topBar {
+                    ToolbarItem(id: DuoStripItemID.context, placement: .topBarTrailing) {
+                        DuoContextToolbarButton(
+                            chat: resolvedChat,
+                            isPresented: $showBarContextPopover
+                        )
+                    }
+                    .duoAxisVerticalPreferred(model.tabBarVertical)
                 }
                 ToolbarItem(id: DuoStripItemID.trailing, placement: .topBarTrailing) {
                     DuoMoreToolbarButton(disabled: false) {
@@ -299,7 +454,13 @@ struct ConversationView: View {
                 .duoAxisVerticalPreferred(model.tabBarVertical)
             }
         }
-        .background(DuoTabBarHider(active: model.isDuo && !wide))
+        .background(duoTabBarHider)
+        // The open chat's row: a new chat's once it has an id, and the one opened while the Duo was closed.
+        .onChange(of: resolvedChat?.storedID, initial: true) { _, id in
+            guard inDetailColumn, model.isDuo else { return }
+            let row = ChatNavigation.selection(shown: id, was: model.chatSelectionID)
+            if model.chatSelectionID != row { model.chatSelectionID = row }
+        }
         #if DEBUG
         .background {
             if DuoMotionProbe.isOn {
@@ -312,7 +473,7 @@ struct ConversationView: View {
         .hidesTabBar()
         // The navigation bar is hidden, which switches off UIKit's edge-swipe back; put it back.
         .background(InteractivePopEnabler())
-        .task { await open() }
+        .task(id: openTry) { await open() }
     }
 
     /// The thread with its dock and header. On the phone both float over the thread (the text
@@ -403,14 +564,15 @@ struct ConversationView: View {
             // bar's inset on this iOS (see MainTabView), and the dock sat under the bar.
             dockPlace(chat)
         }
-            // On a non-Duo one-column layout MorphTopBar draws the chat's controls; on open Duo upright
-            // the stock horizontal navigation bar carries them; elsewhere (iPad, closed Duo, Duo side/book)
-            // this header draws over the thread.
-            .overlay(alignment: .top) { if !MorphTopBar.active(model) && !duoUpright { header(chat) } }
+            .modifier(DuoOpenPillTopBar(active: duoOpenPillBar) { duoStripTitleBar(chat) })
+            // On a non-Duo one-column layout MorphTopBar draws the chat's controls; on open Duo upright the stock horizontal
+            // navigation bar carries them; with the Duo's bars in the side strip (closed, on its side or as a book) the pill's
+            // bar above. Elsewhere (iPad) this header draws over the thread. With `nonDuoStockChatBar` it is as upright.
+            .overlay(alignment: .top) { if !MorphTopBar.active(model) && !stockHorizontalChatBar && !duoOpenPillBar { header(chat) } }
             // Voice mode runs out of sight under its pill, and in front on its own screen.
             .overlay(alignment: .top) {
                 if HandsFreeSession.shared.isActive(for: chat), HandsFreeSession.shared.minimized {
-                    HandsFreePill(chat: chat).padding(.top, headerHeight + 6).transition(.move(edge: .top).combined(with: .opacity))
+                    HandsFreePill(chat: chat).padding(.top, nonDuoStockChatBar ? 8 : headerHeight + 6).transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
             .fullScreenCover(isPresented: Binding(get: { HandsFreeSession.shared.isActive(for: chat) && !HandsFreeSession.shared.minimized },
@@ -420,43 +582,93 @@ struct ConversationView: View {
         #endif
     }
 
+    #if os(iOS)
+    /// The pill's bar on the Duo with its bars in the side strip: its height and bottom edge are the header's here (the
+    /// attach panel's cap, the Voice Mode pill).
+    private func duoStripTitleBar(_ chat: ChatSession) -> some View {
+        DuoStripTitlePill(chat: chat, onProfile: { showProfile = true }, onRename: { renaming = true })
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if $0 < 200 { headerHeight = $0 } }
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { headerBottom = $0 }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("chat.header")
+    }
+    #endif
+
     /// The header's Back: leaves the chat page.
     private func backFromHeader(_ chat: ChatSession) {
         dismiss()
     }
 
+    /// Moves on when the chat is asked for again and this page couldn't open it (`AppModel.openAgain`).
+    private var openTry: Int {
+        guard inChats, let id = route.storedID else { return 0 }
+        return model.openTries[id] ?? 0
+    }
+
     private func open() async {
-        guard let runtime = model.runtime else { loadError = "No gateway connected."; return }
+        if loadError != nil { loadError = nil }
+        guard let runtime = model.runtime else { couldNotOpen("No gateway connected."); return }
         do {
             // A read-only look at another bot's chat carries its bot on its own calls and leaves
             // the selected bot alone; a chat of ours selects its bot first.
             if !route.readOnly, let p = route.profile, !p.isEmpty, runtime.selectedProfile != p { runtime.selectedProfile = p }
+            // Both by a name of their own here: the page may be gone before this is through, and what it began still goes on.
+            let kept = self.start ?? ChatStarts.shared.kept(for: route)
+            let start = kept ?? (route.storedID == nil ? ChatStarts.shared.start(for: route, on: runtime) : nil)
+            if self.start == nil { self.start = start }
+            // "Start voice mode" (the intent, or the Mac's ⇧⌘V with no chat open) belongs to the new chat from its first page
+            // on: a page made anew has it too, Back ends it with the route, and no other chat finds it waiting (#936).
+            if kept == nil, let start { start.voiceAskedUntil = model.takeVoiceMode() }
+            var chat = self.chat
             // Stored chats return at once with the cached transcript and sync behind the header.
             // The chat keeps the bot it belongs to for as long as it is open, whatever is selected later.
-            if let sid = route.storedID { chat = try await runtime.openChat(storedID: sid, title: route.title, profile: route.profile) }
+            if let sid = route.storedID, start == nil {
+                chat = try await runtime.openChat(storedID: sid, title: route.title, profile: route.profile)
+            }
             // A new chat once, when its page first opens. This runs again each time the page comes back into view (Back
             // or a swipe from a Bot Chat opened over it): another new chat then took the place of the one written in,
-            // blank, which stayed only in the list (#450).
-            else if chat == nil {
-                let fresh = try await runtime.newChat(cwd: route.cwd)
-                // The compose sheet's model and reasoning level (#27), set before the chat shows
-                // and before its first message goes, so that message runs on them.
-                if let m = route.initialModel {
-                    do { try await fresh.setModel(provider: m.provider, model: m.model) } catch { fresh.banner = error.localizedDescription }
+            // blank, which stayed only in the list (#450). It runs on a page made anew too, which takes the same chat (#936).
+            else if chat == nil, let start {
+                let made = try await start.chat(for: route, on: runtime)
+                // Signed in again while it was being made, or another gateway in use by now: a page that's still there asks
+                // again on the connection in use, and one that's gone leaves the chat to the next (#936).
+                guard made.runtime === model.runtime else {
+                    if !Task.isCancelled { await open() }
+                    return
                 }
-                if let r = route.initialReasoning {
-                    do { try await fresh.setReasoning(r) } catch { fresh.banner = error.localizedDescription }
-                }
-                chat = fresh
+                chat = made
             }
-            if let chat, composerText.isEmpty, let draft = ComposerDrafts.load(for: chat) { composerText = draft }
+            if self.chat !== chat { self.chat = chat }
+            // The "Ask in a New Chat" words (#875): they sit in the composer, unsent, ahead of
+            // any draft (the route's words are the fresher ones), and they seed once.
+            if chat != nil, !seededPrefill, let prefill = route.prefillText, !prefill.isEmpty {
+                seededPrefill = true
+                composerText = prefill
+            }
+            // The draft is what this page last had, or that with words in front that came back while it was out of view (#924).
+            // One that doesn't end in this bar's words is another window's.
+            let mine = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let chat, composerText.isEmpty || chat.editingID == nil, let draft = ComposerDrafts.load(for: chat), draft != composerText,
+               draft.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix(mine) {
+                composerText = draft
+                // Words that still wait for the bar are in the draft too.
+                if !route.readOnly { chat.unsent = [] }
+            }
+            if let chat, composerQuote.isEmpty { composerQuote = ChatViewMemory.quote(for: chat) }
+            if !Task.isCancelled { pageLifecycle.barIsCurrent = true }
             // The compose sheet's model, when the gateway asks before it applies: the chat shows with the question, and
             // its voice mode and first message wait for the answer, so they run on the model the person chose (#27).
             // After Cancel, or a question dropped, they go on the chat's model, and the thread says so. Left before an
             // answer (this task is cancelled), nothing goes, and the next open asks again.
-            if let chat, route.initialModel != nil, !sentInitial, let asked = chat.pendingModelConfirmation {
+            if let chat, route.initialModel != nil, start?.hasBegun == false, let asked = chat.pendingModelConfirmation {
                 let used = await chat.modelConfirmationAnswer(asked)
                 if Task.isCancelled { return }
+                // Here too: signed in again before the answer, the page goes on with the chat as it's opened there.
+                guard chat.runtime === model.runtime else {
+                    self.chat = nil
+                    await open()
+                    return
+                }
                 if !used { chat.noteModelKept() }
             }
             #if DEBUG
@@ -467,36 +679,44 @@ struct ConversationView: View {
                 chat.stageAttachment(data: Data(pdf.utf8), name: name, kind: .pdf)
             }
             #endif
-            // Opened for "Start voice mode" (the intent, or the Mac's ⇧⌘V with no chat open):
-            // hands-free begins as soon as the chat exists.
-            if let chat, model.voiceModeRequested {
-                let wanted = model.voiceModeWanted
-                model.voiceModeRequested = false
-                if wanted { HandsFreeSession.shared.start(chat: chat) }
-            }
-            // The first message from the compose sheet goes out as soon as the chat exists.
-            if let chat, !sentInitial, let t = route.initialText, !t.isEmpty || !route.initialAttachments.isEmpty {
-                sentInitial = true
-                for a in route.initialAttachments {
-                    guard let u = a.localURL else { continue }
-                    if let data = await Task.detached(priority: .userInitiated, operation: { try? Data(contentsOf: u) }).value {
-                        await chat.stageAttachmentAsync(data: data, name: a.name, kind: a.kind)
-                        try? FileManager.default.removeItem(at: u)
-                    }
-                }
-                _ = await chat.send(t)
-                NotificationCenter.default.post(name: .hermesSessionsChanged, object: nil)
+            // Opened for "Start voice mode": hands-free begins as soon as the chat exists, and only while its page is there.
+            if let chat, !Task.isCancelled, start?.takeVoiceAsked() == true { HandsFreeSession.shared.start(chat: chat) }
+            // The first message from the compose sheet goes out as soon as the chat exists, whatever becomes of this page. Only
+            // over the connection in use: on another one it would be lost, so it stays for the page that opens the chat here.
+            // What comes back may be here before the page counts as on screen, and then nothing tells the page (#924).
+            if let chat, let start, chat.runtime === model.runtime, await !start.begin(route, in: chat), composerText.isEmpty, !Task.isCancelled {
+                composerText = chat.takeUnsent(into: "", quote: "", comingUp: true).words
             }
             // Opened for voice mode (the Chats page's mic, the sheet's Voice mode): hands-free
-            // begins once the first message, if any, is on its way, so the reply is spoken.
-            if let chat, route.startVoice, !voiceStarted {
-                voiceStarted = true
+            // begins once the first message, if any, is on its way, so the reply is spoken. Left meanwhile, it doesn't.
+            if let chat, route.startVoice, !Task.isCancelled, start?.takeVoice() == true {
                 // Not twice: a "Start voice mode" request may have started it a moment ago.
                 if !HandsFreeSession.shared.isActive(for: chat) { HandsFreeSession.shared.start(chat: chat) }
             }
         } catch {
-            loadError = error.localizedDescription
+            // Cancelled: the page went, or it tries again. The next run says how it ends.
+            if !Task.isCancelled { couldNotOpen(error.localizedDescription, ChatSession.OpenFailure(error), on: runtime.connection) }
         }
+    }
+
+    /// What the page says in place of a chat that couldn't be opened on this gateway.
+    private func notOpened(_ why: String, _ failure: ChatSession.OpenFailure?, on gateway: GatewayConnection?) -> ChatNotOpened {
+        let inUse = model.runtime.flatMap { $0.connection.id == gateway?.id ? $0 : nil }
+        return ChatNotOpened(why: why, failure: failure, gateway: gateway?.name ?? "",
+                             stray: inChats && route.storedID != nil && model.strayChat == route.storedID, state: inUse?.socketState)
+    }
+    /// The same for a chat whose attach failed; nil while there's something of the chat to show.
+    private func notOpened(_ chat: ChatSession) -> ChatNotOpened? {
+        guard let why = chat.resumeError, chat.items.isEmpty else { return nil }
+        return notOpened(why, chat.openFailure, on: chat.runtime.connection)
+    }
+
+    private func couldNotOpen(_ why: String, _ failure: ChatSession.OpenFailure? = nil, on gateway: GatewayConnection? = nil) {
+        loadError = why
+        loadFailure = failure
+        loadAsked = gateway
+        let newChats = hasNewChat ? start ?? ChatStarts.shared.kept(for: route) : nil
+        model.chatFailed(route, inChats: inChats, isNewChats: newChats != nil, bot: newChats?.bot(on: model.runtime?.connection.id))
     }
 
     // The thread, the dock, the header and the keyboard watcher live apart from the body: inside
@@ -505,19 +725,22 @@ struct ConversationView: View {
         #if os(macOS)
         // The dock is a bottom inset on the Mac: the thread needs no margins of its own.
         let (dockTopArg, fallback, top, fade, hdrBottom): (CGFloat, CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0, 0)
+        let stockTopBar = false
         #else
-        // On open Duo upright the stock horizontal navigation bar insets the thread natively.
+        // On the Duo a bar insets the thread natively: open upright the stock horizontal navigation bar; with its bars in
+        // the side strip (closed, on its side or as a book) the pill's. With `nonDuoStockChatBar` it is as upright.
         // Everywhere else, reserve space for the floating header until measured.
+        let stockTopBar = stockHorizontalChatBar || duoOpenPillBar
         let (dockTopArg, fallback, top, fade, hdrBottom) = (
             dockTop,
             dockHeight + windowGeometry.keyboardOverlap,
-            duoUpright ? 0 : headerHeight + windowGeometry.safeArea.top,
-            duoUpright ? 0 : ChatStyle.bandFade,
-            duoUpright ? 0 : headerBottom
+            stockTopBar ? 0 : headerHeight + windowGeometry.safeArea.top,
+            stockTopBar ? 0 : ChatStyle.bandFade,
+            stockTopBar ? 0 : headerBottom
         )
         #endif
         return TranscriptView(chat: chat, onEditMessage: editMessage, onOpenBot: { openBot($0, from: chat) }, onReply: reply,
-                       dockTop: dockTopArg, fallbackInset: fallback, topInset: top, headerBottom: hdrBottom, bandFade: fade)
+                       dockTop: dockTopArg, fallbackInset: fallback, topInset: top, keepsTopSafeArea: stockTopBar, headerBottom: hdrBottom, bandFade: fade)
             #if os(iOS)
             // The thread's margins (header above, dock and keyboard below) add up to a minimum
             // height. On a small phone with the keyboard up, or any phone with a tall card in
@@ -527,11 +750,14 @@ struct ConversationView: View {
             .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
             #endif
             .overlay {
-                if let e = chat.resumeError, chat.items.isEmpty {
-                    ContentUnavailableView("Could not open chat", systemImage: "exclamationmark.triangle", description: Text(e))
+                if let words = notOpened(chat) {
+                    words.page
                         // Centred in what is left above the composer and the keyboard.
                         .padding(.bottom, dockHeight + windowGeometry.keyboardOverlap)
                 }
+            }
+            .onChange(of: !chat.isResuming && chat.resumeError == nil, initial: true) { _, up in
+                if up, inChats { model.chatCameUp(route.storedID) }
             }
     }
 
@@ -565,6 +791,7 @@ struct ConversationView: View {
                 dock(chat).frame(maxWidth: wide ? ChatStyle.readingColumn : .infinity, alignment: .bottom)
                     .padding(.bottom, max(0, restDistance - keyboard) + lift)
                     .environment(\.chatHeaderBottom, chatHeaderBottom)
+                    .environment(\.dockLift, lift)
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { dockSlotBottom = $0 }
                     .onPreferenceChange(ComposerListReach.self) { listReach = $0 }
                     .onChange(of: listReach > 0) { _, open in if !open { liftHeldForList = false } }
@@ -576,12 +803,25 @@ struct ConversationView: View {
     }
     #endif
 
+    private func takeUnsent(_ chat: ChatSession) {
+        guard !route.readOnly, !chat.unsent.isEmpty, chat.editingID == nil, !chat.resending else { return }
+        let bar = chat.takeUnsent(into: composerText, quote: composerQuote, comingUp: !pageLifecycle.barIsCurrent)
+        composerText = bar.words
+        composerQuote = bar.quote
+    }
+
     private func dock(_ chat: ChatSession) -> some View {
-        BottomDock(chat: chat, text: $composerText, quote: $composerQuote, namespace: glassNamespace, readOnly: route.readOnly)
+        BottomDock(chat: chat, text: $composerText, quote: $composerQuote, namespace: glassNamespace, readOnly: route.readOnly, notOpened: notOpened(chat))
             // Demo mode's chats put the keyboard away after a send (#490: swiping it away was hard); the app's own
             // chats keep it up for the next message.
             .environment(\.composerFocusesAfterSend, !chat.runtime.connection.isDemo)
             .disabled(chat.resumeError != nil && chat.items.isEmpty)
+            // The message picked to answer, for a page made anew: the words are in `ComposerDrafts`.
+            .onChange(of: composerQuote) { _, q in ChatViewMemory.setQuote(q, for: chat) }
+            // Words that didn't go, from here or from a notification, and what a command gave back (#924). An edit in the bar
+            // ends first.
+            .onChange(of: chat.unsent, initial: true) { takeUnsent(chat) }
+            .onChange(of: chat.editingID != nil || chat.resending) { takeUnsent(chat) }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
                 if Self.keepsDockHeight($0, window: windowGeometry.bounds.height) { dockHeight = $0 }
             }
@@ -679,7 +919,31 @@ struct ConversationView: View {
 
     private func newChat() async {
         guard let runtime = model.runtime else { return }
-        do { chat = try await runtime.newChat() } catch { loadError = error.localizedDescription }
+        do {
+            let fresh = try await runtime.newChat()
+            let current = resolvedChat
+            let swap = ConversationChatSwap.decide(
+                pageOnScreen: pageLifecycle.isOnScreen,
+                currentAfterAwait: current.map(ObjectIdentifier.init),
+                fresh: ObjectIdentifier(fresh)
+            )
+            guard swap.onScreen != nil else { return }
+            showContext = false
+            #if os(iOS)
+            showBarContextPopover = false
+            #endif
+            if swap.offScreen != nil, let previous = current {
+                previous.wentOffScreen()
+                _ = model.chatGone(previous, page: pageID)
+            }
+            chat = fresh
+            // The route's chat from here on: a page made anew brought the one before back (#936).
+            let kept = start ?? ChatStarts.shared.start(for: route, on: runtime)
+            kept.put(fresh)
+            start = kept
+            fresh.cameOnScreen()
+            model.chatAppeared(fresh, page: pageID, tab: ownTab, chatsRoute: inChats ? route : nil, isNewChats: true)
+        } catch { loadError = error.localizedDescription }
     }
 
     #if os(macOS)
@@ -694,10 +958,108 @@ struct ConversationView: View {
         return parts.joined(separator: " · ")
     }
     #endif
+}
 
-    private func handle(route r: PendingRoute?, chat: ChatSession) {
-        guard let r, r.storedSessionID == chat.storedID else { return }
-        model.pendingRoute = nil
+/// Non-observed reference box tracking screen presence for a `ConversationView` instance without
+/// triggering SwiftUI view invalidations.
+@MainActor
+private final class ConversationPageLifecycle {
+    /// Off screen, the page has its reply bar's draft to take again as it comes up.
+    var isOnScreen = false { didSet { if !isOnScreen { barIsCurrent = false } } }
+    /// The reply bar is what the person left or wrote: the page has taken the chat's draft since it came up, or something was
+    /// written (#924).
+    var barIsCurrent = false
+}
+
+/// The iPhone Duo vertical strip's transition settlement: the strip declares the context ring only
+/// once a push or pop-back has settled (`ringItemDeclared`), so its `.topBarTrailing` item set never
+/// changes mid-transition.
+enum DuoStripTrailingGate {
+    /// Pure UIKit navigation-transition settlement tracker driven by `DuoTabBarHider.Controller`.
+    /// Ensures `settled` flips to `true` only after an appearance transition completes
+    /// (`transitionCoordinator` gone, `viewDidAppear` fired, top of stack, in a window), never
+    /// mid-push and never on a canceled interactive swipe, and resets when another controller
+    /// finishes pushing on top of this chat so a later pop back follows the exact same rule.
+    struct TransitionState: Equatable, Sendable {
+        var settled = false
+        var appeared = false
+        var pendingAppearanceCoordinator = false
+
+        nonisolated init() {}
+
+        nonisolated mutating func willAppear(hasScheduledCoordinator: Bool) {
+            appeared = false
+            pendingAppearanceCoordinator = hasScheduledCoordinator
+        }
+
+        nonisolated mutating func appearanceCoordinatorCompleted(cancelled: Bool) {
+            pendingAppearanceCoordinator = false
+            if cancelled {
+                appeared = false
+            }
+        }
+
+        nonisolated mutating func didAppear() {
+            appeared = true
+        }
+
+        nonisolated mutating func settleIfReady(
+            hasActiveCoordinator: Bool,
+            isTopInStack: Bool,
+            hasWindow: Bool
+        ) -> Bool {
+            guard !settled,
+                  appeared,
+                  !pendingAppearanceCoordinator,
+                  !hasActiveCoordinator,
+                  isTopInStack,
+                  hasWindow else {
+                return false
+            }
+            settled = true
+            return true
+        }
+
+        nonisolated mutating func didDisappear(
+            stillInStack: Bool,
+            isTopInStack: Bool,
+            hasActiveCoordinator: Bool
+        ) -> Bool {
+            if !stillInStack {
+                appeared = false
+                pendingAppearanceCoordinator = false
+                return false
+            }
+            guard !isTopInStack, !hasActiveCoordinator else {
+                return false
+            }
+            appeared = false
+            pendingAppearanceCoordinator = false
+            let wasSettled = settled
+            settled = false
+            return wasSettled
+        }
+    }
+}
+
+/// Pure lifecycle decision for replacing a conversation page's chat after `runtime.newChat()`
+/// completes: reads the active chat after the await, leaves teardown to `onDisappear` when the
+/// page has already left, and ensures overlapping New Chat calls take the intermediate chat off
+/// screen instead of leaking it.
+struct ConversationChatSwap<ID: Equatable & Sendable>: Equatable, Sendable {
+    var offScreen: ID?
+    var onScreen: ID?
+
+    nonisolated static func decide(
+        pageOnScreen: Bool,
+        currentAfterAwait: ID?,
+        fresh: ID
+    ) -> ConversationChatSwap {
+        guard pageOnScreen else {
+            return ConversationChatSwap(offScreen: nil, onScreen: nil)
+        }
+        let outgoing = (currentAfterAwait != fresh) ? currentAfterAwait : nil
+        return ConversationChatSwap(offScreen: outgoing, onScreen: fresh)
     }
 }
 
@@ -726,6 +1088,8 @@ struct BottomDock: View {
     var namespace: Namespace.ID
     /// Another bot's chat: a Read-only pill where the composer would be.
     var readOnly = false
+    /// What the page says in place of the chat, if it couldn't be opened.
+    var notOpened: ChatNotOpened?
     /// Under the composer, to the dock's bottom edge.
     static let bottomPadding: CGFloat = 8
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -742,11 +1106,11 @@ struct BottomDock: View {
                     ReattachRow(chat: chat)
                         .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
-                if let banner = chat.banner {
+                if let banner = chat.banner, notOpened?.allows(banner: banner) ?? true {
                     HStack {
-                        Text(banner).font(.footnote).lineLimit(3)
-                            .padding(.vertical, 12)
-                        Spacer()
+                        // All the width beside the button, and no Spacer: words that scroll want the width too, and would share it.
+                        BannerWords(words: banner, identifier: "chat.banner")
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         // A 44 pt square to hit, the glyph its usual size: the audit's smallest target, as Cancel editing's.
                         Button { chat.banner = nil } label: {
                             Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary).frame(width: 44, height: 44).contentShape(.rect)
@@ -842,8 +1206,7 @@ struct ReattachRow: View {
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
                                                   : AnyLayout(HStackLayout(spacing: 8))
         return layout {
-            Text(ChatSession.reattachFailedLine).font(.footnote).lineLimit(3)
-                .padding(.vertical, 12)
+            BannerWords(words: ChatSession.reattachFailedLine, identifier: "chat.reattach.words")
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button { chat.tryAgain() } label: {
                 Text("Try again").font(.footnote.weight(.semibold))
@@ -994,9 +1357,12 @@ struct ChatHeader: View {
     /// The chat list stands beside the chat (2026-10-28, #542: no Back then): the pane starts past the window's
     /// leading safe edge, the split's list column at its side. With that column hidden the pane runs from the edge.
     private var listBeside: Bool { wide && sideFrame.minX > windowGeometry.safeArea.leading + 1 }
-    /// Closed Duo and open Duo on its side or as a book: UIKit's vertical side strip carries stock Back and More,
-    /// while `messagesSide` draws only the bot face, name/status and `ChatBand` at top-left.
-    private var duoSide: Bool { model.tabBarVertical && VoryTabBar.statusStrip(windowGeometry.safeArea) != nil }
+    /// The Duo with its bars in the side strip: UIKit's vertical side strip carries stock Back and More, while
+    /// `messagesSide` draws only the bot face, name/status and `ChatBand` at top-left. The chat itself shows
+    /// `DuoStripTitlePill` there (`ConversationView.duoOpenPillBar`), so only the tour's chat card reaches this.
+    private var duoSide: Bool { model.tabBarVertical && StatusStrip.side(of: windowGeometry.safeArea) != nil }
+    @State private var showContextPopover = false
+    private var showsHeaderContextRing: Bool { ContextRingPlacement.current == .topBar }
     #else
     private var duoSide: Bool { false }
     #endif
@@ -1173,14 +1539,7 @@ struct ChatHeader: View {
             .accessibilityIdentifier("chat.titlePill")
             Spacer(minLength: 0)
             if showsActions {
-                Menu {
-                    ChatMenuItems(chat: chat, onProfile: onProfile, onRename: onRename, onContext: onContext, onNewChat: onNewChat, onClose: onClose)
-                } label: {
-                    Image(systemName: "ellipsis").font(.title3.weight(.semibold))
-                        .frame(width: 44, height: 44).glassEffect(.regular.interactive(), in: .circle)
-                }
-                .menuStyle(.button).buttonStyle(.plain)
-                .accessibilityIdentifier("chat.more")
+                headerTrailingActions
             } else {
                 Color.clear.frame(width: 44, height: 44)
             }
@@ -1199,6 +1558,44 @@ struct ChatHeader: View {
             try? await Task.sleep(for: .milliseconds(600))
             backFocused = true
         }
+    }
+
+    @ViewBuilder private var headerTrailingActions: some View {
+        #if os(iOS)
+        if showsHeaderContextRing {
+            HStack(spacing: 0) {
+                BarContextRingButton(chat: chat, fill: chat.contextFill, isPresented: $showContextPopover)
+                Menu {
+                    ChatMenuItems(chat: chat, onProfile: onProfile, onRename: onRename, onContext: onContext, onNewChat: onNewChat, onClose: onClose)
+                } label: {
+                    Image(systemName: "ellipsis").font(.title3.weight(.semibold))
+                        .frame(width: 44, height: 44).contentShape(.rect)
+                }
+                .menuStyle(.button).buttonStyle(.plain)
+                .accessibilityLabel("Chat options")
+                .accessibilityShowsLargeContentViewer { Label("Chat options", systemImage: "ellipsis") }
+                .accessibilityIdentifier("chat.more")
+            }
+            .frame(height: 44)
+            .glassEffect(.regular.interactive(), in: .capsule)
+        } else {
+            headerMoreCircle
+        }
+        #else
+        headerMoreCircle
+        #endif
+    }
+
+    private var headerMoreCircle: some View {
+        Menu {
+            ChatMenuItems(chat: chat, onProfile: onProfile, onRename: onRename, onContext: onContext, onNewChat: onNewChat, onClose: onClose)
+        } label: {
+            Image(systemName: "ellipsis").font(.title3.weight(.semibold))
+                .frame(width: 44, height: 44).glassEffect(.regular.interactive(), in: .circle)
+        }
+        .menuStyle(.button).buttonStyle(.plain)
+        .accessibilityLabel("Chat options")
+        .accessibilityIdentifier("chat.more")
     }
 }
 
@@ -1288,6 +1685,130 @@ struct ChatBand: View {
     }
 }
 
+/// The bar the pill stands in, on the Duo with its bars in the side strip only (closed, on its side or as a book):
+/// elsewhere the page stays as it is.
+private struct DuoOpenPillTopBar<Bar: View>: ViewModifier {
+    var active: Bool
+    @ViewBuilder var bar: () -> Bar
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if active {
+            content.safeAreaBar(edge: .top, spacing: 0) { bar() }
+        } else {
+            content
+        }
+    }
+}
+
+/// The chat's name on the Duo with its bars in the side strip (closed, on its side or as a book): a glass pill centered
+/// over the thread, one Chat info button like the other headers' names. A tap opens Bot info and the face reacts; a long
+/// press offers Rename chat and Bot info (the Large Content Viewer at the accessibility sizes), and VoiceOver has both as
+/// actions. As tall as its text.
+private struct DuoStripTitlePill: View {
+    @Bindable var chat: ChatSession
+    var onProfile: () -> Void
+    var onRename: () -> Void
+
+    nonisolated private static let space = "duoStripHeader"
+    @Environment(\.wideLayout) private var wide
+    @Environment(\.windowGeometry) private var windowGeometry
+    @Environment(\.reservedRegions) private var regions
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @AppStorage(ChatStyle.headerShowsTitle) private var headerShowsTitle = false
+    /// Read here so a bot's new name shows at once.
+    @AppStorage(BotNames.storageKey) private var namesRaw = ""
+    /// The bar in the window, and the pill in the bar.
+    @State private var barFrame: CGRect = .zero
+    @State private var pillFrame: CGRect = .zero
+    @AccessibilityFocusState private var infoFocused: Bool
+
+    /// The list stands beside the chat: the pane starts past the window's leading safe edge.
+    private var listBeside: Bool { barFrame.minX > windowGeometry.safeArea.leading + 1 }
+
+    private var botLabel: String {
+        _ = namesRaw
+        return chat.runtime.profiles.first { $0.name == chat.profileName }?.label ?? chat.profileName
+    }
+    private var headline: String { headerShowsTitle ? chat.title : botLabel }
+    /// While it works, the goal the on-device model wrote, else the step it is on.
+    private var statusLine: String {
+        if chat.isRunning { return ChatGoals.shared.goal(for: chat.storedID) ?? chat.statusLine ?? "Thinking…" }
+        if chat.showsSyncing { return "Syncing…" }
+        return headerShowsTitle ? chat.subtitle : chat.title
+    }
+    /// The fold of a Duo held as a book, where it crosses this bar: the pill keeps off it.
+    private var fold: CGRect? {
+        guard barFrame.width > 0, let fold = regions.verticalFold else { return nil }
+        let here = fold.offsetBy(dx: -barFrame.minX, dy: -barFrame.minY)
+        return here.intersects(CGRect(origin: .zero, size: barFrame.size)) ? here : nil
+    }
+
+    private func open() {
+        BotAmbient.shared.tap(profile: chat.profileName, session: chat.storedID)
+        BotAmbient.shared.markArrival(profile: chat.profileName)
+        onProfile()
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Spacer(minLength: 0)
+            Button(action: open) { label }
+                .buttonStyle(.plain)
+                .offset(x: FoldAvoidance.offset(for: pillFrame, fold: fold, in: barFrame.width))
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { pillFrame = $0 }
+                // Offered the room before the spacers beside it.
+                .layoutPriority(1)
+                .modifier(PillMenu(on: !typeSize.isAccessibilitySize, onRename: onRename, onProfile: onProfile))
+                .accessibilityShowsLargeContentViewer { Label(chat.title, systemImage: "person.text.rectangle") }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Chat info: \(chat.title), \(chat.subtitle)")
+                .accessibilityAddTraits([.isButton, .isHeader])
+                .accessibilityAction { open() }
+                .modifier(ChatInfoActions(on: true, onRename: onRename, onProfile: onProfile))
+                .accessibilitySortPriority(2)
+                .accessibilityIdentifier("chat.titlePill")
+                .accessibilityFocused($infoFocused)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .coordinateSpace(.named(Self.space))
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { barFrame = $0 }
+        // Beside the list VoiceOver starts on Chat info.
+        .task(id: barFrame.width > 0) {
+            guard barFrame.width > 0 else { return }
+            try? await Task.sleep(for: .milliseconds(600))
+            if !Task.isCancelled, listBeside { infoFocused = true }
+        }
+    }
+
+    private var label: some View {
+        HStack(spacing: 8) {
+            if !typeSize.isAccessibilitySize {
+                BotAvatar(profile: chat.profileName, size: 28, active: chat.isRunning,
+                          mood: BotFaceView.Mood(session: chat.storedID, state: chat.botState))
+                    .allowsHitTesting(false)
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 3) {
+                    Text(headline).font(.subheadline.weight(.semibold)).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                    Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+                }
+                // Not on the closed Duo (not wide): there the caption over the scrolled thread fails the contrast audit.
+                if wide, typeSize < .xxxLarge, !statusLine.isEmpty {
+                    Text(statusLine).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .frame(minHeight: 44)
+        .fixedSize(horizontal: false, vertical: true)
+        .contentShape(.capsule)
+        .glassEffect(.regular.interactive(), in: .capsule)
+    }
+}
+
 /// Rename chat and Bot info as VoiceOver actions, where the header has its actions (`ChatHeader.showsActions`).
 private struct ChatInfoActions: ViewModifier {
     var on: Bool
@@ -1319,7 +1840,7 @@ struct ChatMenuItems: View {
             ModelMenuContent(chat: chat)
         } label: { MenuLabel("Model: \(chat.modelName.isEmpty ? "none" : (chat.modelName.split(separator: "/").last.map(String.init) ?? chat.modelName))", systemImage: "cpu") }
         ReasoningEffortMenu(chat: chat)
-        Button(action: onContext) { MenuLabel("Context usage\(chat.usage?.computedContextPercent.map { " · \($0)%" } ?? "")", systemImage: "gauge.with.dots.needle.33percent") }
+        Button(action: onContext) { MenuLabel("Context usage\(chat.contextFill.percent.map { " · \($0)%" } ?? "")", systemImage: "gauge.with.dots.needle.33percent") }
         Button(action: onProfile) { MenuLabel("Bot info", systemImage: "person.text.rectangle") }
         Button(action: onRename) { MenuLabel("Rename chat", systemImage: "pencil") }
         Button { HandsFreeSession.shared.start(chat: chat) } label: { MenuLabel("Voice mode", systemImage: "waveform.badge.mic") }
@@ -1335,7 +1856,7 @@ struct ChatMenuItems: View {
         ChatProjectMenu(chat: chat)
         Divider()
         Button(action: onNewChat) { MenuLabel("New Chat", systemImage: "square.and.pencil") }
-        Button { Task { await chat.loadUsage() } } label: { MenuLabel("Refresh usage", systemImage: "arrow.clockwise") }
+        Button { Task { await chat.refreshUsageAndContext() } } label: { MenuLabel("Refresh usage", systemImage: "arrow.clockwise") }
         Divider()
         Button(role: .destructive, action: onClose) { MenuLabel("Close session", systemImage: "xmark.circle") }
     }
@@ -1584,14 +2105,44 @@ final class FullScreenPop: NSObject, UIGestureRecognizerDelegate {
 /// What a chat's views had when they went away and get back when they return: the composer's
 /// keyboard focus and the thread's distance from its end. A layout switch (the open Duo turned
 /// upright or back: one column to two) rebuilds the chat's views; the open chat is in
-/// `AppModel.chatPath`, the draft in `ComposerDrafts`, and these two are the rest of what the
-/// person had under their hands. In memory only, for the app's run.
+/// `AppModel.chatPath`, the draft in `ComposerDrafts`, and these are the rest of what the
+/// person had under their hands, with the message picked to answer and the words typed to a group, which has no draft of
+/// its own. In memory only, for the app's run.
 @MainActor enum ChatViewMemory {
     static func key(for chat: ChatSession) -> String { chat.storedID ?? chat.runtimeID }
     private(set) static var focused: Set<String> = []
     private(set) static var distanceFromEnd: [String: CGFloat] = [:]
     static func setFocused(_ on: Bool, for chat: ChatSession) { if on { focused.insert(key(for: chat)) } else { focused.remove(key(for: chat)) } }
     static func setDistanceFromEnd(_ d: CGFloat?, for chat: ChatSession) { distanceFromEnd[key(for: chat)] = d }
+
+    private static var quotes: [String: String] = [:]
+    static func quote(for chat: ChatSession) -> String { quotes[key(for: chat)] ?? "" }
+    static func setQuote(_ q: String, for chat: ChatSession) { quotes[key(for: chat)] = q.isEmpty ? nil : q }
+
+    private static var groupWords: [String: String] = [:]
+    /// A group's id is its gateway's own.
+    private static func key(for room: Room, on runtime: GatewayRuntime?) -> String { "\(runtime?.connection.id.uuidString ?? "")/\(room.roomId)" }
+    static func words(for room: Room, on runtime: GatewayRuntime?) -> String { groupWords[key(for: room, on: runtime)] ?? "" }
+    static func setWords(_ t: String, for room: Room, on runtime: GatewayRuntime?) { groupWords[key(for: room, on: runtime)] = t.isEmpty ? nil : t }
+
+    /// A group's first message that didn't go, and why, until a page of the group takes it.
+    struct CameBack { let words: String, why: String }
+    private static var groupsCameBack: [String: CameBack] = [:]
+    static func setCameBack(_ b: CameBack, for room: Room, on runtime: GatewayRuntime?) {
+        let k = key(for: room, on: runtime)
+        groupsCameBack[k] = groupsCameBack[k].map { CameBack(words: $0.words + "\n" + b.words, why: b.why) } ?? b
+    }
+    /// Once, with its words in front of what's `typed` by now, and kept as the group's words at once: a page that goes right
+    /// after it says nothing of its field any more.
+    static func takeCameBack(for room: Room, on runtime: GatewayRuntime?, typed: String) -> CameBack? {
+        guard let back = groupsCameBack.removeValue(forKey: key(for: room, on: runtime)) else { return nil }
+        let words = typed.isEmpty ? back.words : back.words + "\n" + typed
+        setWords(words, for: room, on: runtime)
+        return CameBack(words: words, why: back.why)
+    }
+
+    /// What was written goes with the demo, and with a reset.
+    static func forgetWords() { quotes = [:]; groupWords = [:]; groupsCameBack = [:] }
 }
 
 @MainActor
@@ -1599,7 +2150,9 @@ enum ComposerDrafts {
     private static func key(for chat: ChatSession) -> String { "composerDraft." + (chat.storedID ?? chat.runtimeID) }
     /// The demo's drafts (#392), in memory for its run only.
     private static var demo: [String: String] = [:]
-    static func forgetDemo() { demo = [:] }
+    /// The demo that ended last: words that come back to one of its chats after that aren't kept (#924).
+    private static weak var over: GatewayRuntime?
+    static func forgetDemo(_ runtime: GatewayRuntime?) { demo = [:]; over = runtime }
 
     static func load(for chat: ChatSession) -> String? {
         if chat.runtime.isEphemeral { return demo[key(for: chat)] }
@@ -1607,7 +2160,18 @@ enum ComposerDrafts {
         return t.isEmpty ? nil : t
     }
 
+    /// Words that didn't go, for a chat that may not be open: in front of the draft that's there (#924).
+    static func putBack(_ words: UnsentWords, for storedID: String, on runtime: GatewayRuntime) {
+        guard runtime !== over else { return }
+        let k = "composerDraft." + storedID
+        let draft = runtime.isEphemeral ? demo[k] : UserDefaults.standard.string(forKey: k)
+        let text = words.back(into: draft ?? "", quote: "").message
+        guard !text.isEmpty else { return }
+        if runtime.isEphemeral { demo[k] = text } else { UserDefaults.standard.set(text, forKey: k) }
+    }
+
     static func save(_ text: String, for chat: ChatSession) {
+        guard chat.runtime !== over else { return }
         if chat.runtime.isEphemeral { demo[key(for: chat)] = text.isEmpty ? nil : text; return }
         // Only a write that changes something: every defaults write re-runs the views that read
         // defaults (the chat list's filters), and an empty draft was written on every Back.
@@ -1615,5 +2179,41 @@ enum ComposerDrafts {
         let stored = UserDefaults.standard.string(forKey: k)
         if text.isEmpty { if stored != nil { UserDefaults.standard.removeObject(forKey: k) } }
         else if stored != text { UserDefaults.standard.set(text, forKey: k) }
+    }
+}
+
+extension ChatSession {
+    /// A message from the reply bar, which has let go of `words`. What a command gives back goes into the bar; so do the words
+    /// when the chat isn't attached, and the banner says why (#924). False when something went back.
+    @discardableResult
+    func sendFromBar(_ words: UnsentWords) async -> Bool {
+        switch await send(words.message) {
+        case nil: return true
+        case .prefill(let given)?: putBack(UnsentWords(given))
+        case .notSent(let why)?:
+            putBack(words)
+            banner = Self.notSentLine(why)
+        }
+        return false
+    }
+
+    /// Back into the reply bar. The chat's draft has the words at once, so that they're there whatever becomes of the app; a
+    /// page that shows the chat takes them into what's in its bar.
+    func putBack(_ words: UnsentWords) {
+        ComposerDrafts.putBack(words, for: storedID, on: runtime)
+        if isOnScreen { unsent.append(words) }
+    }
+
+    /// The reply bar once it has the words that wait for it; they wait no longer. A page that comes up with an empty bar takes
+    /// the draft in their place: it has them in front of all that was written there. On a page that's up, the bar is empty after
+    /// a failed Send too, and the words come back with the message they answer.
+    func takeUnsent(into text: String, quote: String, comingUp: Bool) -> UnsentWords {
+        let waiting = unsent
+        unsent = []
+        if comingUp, text.isEmpty, let draft = ComposerDrafts.load(for: self) { return UnsentWords(draft, quote: quote) }
+        let bar = UnsentWords.back(waiting, into: text, quote: quote)
+        // The draft had them in front of what was saved last; and a page on its way out doesn't see its text change.
+        ComposerDrafts.save(bar.words, for: self)
+        return bar
     }
 }

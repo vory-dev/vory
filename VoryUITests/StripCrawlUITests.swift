@@ -15,33 +15,32 @@ final class StripCrawlUITests: XCTestCase {
     private var inPage: [String] = []
 
     private let tabTitleByID: [String: String] = [
-        "chats": "Chats", "dashboard": "Home", "bots": "Bots", "settings": "Settings",
+        "chats": "Chats", "dashboard": "Home", "bots": "Bots", "settings": "More",
         "files": "Files", "sessions": "Sessions", "cron": "Tasks", "kanban": "Board",
         "approvals": "Approvals", "system": "System", "projects": "Projects", "status": "Status",
     ]
     private func pause(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
     private func any(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
     private func tabControl(_ id: String) -> XCUIElement {
-        let custom = any("tab.\(id)")
-        if custom.exists { return custom }
         let title = tabTitleByID[id] ?? id
-        let inBar = app.tabBars.buttons[title].firstMatch
-        return inBar.exists ? inBar : app.buttons.matching(NSPredicate(format: "label == %@", title)).firstMatch
+        if let found = app.appTab(id, title: title, timeout: 0.5) { return found }
+        return app.tabBars.buttons[title].firstMatch
     }
 
     private func launch(tabs: [String]) throws {
         let e = ProcessInfo.processInfo.environment
         let look = e["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"
         app = XCUIApplication(bundleIdentifier: e["HERMES_E2E_BUNDLE"].flatMap { $0.isEmpty ? nil : $0 } ?? "com.vorantx.vory.demo")
+        let joined = tabs.joined(separator: ",")
         app.launchArguments = ["-vory-demo", "-companionPromptShown", "YES", "-launchTab", "settings", "-colorSchemePreference", look,
                                "-restore.openChat", "none", "-vory-geometry-probe",
-                               "-tabLayout", tabs.joined(separator: ","), "-tabLayout.homeFirstApplied", "YES"]
+                               "-tabLayout", joined, "-tabLayout.duo", joined, "-tabLayout.homeFirstApplied", "YES"]
         app.launch()
         let probe = any("geometry.window")
         XCTAssertTrue(probe.waitForExistence(timeout: 30), "no geometry probe")
         let text = probe.label.isEmpty ? ((probe.value as? String) ?? "") : probe.label
         guard let m = text.firstMatch(of: /safe t\d+ l\d+ b\d+ r(\d+)/), let strip = Double(m.1), strip >= 60 else {
-            throw XCTSkip("not the closed foldable's side strip: \(text)")
+            throw XCTSkip("NOT TESTED: not the closed foldable's side strip: \(text)")
         }
         edge = app.windows.firstMatch.frame.maxX - CGFloat(strip)
     }
@@ -100,12 +99,14 @@ final class StripCrawlUITests: XCTestCase {
 
     private func toTop() { for _ in 0..<4 { app.swipeDown(velocity: .fast) } }
 
-    /// Settings' rows by their identifiers, top to bottom.
+    /// Settings / More rows by their identifiers, top to bottom.
     private func settingsRows() -> [String] {
         var seen: [String] = []
         for _ in 0..<12 {
             let before = seen.count
-            let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'settings.row.'")).allElementsBoundByIndex
+            let rows = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier BEGINSWITH 'settings.row.' OR identifier BEGINSWITH 'more.row.'"))
+                .allElementsBoundByIndex
             for r in rows where r.exists && !seen.contains(r.identifier) { seen.append(r.identifier) }
             if seen.count == before { break }
             app.swipeUp(velocity: .slow)
@@ -160,21 +161,33 @@ final class StripCrawlUITests: XCTestCase {
 
     func testEveryPageAgainstTheStrip() throws {
         continueAfterFailure = true
-        let first = ["chats", "dashboard", "bots", "settings"]
+        let first = ["bots", "chats", "cron", "dashboard", "settings"]
+        var voids: [String] = []
 
-        // Settings: every row one level down, judged, with a still of each page.
+        // More (and its rows, including Settings): every row one level down, judged, with a still of each page.
         try launch(tabs: first)
         tabControl("settings").tap()
         pause(1)
         let rows = settingsRows()
-        XCTAssertFalse(rows.isEmpty, "no Settings rows")
+        XCTAssertFalse(rows.isEmpty, "no More/Settings rows")
         for id in rows {
-            let name = "settings." + String(id.dropFirst("settings.row.".count))
-            guard open(id) else { lines.append("STRIP \(name) VOID the row takes no tap"); toTop(); continue }
+            let suffix = id.hasPrefix("settings.row.")
+                ? String(id.dropFirst("settings.row.".count))
+                : String(id.dropFirst("more.row.".count))
+            let name = "settings." + suffix
+            guard open(id) else {
+                let msg = "STRIP \(name) VOID the row takes no tap"
+                lines.append(msg)
+                voids.append(msg)
+                toTop()
+                continue
+            }
             record(name, judged: true)
             still("still-\(name)")
             if !goBack() {
-                lines.append("STRIP \(name) VOID no Back; relaunched")
+                let msg = "STRIP \(name) VOID no Back; relaunched"
+                lines.append(msg)
+                voids.append(msg)
                 try launch(tabs: first)
                 tabControl("settings").tap()
                 pause(1)
@@ -194,7 +207,9 @@ final class StripCrawlUITests: XCTestCase {
             still("still-chat")
             _ = goBack()
         } else {
-            lines.append("STRIP chat VOID no demo chat row")
+            let msg = "STRIP chat VOID no demo chat row"
+            lines.append(msg)
+            voids.append(msg)
         }
 
         // Every tab's root, not judged: a root's own row is the top bar's, by design.
@@ -202,7 +217,12 @@ final class StripCrawlUITests: XCTestCase {
             try launch(tabs: ["chats"] + group + ["settings"])
             for tab in group {
                 let t = tabControl(tab)
-                guard t.waitForExistence(timeout: 10), t.isHittable else { lines.append("STRIP tab.\(tab) VOID no tab"); continue }
+                guard t.waitForExistence(timeout: 10), t.isHittable else {
+                    let msg = "STRIP tab.\(tab) VOID no tab"
+                    lines.append(msg)
+                    voids.append(msg)
+                    continue
+                }
                 t.tap()
                 pause(1.5)
                 record("tab.\(tab)", judged: false)
@@ -214,5 +234,7 @@ final class StripCrawlUITests: XCTestCase {
                                 + (inPage.isEmpty ? "none" : inPage.joined(separator: ", "))]).joined(separator: "\n")
         print(summary)
         attach(summary, "strip-crawl-summary")
+        XCTAssertTrue(inPage.isEmpty, "Pushed pages with Back or controls outside the side strip: \(inPage.joined(separator: ", "))")
+        XCTAssertTrue(voids.isEmpty, "NOT TESTED: \(voids.count) crawl step(s) were VOID: \(voids.joined(separator: "; "))")
     }
 }

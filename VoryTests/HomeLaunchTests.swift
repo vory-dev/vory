@@ -127,7 +127,7 @@ import Testing
         #expect(HomeCache.usage(connection: stays, profile: "default", days: 30, ephemeral: false, in: d) != nil)
     }
 
-    /// Settings' "Clear chat list cache" and its size take Home's kept data too; the chat lists' own keys as before. On a
+    /// Settings' "Clear cached chats" and its size take Home's kept data too; the chat lists' own keys as before. On a
     /// defaults suite of the test's own: the test host's standard defaults may be a real app's, so no test clears them.
     @Test func settingsClearAndSizeCoverHomesKeptData() throws {
         let (d, suite) = try scratchDefaults()

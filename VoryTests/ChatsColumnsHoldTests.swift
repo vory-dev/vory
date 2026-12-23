@@ -8,14 +8,17 @@ import Testing
 /// whatever is on screen, put back only on a wide return.
 @Suite struct ChatsColumnsHoldTests {
     typealias V = NavigationSplitViewVisibility
-    struct Page { var columns: V; var held: V? = nil; var wide: Bool }
+    typealias H = ChatsSplitPage.HeldColumns
+    struct Page { var columns: V; var held: H? = nil; var wide: Bool }
 
     /// One phase change as the page meets it. A step that turns the page narrow brings the one-column branch, whose
     /// onAppear sets two columns (#547); then the rule runs.
     func step(_ p: inout Page, _ phase: ScenePhase, wide: Bool) {
         if p.wide && !wide { p.columns = .doubleColumn }
         p.wide = wide
-        let next = ChatsSplitPage.columnsOnPhase(phase, wide: wide, columns: p.columns, held: p.held)
+        let next = ChatsSplitPage.columnsOnPhase(
+            phase, split: wide, overlays: false, pathEmpty: false, columns: p.columns, held: p.held
+        )
         p.columns = next.columns; p.held = next.held
     }
 
@@ -32,7 +35,7 @@ import Testing
     @Test func theSameWideWindowGetsItsColumnsBack() {
         var p = Page(columns: .all, wide: true)
         leave(&p)
-        #expect(p.held == .all)
+        #expect(p.held == H(columns: .all, overlays: false))
         splitWrites(&p, .detailOnly)
         step(&p, .inactive, wide: true); step(&p, .active, wide: true)
         #expect(p.columns == .all); #expect(p.held == nil)
@@ -50,7 +53,7 @@ import Testing
         var p = Page(columns: .all, wide: true)
         leave(&p)
         step(&p, .inactive, wide: false)
-        #expect(p.held == .all)                    // still held until active
+        #expect(p.held == H(columns: .all, overlays: false)) // still held until active
         step(&p, .active, wide: false)
         #expect(p.held == nil)                     // 57: .all, never let go
         #expect(p.columns == .doubleColumn)
@@ -93,10 +96,13 @@ import Testing
 
     /// Unchanged: a second background before active keeps the first hold; writes are taken only with none held.
     @Test func theFirstHoldIsKeptAndWritesWaitForItsRelease() {
-        let r = ChatsSplitPage.columnsOnPhase(.background, wide: true, columns: .detailOnly, held: .all)
-        #expect(r.held == .all); #expect(r.columns == .detailOnly)
+        let held = H(columns: .all, overlays: false)
+        let r = ChatsSplitPage.columnsOnPhase(
+            .background, split: true, overlays: false, pathEmpty: false, columns: .detailOnly, held: held
+        )
+        #expect(r.held == held); #expect(r.columns == .detailOnly)
         #expect(ChatsSplitPage.takesSplitWrite(held: nil))
-        #expect(!ChatsSplitPage.takesSplitWrite(held: .all))
+        #expect(!ChatsSplitPage.takesSplitWrite(held: held))
     }
 }
 #endif

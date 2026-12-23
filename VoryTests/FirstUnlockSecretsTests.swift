@@ -61,6 +61,7 @@ import Testing
     }
 
     @Test func aLockedLaunchWritesNoNewPushIDOverTheSavedOne() async throws {
+        try await SharedSessionGate.run {
         try await Self.preserved {
             let defaults = UserDefaults.standard
             let original = "kept-install-id-\(UUID().uuidString.lowercased())"
@@ -74,9 +75,11 @@ import Testing
             #expect(Keychain.get(account: PushRegistrar.installIDKey) == Data(original.utf8), "a locked launch wrote a fresh push id over the saved one")
             _ = registrar
         }
+        }
     }
 
     @Test func aLockedReadMintsNoRelayKeyAndUnregistersNothing() async throws {
+        try await SharedSessionGate.run {
         try await Self.preserved {
             PushRelay.testURL = URL(string: "https://relay.example.invalid")
             RelayWatch.reset()
@@ -98,9 +101,11 @@ import Testing
             #expect(Keychain.get(account: PushRelay.credentialsAccount) == kept, "a locked read minted a relay key over the saved one")
             #expect(RelayWatch.seen.isEmpty, "the relay was called without credentials that could be read: \(RelayWatch.seen)")
         }
+        }
     }
 
     @Test func aLockedCompanionSignInLeavesTheGatewaysConfigAndTheSavedSignIn() async throws {
+        try await SharedSessionGate.run {
         try await Self.preserved {
             PushRelay.testURL = URL(string: "https://relay.example.invalid")
             let suite = "first-unlock-companion-\(UUID().uuidString)"
@@ -147,9 +152,11 @@ import Testing
             #expect(String(decoding: onGateway, as: UTF8.self).contains("HERMES_PUSH_GATEWAY_BEARER=existing-bearer"), "a locked install wrote the config without its sign-in")
             #expect(Keychain.getCodable(GatewaySecrets.self, account: account)?.accessToken == "saved-bearer", "a locked sign-out deleted the saved sign-in")
         }
+        }
     }
 
     @Test func aGatewaysSecretsThatCantBeReadAreNeverTakenForEmptyOnes() async throws {
+        try await SharedSessionGate.run {
         try await Self.preserved {
             let suite = "first-unlock-secrets-\(UUID().uuidString)"
             let defaults = try #require(UserDefaults(suiteName: suite))
@@ -181,9 +188,11 @@ import Testing
             #expect(Keychain.getCodable(GatewaySecrets.self, account: account) == saved, "a locked pass wrote empty secrets over the saved ones")
             #expect(store.connections.first?.hasAccessHeaders == true)
         }
+        }
     }
 
     @Test func aLockedRememberedSignInIsNotMarkedDeclined() async throws {
+        try await SharedSessionGate.run {
         let backend = MemoryRememberedSignInBackend()
         let vault = RememberedSignInVault(backend: backend)
         let url = try GatewayURL.normalize("https://primary.example.com")
@@ -197,5 +206,6 @@ import Testing
         #expect(await coordinator.signInAgain(conn, access: CloudflareAccess()) == nil, "a locked item was read and used")
         #expect(!coordinator.declined.contains(conn.id), "a locked item marked the gateway declined")
         #expect(vault.contains(conn.id))
+        }
     }
 }

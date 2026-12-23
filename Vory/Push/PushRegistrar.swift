@@ -271,8 +271,8 @@ final class PushRegistrar: PushRegistrationSyncing {
         }
     }
 
-    /// `<profile home>/push/answers/<request id>.json`: this device answered that approval. The
-    /// Companion takes the request's banner down on the other devices and leaves this one be.
+    /// `<profile home>/push/answers/<request id>.json`: this device answered that approval. It takes no banner down: the
+    /// Companion does, once the gateway has settled the approval, and reads here which device to leave be.
     func noteAnswer(requestID: String, session: String, runtime: GatewayRuntime) {
         reloadInstallIDIfUnreadable()
         guard hasSettledInstallID, notificationsEnabled, !requestID.isEmpty, let home = runtime.profileHome else { return }
@@ -614,10 +614,17 @@ enum LocalNotifier {
         return ["hermes": hermes]
     }
 
-    private static func schedule(_ content: UNMutableNotificationContent, id: String) {
+    @MainActor private static func schedule(_ content: UNMutableNotificationContent, id: String) {
         let req = UNNotificationRequest(identifier: id, content: content, trigger: nil)
+        #if DEBUG
+        if let post = postForTests { post(req); return }
+        #endif
         UNUserNotificationCenter.current().add(req)
     }
+    #if DEBUG
+    /// The units' stand-in for the system's notification center. DEBUG only, checked absent from Release at each cut.
+    @MainActor static var postForTests: ((UNNotificationRequest) -> Void)?
+    #endif
 }
 
 /// What the demo showed outside the app (#632): its turns' Live Activities (iOS) and its notifications. Leave demo takes

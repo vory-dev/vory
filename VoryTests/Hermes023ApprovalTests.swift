@@ -12,7 +12,8 @@ import Testing
 @MainActor @Suite struct Hermes023ApprovalTests {
     private func runtime(authority: Bool) throws -> GatewayRuntime {
         let conn = GatewayConnection(name: "unit", gateway: try GatewayURL.normalize("https://127.0.0.1:1"), authMode: .sessionToken)
-        let rt = GatewayRuntime(connection: conn, store: ConnectionStore())
+        let defaults = try #require(UserDefaults(suiteName: "dev.vory.tests.hermes023approval." + UUID().uuidString))
+        let rt = GatewayRuntime(connection: conn, store: ConnectionStore(defaults: defaults, connections: [], keepsNothing: true))
         var payload: [String: JSONValue] = ["change_events": true, "heartbeat": true]
         if authority { payload["session_authority"] = true }
         rt.handle(batch: [GatewayEvent(type: "gateway.ready", sessionID: "", payload: .object(payload))])
@@ -22,6 +23,8 @@ import Testing
     /// The calls a chat made, by method, with their params.
     final class Calls {
         var sent: [(method: String, params: [String: JSONValue])] = []
+        /// The cards up after each snapshot that came while an answer was out.
+        var up: [[String]] = []
         func last(_ method: String) -> [String: JSONValue]? { sent.last { $0.method == method }?.params }
     }
 
@@ -50,6 +53,9 @@ import Testing
     private func line(_ chat: ChatSession, _ text: String) -> Bool {
         chat.items.contains { if case .system(let t, _) = $0.kind { return t == text }; return false }
     }
+    private func error(_ chat: ChatSession, _ text: String) -> Bool {
+        chat.items.contains { if case .error(let t) = $0.kind { return t == text }; return false }
+    }
 
     @Test func anApprovalEventShowsItsCard() async throws {
         let (c, _) = try await chat(authority: true)
@@ -68,7 +74,7 @@ import Testing
         }
         c.handle(event: approvalEvent())
         let card = try #require(c.cards.first)
-        await c.respond(card: card, result: ["choice": "once"])
+        let outcome = await c.respond(card: card, result: ["choice": "once"])
         let sent = try #require(calls.last("approval.respond"))
         #expect(Set(sent.keys) == ["session_id", "execution_generation", "prompt_id", "choice"])
         #expect(sent["session_id"] == .string("rt-a"))
@@ -76,6 +82,7 @@ import Testing
         #expect(sent["prompt_id"] == .string("p-1"))
         #expect(sent["choice"] == .string("once"))
         #expect(c.cards.isEmpty)
+        #expect(outcome == .taken)
     }
 
     @Test func anEditApprovalOffersOnlyOnceAndDeny() async throws {
@@ -104,11 +111,12 @@ import Testing
         let card = try #require(c.cards.first)
         #expect(card.method == "clarify")
         #expect(card.clarify?.question == "Which day?")
-        await c.respond(card: card, result: ["answer": "Thursday"])
+        let outcome = await c.respond(card: card, result: ["answer": "Thursday"])
         let sent = try #require(calls.last("clarify.respond"))
         #expect(Set(sent.keys) == ["session_id", "execution_generation", "prompt_id", "answer"])
         #expect(sent["prompt_id"] == .string("q-1"))
         #expect(sent["answer"] == .string("Thursday"))
+        #expect(outcome == .taken)
     }
 
     @Test func theSnapshotsPromptsBringTheCardsBack() async throws {
@@ -132,9 +140,97 @@ import Testing
         }
         c.handle(event: approvalEvent())
         let card = try #require(c.cards.first)
-        await c.respond(card: card, result: ["choice": "once"])
+        let outcome = await c.respond(card: card, result: ["choice": "once"])
         #expect(c.cards.isEmpty)
         #expect(line(c, "This approval is no longer waiting"))
+        #expect(outcome == .over)
+    }
+
+    @Test func anApprovalAnsweredElsewhereSaysSoAndIsOver() async throws {
+        let (c, _) = try await chat(authority: true) { method, _ in
+            method == "approval.respond" ? .object(["status": "already_resolved"]) : .object([:])
+        }
+        c.handle(event: approvalEvent())
+        let card = try #require(c.cards.first)
+        let outcome = await c.respond(card: card, result: ["choice": "once"])
+        #expect(outcome == .over)
+        #expect(c.cards.isEmpty)
+        #expect(line(c, "Answered on another device"))
+    }
+
+    @Test func aRefusedApprovalPutsItsCardBackAndWasNotTaken() async throws {
+        let (c, _) = try await chat(authority: true) { method, _ in
+            if method == "approval.respond" { throw RPCError(code: 4001, message: "session not found") }
+            return .object([:])
+        }
+        c.handle(event: approvalEvent())
+        let card = try #require(c.cards.first)
+        let outcome = await c.respond(card: card, result: ["choice": "once"])
+        #expect(outcome == .notTaken)
+        #expect(c.cards.map(\.id) == ["p-1"])
+        #expect(error(c, "session not found"))
+    }
+
+    @Test func anApprovalWithNoReplyPutsItsCardBackAndIsUnknown() async throws {
+        let (c, _) = try await chat(authority: true) { method, _ in
+            if method == "approval.respond" { throw SocketError.timeout("approval.respond") }
+            return .object([:])
+        }
+        c.handle(event: approvalEvent())
+        let card = try #require(c.cards.first)
+        let outcome = await c.respond(card: card, result: ["choice": "once"])
+        #expect(outcome == .unknown)
+        #expect(c.cards.map(\.id) == ["p-1"])
+        #expect(error(c, "Timed out waiting for approval.respond."))
+    }
+
+    /// A socket not attached again yet is tried once more, and the second refusal is the last.
+    @Test func anApprovalWithNoPermissionTwicePutsItsCardBackAndWasNotTaken() async throws {
+        let (c, calls) = try await chat(authority: true) { method, _ in
+            if method == "approval.respond" { throw RPCError(code: 4003, message: "permission_denied") }
+            return .object([:])
+        }
+        c.handle(event: approvalEvent())
+        let card = try #require(c.cards.first)
+        let outcome = await c.respond(card: card, result: ["choice": "once"])
+        #expect(outcome == .notTaken)
+        #expect(calls.sent.filter { $0.method == "approval.respond" }.count == 2)
+        #expect(c.cards.map(\.id) == ["p-1"])
+    }
+
+    /// The cards that were announced, each time.
+    @MainActor final class Notes: CardNotifying {
+        var arrived: [String] = []
+        func cardArrived(_ card: PendingCard, chat: ChatSession) { arrived.append(card.id) }
+        func cardSettled(_ card: PendingCard, chat: ChatSession) {}
+        func turnFinished(chat: ChatSession, error: String?) {}
+    }
+
+    /// The chat attaches again before each try, and the gateway, which has no answer yet, lists the prompt. An answer on
+    /// its way counts as given: the card stays down through both tries, and isn't announced again.
+    @Test func aPromptListedWhileItsAnswerIsOutStaysDown() async throws {
+        let (c, calls) = try await chat(authority: true)
+        let notes = Notes()
+        c.runtime.cardNotifier = notes
+        c.handle(event: approvalEvent())
+        let card = try #require(c.cards.first)
+        c.gatewayStandIn = { [weak c] method, params in
+            calls.sent.append((method, params))
+            guard method == "approval.respond", let c else { return .object([:]) }
+            await c.apply(snapshot: [
+                "session_id": "rt-a", "stored_session_id": "st-a", "messages": [], "running": true, "execution_generation": 3,
+                "prompts": [["kind": "approval", "prompt_id": "p-1", "execution_generation": 3, "command": "rm -rf /var/log/old",
+                             "description": "Delete the old log folder", "choices": ["once", "deny"]]]])
+            calls.up.append(c.cards.map(\.id))
+            if calls.up.count == 1 { throw RPCError(code: 4003, message: "permission_denied") }
+            return .object(["status": "resolved", "prompt_id": "p-1"])
+        }
+        let outcome = await c.respond(card: card, result: ["choice": "once"])
+        #expect(outcome == .taken)
+        #expect(calls.up == [[], []])
+        #expect(notes.arrived == ["p-1"])
+        #expect(c.cards.isEmpty)
+        #expect(line(c, "Approval: once"))
     }
 
     @Test func aReadyWithoutTheFlagGoesBackToTheLegacyWire() async throws {
@@ -161,9 +257,10 @@ import Testing
         await c.pollPendingApprovals()
         let card = try #require(c.cards.first)
         #expect(card.viaApprovalRPC)
-        await c.respond(card: card, result: ["choice": "once"])
+        let outcome = await c.respond(card: card, result: ["choice": "once"])
         let sent = try #require(calls.last("approval.respond"))
         #expect(Set(sent.keys) == ["session_id", "request_id", "choice"])
         #expect(sent["request_id"] == .string("r-1"))
+        #expect(outcome == .taken)
     }
 }

@@ -60,13 +60,16 @@ final class BoardFoldUITests: XCTestCase {
             // The Board's page is hidden until the plugin's probe answers, and the launch tab can fall back to Chats
             // before it does (as BoardEditUITests finds): then its tab on the bar.
             if !chip("Ready").waitForExistence(timeout: 12) {
-                let tab = app.buttons.matching(identifier: "tab.kanban").firstMatch
-                if tab.waitForExistence(timeout: 10), tab.isHittable { tab.tap() }
+                let tab = app.appTab("kanban", title: "Board", timeout: 10)
+                print("BOARD-FOLD launch fell back: Board tab \(tab.map { "\($0.frame) hittable \($0.isHittable)" } ?? "none")")
+                if let tab, tab.isHittable { tab.tap() }
             }
             XCTAssertTrue(chip("Ready").waitForExistence(timeout: 30), "no Ready chip: the Board isn't in front")
             pause(1.5)
         }
         launchBoard(args)
+        // The bar as launched: on the closed Duo, the strip's labels show whether the launch's tab layout took.
+        print("BARFRAME BoardFold \(app.barRead(timeout: 5).readout)")
         let window = app.windows.firstMatch.frame
         let readout = app.staticTexts["geometry.regions"].firstMatch
         let fold = readout.waitForExistence(timeout: 5) ? Self.upFold(in: readout.label, window: window) : nil

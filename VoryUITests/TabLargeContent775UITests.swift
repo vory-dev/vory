@@ -11,22 +11,29 @@ import XCTest
 final class TabLargeContent775UITests: XCTestCase {
     func testAPressAndHoldOnATabShowsItEnlarged() throws {
         let env = ProcessInfo.processInfo.environment
-        guard let bundle = env["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("HERMES_E2E_BUNDLE not set") }
+        guard let bundle = env["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("NOT TESTED: HERMES_E2E_BUNDLE not set") }
+        guard let dir = env["AT775_DIR"], !dir.isEmpty else {
+            throw XCTSkip("NOT TESTED: AT775_DIR not set; Large Content Viewer requires external screen capture during press")
+        }
         let app = XCUIApplication(bundleIdentifier: bundle)
         app.launchArguments = ["-vory-demo", "-companionPromptShown", "YES", "-launchTab", "chats", "-restore.openChat", "none",
                                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         app.launch()
-        let tab = app.descendants(matching: .any).matching(identifier: "tab.settings").firstMatch
-        XCTAssertTrue(tab.waitForExistence(timeout: 30), "no Settings tab")
+        let tab = try XCTUnwrap(app.appTab("settings", title: "Settings", timeout: 30), "no Settings tab")
+        XCTAssertTrue(tab.isHittable, "More/Settings tab is not hittable before press-and-hold")
         RunLoop.current.run(until: Date().addingTimeInterval(1.5))
         let name = env["AT775_NAME"].flatMap { $0.isEmpty ? nil : $0 } ?? "lcv"
-        if let dir = env["AT775_DIR"], !dir.isEmpty {
-            try? Data().write(to: URL(fileURLWithPath: dir, isDirectory: true).appendingPathComponent("ready-\(name)"))
+        do {
+            try Data().write(to: URL(fileURLWithPath: dir, isDirectory: true).appendingPathComponent("ready-\(name)"))
+        } catch {
+            XCTFail("NOT TESTED: could not write ready-\(name) into AT775_DIR: \(error)")
+            return
         }
         print("LCV775 pressing tab.settings \(tab.frame)")
         tab.press(forDuration: 6.0)
-        let opened = app.descendants(matching: .any).matching(identifier: "settings.row.profile").firstMatch.waitForExistence(timeout: 5)
+        let opened = app.waitForSettingsRoot(timeout: 5)
         print("LCV775 released; Settings opened: \(opened)")
         let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); a.name = "lcv775-after"; a.lifetime = .keepAlways; add(a)
+        XCTAssertTrue(opened, "More/Settings root did not open after tab press-and-hold")
     }
 }

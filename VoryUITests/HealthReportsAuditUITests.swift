@@ -13,7 +13,7 @@ final class HealthReportsAuditUITests: XCTestCase {
     func testTheReportsRowAndPagePassTheAudit() throws {
         let e = ProcessInfo.processInfo.environment
         guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty, !token.isEmpty else {
-            throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
+            throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
         }
         let app = XCUIApplication(bundleIdentifier: e["HERMES_E2E_BUNDLE"].flatMap { $0.isEmpty ? nil : $0 } ?? "com.vorantx.vory.demo")
         app.launchArguments = ["-vory-demo-gateway", url, token, "Workshop", "-companionPromptShown", "YES", "-launchTab", "settings",
@@ -21,11 +21,11 @@ final class HealthReportsAuditUITests: XCTestCase {
                                "-vory-health-fixture"]
         app.launch()
         let any = { (id: String) in app.descendants(matching: .any).matching(identifier: id).firstMatch }
-        let tab = any("tab.settings")
-        XCTAssertTrue(tab.waitForExistence(timeout: 40), "no Settings tab")
+        let tab = try XCTUnwrap(app.appTab("settings", title: "Settings", timeout: 40), "no Settings tab")
         let device = app.windows.firstMatch.frame.width > 700 ? "ipad" : "iphone"
+        if !app.waitForSettingsRoot(timeout: 5) { tab.tap() }
+        _ = app.goToPage(with: "troubleshooting")
         let troubleshooting = any("settings.row.troubleshooting")
-        if !troubleshooting.waitForExistence(timeout: 5) { tab.tap() }
         // Down Settings' list to Troubleshooting, as BarUpUITests does.
         for _ in 0..<12 where !(troubleshooting.exists && troubleshooting.isHittable) {
             let w = app.windows.firstMatch
@@ -65,7 +65,15 @@ final class HealthReportsAuditUITests: XCTestCase {
             if app.navigationBars.firstMatch.exists { bars.append(app.navigationBars.firstMatch.frame) }
             let tabs = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tab.'"))
                 .allElementsBoundByIndex.filter(\.exists).map(\.frame)
-            if let first = tabs.first { bars.append(tabs.dropFirst().reduce(first) { $0.union($1) }.insetBy(dx: -8, dy: -8)) }
+            if let first = tabs.first {
+                bars.append(tabs.dropFirst().reduce(first) { $0.union($1) }.insetBy(dx: -8, dy: -8))
+            } else {
+                switch app.barRead(timeout: 0) {
+                case .own(let f), .system(let f): if !f.isEmpty { bars.append(f.insetBy(dx: -8, dy: -8)) }
+                case .strip(let s): if !s.frame.isEmpty { bars.append(s.frame.insetBy(dx: -8, dy: -8)) }
+                case .none: break
+                }
+            }
             let pageFrame = page.exists ? page.frame : app.windows.firstMatch.frame
             print("AUDIT \(device) reports page \(pageFrame) bars \(bars) at the \(at)")
             try app.performAccessibilityAudit(for: types) { issue in

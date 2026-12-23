@@ -12,12 +12,12 @@ final class SettingsEditButtonUITests: XCTestCase {
     func testTheTabBarHeadersEditButtonHasItsHitAreaAndTheScreenPassesTheAudit() throws {
         let e = ProcessInfo.processInfo.environment
         guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty,
-              let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("needs the mock (HERMES_E2E_URL / TOKEN / BUNDLE)") }
+              let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("NOT TESTED: needs the mock (HERMES_E2E_URL / TOKEN / BUNDLE)") }
         continueAfterFailure = true
         app = XCUIApplication(bundleIdentifier: bundle)
         app.launchArguments = ["-vory-demo-gateway", url, token, "Workshop", "-companionPromptShown", "YES", "-launchTab", "settings", "-colorSchemePreference", "light"]
         app.launch()
-        XCTAssertTrue(any("settings.row.profile").waitForExistence(timeout: 30), "no Settings rows")
+        XCTAssertTrue(app.waitForSettingsRoot(timeout: 30) && app.goToPage(with: "appearance"), "no Settings rows")
         var row = any("settings.row.appearance")
         for _ in 0..<8 where !(row.exists && row.isHittable) { app.swipeUp(velocity: .slow); pause(0.6); row = any("settings.row.appearance") }
         row.tap(); pause(1.5)

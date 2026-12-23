@@ -25,7 +25,7 @@ final class Compat67AuditUITests: XCTestCase {
     private func need(_ group: String) throws {
         guard let url = env["HERMES_E2E_URL"], !url.isEmpty, let b = env["HERMES_E2E_BUNDLE"], b.hasSuffix(".demo"),
               env["HERMES_E2E_GROUP"] == group else {
-            throw XCTSkip("needs the mock (HERMES_E2E_URL), the demo copy (HERMES_E2E_BUNDLE) and HERMES_E2E_GROUP=\(group)")
+            throw XCTSkip("NOT TESTED: needs the mock (HERMES_E2E_URL), the demo copy (HERMES_E2E_BUNDLE) and HERMES_E2E_GROUP=\(group)")
         }
         base = url; bundle = b
         continueAfterFailure = true
@@ -42,7 +42,7 @@ final class Compat67AuditUITests: XCTestCase {
     /// A fresh demo copy signed in to the mock with a username and password, through the first screen and the form.
     private func launchSigningIn(extra: [String] = []) throws {
         guard let user = env["HERMES_E2E_USER"], let password = env["HERMES_E2E_PASSWORD"], !user.isEmpty, !password.isEmpty else {
-            throw XCTSkip("needs HERMES_E2E_USER and HERMES_E2E_PASSWORD (the mock's password gate)")
+            throw XCTSkip("NOT TESTED: needs HERMES_E2E_USER and HERMES_E2E_PASSWORD (the mock's password gate)")
         }
         app = XCUIApplication(bundleIdentifier: bundle)
         app.launchArguments = ["-companionPromptShown", "YES", "-colorSchemePreference", "light"] + extra
@@ -76,9 +76,11 @@ final class Compat67AuditUITests: XCTestCase {
     }
 
     /// The first match that can be tapped and isn't under the software keyboard or, while it is there, the floating tab
-    /// bar: a row under the bar still reads as hittable, but a tap at its middle lands on the bar. iOS's own "Save
-    /// Password?" sheet, which comes up over the app when a form with a password goes away, is answered Not Now on the
-    /// way, as RememberSignInUITests does.
+    /// bar: a row under the bar still reads as hittable, but a tap at its middle lands on the bar. An element other than
+    /// the bar's own buttons is judged by its tap point: it counts only when its middle sits above the top of the bar's
+    /// area, so a row that merely reaches under the bar can still be tapped. iOS's own "Save Password?" sheet, which comes
+    /// up over the app when a form with a password goes away, is answered Not Now on the way, as RememberSignInUITests
+    /// does.
     private func hittable(_ query: XCUIElementQuery, timeout: TimeInterval = 10) -> XCUIElement? {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
@@ -89,25 +91,43 @@ final class Compat67AuditUITests: XCTestCase {
             let bar = tabBarArea()
             if let e = query.allElementsBoundByIndex.first(where: {
                 $0.isHittable && !$0.frame.intersects(covered)
-                    && (isBarButton($0) || !bar.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)))
+                    && (isBarButton($0) || bar.isNull || $0.frame.midY < bar.minY)
             }) { return e }
             pause(0.3)
         }
         return nil
     }
 
-    /// The floating tab bar's area while its buttons can be tapped: from the top of its buttons to the foot of the screen,
-    /// across the screen; nothing when there is no bar, or when a sheet is over it (its buttons are there but not hittable).
+    /// The tab bar's area while its buttons can be tapped; empty when there is no bottom bar or a sheet covers it.
     private func tabBarArea() -> CGRect {
-        let buttons = all(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tab.' OR identifier == 'chats.new'")))
+        let own = all(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tab.' OR identifier == 'chats.new'")))
             .filter(\.isHittable)
-        guard let top = buttons.map(\.frame.minY).min() else { return .null }
-        let screen = app.frame
-        return CGRect(x: screen.minX, y: top - 4, width: screen.width, height: screen.maxY - top + 4)
+        if let top = own.map(\.frame.minY).min(), top > app.frame.midY {
+            let screen = app.frame
+            return CGRect(x: screen.minX, y: top - 4, width: screen.width, height: screen.maxY - top + 4)
+        }
+        let stock = app.tabBars.firstMatch
+        let stockActive = stock.exists && !stock.frame.isEmpty && stock.frame.minY > app.frame.midY
+            && (stock.isHittable || app.tabBars.buttons.allElementsBoundByIndex.contains { $0.exists && $0.isHittable })
+        if stockActive {
+            let screen = app.frame
+            return CGRect(x: screen.minX, y: stock.frame.minY - 4, width: screen.width, height: screen.maxY - stock.frame.minY + 4)
+        }
+        return .null
     }
 
-    /// One of the tab bar's own buttons, which the bar's area never hides.
-    private func isBarButton(_ e: XCUIElement) -> Bool { e.identifier.hasPrefix("tab.") || e.identifier == "chats.new" }
+    /// One of the tab bar's own buttons, which the bar's area never hides. Never matches a list row hidden under the bar.
+    private func isBarButton(_ e: XCUIElement) -> Bool {
+        if e.identifier.hasPrefix("tab.") || e.identifier == "chats.new" { return true }
+        guard e.elementType == .button, !e.identifier.hasPrefix("keys."), TabTitles.id(forLabel: e.label) != nil else {
+            return false
+        }
+        return app.tabBars.buttons.allElementsBoundByIndex.contains { b in
+            b.exists && b.label == e.label
+                && abs(b.frame.minX - e.frame.minX) <= 1 && abs(b.frame.minY - e.frame.minY) <= 1
+                && abs(b.frame.width - e.frame.width) <= 1 && abs(b.frame.height - e.frame.height) <= 1
+        }
+    }
 
     private func tap(_ query: XCUIElementQuery, _ what: String, timeout: TimeInterval = 10) throws {
         try XCTUnwrap(hittable(query, timeout: timeout), what).tap()
@@ -151,10 +171,15 @@ final class Compat67AuditUITests: XCTestCase {
         return e
     }
 
-    /// Settings, then its row `id`.
+    /// Settings (or More, when it's the tab's root), then its row `id`.
     private func openSettings(_ id: String) throws {
-        try tap(app.buttons.matching(identifier: "tab.settings"), "no Settings tab", timeout: 40)
-        try XCTUnwrap(scrolledTo(app.buttons.matching(identifier: "settings.row.\(id)")), "no \(id) row in Settings").tap()
+        try XCTUnwrap(app.appTab("settings", title: "Settings", timeout: 40), "no Settings tab").tap()
+        // With More as the tab's root (five tabs), Gateways' row is more.row.gateways on More (SettingsView.swift:121), and
+        // pages placed on Settings are one level in, which goToPage opens (AppBars.swift:425). Either root's row is matched.
+        let there = app.goToPage(with: id)
+        print("COMPAT67 openSettings \(id): goToPage \(there), a More page \(XCUIApplication.pagesOnMore.contains(id)), More root \(app.descendants(matching: .any).matching(identifier: "more.row.settings").firstMatch.exists)")
+        let ids = ["settings.row.\(id)", "more.row.\(id)"]
+        try XCTUnwrap(scrolledTo(app.buttons.matching(NSPredicate(format: "identifier IN %@", ids))), "no \(id) row in Settings or More").tap()
         pause(1.5)
     }
 
@@ -270,14 +295,14 @@ final class Compat67AuditUITests: XCTestCase {
     /// never by the Passwords item, then 2 s to settle. True when that submitted the form: the sheet's Sign in is gone,
     /// or "Signed in" shows. One SIGNINKEY line.
     /// The wizard's own step Back (a 54 pt chevron, label Back): a hittable Back that is neither the top bar's page Back
-    /// (id page.back) nor at that Back's frame (its chevron is listed there too); the largest such, nil when none.
+    /// nor at that Back's frame (its chevron is listed there too); the largest such, nil when none.
     private func stepBack(timeout: TimeInterval = 10) -> XCUIElement? {
         let end = Date().addingTimeInterval(timeout)
         repeat {
-            let page = app.buttons.matching(identifier: "page.back").firstMatch
-            let pageFrame: CGRect? = page.exists ? page.frame : nil
+            let page = app.appBack(ids: ["page.back", "BackButton"], timeout: 0.2)
+            let pageFrame: CGRect? = page.map(\.frame)
             let backs = all(app.buttons.matching(NSPredicate(format: "label == 'Back'"))).filter { b in
-                guard b.isHittable, b.identifier != "page.back" else { return false }
+                guard b.isHittable, b.identifier != "page.back", b.identifier != "BackButton" else { return false }
                 guard let p = pageFrame else { return true }
                 return !(abs(b.frame.minX - p.minX) <= 1 && abs(b.frame.minY - p.minY) <= 1 && abs(b.frame.width - p.width) <= 1 && abs(b.frame.height - p.height) <= 1)
             }
@@ -289,8 +314,7 @@ final class Compat67AuditUITests: XCTestCase {
 
     /// Once, without failing: whether the top bar's page Back stands over the wizard, and where (E2PAGEBACK).
     private func logPageBackOverWizard() {
-        let page = app.buttons.matching(identifier: "page.back").firstMatch
-        if page.exists {
+        if let page = app.appBack(ids: ["page.back", "BackButton"], timeout: 0.2) {
             let f = page.frame
             print("E2PAGEBACK present at \(Int(f.minX)) \(Int(f.minY)) \(Int(f.width)) \(Int(f.height)), hittable \(page.isHittable)")
         } else {
@@ -388,9 +412,9 @@ final class Compat67AuditUITests: XCTestCase {
         XCTAssertFalse(b.isEmpty, "no sign-in banner over the chat list, or none with its second line")
         try audit("chats", "token-refused", changed: b)
 
-        // 1: Status's Sign-in row.
-        try openSettings("status")
-        let signIn = try XCTUnwrap(hittable(labelled("label BEGINSWITH 'Sign-in: '"), timeout: 15), "no Sign-in row on Status")
+        // 1: Status's Sign-in row, under the gateways.
+        try openSettings("gateways")
+        let signIn = try XCTUnwrap(scrolledTo(labelled("label BEGINSWITH 'Sign-in: '")), "no Sign-in row under the gateways")
         try audit("status", "token-refused", changed: [signIn])
 
         // 3: the gateway form the row opens, after its connection test.
@@ -431,8 +455,8 @@ final class Compat67AuditUITests: XCTestCase {
         XCTAssertFalse(b.isEmpty, "no sign-in banner after the sign-in ended")
         XCTAssertTrue(labelled("label CONTAINS %@", ended).firstMatch.exists, "the banner doesn't say the sign-in ended")
         try audit("chats", "sign-in-ended", changed: b, phrases: [ended])
-        try openSettings("status")
-        let signIn = try XCTUnwrap(hittable(labelled("label BEGINSWITH 'Sign-in: '"), timeout: 15), "no Sign-in row on Status")
+        try openSettings("gateways")
+        let signIn = try XCTUnwrap(scrolledTo(labelled("label BEGINSWITH 'Sign-in: '")), "no Sign-in row under the gateways")
         try audit("status", "sign-in-ended", changed: [signIn])
         XCTAssertTrue(flagged.isEmpty, "the audit flags the changed elements: \(flagged)")
     }
@@ -459,8 +483,8 @@ final class Compat67AuditUITests: XCTestCase {
         let menuLine = try XCTUnwrap(line, "the Chats menu never said the gateway is restarting")
         try audit("chats-menu", "restarting", changed: [menuLine] + all(app.buttons.matching(NSPredicate(format: "label == 'Reconnect'"))))
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.8)).tap(); pause(0.8)
-        try openSettings("status")
-        let gateway = try XCTUnwrap(hittable(labelled("label BEGINSWITH 'Gateway: ' AND label CONTAINS[c] 'restarting'"), timeout: 20),
+        try openSettings("gateways")
+        let gateway = try XCTUnwrap(scrolledTo(labelled("label BEGINSWITH 'Gateway: ' AND label CONTAINS[c] 'restarting'")),
                                     "Status's Gateway row doesn't say the gateway is restarting")
         try audit("status", "restarting", changed: [gateway])
 
@@ -479,8 +503,10 @@ final class Compat67AuditUITests: XCTestCase {
         try need("D")
         let token = try XCTUnwrap(env["HERMES_E2E_TOKEN"].flatMap { $0.isEmpty ? nil : $0 }, "needs HERMES_E2E_TOKEN")
         launch(token: token, tab: "settings")
-        try openSettings("status")
-        let row = try XCTUnwrap(hittable(labelled("label BEGINSWITH 'Companion: ' AND label CONTAINS 'Update it from Settings'"), timeout: 30),
+        try openSettings("gateways")
+        // The row is there at once, and its words once the Companion has been read.
+        XCTAssertNotNil(scrolledTo(labelled("label BEGINSWITH 'Companion: '")), "no Companion row under the gateways")
+        let row = try XCTUnwrap(hittable(labelled("label BEGINSWITH 'Companion: ' AND label CONTAINS 'Update it from ' AND label CONTAINS 'Settings \u{203A} Companion'"), timeout: 30),
                                 "Status's Companion row doesn't ask for the update")
         try audit("status", "older-companion", changed: [row])
         XCTAssertTrue(flagged.isEmpty, "the audit flags the changed elements: \(flagged)")
@@ -530,7 +556,7 @@ final class Compat67AuditUITests: XCTestCase {
                     let enabled = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: back)], timeout: 60) == .completed
                     if !enabled {
                         print("E2LOCKED after \(Int(Date().timeIntervalSince(start))) s")
-                        try tap(app.buttons.matching(identifier: "page.back"), "no page Back to leave the locked wizard by")
+                        try XCTUnwrap(app.appBack(ids: ["page.back", "BackButton"], timeout: 10), "no page Back to leave the locked wizard by").tap()
                         leftByPageBack = true
                         break
                     }
@@ -555,7 +581,7 @@ final class Compat67AuditUITests: XCTestCase {
     /// after a scroll of the step. Each Back on screen is printed with its frame ("BACK786"), with a still at each. The
     /// mock with its password gate on, as E1 has it (HERMES_E2E_GROUP=R786).
     func testR786_theSignInStepShowsOneBackAtRest() throws {
-        try XCTSkipIf(true, "#786 is out of 69: the wizard keeps 68's push and its page Back; a way out while locked is 70's")
+        try XCTSkipIf(true, "NOT TESTED: #786 is out of 69: the wizard keeps 68's push and its page Back; a way out while locked is 70's")
         try need("R786")
         try launchSigningIn(extra: ["-vory-setup-signin"])
         try openSettings("companion")
@@ -588,7 +614,7 @@ final class Compat67AuditUITests: XCTestCase {
     /// where it landed, one SWIPE786 line either way: the Companion page (a stock pop out of the wizard), another wizard
     /// step, or the same step (the swipe did nothing). It fails only when it did nothing.
     func testR786S_anEdgeSwipeOnALaterStepLeavesTheStep() throws {
-        try XCTSkipIf(true, "#786 is out of 69: the wizard keeps 68's push and its page Back; a way out while locked is 70's")
+        try XCTSkipIf(true, "NOT TESTED: #786 is out of 69: the wizard keeps 68's push and its page Back; a way out while locked is 70's")
         try need("R786")
         try launchSigningIn(extra: ["-vory-setup-signin"])
         try openSettings("companion")

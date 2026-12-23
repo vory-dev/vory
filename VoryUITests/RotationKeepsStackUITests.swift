@@ -58,10 +58,9 @@ final class RotationKeepsStackUITests: XCTestCase {
 
     // MARK: Reading
 
-    /// The tab in front: the bar's selected button.
+    /// The tab in front: the bar's selected button (the app's own, the system's, or the Duo's side strip), by its id.
     private func frontTab() -> String {
-        let tabs = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tab.'")).allElementsBoundByIndex
-        return tabs.first { $0.exists && $0.isSelected }?.identifier ?? "-"
+        app.tabList().tabs.first { $0.button.isSelected }?.id ?? "-"
     }
 
     /// Settings' page in front and its depth: Screen layout (2), Troubleshooting (1), Settings itself (0). Hittable only:
@@ -71,13 +70,14 @@ final class RotationKeepsStackUITests: XCTestCase {
         if shown("layout.window") { return ("Screen layout", 2) }
         if shown("troubleshooting.replayTour") || shown("troubleshooting.screenLayout") || shown("troubleshooting.buildCheck") { return ("Troubleshooting", 1) }
         if shown("settings.row.troubleshooting") || app.navigationBars["Settings"].isHittable { return ("Settings", 0) }
+        if shown("more.row.settings") || app.navigationBars["More"].isHittable { return ("More", 0) }
         return ("-", -1)
     }
 
     /// The thread's top: under the chat's header (its bottom edge), or the window's top when there's none.
     private func threadTop() -> Double {
-        let header = element("chat.header")
-        return header.exists ? Double(header.frame.maxY) : Double(app.windows.firstMatch.frame.minY)
+        if let header = app.chatHeaderFrame(timeout: 0) { return Double(header.maxY) }
+        return Double(app.windows.firstMatch.frame.minY)
     }
 
     /// The thread's room's bottom: the dock's top, or the window's bottom when there's none.
@@ -136,30 +136,50 @@ final class RotationKeepsStackUITests: XCTestCase {
     /// Slow drags by the window's own coordinates (a swipe on the app's element can land on the Duo's other display) until
     /// `e` stands whole on screen, clear of the header and of a bar along the bottom.
     @discardableResult private func reach(_ e: XCUIElement, column: XCUIElement? = nil) -> Bool {
-        let w = app.windows.firstMatch, bar = element("tab.settings")
+        let w = app.windows.firstMatch
+        var noBar = false
         // Along the target's own column: its middle, or a shown element of the same list's (an iPad's Settings list is a
         // column of its own at the window's leading side; a drag at the window's middle moved the page beside it).
         func dx() -> CGFloat {
             let x = e.exists ? e.frame.midX : (column.flatMap { $0.exists && $0.isHittable ? $0.frame.midX : nil } ?? w.frame.midX)
             return max(0.05, min(0.95, (x - w.frame.minX) / max(1, w.frame.width)))
         }
+        // The tab bar (the app's own or the system's) is a limit only where it runs along the bottom across the target;
+        // the Duo's side strip stands beside the list. With no bar read at all, the reach fails rather than guess.
         func clear() -> Bool {
-            guard e.exists, e.isHittable else { return false }
-            let alongBottom = bar.exists && bar.frame.minY > w.frame.midY && bar.frame.minX < e.frame.maxX && bar.frame.maxX > e.frame.minX
-            return e.frame.minY > w.frame.minY + 110 && e.frame.maxY < (alongBottom ? bar.frame.minY : w.frame.maxY) - 12
+            guard !noBar, e.exists, e.isHittable else { return false }
+            var barTop = w.frame.maxY
+            let read = app.barRead()
+            print("BARFRAME RotationKeepsStack \(read.readout)")
+            switch read {
+            case .own(let f), .system(let f):
+                if f.minY > w.frame.midY, f.minX < e.frame.maxX, f.maxX > e.frame.minX { barTop = f.minY }
+            case .strip:
+                break
+            case .none:
+                noBar = true
+                XCTFail("RotationKeepsStack: no tab bar, system tab bar or side strip read (BARFRAME RotationKeepsStack none)")
+                return false
+            }
+            return e.frame.minY > w.frame.minY + 110 && e.frame.maxY < barTop - 12
         }
-        for _ in 0..<30 where !clear() {
+        for _ in 0..<30 where !noBar && !clear() {
             let up = e.exists && e.frame.minY <= w.frame.minY + 110
             let x = dx()
             w.coordinate(withNormalizedOffset: CGVector(dx: x, dy: up ? 0.3 : 0.75)).press(forDuration: 0.05,
                 thenDragTo: w.coordinate(withNormalizedOffset: CGVector(dx: x, dy: up ? 0.75 : 0.3)), withVelocity: .slow, thenHoldForDuration: 0.3)
             pause(0.8)
         }
-        return clear()
+        return !noBar && clear()
     }
 
+    /// A root tab by its id, in either form (the app's own, or the system's by its title).
     private func tapTab(_ name: String) {
-        element("tab.\(name)").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        guard let tab = app.appTab(name, title: TabTitles.byID[name] ?? name, timeout: 10) else {
+            XCTFail("no \(name) tab")
+            return
+        }
+        tab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         pause(1.5)
     }
 
@@ -170,6 +190,11 @@ final class RotationKeepsStackUITests: XCTestCase {
         for _ in 0..<3 where settingsPage().1 > 0 {
             let back = app.navigationBars.buttons.matching(NSPredicate(format: "label == 'Back' OR identifier == 'BackButton'")).allElementsBoundByIndex.first { $0.isHittable }
             back?.tap(); pause(1)
+        }
+        if settingsPage().0 == "More" {
+            let moreRow = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'more.row.'")).firstMatch
+            XCTAssertTrue(reach(element("more.row.settings"), column: moreRow), "Settings not reached from More")
+            element("more.row.settings").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); pause(1.5)
         }
         let settingsRow = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'settings.row.'")).firstMatch
         XCTAssertTrue(reach(element("settings.row.troubleshooting"), column: settingsRow), "Troubleshooting not reached")
@@ -267,7 +292,7 @@ final class RotationKeepsStackUITests: XCTestCase {
 
     /// A setup that didn't take: the run is void, not a reading.
     private func require(_ ok: Bool, _ why: String) throws {
-        guard ok else { print("ROTVOID \(why)"); throw XCTSkip("VOID: \(why)") }
+        guard ok else { print("ROTVOID \(why)"); throw XCTSkip("NOT TESTED: VOID: \(why)") }
     }
 
     // MARK: The test
@@ -288,8 +313,7 @@ final class RotationKeepsStackUITests: XCTestCase {
         switch scene {
         case .settings:
             // A chat left open (from a restored launch) hides the bar: back to the list first.
-            let back = element("chat.back")
-            if back.exists && back.isHittable { back.tap(); pause(1.5) }
+            if let back = app.appBack(timeout: 2), back.isHittable { back.tap(); pause(1.5) }
             pushScreenLayout()
             s.tab = frontTab(); (s.page, s.depth) = settingsPage()
             print("ROTREAD \(scene) set \(line("set", s))")
@@ -349,19 +373,19 @@ final class RotationKeepsStackUITests: XCTestCase {
     func testATurnKeepsEveryTabWhereItWas() throws {
         let e = ProcessInfo.processInfo.environment
         guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty, !token.isEmpty else {
-            throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
+            throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
         }
-        let turn = e["ROT_TURN"] == "1", strict = e["ROT_STRICT"] == "1"
+        let turn = e["ROT_TURN"] == "1"
         let moves = turn ? ["landscape", "portrait"] : (e["ROT_MOVES"] ?? "").split(separator: ",").map(String.init)
-        guard !moves.isEmpty else { throw XCTSkip("no moves (ROT_MOVES, or ROT_TURN=1)") }
+        guard !moves.isEmpty else { throw XCTSkip("NOT TESTED: no moves (ROT_MOVES, or ROT_TURN=1)") }
         let dir = e["ROT_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
-        guard turn || dir != nil else { throw XCTSkip("ROT_DIR not set") }
+        guard turn || dir != nil else { throw XCTSkip("NOT TESTED: ROT_DIR not set") }
 
         app = XCUIApplication(bundleIdentifier: e["HERMES_E2E_BUNDLE"].flatMap { $0.isEmpty ? nil : $0 } ?? "com.vorantx.vory.demo")
         app.launchArguments = ["-vory-demo-gateway", url, token, "Workshop", "-companionPromptShown", "YES", "-launchTab", "chats",
                                "-colorSchemePreference", "light"]
         app.launch()
-        XCTAssertTrue(element("tab.chats").waitForExistence(timeout: 40), "no tab bar")
+        XCTAssertNotNil(app.appTab("chats", title: "Chats", timeout: 40), "no tab bar")
         pause(2)
         if turn { XCUIDevice.shared.orientation = .portrait; pause(2) }
 
@@ -402,7 +426,7 @@ final class RotationKeepsStackUITests: XCTestCase {
                 print("ROTREAD \(k) \(scene) \(move) window \(w0.size.width)x\(w0.size.height) -> \(app.windows.firstMatch.frame.size.width)x\(app.windows.firstMatch.frame.size.height): \(line("after", after))")
                 print("ROTVERDICT \(k) \(scene) \(move) \(parts.isEmpty ? "KEPT" : "LOST " + parts.joined(separator: ","))")
                 if !parts.isEmpty { lost += 1 }
-                if strict { XCTAssertTrue(parts.isEmpty, "move \(k) (\(scene), \(move)) lost \(parts.joined(separator: ", "))") }
+                XCTAssertTrue(parts.isEmpty, "move \(k) (\(scene), \(move)) lost \(parts.joined(separator: ", "))")
                 k += 1
                 // Back to the scene's start for the next move, each read on its own.
                 if scene == .cross { XCUIDevice.shared.orientation = .portrait; pause(2) } else { before = try setUp(scene) }
@@ -410,6 +434,7 @@ final class RotationKeepsStackUITests: XCTestCase {
         }
         print("ROTDONE \(k) moves, \(lost) lost")
         app.terminate()
+        if k == 0 { throw XCTSkip("NOT TESTED: no rotation scenes or moves ran") }
     }
 }
 

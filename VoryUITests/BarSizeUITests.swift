@@ -33,7 +33,7 @@ final class BarSizeUITests: XCTestCase {
     }
 
     private func launch(url: String, token: String) {
-        let args = ["-companionPromptShown", "YES", "-launchTab", "chats", "-colorSchemePreference", "light",
+        let args = ["-vory-custom-bars", "-companionPromptShown", "YES", "-launchTab", "chats", "-colorSchemePreference", "light",
                     "-tabLayout", "dashboard,chats,bots,settings", "-tabLayout.homeFirstApplied", "YES"]
         if let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"], !bundle.isEmpty {
             app = XCUIApplication(bundleIdentifier: bundle)
@@ -63,23 +63,32 @@ final class BarSizeUITests: XCTestCase {
 
     /// An iPad either way up, a phone upright (the only way it runs): the window less the two margins, up to 398 pt,
     /// centred. Anything wider than tall that is not an iPad (the open Duo on its side) has the vertical strip: not checked.
-    private func checkSize(_ label: String) {
+    private func checkSize(_ label: String) throws {
         let g = group(), w = app.frame.width
         let left = g.minX, right = w - g.maxX
         print("BAR-SIZE \(label) window \(app.frame.size) group \(g) margins \(left) / \(right)")
-        guard isPad || app.frame.height > app.frame.width else { return }
+        guard isPad || app.frame.height > app.frame.width else {
+            throw XCTSkip("NOT TESTED: landscape non-iPad uses vertical strip, not bottom bar")
+        }
         XCTAssertEqual(g.width, min(w - 42, 398), accuracy: 2, "\(label): the bar group is \(g.width) pt in a \(w) pt window")
         XCTAssertEqual(left, right, accuracy: 2, "\(label): the bar is not centred (\(left) / \(right))")
     }
 
     func testTheBarKeepsTheIPhonesSize() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = true
         XCUIDevice.shared.orientation = .portrait
         launch(url: url, token: token)
+        // The app's own bar is the size checked. Skipped by name only on a confirmed system tab bar or the Duo's side
+        // strip; with no bar read at all the test runs on and fails as before.
+        if case .own = app.barRead(timeout: 15) {} else {
+            let w = app.windows.firstMatch.frame, short = Int(min(w.width, w.height))
+            if app.tabBars.firstMatch.exists, short >= 600 { throw XCTSkip("NOT TESTED: the Duo's tab bar is the system's (short side \(short))") }
+            if let s = app.sideStrip() { throw XCTSkip("NOT TESTED: the Duo's side strip (\(s.readout))") }
+        }
         XCTAssertTrue(any("chats.new").waitForExistence(timeout: 40), "the bar did not come")
         pause(2)
-        checkSize("portrait")
+        try checkSize("portrait")
         shot("1-portrait-list")
 
         // A chat open: on a wide window it stands beside the list, the bar still under both.
@@ -98,7 +107,7 @@ final class BarSizeUITests: XCTestCase {
         guard isPad else { return }
         XCUIDevice.shared.orientation = .landscapeLeft
         pause(2.5)
-        checkSize("landscape")
+        try checkSize("landscape")
         shot("3-landscape-chat-open")
 
         // A pushed page with its Back: a bot's page from the Bots tab.
@@ -127,7 +136,11 @@ final class BarSizeUITests: XCTestCase {
             pause(2)
             shot("6-portrait-beside-after")
             print("BAR-SIZE beside the bar at \(p): row behind \(behind?.label ?? "none"); composer now \(app.textViews["composer.text"].firstMatch.exists)")
-            if behind != nil { XCTAssertTrue(app.textViews["composer.text"].firstMatch.waitForExistence(timeout: 5), "a tap beside the bar did not open the row behind it") }
+            guard behind != nil else {
+                XCTFail("NOT TESTED: no chat row found behind the capped bar to test tap-beside")
+                return
+            }
+            XCTAssertTrue(app.textViews["composer.text"].firstMatch.waitForExistence(timeout: 5), "a tap beside the bar did not open the row behind it")
         }
     }
 }

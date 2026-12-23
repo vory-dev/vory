@@ -73,6 +73,7 @@ struct HomeSettingsView: View {
     @AppStorage("user.name") private var userName = ""
     @AppStorage("launchTab") private var launchTab = "chats"
     @AppStorage(TabLayout.storageKey) private var tabLayoutRaw = ""
+    @AppStorage(TabLayout.duoStorageKey) private var duoTabLayoutRaw = ""
     @AppStorage(HomeLayout.storageKey) private var layoutRaw = ""
     @AppStorage(HomeLayout.allBotsKey) private var homeAllBots = false
     @Environment(\.editMode) private var editMode
@@ -98,13 +99,17 @@ struct HomeSettingsView: View {
                 TextField("Your name", text: $userName).textContentType(.givenName)
             } header: { Text("You") } footer: { Text("Home greets you by name. Stays on \(DeviceWords.this).") }
             Section {
+                let tabs = TabLayout.resolved(raw: tabLayoutRaw, duoRaw: duoTabLayoutRaw, isDuo: model.isDuo)
                 Picker("Open Vory on", selection: Binding(get: { AppModel.AppTab(rawValue: launchTab) ?? .chats }, set: { tab in
                     launchTab = tab.rawValue
-                    var l = TabLayout.parse(tabLayoutRaw)
-                    if !l.contains(tab) { l.set(tab, enabled: true); tabLayoutRaw = l.encoded }
+                    var l = TabLayout.resolved(raw: tabLayoutRaw, duoRaw: duoTabLayoutRaw, isDuo: model.isDuo)
+                    if !l.contains(tab) {
+                        l.set(tab, enabled: true)
+                        TabLayout.store(l, raw: &tabLayoutRaw, duoRaw: &duoTabLayoutRaw, isDuo: model.isDuo)
+                    }
                 })) {
                     // Not a page the gateway cannot show (the Board without its plugin): it opened blank.
-                    ForEach(TabLayout.parse(tabLayoutRaw).visible(hiding: model.hiddenTabs)) { tab in Label(tab.title, systemImage: tab.symbol).tag(tab) }
+                    ForEach(tabs.visible(hiding: model.hiddenTabs)) { tab in Label(tab.title(isDuo: model.isDuo), systemImage: tab.symbol(isDuo: model.isDuo)).tag(tab) }
                 }
             } footer: { Text(DeviceWords.isMac ? "The page the app opens on. Only pages in the sidebar are offered; add one from Appearance › Sidebar." : "The tab the app opens on. Only tabs on the bar are offered; add one from Appearance › Tab bar.") }
             Section {

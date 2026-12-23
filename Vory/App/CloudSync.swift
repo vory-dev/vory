@@ -554,7 +554,10 @@ enum CloudGateways {
         // The demo copy's whole world is a mock on this machine, its "iCloud" included.
         if DemoMode.isOn { return false }
         #endif
-        let host = c.gateway.host.lowercased()
+        return isLoopback(host: c.gateway.host)
+    }
+    nonisolated static func isLoopback(host: String) -> Bool {
+        let host = host.lowercased()
         return host == "localhost" || host == "::1" || host == "[::1]" || host.hasPrefix("127.") || host.hasSuffix(".localhost")
     }
 
@@ -839,8 +842,15 @@ final class CloudSync {
     }
 
     #if DEBUG
-    /// The demo copy has no iCloud: a dictionary stands in for it.
-    @ObservationIgnored private let cloud: any CloudKeyValueStore = DemoMode.cloud ?? NSUbiquitousKeyValueStore.default
+    /// #708: set by the Mac unit-test host's guard (VoryMacApp.checkTestHost) before AppModel exists. Held, this never
+    /// syncs, and iCloud is a dictionary, so NSUbiquitousKeyValueStore.default is never made. Never set on the iPhone.
+    nonisolated(unsafe) static var heldForTestHost = false
+    /// #708's test reads.
+    var startedForTests: Bool { started }
+    var cloudIsInMemoryForTests: Bool { cloud is MemoryCloudStore }
+    /// The demo copy has no iCloud: a dictionary stands in for it. So does the held test host (#708).
+    @ObservationIgnored private let cloud: any CloudKeyValueStore = DemoMode.cloud
+        ?? (CloudSync.heldForTestHost ? MemoryCloudStore() as any CloudKeyValueStore : NSUbiquitousKeyValueStore.default)
     #else
     @ObservationIgnored private let cloud: any CloudKeyValueStore = NSUbiquitousKeyValueStore.default
     #endif
@@ -887,6 +897,9 @@ final class CloudSync {
     /// run loop: the model is still being made when this is called.
     func start(store: ConnectionStore) {
         guard !started else { return }
+        #if DEBUG
+        if Self.heldForTestHost { return }   // #708: the held Mac unit-test host never syncs; started stays false
+        #endif
         started = true
         self.store = store
         let center = NotificationCenter.default

@@ -5,16 +5,15 @@ import VoryCore
 /// Shown wherever the dashboard answers 503 "Restart required": the process is serving code
 /// older than its checkout on disk and refuses risky imports until it is restarted.
 struct RestartRequiredCallout: View {
-    @Environment(AppModel.self) private var model
     var message: String
+    /// The bot on the page: Restart is for its gateway.
+    var bot: PageBot
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Label("Hermes needs a restart", systemImage: "arrow.triangle.2.circlepath").font(.headline)
             Text(message).font(.footnote).foregroundStyle(.secondary)
-            if let rt = model.runtime {
-                MaintenanceButtons(runtime: rt, compact: true)
-            }
+            MaintenanceButtons(runtime: bot.runtime, profile: bot.name, compact: true)
         }
         .padding(.vertical, 4)
     }
@@ -67,11 +66,16 @@ struct RestartRequiredBanner: View {
 
 struct MaintenanceButtons: View {
     var runtime: GatewayRuntime
+    /// The bot whose gateway Restart restarts; nil for the app's current one. Update is for the whole install.
+    var profile: String? = nil
     var compact = false
     /// Just the restart row, for places that only need the gateway bounced.
     var restartOnly = false
     @State private var confirmRestart = false
     @State private var confirmUpdate = false
+    /// The bot Restart was tapped for, the page's or the app's current one, whatever either is by the time the alert is
+    /// answered.
+    @State private var restartProfile: String?
 
     var body: some View {
         let m = runtime.maintenance
@@ -82,7 +86,10 @@ struct MaintenanceButtons: View {
                 Button { confirmUpdate = true } label: { Label("Update Hermes", systemImage: "arrow.down.circle") }
                     .disabled(m.isBusy || m.check?.canApply == false)
             }
-            Button { confirmRestart = true } label: { Label("Restart gateway", systemImage: "arrow.clockwise") }
+            Button {
+                restartProfile = profile ?? runtime.selectedProfile
+                confirmRestart = true
+            } label: { Label("Restart gateway", systemImage: "arrow.clockwise") }
                 .disabled(m.isBusy)
             switch m.phase {
             case .idle: EmptyView()
@@ -95,7 +102,10 @@ struct MaintenanceButtons: View {
             }
         }
         .alert("Restart the gateway?", isPresented: $confirmRestart) {
-            Button("Restart", role: .destructive) { Task { await m.restartGateway(runtime: runtime) } }
+            Button("Restart", role: .destructive) {
+                let bot = restartProfile
+                Task { await m.restartGateway(runtime: runtime, profile: bot) }
+            }
             Button("Cancel", role: .cancel) {}
         } message: { Text("Runs `hermes gateway restart` on the gateway machine. Running turns are interrupted and this app reconnects when it is back.") }
         .alert("Update Hermes?", isPresented: $confirmUpdate) {
@@ -108,7 +118,7 @@ struct MaintenanceButtons: View {
 // MARK: System
 
 struct SystemView: View {
-    @Environment(AppModel.self) private var model
+    let rt: GatewayRuntime?
     @State private var status: JSONValue?
     @State private var entries: [String] = []
     @State private var logError: String?
@@ -124,8 +134,8 @@ struct SystemView: View {
             if let s = status {
                 Section {
                     LabeledContent("Hermes", value: s["version"]?.stringValue ?? "?")
-                    ForEach(StatusLight.lights(from: s, restartRequired: model.runtime?.restartRequired != nil)) { light in
-                        NavigationLink { StatusDetailView(light: light).pushedPage() } label: {
+                    ForEach(StatusLight.lights(from: s, restartRequired: rt?.restartRequired != nil)) { light in
+                        NavigationLink { StatusDetailView(light: light).leaves(with: rt).pushedPage() } label: {
                             HStack(spacing: 12) {
                                 Circle().fill(light.color).frame(width: 12, height: 12)
                                 Text(light.title)
@@ -135,7 +145,7 @@ struct SystemView: View {
                         }
                     }
                 } header: { Text("Status") } footer: { Text("Green is fine. \(DeviceWords.Tap) anything red or amber to see what it means and what to do.") }
-                if let rt = model.runtime { maintenance(rt) }
+                if let rt { maintenance(rt) }
                 Section {
                     Button("Run doctor") { Task { await runDoctor() } }
                     if let doctor { Text(doctor).font(.caption.monospaced()).textSelection(.enabled) }
@@ -198,7 +208,7 @@ struct SystemView: View {
     }
 
     private func load() async {
-        guard let rt = model.runtime else { return }
+        guard let rt else { return }
         do {
             status = try await rt.api.get("/api/status", profile: rt.selectedProfile, authenticated: true)
             error = nil
@@ -214,7 +224,7 @@ struct SystemView: View {
     }
 
     private func runDoctor() async {
-        guard let rt = model.runtime else { return }
+        guard let rt else { return }
         do {
             let r: JSONValue = try await rt.api.send("POST", "/api/ops/doctor", profile: rt.selectedProfile, body: EmptyBody())
             doctor = r.displayText

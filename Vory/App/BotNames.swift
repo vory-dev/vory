@@ -22,11 +22,11 @@ enum BotNames {
         CloudSync.shared.looksChanged()
     }
 
-    /// The names kept for a bot, nil when none.
-    static func names(for profile: String, _ defaults: UserDefaults = .standard) -> ProfileOwnNames? {
+    /// The names kept for a bot on a gateway (the one in use unless one is named), nil when none.
+    static func names(for profile: String, _ defaults: UserDefaults = .standard, gateway: UUID? = BotLookGateway.current) -> ProfileOwnNames? {
         // The demo's bots go by the demo's names while it runs (`DemoLooks`), never by those kept for this person's.
         // A gateway's own names for its bot (#573), else the ones from before; an emptied one of its own shows the gateway's.
-        guard let e = DemoLooks.isOn ? DemoLooks.names(for: profile) : BotLookGateway.value(in: stored(defaults), for: profile) else { return nil }
+        guard let e = DemoLooks.isOn ? DemoLooks.names(for: profile) : BotLookGateway.value(in: stored(defaults), for: profile, gateway: gateway) else { return nil }
         let n = e["n"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let t = e["t"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !n.isEmpty || !t.isEmpty else { return nil }
@@ -34,8 +34,10 @@ enum BotNames {
     }
 
     /// Sets a bot's names. An empty name or title clears that one; both empty drops the bot's
-    /// entry, so its gateway names (or the folder name) show again.
-    @MainActor static func set(displayName: String?, title: String?, for profile: String, _ defaults: UserDefaults = .standard) {
+    /// entry, so its gateway names (or the folder name) show again. `gateway`: the one the bot is on (the gateway in use unless
+    /// one is named).
+    @MainActor static func set(displayName: String?, title: String?, for profile: String, _ defaults: UserDefaults = .standard,
+                               gateway: UUID? = BotLookGateway.current) {
         let n = (displayName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let t = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         var entry: [String: String]?
@@ -48,7 +50,7 @@ enum BotNames {
         // A name given in the demo is the demo's only.
         if DemoLooks.keep(names: entry, for: profile) { return }
         var map = stored(defaults)
-        let own = BotLookGateway.key(profile)
+        let own = BotLookGateway.key(profile, gateway: gateway)
         // Cleared on a gateway whose bot has names from before: an empty entry of its own, so those don't come back.
         map[own] = entry ?? (own != profile && map[profile] != nil ? [:] : nil)
         save(map, defaults)

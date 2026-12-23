@@ -51,15 +51,55 @@ enum MediaSave {
         "\(name) was not saved to Downloads. \(error.localizedDescription)"
     }
 
-    /// A failed save from a menu (the thumbnail's), where no view holds an alert: the window's
-    /// own alert sheet says so, or a plain alert when no window is up.
+    /// A failed save from a menu (the thumbnail's), where no view holds an alert: a sheet of the window says so, and the rest
+    /// of the app goes on. With another app in front it's the main window's, and with none up that one opens for it.
     @MainActor
-    static func explainFailure(name: String, error: Error) {
+    static func explainFailure(name: String, error: Error, over window: NSWindow? = nil) {
         let alert = NSAlert()
         alert.messageText = "Not saved to Downloads"
         alert.informativeText = failureMessage(name: name, error: error)
         alert.addButton(withTitle: "OK")
-        if let window = NSApp.keyWindow { alert.beginSheetModal(for: window) } else { alert.runModal() }
+        if let window = window ?? NSApp.keyWindow ?? mainWindow { alert.beginSheetModal(for: window); return }
+        MacWindow.openMain?()
+        Task {
+            for _ in 0..<20 {
+                if let window = mainWindow { _ = await alert.beginSheetModal(for: window); return }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+    }
+
+    /// The main window, while it's on screen.
+    @MainActor private static var mainWindow: NSWindow? {
+        NSApp.windows.first { $0.isVisible && $0.identifier?.rawValue.hasPrefix(MacWindow.main) == true }
+    }
+
+    /// Asks where to save `name`; nil once it's called off. A sheet of the main window, or a panel of its own when that window
+    /// is away or has a sheet up. The rest of the app goes on while it's open, and the app isn't brought to the front for it.
+    @MainActor
+    static func askWhere(for name: String) async -> URL? {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = name
+        panel.canCreateDirectories = true
+        let answer: NSApplication.ModalResponse
+        if let window = mainWindow, window.attachedSheet == nil {
+            answer = await panel.beginSheetModal(for: window)
+        } else {
+            answer = await panel.begin()
+        }
+        return answer == .OK ? panel.url : nil
+    }
+
+    /// Puts a copy of `file` at `place`, the one the person chose. A file that's there is replaced only once the new one is
+    /// whole on the same disk: a copy that fails leaves the old one as it was.
+    static func put(_ file: URL, at place: URL) throws {
+        let files = FileManager.default
+        guard files.fileExists(atPath: place.path) else { return try files.copyItem(at: file, to: place) }
+        let folder = try files.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: place, create: true)
+        defer { try? files.removeItem(at: folder) }
+        let whole = folder.appendingPathComponent(place.lastPathComponent)
+        try files.copyItem(at: file, to: whole)
+        _ = try files.replaceItemAt(place, withItemAt: whole, options: .usingNewMetadataOnly)
     }
 
     static func showInFinder(_ url: URL) {

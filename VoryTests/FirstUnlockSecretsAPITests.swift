@@ -9,6 +9,7 @@ import Testing
 /// `FirstUnlockSecretsTests` (one serialized suite: every test there and here shares the in-memory Keychain).
 extension FirstUnlockSecretsTests {
     @Test func theInstallIDWaitsForTheKeychainAndSettlesOnce() async throws {
+        try await SharedSessionGate.run {
         try await Self.preserved {
             let suiteA = "first-unlock-installid-a-\(UUID().uuidString)", suiteB = "first-unlock-installid-b-\(UUID().uuidString)"
             let defaultsA = try #require(UserDefaults(suiteName: suiteA)), defaultsB = try #require(UserDefaults(suiteName: suiteB))
@@ -41,9 +42,11 @@ extension FirstUnlockSecretsTests {
             #expect(defaultsB.string(forKey: PushRegistrar.installIDKey) == settled)
             #expect(Keychain.get(account: PushRegistrar.installIDKey) == Data(settled.utf8))
         }
+        }
     }
 
     @Test func theRelaysCredentialsThrowWhileLockedAndComeBackTheSame() async throws {
+        try await SharedSessionGate.run {
         try await Self.preserved {
             PushRelay.testURL = URL(string: "https://relay.example.invalid")
             RelayWatch.reset()
@@ -65,9 +68,11 @@ extension FirstUnlockSecretsTests {
             #expect(try PushRelay.loadOrMintCredentials() == seeded)
             #expect(try PushRelay.deviceFileFields()["payload_key"] == .string(seeded.payloadKey))
         }
+        }
     }
 
     @Test func theCompanionsBlockerNamesALockedSignInAndClearsOnceRead() async throws {
+        try await SharedSessionGate.run {
         try await Self.preserved {
             PushRelay.testURL = URL(string: "https://relay.example.invalid")
             let suite = "first-unlock-companion-api-\(UUID().uuidString)"
@@ -103,9 +108,11 @@ extension FirstUnlockSecretsTests {
             #expect(rendered.contains("HERMES_PUSH_GATEWAY_BEARER=saved-bearer"))
             #expect(rendered.contains("HERMES_PUSH_GATEWAY_REFRESH_TOKEN=saved-refresh"))
         }
+        }
     }
 
     @Test func aGatewaysSecretsAnswerNilWhileLockedAndTheWatchGetsNone() async throws {
+        try await SharedSessionGate.run {
         try await Self.preserved {
             let suite = "first-unlock-secrets-api-\(UUID().uuidString)"
             let defaults = try #require(UserDefaults(suiteName: suite))
@@ -128,9 +135,11 @@ extension FirstUnlockSecretsTests {
             #expect(WatchSync.contextSecretsIfReadable(store)?[conn.id.uuidString]?.sessionToken == "tok-secret")
             #endif
         }
+        }
     }
 
     @Test func aMemoryBackendThatCantBeReadThrowsAndTheSignInComesBackOnReturn() async throws {
+        try await SharedSessionGate.run {
         try await Self.preserved {
             let backend = MemoryRememberedSignInBackend()
             let vault = RememberedSignInVault(backend: backend)
@@ -160,6 +169,7 @@ extension FirstUnlockSecretsTests {
             #expect(rt.refreshRefused)
             let renewed = await coordinator.signInAgainOnReturn(rt)
             #expect(renewed?.accessToken == "renewed-token")
+        }
         }
     }
 }

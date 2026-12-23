@@ -2,6 +2,50 @@ import Foundation
 import Observation
 import OSLog
 
+/// One "New chat" target's create (t_d9e40a18): whoever asks first creates, and whoever asks
+/// again while it is still running waits for that SAME create instead of sending another
+/// `session.create`. A create whose outcome is still UNKNOWN (a timeout: the request may have
+/// landed) can be run again on the SAME chat, so the retry carries the same
+/// `idempotency_key` and the owner answers the original draft instead of a second one.
+@MainActor final class NewChatRace {
+    let session: ChatSession
+    private var settled: Result<Void, Error>?
+    private var running = false
+    private var waiters: [CheckedContinuation<Result<Void, Error>, Never>] = []
+
+    init(session: ChatSession) { self.session = session }
+
+    /// The first caller creates. One that arrives while it runs waits; one that arrives after
+    /// an UNKNOWN failure retries the same create. A settled SUCCESS never runs again.
+    func run(cwd: String?) async {
+        guard !running else { return }
+        if case .success = settled { return }
+        if case let .failure(error) = settled, !GatewayRuntime.unknownCreateFailure(error) { return }
+        settled = nil
+        running = true
+        do {
+            try await session.create(cwd: cwd)
+            settled = .success(())
+        } catch {
+            settled = .failure(error)
+        }
+        running = false
+        settleWaiters()
+    }
+
+    func wait() async -> Result<Void, Error> {
+        if let settled { return settled }
+        return await withCheckedContinuation { waiters.append($0) }
+    }
+
+    private func settleWaiters() {
+        guard let settled else { return }
+        let waiting = waiters
+        waiters = []
+        for waiter in waiting { waiter.resume(returning: settled) }
+    }
+}
+
 /// Everything live for the active gateway: REST client, WebSocket, profiles, open chats and pending attention.
 @MainActor
 @Observable
@@ -101,8 +145,9 @@ public final class GatewayRuntime {
     private func payOwedRefreshes() {
         if owedListRefresh {
             owedListRefresh = false
+            // The grouping too, as the live `sessions.changed` handler below asks for it.
             NotificationCenter.default.post(name: .hermesSessionsChanged, object: nil)
-            Task { await projects.refreshTree() }
+            projects.requestTree()
         }
         if owedSnapshot { publishSnapshot(refreshSessions: owedSessionsRefresh) }
     }
@@ -130,6 +175,11 @@ public final class GatewayRuntime {
     public var needsAttention: Set<String> = []
     /// Not private so a test can put a chat in it without a gateway and route events to it.
     var registry = ChatRegistry<ChatSession>()
+    /// A "New chat" that has not answered yet, by target (t_d9e40a18): a second "New chat"
+    /// for the SAME folder and bot joins the create in flight instead of minting another
+    /// draft. Removed once the create has answered — an UNKNOWN outcome (a timeout) keeps it,
+    /// so a retry re-sends that same create with the same `idempotency_key`.
+    var newChatRaces: [String: NewChatRace] = [:]
     /// Every open chat, in the order it was opened.
     public var chats: [ChatSession] { registry.all }
     /// This gateway answered `session.undo` with "unknown method": a Hermes without it, where a sent message can't be
@@ -262,7 +312,7 @@ public final class GatewayRuntime {
         guard refused else { return }
         // Its ticket is asked for with the new session, not the one the gateway turned down.
         await api.updateSigner(signer)
-        await socket.connect()
+        await openSocket()
     }
 
     /// Renews the session the way a 401 mid-request does, for a caller that got "session
@@ -277,7 +327,7 @@ public final class GatewayRuntime {
         secrets = s
         store.saveSecrets(s, for: connection.id)
         await api.updateSigner(RequestSigner(authMode: connection.authMode, secrets: s))
-        if socketEnabled { await socket.connect() }
+        await openSocket()
     }
 
     private nonisolated func websocketURL() async throws -> (URL, [String: String]) {
@@ -379,7 +429,18 @@ public final class GatewayRuntime {
 
     // MARK: Lifecycle
 
+    /// Another gateway is in use now, or none: a reconnect or a sign-in still on its way doesn't open this one's socket again.
+    private var stopped = false
+
+    /// Opens the socket for a runtime that is running already. Asked right before it opens, since the runtime can be stopped
+    /// during any wait before that.
+    private func openSocket() async {
+        guard socketEnabled, !stopped else { return }
+        await socket.connect()
+    }
+
     public func start() async {
+        stopped = false
         projects.attach(self)
         kanban.attach(self)
         voice.attach(self)
@@ -394,6 +455,7 @@ public final class GatewayRuntime {
     }
 
     public func stop() async {
+        stopped = true
         pathWatch?.cancel(); pathWatch = nil
         probeSession?.invalidateAndCancel(); probeSession = nil
         globalEventTask?.cancel()
@@ -405,10 +467,11 @@ public final class GatewayRuntime {
     }
 
     public func reconnectNow() async {
+        guard !stopped else { return }
         // Everything made afresh, the REST session's connections too: a Reconnect is what quitting the app did (#423).
         await api.resetSession()
         await socket.disconnect()
-        if socketEnabled { await socket.connect() }
+        await openSocket()
     }
 
     /// Tells the gateway this socket answers server → client requests (approval, clarify…).
@@ -541,18 +604,24 @@ public final class GatewayRuntime {
     /// `profiles` is empty because nothing is known, not because there are none.
     public private(set) var profilesLoaded = false
 
-    public func loadProfiles() async {
+    /// Reads the gateway's bots. The first list after connecting puts the default bot in use. One read again later (a bot
+    /// edited, made or deleted, a pull) leaves the bot in use as it is, unless the gateway hasn't got it any more (#934).
+    /// `quietly`: one that fails leaves everything as it was, `lastError` too: the New Chat sheet's read as it opens (#968),
+    /// which only freshens what the bots run.
+    public func loadProfiles(quietly: Bool = false) async {
         do {
             let r: ProfilesResponse = try await api.get("/api/profiles")
+            let first = !profilesLoaded
             profiles = r.profiles
             profilesLoaded = true
-            if let d = defaultProfile, selectedProfile != d { selectedProfile = d }
-            else if selectedProfile == nil || !profiles.contains(where: { $0.name == selectedProfile }) {
+            let there = profiles.contains { $0.name == selectedProfile }
+            if first || !there, let d = defaultProfile { if selectedProfile != d { selectedProfile = d } }
+            else if !there {
                 let active: ActiveProfileResponse? = try? await api.get("/api/profiles/active")
                 selectedProfile = active?.current ?? profiles.first(where: { $0.isDefault == true })?.name ?? profiles.first?.name
             }
         } catch {
-            lastError = error.localizedDescription
+            if !quietly { lastError = error.localizedDescription }
         }
     }
 
@@ -697,11 +766,68 @@ public final class GatewayRuntime {
     /// `cwd`: a folder on the gateway the chat works in, so it belongs to that project.
     /// `profile`: the bot the chat is with when it is not the selected one (the watch's choice,
     /// without switching the phone's list under the person).
-    public func newChat(cwd: String? = nil, profile: String? = nil) async throws -> ChatSession {
-        let session = ChatSession(runtime: self, storedID: nil, title: nil, profile: profile)
-        try await session.create(cwd: cwd)
-        registry.add(session)
-        return session
+    ///
+    /// One create per New Chat at a time (t_d9e40a18): a convoyed `session.create` takes tens of
+    /// seconds, and the same New Chat asking again joins the create in flight; one asking after an
+    /// UNKNOWN failure re-sends the SAME create (same chat, same `idempotency_key`), which the owner
+    /// answers with the original draft.
+    /// `intent`: the New Chat asking (`ChatStart`), and only the same one joins. Another New Chat for
+    /// the same folder and bot, opened after this one's page was left, is a chat of its own: joined,
+    /// it was handed the chat that was left, with the voice mode asked for there. With no intent (every
+    /// other caller: a chat's own New Chat, the tour, the watch, Shortcuts, push setup) each call
+    /// creates its own.
+    public func newChat(cwd: String? = nil, profile: String? = nil, intent: UUID? = nil) async throws -> ChatSession {
+        guard let intent else {
+            let session = ChatSession(runtime: self, storedID: nil, title: nil, profile: profile)
+            try await session.create(cwd: cwd)
+            registry.add(session)
+            return session
+        }
+        let target = Self.newChatTarget(cwd: cwd, profile: profile, intent: intent)
+        let race: NewChatRace
+
+        if let inFlight = newChatRaces[target] {
+            race = inFlight
+        } else {
+            race = NewChatRace(session: ChatSession(runtime: self, storedID: nil, title: nil, profile: profile))
+            newChatRaces[target] = race
+        }
+
+        await race.run(cwd: cwd)
+        let outcome = await race.wait()
+
+        switch outcome {
+        case .success:
+            // Definitive: the draft exists, and the next "New chat" is a new intent.
+            newChatRaces[target] = nil
+            registry.add(race.session)
+            return race.session
+        case .failure(let error):
+            // UNKNOWN keeps the race: a retry re-sends ONE create with the same key. One never
+            // retried stays here under its New Chat's intent, which no other New Chat joins. A refusal
+            // the gateway answered created nothing, so a fresh tap starts a fresh create.
+            if !Self.unknownCreateFailure(error) { newChatRaces[target] = nil }
+            throw error
+        }
+    }
+
+    /// One "New chat" target: the folder it works in, the bot it is with, and the New Chat asking
+    /// (`intent`). Asks of the same New Chat are ONE intent; another folder, bot or New Chat is a
+    /// different intent and is never coalesced into it.
+    nonisolated static func newChatTarget(cwd: String?, profile: String?, intent: UUID? = nil) -> String {
+        ([cwd ?? "", profile ?? ""] + (intent.map { [$0.uuidString] } ?? [])).joined(separator: "\u{1F}")
+    }
+
+    /// Whether a failed create's outcome is still UNKNOWN: the request may have landed even
+    /// though no reply came (a timeout, a socket that went away mid-call). Those keep the race
+    /// alive so a retry re-sends the SAME create. Anything the gateway ANSWERED (a refusal)
+    /// created nothing, so a fresh tap starts a fresh create.
+    nonisolated static func unknownCreateFailure(_ error: Error) -> Bool {
+        guard let s = error as? SocketError else { return false }
+        switch s {
+        case .timeout, .notConnected, .closed, .cancelled: return true
+        case .refused, .insecureRedirect: return false
+        }
     }
 
     /// Drops a bot's open chats from the registry without closing them on the gateway: the bot
@@ -745,9 +871,17 @@ public final class GatewayRuntime {
             publishSnapshot(refreshSessions: true)
             // Away, the lists are read again once on the way back (see `owedListRefresh`).
             guard !isAway else { owedListRefresh = true; break }
+            // The grouping is asked for here, not only by the chat list's reload: the Projects tab's
+            // counts and a chat's Project menu read it while no list is showing. The store answers
+            // each broadcast with a read that begins after it (a trailing one while a read runs) and
+            // keeps tree reads at least `treeFloor` apart, so a burst of broadcasts costs at most one
+            // `projects.tree` per floor.
             NotificationCenter.default.post(name: .hermesSessionsChanged, object: nil)
-            Task { await projects.refreshTree() }
+            projects.requestTree()
         case "projects.changed":
+            // A project made, renamed or removed can change the grouping too: as for `sessions.changed`, a tree read
+            // begins after this broadcast, and the refresh's load shares that read, not an older one.
+            projects.requestTree()
             Task { await projects.refresh() }
         case "cron.changed":
             NotificationCenter.default.post(name: .hermesCronChanged, object: nil)
@@ -791,6 +925,16 @@ public final class GatewayRuntime {
     public var onSnapshotPublished: (@MainActor (WidgetSnapshot) -> Void)?
     private var recentSessions: [StoredSession] = []
 
+    /// The widget's and the Watch's context figure: a live figure only, never a remembered one, since neither
+    /// can say "about". The first running chat's, else the last chat's.
+    nonisolated static func snapshotContextPercent(runningFirst: ContextFill?, last: ContextFill?) -> Int? {
+        func live(_ f: ContextFill?) -> Int? {
+            if case .known(let percent, _, _, let estimated)? = f, !estimated { return percent }
+            return nil
+        }
+        return live(runningFirst) ?? live(last)
+    }
+
     /// Refreshes the recent-sessions list and writes the widget snapshot. Safe to call often.
     ///
     /// Away with a turn running, it is owed rather than run (see `owedSnapshot`), and runs once
@@ -819,7 +963,7 @@ public final class GatewayRuntime {
                 WidgetSnapshot.Chat(id: s.id, title: s.displayTitle, profile: s.profile ?? selectedProfile ?? "default", lastActive: s.lastActive,
                                     running: chatForStored(s.id)?.isRunning ?? (httpCountsAsOnline && s.isActive == true), needsYou: needsAttention.contains(s.id))
             }
-            let ctx = registry.all.first { $0.isRunning }?.usage?.computedContextPercent ?? registry.all.last?.usage?.computedContextPercent
+            let ctx = Self.snapshotContextPercent(runningFirst: registry.all.first { $0.isRunning }?.contextFill, last: registry.all.last?.contextFill)
             // The overview numbers are written by Home or the widget; a rewrite here keeps them.
             let kept = WidgetSnapshot.load()?.usage
             var snap = WidgetSnapshot(gatewayName: connection.name, connectionID: connection.id.uuidString, profile: selectedProfile ?? "default",
@@ -843,8 +987,11 @@ public extension Notification.Name {
     /// A reply finished (`storedID`, `text`: the whole assistant turn), for reading it aloud.
     public static let hermesReplyCompleted = Notification.Name("hermesReplyCompleted")
     public static let hermesCronChanged = Notification.Name("hermesCronChanged")
-    /// A bot's folder was renamed on the gateway (#315): userInfo "old" and "new". Open chats
+    /// A bot's folder was renamed on a gateway (#315): userInfo "old", "new" and the gateway's "connectionID". Open chats
     /// of the old name are stale; the lists reload on `hermesSessionsChanged` as usual.
     public static let hermesBotRenamed = Notification.Name("hermesBotRenamed")
+    /// A bot was deleted on a gateway: userInfo "name" and the gateway's "connectionID". What is kept or open for that bot
+    /// is done with, also when another bot gets the name later.
+    static let hermesBotDeleted = Notification.Name("hermesBotDeleted")
     public static let hermesOpenSession = Notification.Name("hermesOpenSession")
 }

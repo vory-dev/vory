@@ -48,7 +48,7 @@ final class ReasoningReplyUITests: XCTestCase {
     /// the same chat can be reopened after a relaunch.
     private func openListedChat() {
         // Every tab page is mounted: the row to tap is the one on screen.
-        let rows = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "Weekly dependency audit"))
+        let rows = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "Rewrite the nightly export job"))
         let deadline = Date().addingTimeInterval(40)
         var row: XCUIElement?
         while row == nil, Date() < deadline {

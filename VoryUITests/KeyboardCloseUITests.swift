@@ -20,7 +20,7 @@ final class KeyboardCloseUITests: XCTestCase {
     private func launch(_ extra: [String] = []) throws {
         let e = ProcessInfo.processInfo.environment
         guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty,
-              let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("needs the mock (HERMES_E2E_URL / TOKEN / BUNDLE)") }
+              let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("NOT TESTED: needs the mock (HERMES_E2E_URL / TOKEN / BUNDLE)") }
         continueAfterFailure = true
         app = XCUIApplication(bundleIdentifier: bundle)
         app.launchArguments = ["-vory-demo-gateway", url, token, "Workshop", "-companionPromptShown", "YES", "-vory-card-probe"] + extra
@@ -88,7 +88,10 @@ final class KeyboardCloseUITests: XCTestCase {
     /// The cards of a kind on screen, above the message bar and under the header.
     private func cards(_ predicate: NSPredicate) -> [XCUIElement] {
         let barTop = any("chat.dock").frame.minY
-        let headerBottom = any("chat.header").exists ? any("chat.header").frame.maxY : 120
+        guard let headerBottom = app.chatHeaderFrame(timeout: 2)?.maxY else {
+            XCTFail("chat header frame missing")
+            return []
+        }
         return app.buttons.matching(predicate).allElementsBoundByIndex
             .filter { $0.isHittable && $0.frame.minY > headerBottom && $0.frame.maxY < barTop }
             .sorted { $0.frame.minY < $1.frame.minY }
@@ -174,7 +177,7 @@ final class KeyboardCloseUITests: XCTestCase {
         // the thread by what is left to go, at most 60% of the band, held before release so it doesn't fling. A drag that
         // moves nothing ends it, and the case fails saying where the link stayed (a link half under the header takes the
         // header's tap, as on the iPad).
-        let headerBottom = any("chat.header").exists ? any("chat.header").frame.maxY : 120
+        let headerBottom = try XCTUnwrap(app.chatHeaderFrame(timeout: 2)?.maxY, "chat header frame missing")
         let barTop = any("chat.dock").frame.minY
         let bandTop = headerBottom + 12, bandBottom = barTop - 12
         let inBand = { link.frame.minY >= bandTop && link.frame.maxY <= bandBottom }
@@ -304,7 +307,7 @@ final class KeyboardCloseUITests: XCTestCase {
     }
 
     func testASwipeDownClosesTheKeyboardInADemoChat() throws {
-        guard let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("HERMES_E2E_BUNDLE not set") }
+        guard let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"], !bundle.isEmpty else { throw XCTSkip("NOT TESTED: HERMES_E2E_BUNDLE not set") }
         continueAfterFailure = true
         for (chatTitle, fast) in [("Packing list for the lake weekend", true), ("Morning checks on the home servers", false)] {
             app = XCUIApplication(bundleIdentifier: bundle)
@@ -328,7 +331,7 @@ final class KeyboardCloseUITests: XCTestCase {
     func testAppearanceWithTheNewRowPassesTheAudit() throws {
         try launch(["-launchTab", "settings"])
         var row = any("settings.row.appearance")
-        XCTAssertTrue(any("settings.row.profile").waitForExistence(timeout: 30), "no Settings rows")
+        XCTAssertTrue(app.waitForSettingsRoot(timeout: 30) && app.goToPage(with: "appearance"), "no Settings rows")
         for _ in 0..<8 where !(row.exists && row.isHittable) { app.swipeUp(velocity: .slow); pause(0.6); row = any("settings.row.appearance") }
         row.tap(); pause(1.5)
         let toggle = any("settings.closeKeyboardAfterSend")

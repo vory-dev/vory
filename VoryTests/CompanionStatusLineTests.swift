@@ -17,9 +17,11 @@ import Testing
     @Test func eachCompanionStateGetsItsOwnLine() throws {
         let older = String(repeating: "0", count: 64)
         let current = PushSetupModel.bundledScriptSHA256
-        // An older companion running, and the same one on the gateway's disk: update it.
-        let olderEverywhere = CompanionStatusLine.of(try Self.setup(installed: "1.0.40", scriptMatches: false, running: "1.0.40", runningScript: older))
-        #expect(olderEverywhere.contains("Update it from Settings"), "an older companion: \(olderEverywhere)")
+        // An older companion running, and the same one on the gateway's disk: update it, from wherever Settings keeps the
+        // Companion on this device (the path itself is checked in DuoFiveTabsTests).
+        let isDuo = DuoState.isDuoCurrent
+        let olderEverywhere = CompanionStatusLine.of(try Self.setup(installed: "1.0.40", scriptMatches: false, running: "1.0.40", runningScript: older), isDuo: isDuo)
+        #expect(olderEverywhere.contains("Update it from \(SettingsPage.companion.path(isDuo: isDuo))."), "an older companion: \(olderEverywhere)")
         #expect(!olderEverywhere.contains("has not restarted"), "an older companion: \(olderEverywhere)")
         // This build's companion on the disk, the older one still running: restart.
         let notRestarted = CompanionStatusLine.of(try Self.setup(installed: "1.0.41", scriptMatches: true, running: "1.0.40", runningScript: older))

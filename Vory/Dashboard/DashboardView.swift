@@ -123,7 +123,7 @@ struct DashboardView: View {
     /// The tab bar's height under Home, when it is there and runs along the bottom. The page's scroll runs on under the
     /// bar (its content margin keeps the last card clear), so `pageFrame` reaches the window's safe bottom; the desk's
     /// bottom half ends at the bar's top, as the chat's dock does.
-    private var barReserve: CGFloat { model.tabBarReserved && !model.tabBarVertical ? VoryTabBar.reservedHeight(in: windowGeometry) : 0 }
+    private var barReserve: CGFloat { !StockBars.enabled && model.tabBarReserved && !model.tabBarVertical ? VoryTabBar.reservedHeight(in: windowGeometry) : 0 }
     /// The window's shape, for the fold Home keeps from one launch to the next (`HomeLaunchFold`).
     private var shape: String {
         DuoPoseRules.shapeKey(size: windowGeometry.bounds.size, safeTop: windowGeometry.safeArea.top, safeTrailing: windowGeometry.safeArea.trailing)
@@ -290,7 +290,7 @@ struct DashboardView: View {
         .onChange(of: pageShown) { _, shown in
             if shown { visitStart = Date().timeIntervalSince1970; visits += 1 } else { markVisit(); editingHome = false }
         }
-        .navigationDestination(for: ChatRoute.self) { route in ConversationView(route: route).pushedPage() }
+        .navigationDestination(for: ChatRoute.self) { route in ConversationView(route: route).leaves(withBot: route.profile).pushedPage() }
         .onChange(of: rangeDays) { _, _ in rangeMoved = true }
     }
 
@@ -920,23 +920,29 @@ struct DashboardView: View {
 
     /// The recent chats: the current bot's page, or one page per bot merged, each row tagged
     /// with its bot so the avatars and the chat routes know whose it is.
-    private static func chats(_ rt: GatewayRuntime, allBots: Bool) async throws -> [StoredSession] {
+    static func chats(_ rt: GatewayRuntime, allBots: Bool) async throws -> [StoredSession] {
         let query = [URLQueryItem(name: "order", value: "recent"), URLQueryItem(name: "limit", value: allBots ? "50" : "100")]
         guard allBots, rt.profiles.count > 1 else {
-            let r: SessionListResponse = try await rt.api.get("/api/sessions", query: query, profile: rt.selectedProfile)
-            return r.sessions
+            let bot = rt.selectedProfile
+            let r: SessionListResponse = try await rt.api.get("/api/sessions", query: query, profile: bot)
+            return tagged(r.sessions, bot: bot)
         }
         return try await withThrowingTaskGroup(of: [StoredSession].self) { group in
             for p in rt.profiles.map(\.name) {
                 group.addTask {
                     let r: SessionListResponse = try await rt.api.get("/api/sessions", query: query, profile: p)
-                    return r.sessions.map { var s = $0; if s.profile == nil || s.profile!.isEmpty { s.profile = p }; return s }
+                    return tagged(r.sessions, bot: p)
                 }
             }
             var all: [StoredSession] = []
             for try await part in group { all += part }
             return all
         }
+    }
+
+    /// The rows with the bot whose list they're from, where the gateway doesn't say it.
+    nonisolated private static func tagged(_ sessions: [StoredSession], bot: String?) -> [StoredSession] {
+        sessions.map { var s = $0; if s.profile?.isEmpty ?? true { s.profile = bot }; return s }
     }
 
     /// The month's numbers, or nil with `keep` when the fetch was cancelled or never reached the
@@ -993,7 +999,7 @@ struct DashboardView: View {
     private func showKept() {
         guard let rt = runtime, loadedKey.isEmpty, usage == nil, sessions.isEmpty else { return }
         let c = rt.connection.id, p = rt.selectedProfile
-        if let list = HomeCache.sessions(connection: c, profile: p, allBots: homeAllBots, ephemeral: rt.isEphemeral) { sessions = list }
+        if let list = HomeCache.sessions(connection: c, profile: p, allBots: homeAllBots, ephemeral: rt.isEphemeral) { sessions = homeAllBots ? list : Self.tagged(list, bot: p) }
         if let a = HomeCache.usage(connection: c, profile: p, days: rangeDays, ephemeral: rt.isEphemeral) { usage = a }
     }
 

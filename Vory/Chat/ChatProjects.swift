@@ -128,6 +128,10 @@ enum ProjectMover {
     static func bots(_ sessions: [StoredSession], runtime: GatewayRuntime) -> Set<String> {
         Set(sessions.map { $0.profile ?? runtime.selectedProfile ?? "" })
     }
+
+    /// What stands in for the choices while the chats' bot's projects aren't known (#872). Which project the chats are
+    /// in isn't known then either, so "No project" isn't offered or ticked.
+    static let notLoaded = "This bot's projects haven't loaded yet."
 }
 
 /// The projects a chat (or several chats of one bot) can be moved to, as menu items: for a
@@ -141,8 +145,9 @@ struct ProjectMoveMenu: View {
         let store = runtime.projects
         let bots = ProjectMover.bots(sessions, runtime: runtime)
         let current = Set(sessions.map { store.projectID(forSession: $0.id) ?? "" })
-        if bots.count == 1, let bot = bots.first {
-            ForEach(store.open(for: bot.isEmpty ? nil : bot)) { p in
+        let projects = bots.count == 1 ? store.open(for: bots.first) : []
+        if bots.count == 1, let projects {
+            ForEach(projects) { p in
                 Button { run(p) } label: {
                     if current == [p.id] { MenuLabel(p.name, systemImage: "checkmark") } else { Text(p.name) }
                 }
@@ -150,10 +155,14 @@ struct ProjectMoveMenu: View {
             }
             Divider()
         }
-        Button { run(nil) } label: {
-            if current == [""] { MenuLabel("No project", systemImage: "checkmark") } else { MenuLabel("No project", systemImage: "tray") }
+        if projects == nil {
+            Text(ProjectMover.notLoaded)
+        } else {
+            Button { run(nil) } label: {
+                if current == [""] { MenuLabel("No project", systemImage: "checkmark") } else { MenuLabel("No project", systemImage: "tray") }
+            }
+            .disabled(current == [""])
         }
-        .disabled(current == [""])
     }
 
     private func run(_ project: Project?) {
@@ -175,12 +184,12 @@ struct MoveToProjectSheet: View {
         let store = runtime.projects
         let bots = ProjectMover.bots(sessions, runtime: runtime)
         let current = Set(sessions.map { store.projectID(forSession: $0.id) ?? "" })
+        let projects = bots.count == 1 ? store.open(for: bots.first) : []
         NavigationStack {
             Form {
                 if let error { Section { Text(error).foregroundStyle(.red).font(.footnote) } }
                 Section {
-                    if bots.count == 1, let bot = bots.first {
-                        let projects = store.open(for: bot.isEmpty ? nil : bot)
+                    if bots.count == 1, let projects {
                         ForEach(projects) { p in
                             row(id: p.id, ticked: current == [p.id]) {
                                 ProjectIcon(project: p, size: 26)
@@ -190,15 +199,19 @@ struct MoveToProjectSheet: View {
                                 }
                             } action: { move(p) }
                         }
-                        if projects.isEmpty { Text("This bot has no projects yet. Make one in Settings › Projects.").foregroundStyle(.secondary) }
+                        if projects.isEmpty { Text("This bot has no projects yet. Make one in \(SettingsPage.projects.path).").foregroundStyle(.secondary) }
+                    } else if projects == nil {
+                        Text(ProjectMover.notLoaded).foregroundStyle(.secondary)
                     } else {
                         Text("These chats belong to \(bots.count) bots. Each bot has its own projects, so there is no project they can all go to. Select one bot's chats to file them together.")
                             .font(.callout).foregroundStyle(.secondary)
                     }
-                    row(id: ChatProjectGroups.noneID, ticked: current == [""]) {
-                        Image(systemName: "tray").frame(width: 26, height: 26).foregroundStyle(.secondary)
-                        Text("No project")
-                    } action: { move(nil) }
+                    if projects != nil {
+                        row(id: ChatProjectGroups.noneID, ticked: current == [""]) {
+                            Image(systemName: "tray").frame(width: 26, height: 26).foregroundStyle(.secondary)
+                            Text("No project")
+                        } action: { move(nil) }
+                    }
                 } header: {
                     Text(sessions.count == 1 ? "Move \u{201C}\(sessions[0].displayTitle)\u{201D} to" : "Move \(sessions.count) chats to")
                 } footer: {

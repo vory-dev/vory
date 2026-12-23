@@ -41,6 +41,8 @@ final class ThreadLayoutUITests: XCTestCase {
             app = XCUIApplication()
         }
         app.launch()
+        let w = app.windows.firstMatch.frame
+        print("POSE ThreadLayoutUITests window \(Int(w.width))x\(Int(w.height))")
         toTheChatList()
     }
 
@@ -49,11 +51,10 @@ final class ThreadLayoutUITests: XCTestCase {
     /// to 40 s for either the list's New Chat button or the chat's Back, by element.
     private func toTheChatList() {
         let newChat = app.buttons["chats.new"].firstMatch
-        let back = app.buttons["chat.back"].firstMatch
         let deadline = Date().addingTimeInterval(40)
         while Date() < deadline {
             if newChat.exists, newChat.isHittable { return }
-            if back.exists, back.isHittable {
+            if let back = app.appBack(timeout: 0) {
                 back.tap()
                 // Hittable, not only there: the button exists off screen while the tab bar slides back.
                 let settled = Date().addingTimeInterval(10)
@@ -120,13 +121,27 @@ final class ThreadLayoutUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(gap, 6, "\(label): \(last.id) ends \(Int(gap)) pt above the dock: under the bar")
     }
 
-    /// At the top of the thread, its first row starts below the header band's fade.
+    /// At the top of the thread, its first row starts below the header band's fade (custom header) or below the
+    /// stock navigation bar.
     private func checkTopClearsTheHeader(_ label: String) {
         let rows = threadRows().filter { $0.frame.height > 0 }
-        guard let first = rows.min(by: { $0.frame.minY < $1.frame.minY }), header.exists else { XCTFail("\(label): no rows or no header"); return }
-        let gap = first.frame.minY - header.frame.maxY
-        if gap < bandFade - 1 { shot("thread-top-under-band-\(label)") }
-        XCTAssertGreaterThanOrEqual(gap, bandFade - 1, "\(label): \(first.id) starts \(Int(gap)) pt below the header, inside the \(Int(bandFade)) pt fade")
+        guard let first = rows.min(by: { $0.frame.minY < $1.frame.minY }),
+              let headerFrame = app.chatHeaderFrame(timeout: 2) else { XCTFail("\(label): no rows or no header"); return }
+        let gap = first.frame.minY - headerFrame.maxY
+        // The band's fade is the floating header's, which holds Back and the pill with the thread running under it. The
+        // Duo's pill bar holds only the pill (`chat.header` reports the pill's own frame) and insets the thread itself, so
+        // there the first row has only to start below it.
+        let pill = app.descendants(matching: .any).matching(identifier: "chat.titlePill").firstMatch
+        let pillFrame: CGRect? = pill.exists ? pill.frame : nil
+        let pillIsHeader = pillFrame.map { p in
+            abs(p.minX - headerFrame.minX) <= 1 && abs(p.minY - headerFrame.minY) <= 1
+                && abs(p.width - headerFrame.width) <= 1 && abs(p.height - headerFrame.height) <= 1
+        } ?? false
+        let floating = header.exists && !pillIsHeader
+        let required: CGFloat = floating ? (bandFade - 1) : -0.5
+        print("THREAD-LAYOUT top \(label): \(first.id) top \(Int(first.frame.minY)) header \(headerFrame) pill \(pillFrame.map { "\($0)" } ?? "-") floating \(floating) gap \(Int(gap)) required \(Int(required))")
+        if gap < required { shot("thread-top-under-band-\(label)") }
+        XCTAssertGreaterThanOrEqual(gap, required, "\(label): \(first.id) starts \(Int(gap)) pt below the header (required \(Int(required)) pt)")
     }
 
     /// On-screen overlaps that held from one check to the next (#410): what a person sees. A
@@ -134,9 +149,16 @@ final class ThreadLayoutUITests: XCTestCase {
     /// lazy stack's rows far above the screen sit at its guesses; neither is drawn over anything.
     private var lasting: [String] = []
     private var lastOnScreen: Set<String> = []
+    /// The checks at which the chat's own header bar couldn't be read, so nothing on screen was judged against it.
+    /// Counted while a turn streams, and failed once with the count by `assertHeaderWasRead()`.
+    private var headerMisses: [String] = []
 
     private func noteOnScreen(_ rows: [Row], _ label: String) {
-        let top = header.exists ? header.frame.maxY : 0
+        guard let headerFrame = app.chatHeaderFrame(timeout: 0) else {
+            headerMisses.append(label)
+            return
+        }
+        let top = headerFrame.maxY
         let bottom = dock.exists ? dock.frame.minY : app.frame.maxY
         var now: Set<String> = []
         for (a, b) in zip(rows, rows.dropFirst()) where a.frame.height > 0 && b.frame.height > 0 && b.frame.minY < a.frame.maxY - 1 {
@@ -150,6 +172,12 @@ final class ThreadLayoutUITests: XCTestCase {
             }
         }
         lastOnScreen = now
+    }
+
+    /// One failure, with the count, when the chat's header couldn't be read at any check.
+    private func assertHeaderWasRead() {
+        XCTAssertTrue(headerMisses.isEmpty, "the chat header frame was missing at \(headerMisses.count) of \(checks) checks, first at: "
+            + headerMisses.prefix(5).joined(separator: ", "))
     }
 
     private func check(_ label: String) {
@@ -200,6 +228,29 @@ final class ThreadLayoutUITests: XCTestCase {
             app.keyboards.buttons["Hide keyboard"].firstMatch.tap()
             sleep(1)
             checkEndClearsTheDock("turn\(n)-keyboard-down")
+        } else if app.keyboards.count > 0 {
+            // On iPhone there is no Hide keyboard key: drag down on the thread to dismiss interactively.
+            let win = app.windows.firstMatch
+            win.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+                .press(forDuration: 0.05, thenDragTo: win.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)))
+            sleep(1)
+            if app.keyboards.count == 0 {
+                checkEndClearsTheDock("turn\(n)-keyboard-down")
+            } else {
+                // Recorded, and the test goes on: the other turns are still judged, and it ends NOT TESTED after them.
+                print("THREAD-LAYOUT turn\(n)-keyboard-down NOT TESTED: keyboard did not dismiss on drag")
+                keyboardStayedUp.append("turn\(n)")
+            }
+        }
+    }
+
+    /// The turns whose keyboard-down check couldn't run, as the keyboard didn't go down on a drag.
+    private var keyboardStayedUp: [String] = []
+
+    /// NOT TESTED at the end, after every other assertion, when a turn's keyboard-down check couldn't run.
+    private func skipIfAKeyboardStayedUp() throws {
+        guard keyboardStayedUp.isEmpty else {
+            throw XCTSkip("NOT TESTED: the keyboard did not dismiss on drag for \(keyboardStayedUp.joined(separator: ", ")), so their keyboard-down checks did not run")
         }
     }
 
@@ -207,7 +258,7 @@ final class ThreadLayoutUITests: XCTestCase {
     /// calls per response and a gateway that passes the id through (#410): each call is still a
     /// row of its own, and no row lands on another.
     func testRowsNeverOverlapWhenToolCallsShareAnID() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = false
         launch(url: url, token: token)
         let newChat = app.buttons["chats.new"].firstMatch
@@ -219,6 +270,7 @@ final class ThreadLayoutUITests: XCTestCase {
         print("THREAD-LAYOUT same ids: checks \(checks), problems \(problems.count), tool rows \(tools)")
         XCTAssertGreaterThan(tools, 6, "the calls that share an id are not each a row")
         XCTAssertGreaterThan(checks, 10, "too few checks to mean anything")
+        assertHeaderWasRead()
         XCTAssertTrue(problems.isEmpty, "rows drawn over each other:\n" + problems.prefix(20).joined(separator: "\n"))
     }
 
@@ -226,7 +278,7 @@ final class ThreadLayoutUITests: XCTestCase {
     /// of times: a coding bot's long run), with the keyboard up as the tester had it (#410): the
     /// rows the lazy stack takes over mid-turn must not leave the newest ones drawn over a reply.
     func testRowsNeverOverlapThroughATurnLongerThanTheTail() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = false
         launch(url: url, token: token)
         let newChat = app.buttons["chats.new"].firstMatch
@@ -260,11 +312,12 @@ final class ThreadLayoutUITests: XCTestCase {
         print("THREAD-LAYOUT marathon: checks \(checks), any overlap \(problems.count), lasting on screen \(lasting.count)")
         for l in lasting { print("THREAD-LASTING \(l)") }
         XCTAssertGreaterThan(checks, 10, "too few checks to mean anything")
+        assertHeaderWasRead()
         XCTAssertTrue(lasting.isEmpty, "rows drawn over each other on screen:\n" + lasting.prefix(20).joined(separator: "\n"))
     }
 
     func testRowsNeverOverlapWhileATurnOfToolCardsStreams() throws {
-        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = false
         launch(url: url, token: token)
         let newChat = app.buttons["chats.new"].firstMatch
@@ -302,6 +355,8 @@ final class ThreadLayoutUITests: XCTestCase {
         shot("thread-back-down")
         print("THREAD-LAYOUT checks \(checks), problems \(problems.count)")
         XCTAssertGreaterThan(checks, 30, "too few checks to mean anything")
+        assertHeaderWasRead()
         XCTAssertTrue(problems.isEmpty, "rows drawn over each other:\n" + problems.prefix(20).joined(separator: "\n"))
+        try skipIfAKeyboardStayedUp()
     }
 }

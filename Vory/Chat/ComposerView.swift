@@ -55,6 +55,17 @@ struct ComposerView: View {
     #else
     private let closeKeyboardAfterSend = false
     #endif
+    /// The Close-keyboard-after-sending Setting puts a keyboard away only where there is one to
+    /// put away. With a hardware keyboard attached it would just take the field's focus and stop
+    /// the typing (#816: hardware Return leaves the caret in the field; the same doctrine as
+    /// KeyboardCloseRule's).
+    private var putsKeyboardAway: Bool {
+        #if os(iOS)
+        closeKeyboardAfterSend && !KeyboardCloseRule.hardwareKeyboard
+        #else
+        closeKeyboardAfterSend
+        #endif
+    }
     /// Settings › Voice › Hold the mic to: Start voice mode. The Mac's mic is a click and keeps it.
     /// A drag is over the card (the Mac): the outline says it will take the drop.
     @State private var dropTargeted = false
@@ -99,6 +110,10 @@ struct ComposerView: View {
     @State private var expandAnimation: Animation = .spring(duration: 0.25, bounce: 0)
     /// Duo only: pending hardware-keyboard fallback task when `focused` toggles without a software keyboard notification.
     @State private var keyboardFallbackTask: Task<Void, Never>?
+    /// Duo only: the mounted field, whose own state says whether the keyboard going away ends its focus (#845).
+    @State private var fieldState = ComposerFieldState()
+    /// When the cursor comes back on a return, and when it waits for the lock's cover to go.
+    @State private var awayBar = ComposerAwayFocus.Bar()
     /// True only on the iPhone Duo (`DuoState.shared.isDuo`, identical to `AppModel.isDuo` without requiring
     /// `@Environment(AppModel.self)` in onboarding/sheet/preview hosts). Non-Duo iPhones and the iPad keep 74's composer.
     private var duoReplyBar: Bool { DuoState.shared.isDuo }
@@ -178,12 +193,19 @@ struct ComposerView: View {
                                       focused: ReplyBarKeyboardMotion.effectiveFocused(isDuo: duoReplyBar, focused: focused, keyboardExpanded: keyboardExpanded),
                                       textEmpty: text.isEmpty,
                                       staged: !chat.staged.isEmpty, quoted: !quote.isEmpty, editing: chat.editingID != nil,
-                                      listOpen: !menuItems.isEmpty || menuLoading || !mentionSuggestions.isEmpty,
+                                      listOpen: !menuItems.isEmpty || menuLoading || !mentionSuggestions.isEmpty || showContextSheet,
                                       longTextOffer: longTextOffer, holdNote: holdNote != nil,
                                       dictating: dictation.isListening || dictation.isTranscribing))
         #else
         false
         #endif
+    }
+
+    /// True where the context usage ring stays in the message bar (iPad and Mac); false on
+    /// every iPhone and Duo pose, where the ring sits beside More in the top bar or side strip.
+    /// Never on a chat that doesn't exist yet (the New Message and Group composers): it has no context to show.
+    private var showsContextRingInComposer: Bool {
+        ContextRingPlacement.current == .messageBar && !chat.isDraft && newMessage == nil
     }
 
     /// "@" at the start of the word being typed lists the bots; a pick puts "@name " in its place.
@@ -364,7 +386,7 @@ struct ComposerView: View {
         catch {
             // Typed past "/model " before the list came: the load was called off, nothing failed.
             guard !Task.isCancelled else { return }
-            chat.banner = RestartRequiredCallout.matches(error.localizedDescription) ? "Hermes needs a restart: see Settings › System" : error.localizedDescription
+            chat.banner = RestartRequiredCallout.matches(error.localizedDescription) ? "Hermes needs a restart: see \(SettingsPage.system.path)" : error.localizedDescription
         }
     }
 
@@ -505,7 +527,14 @@ struct ComposerView: View {
                 HStack {
                     Text("Agent is working. Send queues the message.").font(.caption2).foregroundStyle(.secondary)
                     Spacer()
-                    Button("Steer now") { let t = text; text = ""; Task { if let back = await chat.steer(t) { text = back } } }.font(.caption2)
+                    Button { steerNow() } label: {
+                        Text("Steer now").font(.caption2)
+                            #if os(iOS)
+                            // A 44 pt high target, the audit's smallest, the words their usual size (as the banner's
+                            // close button): at caption size alone it was 13.5 pt high and a tap could miss it.
+                            .frame(minHeight: 44).contentShape(.rect)
+                            #endif
+                    }
                 }
                 .padding(.horizontal, 8)
             }
@@ -574,12 +603,19 @@ struct ComposerView: View {
         // The cursor comes back after a layout switch rebuilt the chat (`ChatViewMemory`), or when this chat had it as the
         // app went to the background and the return was just now (`ComposerAwayFocus`, 60). The keyboard is asked for
         // too: the card's field can be inserted before it has a window, and a field that's already first responder can
-        // come back with no keyboard.
+        // come back with no keyboard. Under the lock's cover it waits until that has gone (`ComposerAwayFocus.Bar`).
         .onAppear {
             guard !chat.isDraft else { return }
             // Taken here only in front: a rebuild while the app is in the background leaves it for the return.
-            let away = UIApplication.shared.applicationState == .active && ComposerAwayFocus.take(for: chat)
-            if away || ChatViewMemory.focused.contains(ChatViewMemory.key(for: chat)) { focused = true; refocus += 1 }
+            let inFront = UIApplication.shared.applicationState == .active
+            let away = inFront && ComposerAwayFocus.take(for: chat)
+            let wanting = away || ChatViewMemory.focused.contains(ChatViewMemory.key(for: chat))
+                // #969: with a hardware keyboard attached, a chat with nothing in it opens ready to type, as the Mac has
+                // done since #212. With none attached nothing is focused: opening a chat never pops the on-screen
+                // keyboard. Under the cover this cursor waits like the others.
+                || ComposerFocusRule.opensFocused(emptyChat: chat.items.isEmpty, isDraft: chat.isDraft,
+                                                  hardwareKeyboard: KeyboardCloseRule.hardwareKeyboard)
+            if awayBar.appears(wantingCursor: wanting, inFront: inFront, covered: AppModel.shared.lock.isCovered) { focused = true; refocus += 1 }
         }
         // 60: a cursor given back by the return isn't remembered by a chat that leaves the screen just after it (a link
         // or a notification opening another chat): 58 remembered none there.
@@ -591,14 +627,17 @@ struct ComposerView: View {
         // put away before leaving stays down; another chat opened on the return doesn't take it, and neither does this
         // chat when the reader opens it again later.
         .onReceive(NotificationCenter.default.publisher(for: UIScene.willDeactivateNotification)) { _ in
+            awayBar.leavesFront()
             if !chat.isDraft { ComposerAwayFocus.leaving(focused, for: chat) }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIScene.didEnterBackgroundNotification)) { _ in
             ComposerAwayFocus.wentToBackground()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIScene.didActivateNotification)) { _ in
-            ComposerAwayFocus.activated()
-            if !chat.isDraft, ComposerAwayFocus.take(for: chat) { focused = true; refocus += 1 }
+            if awayBar.comesToFront(chat, covered: AppModel.shared.lock.isCovered), !chat.isDraft { focused = true; refocus += 1 }
+        }
+        .onChange(of: AppModel.shared.lock.isCovered) { _, covered in
+            if !covered, awayBar.coverGone(chat), !chat.isDraft { focused = true; refocus += 1 }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
             guard duoReplyBar, focused else { return }
@@ -628,12 +667,22 @@ struct ComposerView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { note in
             guard duoReplyBar else { return }
+            let folds = fieldState.collapsesOnKeyboardHide(focused: focused)
+            #if DEBUG
+            if DuoMotionProbe.isOn, newMessage == nil, !chat.isDraft { fieldState.recordHide(focused: focused, folds: folds) }
+            #endif
+            // Before any state is written: each write here redraws the field, and between two hardware keys a redraw
+            // still carries the text from before the last one (#845).
+            guard folds else { return }
             keyboardFallbackTask?.cancel()
             keyboardFallbackTask = nil
             let spec = ReplyBarKeyboardMotion.parse(userInfo: note.userInfo)
             let anim = ReplyBarKeyboardMotion.animation(duration: spec.duration, curveRaw: spec.curveRaw, reduceMotion: reduceMotion)
             expandAnimation = anim
             if keyboardExpanded {
+                #if DEBUG
+                if DuoMotionProbe.isOn, newMessage == nil, !chat.isDraft { DuoMotionProbe.recordKeyboardFold(.hide) }
+                #endif
                 withAnimation(anim) { keyboardExpanded = false }
             }
         }
@@ -647,6 +696,9 @@ struct ComposerView: View {
                 if delayMs > 0 { try? await Task.sleep(for: .milliseconds(delayMs)) }
                 guard !Task.isCancelled else { return }
                 guard focused == isFocused, keyboardExpanded != isFocused else { return }
+                #if DEBUG
+                if DuoMotionProbe.isOn, !isFocused, newMessage == nil, !chat.isDraft { DuoMotionProbe.recordKeyboardFold(.fallback) }
+                #endif
                 expandAnimation = anim
                 withAnimation(anim) { keyboardExpanded = isFocused }
             }
@@ -681,7 +733,15 @@ struct ComposerView: View {
                          onSend: { Task { await send() } },
                          onPasteData: { data, name, type in stagePasted(data, name: name, type: type) },
                          onArrow: { moveSelection($0) || recallHistory($0) },
+                         arrowWanted: { arrowTaken($0) },
                          onReturn: { takeOnReturn() },
+                         // Hardware Return steers while a turn runs (#816), plain words only (see
+                         // ComposerSteerRule).
+                         canSteer: {
+                             ComposerSteerRule.canSteer(running: chat.isRunning, newMessage: newMessage != nil, text: text, quote: quote,
+                                                        staged: !chat.staged.isEmpty, editing: chat.editingID != nil)
+                         },
+                         onSteer: { steerNow() },
                          returnSends: returnSends,
                          menuOpen: !menuItems.isEmpty || menuLoading,
                          onTab: { completeOnTab() },
@@ -689,7 +749,8 @@ struct ComposerView: View {
                          onDictate: newMessage == nil && !readOnlyBar ? { dictation.start() } : nil,
                          refocus: refocus,
                          hiddenForPill: duoReplyBar && (collapsed || holding),
-                         duoKeyboardSync: duoReplyBar)
+                         duoKeyboardSync: duoReplyBar,
+                         fieldState: fieldState)
         #else
         ComposerTextView(text: $text, placeholder: newMessage?.placeholder ?? "Type / for commands", focused: $focused, maxLines: visibleLines,
                          accessibilityID: newMessage != nil ? "newchat.text" : "composer.text",
@@ -799,7 +860,9 @@ struct ComposerView: View {
                     modelChip
                 }
                 Spacer(minLength: 0)
-                contextRing
+                if showsContextRingInComposer {
+                    contextRing
+                }
                 trailingControl.layoutPriority(1)
             }
             // The controls stop growing at XXXL, as the top bar's do and the system's bars: at the
@@ -887,7 +950,9 @@ struct ComposerView: View {
                         modelChip
                     }
                     Spacer(minLength: 0)
-                    contextRing
+                    if showsContextRingInComposer {
+                        contextRing
+                    }
                     trailingControl.layoutPriority(1)
                 }
                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
@@ -1274,50 +1339,52 @@ struct ComposerView: View {
 
     /// Mic when the field is empty, send otherwise, stop while a turn runs — one 28pt slot.
     /// How full the chat's context is (#325): a ring and the percentage left of the mic or
-    /// send, the same number as … › Context usage, which a tap opens too. Nothing until the
-    /// chat has usage numbers. Quiet until 80 %, orange from there, red from 95 %. Its own
-    /// size and a fixed gap from the button; the model chip truncates before it does.
+    /// send, the same number as More > Context usage, which a tap opens too. Until a figure is
+    /// known it draws the unknown ring with no number, and still opens the panel. Quiet until
+    /// 80 percent, orange from there, red from 95 percent. Its own size and a fixed gap from the
+    /// button; the model chip truncates before it does.
     @ViewBuilder private var contextRing: some View {
-        if let pct = chat.usage?.computedContextPercent {
-            let fill = CGFloat(min(100, max(0, pct))) / 100
-            let tint: Color = pct >= 95 ? .red : pct >= 80 ? .orange : Color.primary.opacity(0.55)
-            Button { showContextSheet = true } label: {
-                HStack(spacing: 5) {
-                    ZStack {
-                        Circle().stroke(Color.primary.opacity(0.12), lineWidth: 2.5)
-                        Circle().trim(from: 0, to: fill)
-                            .stroke(tint, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                    }
-                    .frame(width: 15, height: 15)
-                    Text(contextAsTokens ? Self.tokensLabel(chat.usage) : "\(pct)%").font(.caption.weight(.medium)).monospacedDigit()
-                        .foregroundStyle(pct >= 80 ? tint : Color.secondary)
+        let fill = chat.contextFill
+        let labelTint = fill.percent.map { ContextRingStyle.labelTint(for: $0) } ?? .primary
+        Button { showAttach = false; showContextSheet = true } label: {
+            HStack(spacing: 5) {
+                ContextRingGlyph(percent: fill.percent)
+                if let text = ContextRingStyle.visibleText(fill: fill, asTokens: contextAsTokens) {
+                    Text(text).font(.caption.weight(.medium)).monospacedDigit()
+                        .foregroundStyle(labelTint)
                 }
-                .fixedSize()
-                .padding(.trailing, 4)
-                // The row's height to tap, as the + beside it (36 pt): the ring and its number alone were a
-                // 16 pt strip (the audit's "hit area is too small").
-                .frame(minHeight: 36)
-                .contentShape(.rect)
             }
-            .buttonStyle(.plain)
-            .layoutPriority(1)
+            .fixedSize()
+            .padding(.trailing, 4)
+            // A real area to tap in both states, the unknown ring alone included: 44 pt on iPad, as the audit's
+            // hit region asks, and the + beside it (36 pt) on the Mac.
+            .frame(minWidth: Self.contextRingMinSide, minHeight: Self.contextRingMinSide)
+            .contentShape(.rect)
             // The numbers change as the turn runs and never animate: no motion in the bar while
             // typing, and nothing of it moves with the + panel or the keyboard.
             .transaction { $0.animation = nil }
-            .accessibilityLabel("Context \(pct) percent used")
-            .accessibilityShowsLargeContentViewer { Label("Context \(pct)%", systemImage: "circle.dashed") }
-            .accessibilityIdentifier("composer.context")
-            .sheet(isPresented: $showContextSheet) { ContextBreakdownSheet(chat: chat).sheetFrame().withAppModel().modelConfirmationCover() }
+        }
+        .buttonStyle(.plain)
+        .layoutPriority(1)
+        .accessibilityLabel(ContextRingStyle.accessibilityLabel(for: fill))
+        .accessibilityShowsLargeContentViewer { Label(ContextRingStyle.largeContentTitle(for: fill), systemImage: ContextRingStyle.unknownSymbol) }
+        .accessibilityIdentifier("composer.context")
+        .popover(isPresented: $showContextSheet, attachmentAnchor: .rect(.bounds)) {
+            ContextBreakdownSheet(chat: chat, asPopover: true).withAppModel().modelConfirmationCover()
         }
     }
 
-    /// "18/200K": the context used and its window, in thousands (one decimal under 10K).
-    static func tokensLabel(_ u: Usage?) -> String {
-        guard let u, let max = u.contextMax, max > 0 else { return "" }
-        let used = u.contextUsed ?? u.total ?? 0
+    #if os(macOS)
+    private static let contextRingMinSide: CGFloat = 36
+    #else
+    private static let contextRingMinSide: CGFloat = 44
+    #endif
+
+    /// "18/200K": the context used and its window, in thousands (one decimal under 10K). Empty with no window.
+    nonisolated static func tokensLabel(used: Int, maximum: Int) -> String {
+        guard maximum > 0 else { return "" }
         func k(_ n: Int) -> String { n < 10_000 ? String(format: "%.1f", Double(n) / 1000) : "\(Int((Double(n) / 1000).rounded()))" }
-        return "\(k(used))/\(k(max))K"
+        return "\(k(used))/\(k(maximum))K"
     }
 
     @ViewBuilder private var trailingControl: some View {
@@ -1462,22 +1529,19 @@ struct ComposerView: View {
         // The New Message sheet starts the chat with the words; the draft holds the rest.
         if let newMessage { newMessage.send(text); return }
         if chat.editingID != nil { await resendEdited(); return }
-        var t = text
-        Perf.stamp("slash: send \(t.prefix(30))")
-        if !quote.isEmpty {
-            // A Markdown quote the bot reads as context; the quoted bubble is left out of the
-            // app's own history recall.
-            let q = quote.split(separator: "\n", omittingEmptySubsequences: false).map { "> " + $0 }.joined(separator: "\n")
-            t = q + "\n\n" + t
-            quote = ""
-        }
+        // A quoted bubble goes above the words, for the bot to read as context.
+        let sent = UnsentWords(text, quote: quote)
+        Perf.stamp("slash: send \(text.prefix(30))")
+        if !quote.isEmpty { quote = "" }
         text = ""
+        // The draft too, now: words that can't go may be back before the page sees the bar change (#924).
+        ComposerDrafts.save("", for: chat)
         // The app's chats keep the cursor for the next message unless Close keyboard after sending is on (#350); the
         // tour's and the demo's put the keyboard away either way.
-        focused = ComposerFocusRule.afterSend(placeKeepsFocus: focusesAfterSend, closeAfterSending: closeKeyboardAfterSend)
+        focused = ComposerFocusRule.afterSend(placeKeepsFocus: focusesAfterSend, closeAfterSending: putsKeyboardAway)
         historyCursor = nil
         NotificationCenter.default.post(name: .hermesMessageSent, object: chat)
-        if let prefill = await chat.send(t) { text = prefill }
+        if await !chat.sendFromBar(sent) { historyCursor = nil }
     }
 
     /// Send while editing (#556): the gateway takes the old message and what followed it back, and these words go in its
@@ -1487,9 +1551,36 @@ struct ComposerView: View {
         let outcome = await chat.resend(text)
         guard outcome == .sent else { chat.banner = outcome.message; return }
         text = ""
-        focused = ComposerFocusRule.afterSend(placeKeepsFocus: focusesAfterSend, closeAfterSending: closeKeyboardAfterSend)
+        focused = ComposerFocusRule.afterSend(placeKeepsFocus: focusesAfterSend, closeAfterSending: putsKeyboardAway)
         historyCursor = nil
         NotificationCenter.default.post(name: .hermesMessageSent, object: chat)
+    }
+
+    /// Steer now, from the pill or a hardware Return (#816): the field's words into the running
+    /// turn. They join history recall as a sent message's words do. A steer that fell back to a
+    /// send has added them already, so they are added only when history doesn't end with them
+    /// (the same words steered twice in a row are kept once). A steer that failed puts them back
+    /// in the field instead.
+    private func steerNow() {
+        let t = text
+        text = ""
+        ComposerDrafts.save("", for: chat)
+        historyCursor = nil
+        Task {
+            if let back = await chat.steer(t) { historyCursor = nil; chat.putBack(UnsentWords(back)); return }
+            let words = t.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !words.isEmpty, chat.composerHistory.last != words { chat.composerHistory.append(words) }
+        }
+    }
+
+    /// Whether Up or Down is the composer's now, as `moveSelection` and `recallHistory` would
+    /// take it: the chooser is open, or history recall can step (an empty field, or one showing a
+    /// recalled message). Otherwise the field's own navigation moves the caret (#816).
+    private func arrowTaken(_ delta: Int) -> Bool {
+        if openMenuContext != nil, SlashMenu.move(markedIndex, by: delta, count: menuItems.count) != nil { return true }
+        let h = chat.composerHistory
+        guard !h.isEmpty, text.isEmpty || historyCursor != nil else { return false }
+        return (historyCursor ?? h.count) + delta >= 0
     }
 
     private func recallHistory(_ delta: Int) -> Bool {
@@ -1690,7 +1781,7 @@ private struct BarMatch: ViewModifier {
     private static var activatedAt = Date.distantPast
     /// The return's own updates and a layout switch's rebuild come well inside it; a reader opening a chat comes after.
     static let window: TimeInterval = 1.5
-    private static var inWindow: Bool { Date().timeIntervalSince(activatedAt) <= window }
+    private static func inWindow(_ now: Date) -> Bool { now.timeIntervalSince(activatedAt) <= window }
     static func leaving(_ focused: Bool, for chat: ChatSession) {
         let key = ChatViewMemory.key(for: chat)
         if focused { leavingFocused.insert(key) } else { leavingFocused.remove(key) }
@@ -1698,16 +1789,50 @@ private struct BarMatch: ViewModifier {
     static func wentToBackground() { kept = leavingFocused; leavingFocused = []; fromBackground = true }
     /// Back in front. Every composer hears it: the first starts the window, the rest find it started. A return that
     /// didn't follow the background (a passing deactivation) keeps nothing.
-    static func activated() {
-        guard !inWindow else { return }
+    static func activated(at now: Date = Date()) {
+        guard !inWindow(now) else { return }
         if !fromBackground { kept = [] }
         fromBackground = false
         leavingFocused = []
-        activatedAt = Date()
+        activatedAt = now
     }
     /// This chat gets the keyboard back: its key was kept and the return was just now.
-    static func take(for chat: ChatSession) -> Bool { inWindow && kept.contains(ChatViewMemory.key(for: chat)) }
+    static func take(for chat: ChatSession, at now: Date = Date()) -> Bool { inWindow(now) && kept.contains(ChatViewMemory.key(for: chat)) }
     /// This chat's cursor came from the return just now (a view leaving now isn't remembered as focused for it).
     static func givenJustNow(_ chat: ChatSession) -> Bool { take(for: chat) }
+
+    /// One bar's part in it, with the lock's cover over the chat or not. The scene comes to the front and the cover goes
+    /// in either order, and only once both have happened the return counts. Each says whether the chat's cursor comes back
+    /// now.
+    @MainActor struct Bar {
+        private var inFront = false
+        /// Under the cover: the return, and a cursor this bar was to have as it appeared.
+        private var returnWaits = false
+        private var cursorWaits = false
+
+        mutating func appears(wantingCursor: Bool, inFront: Bool, covered: Bool) -> Bool {
+            self.inFront = inFront
+            // The bar it took the place of may have been waiting for the return.
+            returnWaits = covered
+            cursorWaits = covered && wantingCursor
+            return wantingCursor && !covered
+        }
+        mutating func leavesFront() { inFront = false }
+        mutating func comesToFront(_ chat: ChatSession, covered: Bool, at now: Date = Date()) -> Bool {
+            inFront = true
+            returnWaits = covered
+            return covered ? false : back(chat, at: now)
+        }
+        mutating func coverGone(_ chat: ChatSession, at now: Date = Date()) -> Bool {
+            guard inFront, returnWaits || cursorWaits else { return false }
+            return back(chat, at: now)
+        }
+        private mutating func back(_ chat: ChatSession, at now: Date) -> Bool {
+            let waited = cursorWaits
+            (returnWaits, cursorWaits) = (false, false)
+            ComposerAwayFocus.activated(at: now)
+            return ComposerAwayFocus.take(for: chat, at: now) || waited
+        }
+    }
 }
 #endif
