@@ -725,17 +725,15 @@ struct CronView: View {
         .contentMargins(.top, 14, for: .scrollContent)
         // Add scheduled task at the top as on every page that can make something (#428): pushed from Settings the bar draws
         // it beside its Back (`morphPageActions`); as its own tab the bar draws it as the tab's + (`tabChrome`, asked
-        // through `pageRequest`); elsewhere (a wide window, the Mac) the page's own toolbar has it. None where the gateway
-        // can't make a task.
+        // through `pageRequest`), and with Apple's bars the tab has it beside Compose (`DuoRootToolbar`, asked the same way);
+        // elsewhere (pushed from More, the Mac) the page's own toolbar has it. None where the gateway can't make a task.
         .pageToolbar {
-            if !MorphTopBar.active(model), canCreate {
+            if !MorphTopBar.active(model), canCreate, !(barTab == .cron && StockBars.usesMore(isDuo: model.isDuo)) {
+                // On the Duo it goes in the side strip, like Gateways' and API Keys'.
                 ToolbarItem(placement: .primaryAction) {
                     Button { showCreate = true } label: { Label("Add scheduled task", systemImage: "plus") }
                         .accessibilityIdentifier("cron.add")
                 }
-                // Keep the Tasks tab root's + in the horizontal bar so the side strip stays at three buttons;
-                // pushed from More, Scheduled Tasks places its + in the side strip like Gateways and API Keys.
-                .duoAxisHorizontalOnly(model.isDuo && barTab == .cron)
             }
         }
         .morphPageActions([MorphPageAction(id: "cron.add", symbol: "plus", label: "Add scheduled task") { showCreate = true }],

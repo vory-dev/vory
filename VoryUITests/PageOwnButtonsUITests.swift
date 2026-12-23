@@ -311,6 +311,26 @@ final class PageOwnButtonsUITests: XCTestCase {
         back()
         openSettingsRow("cron"); pause(1)
         XCTAssertFalse(any("cron.add").exists, "the + came back")
+
+        // Nor on the Tasks tab, whose + stands in the tab's own bar. The page still open under More shows the same rows, so
+        // the tab has to be the selected one and a row in reach before a missing + says anything.
+        guard let tasks = app.appTab("cron", title: "Tasks") else { return XCTFail("NOT TESTED: no Tasks tab to go to") }
+        tasks.tap()
+        let job = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Weekly dependency audit"))
+        let end = Date().addingTimeInterval(15)
+        var there = false
+        while !there, Date() < end {
+            pause(0.5)
+            there = app.appTab("cron", title: "Tasks", timeout: 1)?.isSelected == true && job.allElementsBoundByIndex.contains { $0.isHittable }
+        }
+        guard there else { return XCTFail("NOT TESTED: the Tasks tab isn't in front with its list") }
+        pause(1.5)
+        shot("428-tasks-tab-refused")
+        let compose = app.buttons.matching(identifier: "chats.new").allElementsBoundByIndex.contains { $0.isHittable }
+        print("NOCRON Tasks tab in front with its list | plus \(any("cron.add").exists ? "there" : "gone") compose \(compose ? "there" : "gone")")
+        XCTAssertFalse(any("cron.add").exists, "the Tasks tab still has a + after the gateway refused")
+        XCTAssertFalse(barButton("Add scheduled task").exists, "the Tasks tab's bar still has a + after the gateway refused")
+        XCTAssertTrue(compose, "Compose is gone from the Tasks tab along with the +")
     }
 
     /// Chats › Filters › Manage projects…: the sheet's page has its own +.

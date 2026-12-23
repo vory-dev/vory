@@ -60,6 +60,7 @@ enum DuoStripItemID {
     nonisolated static let context = "duo.strip.context"
     nonisolated static let trailing = "duo.strip.trailing"
     nonisolated static let chatsFilter = "duo.chats.filter"
+    nonisolated static let addTask = "duo.tasks.add"
 }
 
 /// Pure presentation model for the Duo's stock Compose toolbar button and its Tap Default setting.
@@ -1010,6 +1011,15 @@ struct DuoComposeToolbarButton: View {
     }
 }
 
+/// The Tasks tab's Add scheduled task, asked of its page (`CronView`) through `pageRequest`.
+private struct AddTaskToolbarButton: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        Button { model.pageRequest = .init(.cronNew) } label: { Label("Add scheduled task", systemImage: "plus") }
+            .accessibilityIdentifier("cron.add")
+    }
+}
+
 /// Attaches the Duo's stock strip items to any root tab (Home, Bots, Settings, etc. and empty split detail):
 /// - Vertical strip poses (`model.tabBarVertical`): Search (`.topBarPinnedTrailing`), Bot (`.topBarLeading`),
 ///   Compose (`.topBarTrailing`, `.verticalPreferred`), sitting top-to-bottom above Apple's stock `TabView`.
@@ -1057,6 +1067,11 @@ struct DuoRootToolbar: ViewModifier {
                 .duoAxisVerticalPreferred(true)
             }
             if includeCompose {
+                // Tasks' + in the page's own bar, as Chats' filter is, so the side strip stays at three buttons.
+                if addsTask {
+                    ToolbarItem(id: DuoStripItemID.addTask, placement: .topBarTrailing) { AddTaskToolbarButton() }
+                        .duoAxisHorizontalOnly(true)
+                }
                 ToolbarItem(id: DuoStripItemID.trailing, placement: .topBarTrailing) {
                     DuoComposeToolbarButton()
                 }
@@ -1065,11 +1080,22 @@ struct DuoRootToolbar: ViewModifier {
         } else if StockBars.enabled, tab != .chats, includeCompose {
             // Non-Duo root tabs carry one top-right New Chat menu (with Voice mode) when Apple's bars are on.
             // Chats emits its own in ChatListView so wide iPad never duplicates chats.new on NoChatPlaceholder.
-            ToolbarItem(placement: .topBarTrailing) {
-                DuoComposeToolbarButton(nonDuo: true)
+            if tab == .cron {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if addsTask { AddTaskToolbarButton() }
+                    DuoComposeToolbarButton(nonDuo: true)
+                }
+            } else {
+                ToolbarItem(placement: .topBarTrailing) {
+                    DuoComposeToolbarButton(nonDuo: true)
+                }
             }
         }
     }
+
+    /// Tasks' + stands here beside Compose and not in `CronView`'s own toolbar, inside this one: declared together, Compose
+    /// is last, also when the + comes later, with the jobs list.
+    private var addsTask: Bool { tab == .cron && CronCreateSupport.shared.onActiveGateway }
 
     @ViewBuilder func body(content: Content) -> some View {
         if tab == .chats {
