@@ -55,6 +55,16 @@ public enum SocketError: LocalizedError, Sendable {
         case .insecureRedirect: return "Your gateway redirected to an unencrypted (http) address, so Vory stopped to keep your sign-in private."
         }
     }
+
+    /// Whether a call ended because its caller gave up on it (its task was cancelled), rather than by what the gateway or the
+    /// connection did. The socket says that in the words of its timeout.
+    static func isCancellation(_ error: Error) -> Bool {
+        switch error as? SocketError {
+        case .cancelled?: return true
+        case .timeout(let what)?: return what.hasSuffix("(cancelled)")
+        default: return error is CancellationError
+        }
+    }
 }
 
 /// What a failed attempt says about the HTTP connection to the gateway, for the runtime to make it afresh (#423).

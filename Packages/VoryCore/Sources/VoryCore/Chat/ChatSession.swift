@@ -711,12 +711,85 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// earlier than the call went out. The gateway reads them last, just before it answers, and
     /// an answer sent from here meanwhile may reach it after that: taken as read when the reply
     /// came, a card answered then came back.
+    ///
+    /// Several can be out at once: the opening's, a reconnect's, an edit's. Only the one sent last counts (`attachesSent`).
+    /// An older one's answer changes nothing, also when it was here already and its rows were still being made: applied
+    /// then, it put its thread and its live id over the chat while the newer one was on its way. Whoever waits for the
+    /// older one hears what came of the newest, so if that fails the chat isn't attached, and its tries go on.
+    /// An attach that worked counts only while the connection its answer came on is up.
     private func resumeFromGateway() async throws {
         let asked = Date()
         let asking = askingForList(at: asked)
-        defer { listCame(asking) }
-        let r = try await rpc("session.resume", ["session_id": .string(storedID), "cols": 80])
-        await apply(snapshot: r, listedAt: asked)
+        attachesSent += 1
+        let mine = attachesSent
+        newestAttachEnd = nil
+        var end: Result<Void, Error> = .success(())
+        var connection = connectionsLost
+        do {
+            let r = try await rpc("session.resume", ["session_id": .string(storedID), "cols": 80])
+            connection = connectionsLost
+            await apply(snapshot: r, listedAt: asked, attach: mine)
+            // Lost while the rows were made, and the attach with it. A new one may be up by now.
+            if connection != connectionsLost { throw SocketError.notConnected }
+        } catch { end = .failure(error) }
+        listCame(asking)
+        guard mine == attachesSent else { return try await newestAttach() }
+        newestAttachEnd = (end, connection)
+        let waiting = attachWaiters
+        attachWaiters = [:]
+        for w in waiting.values { w.resume() }
+        try end.get()
+    }
+
+    /// The attaches sent so far, each with its number.
+    @ObservationIgnored private var attachesSent = 0
+    /// What came of the newest one, and the connection its answer came on (`connectionsLost`); nil while it's out.
+    @ObservationIgnored private var newestAttachEnd: (result: Result<Void, Error>, connection: Int)?
+    /// The older ones whose answer came while it's out.
+    @ObservationIgnored private var attachWaiters: [UUID: CheckedContinuation<Void, Error>] = [:]
+    /// How often the connection was lost (`socketWent`). An attach that worked counts only until the next time.
+    @ObservationIgnored private var connectionsLost = 0
+
+    /// Whether `attach` is still the one sent last. A snapshot applied on its own has no number.
+    private func isNewest(_ attach: Int?) -> Bool { attach == nil || attach == attachesSent }
+
+    /// What comes of the newest attach, for one it took the place of. One that was given up on (its time was up, a newer try
+    /// ended it, the page was left, the app went away) says nothing about the chat, and a newer one is often about to go out:
+    /// whoever asks waits a second for that, then hears that no answer came. Anything else is said as it is.
+    private func newestAttach() async throws {
+        while true {
+            guard let last = newestAttachEnd else { try await attachEnds(); continue }
+            switch last.result {
+            case .success:
+                guard last.connection == connectionsLost else { throw SocketError.notConnected }
+                return
+            case .failure(let error):
+                guard SocketError.isCancellation(error) else { throw error }
+                let sent = attachesSent
+                try await attachEnds(orNoneIn: 1)
+                if attachesSent == sent { throw SocketError.timeout("session.resume") }
+            }
+        }
+    }
+
+    /// Waits until the newest attach has ended. With `seconds`, also ends when no newer one has gone out by then.
+    private func attachEnds(orNoneIn seconds: Double? = nil) async throws {
+        let id = UUID(), sent = attachesSent
+        let timer = seconds.map { s in
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(s))
+                guard let self, self.attachesSent == sent else { return }
+                self.attachWaiters.removeValue(forKey: id)?.resume()
+            }
+        }
+        defer { timer?.cancel() }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+                if Task.isCancelled { c.resume(throwing: CancellationError()) } else { attachWaiters[id] = c }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.attachWaiters.removeValue(forKey: id)?.resume(throwing: CancellationError()) }
+        }
     }
 
     // MARK: Re-attach (#641)
@@ -747,6 +820,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// The socket left .open: a chat attached until now has lost its live attach, and waits for the socket. A chat whose
     /// open failed, or is still opening, keeps its own path (`retryFailedAttach`).
     func socketWent() {
+        connectionsLost += 1
         guard !attachGone, resumeError == nil, !isResuming else { return }
         waitingForSocket = true
         if troubleSince == nil { troubleSince = reattachClock.now(); updateShow() }
@@ -900,7 +974,12 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         timer.cancel()
         // A try a newer trigger or reconnect superseded, or a cancelled one: whatever it threw is dropped, so it says
         // nothing (a cancelled ready wait throws the socket's timeout, "gateway.ready (cancelled)", not a cancellation).
-        guard !Task.isCancelled, g == reattachGeneration else { return .superseded }
+        guard !Task.isCancelled, g == reattachGeneration else {
+            // The chat isn't attached all the same, unless a newer try did it: whoever asked to know if a reply runs (the Live
+            // Activity) must not take it for idle.
+            if case .failure = result, needsReattach || resumeError != nil { stale = true }
+            return .superseded
+        }
         switch result {
         case .success:
             reattached()
@@ -938,6 +1017,15 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         showTimer?.cancel(); showTimer = nil
         reattachShow = .none
         if bannerIsReconnect { banner = nil; bannerIsReconnect = false }
+        // Its opening had failed, and a try attached it: a send is no longer refused, and the usage an opening reads is read.
+        if resumeError != nil {
+            resumeError = nil
+            openFailure = nil
+            Task { [weak self] in
+                await self?.loadUsage()
+                self?.triggerContextBreakdown()
+            }
+        }
     }
 
     /// What shows now, from how long the trouble has lasted, and a timer to the next change (the line at 2 s, the
@@ -1262,7 +1350,10 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// (`snapshotRows`); events that arrive meanwhile wait, and are handled after it in the
     /// order they came, as they were when the snapshot was applied the moment it arrived.
     /// `listedAt`: when the snapshot was asked for; nil takes it as read when its reply came.
-    func apply(snapshot r: JSONValue, listedAt: Date? = nil) async {
+    /// `attach`: the number of the attach it answers (`resumeFromGateway`). When a newer one has gone out, nothing of the
+    /// chat changes: that's asked as the reply comes, and again once the rows are made.
+    func apply(snapshot r: JSONValue, listedAt: Date? = nil, attach: Int? = nil) async {
+        guard isNewest(attach) else { return }
         // The reply's ids are the chat's at once. Events are routed to a chat by its runtime id
         // (`GatewayRuntime.handle(event:)`): taken only after the rows were made, every event of
         // a turn already running went nowhere meanwhile, on a chat just opened (no id yet) or
@@ -1293,8 +1384,9 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         }.value
         snapshotsBuilding -= 1
         // Left out when a newer snapshot was applied while this one's rows were made: that one
-        // shows everything this one does, and more.
-        if order > newestSnapshotApplied {
+        // shows everything this one does, and more. And when a newer attach went out meanwhile; the events held here are
+        // handled all the same.
+        if order > newestSnapshotApplied, isNewest(attach) {
             newestSnapshotApplied = order
             heldShownBySnapshot = heldBefore
             // Rows added here while the rows were made (a message sent, its error): the
