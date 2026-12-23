@@ -25,6 +25,9 @@ final class DuoHardwareKeysUITests: XCTestCase {
 
     private struct Stop: Error, CustomStringConvertible { let description: String }
 
+    /// The demo's question can come after test1's last look: then it is declined at the next test's first touch.
+    override func setUp() async throws { DuoTestHelpers.declineNotificationsAtATouch(in: self) }
+
     // MARK: Words
 
     private func pause(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
@@ -394,7 +397,8 @@ final class DuoHardwareKeysUITests: XCTestCase {
     /// Then Send, which ends the focus with the keyboard already off the screen: the bar folds once and stays folded.
     /// A lost key or a typing with nothing to judge ends the test there; a bar that folded is kept, and fails it at its end.
     func test1HardwareKeysLoseNoLetterThenSendFolds() throws {
-        defer { app?.terminate() }
+        // Send is the last touch here, so the demo's question is declined at the end.
+        defer { DuoTestHelpers.declineNotificationsIfAsked("after Send"); app?.terminate() }
         var folded: [Stop] = []
         for n in 1...Self.typings {
             let step = "typing \(n)"

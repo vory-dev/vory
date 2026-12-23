@@ -10,6 +10,7 @@ import XCTest
 /// HERMES_E2E_URL / HERMES_E2E_TOKEN are set; HERMES_E2E_BUNDLE=com.vorantx.vory.demo drives the
 /// demo copy (Tools/dev/make-demo-app-sim.sh), pointed at the gateway by launch argument, and
 /// HERMES_E2E_SHOTS names a folder for the screenshots.
+@MainActor
 final class SlashMenuUITests: XCTestCase {
     private var app: XCUIApplication!
 
@@ -40,14 +41,81 @@ final class SlashMenuUITests: XCTestCase {
         app.launch()
     }
 
+    // MARK: The chooser's rows
+
+    /// The list hangs above the message bar, outside the bar's own rectangle, and the accessibility hit test can answer with
+    /// the thread behind it: a row that shows and takes a finger then reads as not hittable. So a row counts when it is
+    /// hittable, or when it is the only one with its id and stands whole on screen: in the window, in its list and above the
+    /// keyboard. Two copies of which none is hittable count for nothing: one can be another tab's page.
+    private func matches(_ id: String) -> [XCUIElement] {
+        app.buttons.matching(identifier: id).allElementsBoundByIndex.filter { $0.exists }
+    }
+
+    private var keyboardTop: CGFloat {
+        let keyboard = app.keyboards.firstMatch
+        return keyboard.exists ? keyboard.frame.minY : .infinity
+    }
+
+    /// The scroll view that holds the row; nil when there is none.
+    private func listFrame(_ id: String) -> CGRect? {
+        let list = app.scrollViews.containing(.button, identifier: id).firstMatch
+        return list.exists ? list.frame : nil
+    }
+
+    private func standsOnScreen(_ frame: CGRect, in list: CGRect?, above keyboardTop: CGFloat) -> Bool {
+        guard let list, !frame.isEmpty else { return false }
+        return app.windows.firstMatch.frame.contains(frame) && list.insetBy(dx: -1, dy: -1).contains(frame) && frame.maxY <= keyboardTop
+    }
+
     /// The chooser's row for a command or skill, or for a model; the one on screen (every tab
     /// page is mounted, so the first match can be another copy).
     private func row(_ id: String) -> XCUIElement? {
         // Not a row whose frame is under the keyboard: the simulator's keyboard comes and goes
         // while the runner types, and a row's reported frame can lag a keyboard move; a tap
         // there landed on the keyboard.
-        let keyboardTop = app.keyboards.firstMatch.exists ? app.keyboards.firstMatch.frame.minY : .infinity
-        return app.buttons.matching(identifier: id).allElementsBoundByIndex.first { $0.exists && $0.isHittable && $0.frame.midY < keyboardTop }
+        let top = keyboardTop, all = matches(id)
+        if let r = all.first(where: { $0.isHittable && $0.frame.midY < top }) { say(id, r, hittable: true); return r }
+        guard all.count == 1, !all[0].isHittable, standsOnScreen(all[0].frame, in: listFrame(id), above: top) else { return nil }
+        say(id, all[0], hittable: false)
+        return all[0]
+    }
+
+    private var said = false
+    private var test: String { String(name.split(separator: " ").last ?? "").replacingOccurrences(of: "]", with: "") }
+
+    /// Once a test: whether the accessibility hit test finds its first row. VoiceOver's touch goes by the same.
+    private func say(_ id: String, _ r: XCUIElement, hittable: Bool) {
+        guard !said else { return }
+        said = true
+        print("SLASHROW \(test) first row \(id) hittable \(hittable ? "yes" : "NO") frame \(r.frame)")
+    }
+
+    /// What there was when a row wasn't found in time.
+    private func facts(_ id: String) {
+        let all = matches(id), top = keyboardTop
+        print("SLASHROW \(test) not found \(id): \(all.count) match(es), keyboard top \(top), window \(app.windows.firstMatch.frame), "
+              + "list \(listFrame(id).map { "\($0)" } ?? "none")")
+        for (i, r) in all.enumerated() {
+            print("SLASHROW \(test) not found \(id) copy \(i + 1): frame \(r.frame) hittable \(r.isHittable) selected \(r.isSelected)")
+        }
+    }
+
+    /// A tap on a row: its own where the hit test finds it, else in the middle of its frame as a point of the window.
+    private func tap(_ r: XCUIElement) {
+        if r.isHittable { r.tap(); return }
+        let f = r.frame
+        app.windows.firstMatch.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: f.midX, dy: f.midY)).tap()
+    }
+
+    /// Slow swipes up in the list that holds `r`: one where the hit test finds the row, as before, else until `id` is listed.
+    private func scroll(from r: XCUIElement, to id: String) {
+        if r.isHittable { r.swipeUp(velocity: .slow); return }
+        guard let list = listFrame(r.identifier) else { return }
+        let window = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
+        for _ in 0..<8 where row(id) == nil {
+            window.withOffset(CGVector(dx: list.midX, dy: list.maxY - 12))
+                .press(forDuration: 0.05, thenDragTo: window.withOffset(CGVector(dx: list.midX, dy: list.minY + 12)), withVelocity: .slow, thenHoldForDuration: 0)
+        }
     }
 
     private func waitForRow(_ id: String, timeout: TimeInterval = 15) -> XCUIElement? {
@@ -61,25 +129,36 @@ final class SlashMenuUITests: XCTestCase {
             }
             RunLoop.current.run(until: Date().addingTimeInterval(0.3))
         }
+        facts(id)
         shot("missing-\(id)")
         return nil
     }
 
+    /// None left: a row that still stands in the window counts, hittable or not.
     private func waitForNoRows(_ prefix: String, timeout: TimeInterval = 5) -> Bool {
         let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix))
+        let window = app.windows.firstMatch.frame
+        // A row can go between two looks: its snapshot then says so, with no failure.
+        func stands(_ r: XCUIElement) -> Bool {
+            guard let f = (try? r.snapshot())?.frame, !f.isEmpty else { return false }
+            return window.contains(f)
+        }
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            if !rows.allElementsBoundByIndex.contains(where: { $0.exists && $0.isHittable }) { return true }
+            if !rows.allElementsBoundByIndex.contains(where: { $0.exists && ($0.isHittable || stands($0)) }) { return true }
             RunLoop.current.run(until: Date().addingTimeInterval(0.3))
         }
         shot("still-open-\(prefix)")
         return false
     }
 
-    /// The model rows on screen, top to bottom.
+    /// The model rows on screen, top to bottom, each counted as `row` counts one.
     private func modelRows() -> [XCUIElement] {
-        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'composer.model.'")).allElementsBoundByIndex
-            .filter { $0.exists && $0.isHittable }.sorted { $0.frame.minY < $1.frame.minY }
+        let all = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'composer.model.'")).allElementsBoundByIndex.filter { $0.exists }
+        guard let first = all.first else { return [] }
+        let ids = all.map { $0.identifier }, list = listFrame(first.identifier), top = keyboardTop
+        return zip(all, ids).filter { r, id in r.isHittable || (ids.filter { $0 == id }.count == 1 && standsOnScreen(r.frame, in: list, above: top)) }
+            .map { $0.0 }.sorted { $0.frame.minY < $1.frame.minY }
     }
 
     private func text(_ fragment: String) -> XCUIElement {
@@ -104,6 +183,7 @@ final class SlashMenuUITests: XCTestCase {
             if row(id)?.isSelected == true { return true }
             RunLoop.current.run(until: Date().addingTimeInterval(0.3))
         }
+        facts(id)
         return false
     }
 
@@ -112,8 +192,9 @@ final class SlashMenuUITests: XCTestCase {
         XCTAssertTrue(newChat.waitForExistence(timeout: 40))
         wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: newChat)], timeout: 60)
         newChat.tap()
-        let composer = app.textViews["composer.text"].firstMatch
-        XCTAssertTrue(composer.waitForExistence(timeout: 30))
+        // At rest the bar is a pill: a tap on it brings the field.
+        let composer = app.focusComposer(timeout: 30)
+        XCTAssertTrue(composer.waitForExistence(timeout: 5), "no message bar")
         // The command list comes from the gateway when the chat opens.
         sleep(2)
         composer.tap()
@@ -132,7 +213,7 @@ final class SlashMenuUITests: XCTestCase {
         sleep(1)
         shot("slash-1-list")
         // The commands come first, A to Z; the skills follow, further down the list.
-        first.swipeUp(velocity: .slow)
+        scroll(from: first, to: "composer.command.code-review")
         XCTAssertNotNil(waitForRow("composer.command.code-review", timeout: 5), "a skill is missing from the list")
         XCTAssertTrue(text("Review a diff").exists, "a row has no description")
         // Terminal-only commands are not offered.
@@ -148,7 +229,7 @@ final class SlashMenuUITests: XCTestCase {
         shot("slash-2-filtered")
 
         // A skill goes in the field, ready for its task.
-        skill.tap()
+        tap(skill)
         XCTAssertEqual(composer.value as? String, "/code-review ")
         XCTAssertTrue(waitForNoRows("composer.command."), "the list stayed open after the pick")
         shot("slash-3-skill-picked")
@@ -156,7 +237,7 @@ final class SlashMenuUITests: XCTestCase {
 
         // A command that takes nothing runs when picked.
         composer.typeText("/stat")
-        try XCTUnwrap(waitForRow("composer.command.status")).tap()
+        tap(try XCTUnwrap(waitForRow("composer.command.status"), "the command is not listed"))
         XCTAssertTrue(text("/status ran on the gateway").waitForExistence(timeout: 20), "the command did not run")
         XCTAssertEqual((composer.value as? String) ?? "", "", "the field kept the command")
         shot("slash-4-command-ran")
@@ -175,7 +256,7 @@ final class SlashMenuUITests: XCTestCase {
         XCTAssertTrue(minis.allSatisfy { $0.identifier.lowercased().contains("mini") }, "the model list did not narrow")
         shot("slash-6-models-filtered")
         let picked = String(minis[0].identifier.dropFirst("composer.model.".count))
-        minis[0].tap()
+        tap(minis[0])
         XCTAssertTrue(text("Model set to \(picked)").waitForExistence(timeout: 20), "the model did not switch")
         XCTAssertTrue(waitForNoRows("composer.model."), "the model list stayed open")
         sleep(1)

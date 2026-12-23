@@ -12,6 +12,9 @@ final class ReplyBar59UITests: XCTestCase {
     private let env = ProcessInfo.processInfo.environment
     private var base57: Bool { env["REPLYBAR_BASE"] == "57" }
 
+    override func setUp() async throws { DuoTestHelpers.declineNotificationsAtATouch(in: self) }
+    override func tearDown() async throws { DuoTestHelpers.declineNotificationsIfAsked("after the test") }
+
     // MARK: Helpers
 
     private func say(_ s: String) { print("R59 \(s) t=\(String(format: "%.3f", Date().timeIntervalSince1970))") }
@@ -1038,6 +1041,8 @@ final class ReplyBar59UITests: XCTestCase {
                 }
             }
             say("PROBE \(id) result sent=\(sent) (the test's read; the runner's is the slash line)")
+            // No touch follows the send here.
+            DuoTestHelpers.declineNotificationsIfAsked("after probe \(id)")
             XCTAssertTrue(sent, "PROBE \(id): typed message did not send")
         }
         say("PROBE MARK end")
