@@ -133,7 +133,7 @@ struct ChatsSplitPage: View {
                         model.chatsPathOpen = !empty; model.tabAtRoot[.chats] = empty
                     }
                     // The split's own sidebar button stays everywhere: with the list hidden, its Show Sidebar stands in the
-                    // chat's bar and is the way back to the list (no Back there, `VerticalChatBar.showsBack`).
+                    // chat's bar and is the way back to the list (no Back there).
                     // The column's width last, outside everything else on the column: put inside a toolbar
                     // modifier, the split no longer read it and gave the list its own 320 pt.
                     .navigationSplitViewColumnWidth(min: listWidth.min, ideal: listWidth.ideal, max: 480)

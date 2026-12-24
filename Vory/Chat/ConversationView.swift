@@ -173,12 +173,6 @@ struct ConversationView: View {
     /// The header's bottom edge in window space (0 until measured): the thread's top margin ends
     /// there, whatever safe area or camera strip the header stands in, and it moves with them.
     @State private var headerBottom: CGFloat = 0
-    #if os(iOS)
-    /// Where the chat's pane starts in the window: past the window's leading safe edge, the list stands beside the chat
-    /// (on the Duo's side), so the vertical side strip carries More alone (`VerticalChatBar.showsBack`).
-    @State private var paneMinX: CGFloat = 0
-    @State private var paneMeasured = false
-    #endif
     /// This page's own id, for the chat on screen (`AppModel.chatAppeared`, `chatGone`): across a fold two pages can
     /// show the same chat, and each speaks only for itself.
     @State private var pageID = UUID()
@@ -270,13 +264,6 @@ struct ConversationView: View {
         Group {
             if let chat = resolvedChat {
                 framed(chat)
-                    #if os(iOS)
-                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: { x in
-                        guard wide else { return }
-                        if paneMinX != x { paneMinX = x }
-                        if !paneMeasured { paneMeasured = true }
-                    }
-                    #endif
                     .handsOff(chat)
                     #if !os(iOS)
                     .navigationTitle(pageShown ? chat.title : model.selectedTab.title)
@@ -391,25 +378,17 @@ struct ConversationView: View {
         // Tab bar visibility on single-column Duo poses (`!wide`) is driven by UIKit's stock `hidesBottomBarWhenPushed`
         // (`DuoTabBarHider`) instead of SwiftUI's `.toolbar(.hidden, for: .tabBar)` so the tab bar hides with the push
         // and returns interactively alongside the pop (including swipe back) with no post-pop delay or strip re-layout.
-        // Where a chat is pushed (the closed Duo, and the open Duo upright outside the Chats page), keep UIKit's own
-        // system back button (`BackButton`) rather than hiding it with a custom `.topBarLeading` item, so UIKit
-        // owns the edge swipe, content swipe (iOS 26+), and Back/More morph both ways natively.
+        // Where a chat is pushed (the closed Duo, and the open Duo in any pose outside the Chats page), UIKit's own back
+        // button (`BackButton`) is the only Back: a `.topBarLeading` item of the chat's own stands beside it, not in its
+        // place. UIKit owns the edge swipe, content swipe (iOS 26+), and Back/More morph both ways natively.
         // On a wide Chats page (`inChats`, always the split) there is no Back: the split view's own Show Sidebar brings the
-        // list. On a wide Duo elsewhere a `.topBarLeading` Back item comes by the pane's place (`VerticalChatBar.showsBack`).
+        // list.
         // Everywhere else (standard iPhones, iPad) the navigation bar stays hidden as before, unless Apple's bars are on
         // there (`nonDuoStockChatBar`): then it is the open Duo upright's bar.
         .navigationTitle(usesStockNavBar ? "" : (pageShown ? (resolvedChat?.title ?? route.title ?? "") : model.selectedTab.title))
         .toolbar(usesStockNavBar ? .visible : .hidden, for: .navigationBar)
         .toolbar {
             if usesStockNavBar {
-                if model.isDuo, wide, VerticalChatBar.showsBack(barsVertical: model.tabBarVertical, wide: wide, paneMeasured: paneMeasured, paneMinX: paneMinX, safeLeading: windowGeometry.safeArea.leading, sidebarButton: inChats) {
-                    ToolbarItem(id: DuoStripItemID.leading, placement: .topBarLeading) {
-                        Button { dismiss() } label: { Label("Back", systemImage: "chevron.left") }
-                            .accessibilityLabel("Back")
-                            .accessibilityIdentifier("chat.back")
-                    }
-                    .duoAxisVerticalPreferred(model.tabBarVertical)
-                }
                 if stockHorizontalChatBar {
                     ToolbarItem(placement: .principal) {
                         if let activeChat = resolvedChat {
