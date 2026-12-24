@@ -364,7 +364,7 @@ private struct Sidebar: View {
 
     private func badge(_ tab: AppModel.AppTab) -> Int {
         switch tab {
-        case .chats: return model.runtime?.needsAttention.count ?? 0
+        case .chats: return model.runtime?.chatsWaiting.count ?? 0
         // What the top of Settings lists (#824).
         case .settings: return SettingsAttention.reasons(for: model).count
         default: return 0

@@ -512,7 +512,7 @@ struct DashboardView: View {
     // MARK: Needs you
 
     private func needsYou(_ rt: GatewayRuntime) -> some View {
-        let n = rt.needsAttention.count
+        let n = rt.chatsWaiting.count
         return Button { model.selectedTab = .chats } label: {
             HStack(spacing: 10) {
                 Image(systemName: "exclamationmark.bubble.fill").foregroundStyle(.red)

@@ -64,6 +64,8 @@ import Testing
         }, makeFramePipe: { request, session in GatewayTransport.network.makeFramePipe(request, session) }))
         rt.socketEnabled = false
         let s = ChatSession(runtime: rt, storedID: "stored-1", title: "Chat", profile: "default"), answers = Answers()
+        // Only an open chat counts as waiting.
+        rt.registry.add(s)
         s.gatewayStandIn = { [weak s] method, params in
             switch method {
             case "approval.pending":

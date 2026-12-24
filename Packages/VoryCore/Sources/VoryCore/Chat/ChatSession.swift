@@ -1684,6 +1684,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         // one the gateway gave a new id, and a reply that finished then never ended here.
         if let rid = r["session_id"]?.stringValue, !rid.isEmpty { runtimeID = rid }
         if let sid = r["stored_session_id"]?.stringValue, !sid.isEmpty { storedID = sid }
+        runtime.noteAttachedID()
         // On Hermes's session authority, its execution, revision and this socket's subscription (#666).
         noteAttach(r)
         snapshotsAnswered += 1
@@ -1931,7 +1932,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             // clarify as cancelled, a password as skipped, an approval as a deny.
             inlineAnswers.removeValue(forKey: card.id)?.resume(returning: nil)
         }
-        if !dropped.isEmpty || (cards.isEmpty && runtime.needsAttention.contains(storedID)) { cardWent() }
+        if !dropped.isEmpty { cardWent() }
         for card in fresh { announce(card) }
     }
 
@@ -3694,7 +3695,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// A card new on this device: the chat asks for attention, the platform says so (a buzz, a
     /// notification), and the gateway hears that an approval reached a client.
     private func announce(_ card: PendingCard) {
-        runtime.setAttention(storedID: storedID, needed: true)
+        runtime.setAttention(for: self, needed: true)
         activity.update(for: self, attention: true)
         acknowledge(card)
         runtime.cardNotifier?.cardArrived(card, chat: self)
@@ -3867,7 +3868,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         cards.append(card)
         cardShownAt[card.id] = Date()
         cardAsOf[card.id] = asOf
-        runtime.setAttention(storedID: storedID, needed: true)
+        runtime.setAttention(for: self, needed: true)
         activity.update(for: self, attention: true)
     }
 
@@ -3896,7 +3897,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// the request its Approve answers: left as it was, it showed the card that went, its
     /// Approve named a request no longer waiting, and a question was offered Approve or Deny.
     private func cardWent() {
-        if cards.isEmpty { runtime.setAttention(storedID: storedID, needed: false); activity.update(for: self, attention: false) }
+        if cards.isEmpty { runtime.setAttention(for: self, needed: false); activity.update(for: self, attention: false) }
         else { activity.showCards(for: self) }
     }
 

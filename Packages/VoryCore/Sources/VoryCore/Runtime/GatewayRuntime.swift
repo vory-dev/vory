@@ -172,10 +172,14 @@ public final class GatewayRuntime {
     public var hasBotMode = false
     public var profileHome: String?
     public var lastError: String?
-    /// Stored session ids that have a card waiting for the user.
-    public var needsAttention: Set<String> = []
+    /// The open chats that have a card waiting for the user, in the order they began to wait.
+    public private(set) var chatsWaiting: [ChatSession] = []
+    /// Their stored session ids, kept beside them: a row that looks for its own goes through no chats.
+    public private(set) var needsAttention: Set<String> = []
     /// Not private so a test can put a chat in it without a gateway and route events to it.
-    var registry = ChatRegistry<ChatSession>()
+    var registry = ChatRegistry<ChatSession>() {
+        didSet { forgetClosedWaiting() }
+    }
     /// A "New chat" that has not answered yet, by target (t_d9e40a18): a second "New chat"
     /// for the SAME folder and bot joins the create in flight instead of minting another
     /// draft. Removed once the create has answered — an UNKNOWN outcome (a timeout) keeps it,
@@ -1061,9 +1065,38 @@ public final class GatewayRuntime {
         return nil
     }
 
-    public func setAttention(storedID: String, needed: Bool) {
-        if needed { needsAttention.insert(storedID) } else { needsAttention.remove(storedID) }
+    /// A chat has a card waiting for the user (`needed`), or its last one went. A closed chat can still get a card while its
+    /// close is on the way: it has no row to answer it in, so it doesn't count.
+    func setAttention(for chat: ChatSession, needed: Bool) {
+        let isIn = chatsWaiting.contains { $0 === chat }
+        if needed, !isIn, registry.all.contains(where: { $0 === chat }) { chatsWaiting.append(chat) }
+        if !needed, isIn { chatsWaiting.removeAll { $0 === chat } }
+        noteWaitingIDs()
         publishSnapshot()
+    }
+
+    /// A chat that's closed, deleted or forgotten no longer waits here. Its mark stayed, and the badge, Home, the widget and the
+    /// Watch counted a chat that nobody could answer.
+    private func forgetClosedWaiting() {
+        let open = chatsWaiting.filter { chat in registry.all.contains { $0 === chat } }
+        guard open.count < chatsWaiting.count else { return }
+        chatsWaiting = open
+        noteWaitingIDs()
+        publishSnapshot()
+    }
+
+    /// An attach brought a chat its id. One that waits under another now takes its mark along: left under the old one, the
+    /// answer never took it away.
+    func noteAttachedID() {
+        if noteWaitingIDs() { publishSnapshot() }
+    }
+
+    /// True when the ids changed.
+    @discardableResult private func noteWaitingIDs() -> Bool {
+        let ids = Set(chatsWaiting.map(\.storedID))
+        guard ids != needsAttention else { return false }
+        needsAttention = ids
+        return true
     }
 
     /// Called by whoever wants widgets refreshed (`WidgetCenter.reloadAllTimelines` lives in the app).
@@ -1112,7 +1145,7 @@ public final class GatewayRuntime {
             // The overview numbers are written by Home or the widget; a rewrite here keeps them.
             let kept = WidgetSnapshot.load()?.usage
             var snap = WidgetSnapshot(gatewayName: connection.name, connectionID: connection.id.uuidString, profile: selectedProfile ?? "default",
-                                      needsAttention: needsAttention.count, chats: chats, contextPercent: ctx,
+                                      needsAttention: chatsWaiting.count, chats: chats, contextPercent: ctx,
                                       connected: socketState.isOpen || (httpCountsAsOnline && lastListAnswered), usage: kept)
             snap.throughRelay = throughRelay ? true : nil
             // The demo's chats stay in the app: not in the widgets' stored data, nor on the Watch.
