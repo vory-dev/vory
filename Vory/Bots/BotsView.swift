@@ -655,7 +655,9 @@ struct BotDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         // Landed from a card's tap: the bot's face here plays the reaction the push covered.
         .background(ArrivalProbe(profile: profile.name))
-        // New Chat while this page is in front is a chat with this bot, on top of the page (`TabChatPushes`).
+        .botPageToolbar(bot: profile.name)
+        // New Chat while this page is in front is a chat with this bot, on top of the page (`TabChatPushes`). The page's own
+        // button names the bot itself; this is for the rest (Command-N, the old bars' circle).
         .onAppear { model.composeProfile = profile.name }
         .onDisappear { if model.composeProfile == profile.name { model.composeProfile = nil } }
         .reloadable { await load() }

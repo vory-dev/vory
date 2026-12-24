@@ -188,6 +188,27 @@ import UIKit
         #expect(m.takeNewChatRequest(on: .bots)?.profile == "work")
     }
 
+    /// The button on a bot's page names its bot: the chat is with that one, over the page, when the app has noted no page in
+    /// front or another bot's, and is on a gateway with another bot selected.
+    @Test(arguments: [nil, "other"] as [String?]) func aBotsPageButtonNamesItsBot(noted: String?) throws {
+        let m = AppModel()
+        m.useForTests(try gateway("first", bot: "home"))
+        m.selectedTab = .bots
+        m.composeProfile = noted
+        m.nonDuoStartNewChat("work")
+        #expect(m.selectedTab == .bots && m.composeReturnTab == nil)
+        #expect(m.takeNewChatRequest(on: .bots)?.profile == "work")
+
+        let was = DuoState.shared.composeSheet
+        defer { DuoState.shared.composeSheet = was }
+        let asks: [(AppModel) -> Void] = [{ $0.duoStartNewChat("work") }, { $0.duoStartNewChatSheet("work") }, { $0.duoStartVoiceChat("work") }]
+        for ask in asks {
+            DuoState.shared.composeSheet = nil
+            ask(m)
+            #expect(DuoState.shared.composeSheet?.initialProfile == "work" && m.selectedTab == .bots)
+        }
+    }
+
     #if os(iOS)
     @MainActor private final class OpenedRoutes {
         var routes: [ChatRoute] = []

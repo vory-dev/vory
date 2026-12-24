@@ -33,6 +33,9 @@ final class ComposeOverPagesUITests: XCTestCase {
 
     private struct Stop: Error, CustomStringConvertible { let description: String }
 
+    override func setUp() async throws { DuoTestHelpers.declineNotificationsAtATouch(in: self) }
+    override func tearDown() async throws { DuoTestHelpers.declineNotificationsIfAsked("after the test") }
+
     // MARK: Reporting & timing
 
     private func say(_ step: String, _ word: String, _ what: String) {

@@ -1840,6 +1840,37 @@ enum StripItemsFinder {
         lastEnablerNav = nav
     }
 
+    /// The swipes back begun on a navigation controller since the readout first found it, and how far the last one took the
+    /// page (0 to 1), so a test can tell a swipe let go early from a drag that never was one.
+    @MainActor final class Swipes: NSObject {
+        private weak var nav: UINavigationController?
+        private(set) var began = 0
+        private(set) var farthest: CGFloat = 0
+
+        init(_ nav: UINavigationController) {
+            self.nav = nav
+            super.init()
+            nav.interactivePopGestureRecognizer?.addTarget(self, action: #selector(moved(_:)))
+            if #available(iOS 26.0, *) { nav.interactiveContentPopGestureRecognizer?.addTarget(self, action: #selector(moved(_:))) }
+        }
+
+        func isOn(_ other: UINavigationController) -> Bool { nav === other }
+
+        @objc private func moved(_ swipe: UIGestureRecognizer) {
+            if swipe.state == .began { began += 1; farthest = 0 }
+            if let c = nav?.transitionCoordinator, c.initiallyInteractive { farthest = max(farthest, c.percentComplete) }
+        }
+    }
+    /// Kept for good: a gesture recognizer doesn't hold on to its targets.
+    private static var watched: [Swipes] = []
+
+    private static func swipes(on nav: UINavigationController) -> Swipes {
+        if let known = watched.first(where: { $0.isOn(nav) }) { return known }
+        let new = Swipes(nav)
+        watched.append(new)
+        return new
+    }
+
     static func readout(in window: UIWindow) -> String {
         guard let nav = findChatNav(in: window) else {
             let enablerID = lastEnablerNav.map { String(describing: ObjectIdentifier($0)) } ?? "nil"
@@ -1873,7 +1904,9 @@ enum StripItemsFinder {
         let navOID = ObjectIdentifier(nav)
         let enablerOID = lastEnablerNav.map(ObjectIdentifier.init)
         let sameNav = enablerOID == navOID
-        return "vcCount=\(vcCount) hidesBack=\(hidesBack) barHidden=\(barHidden) edgeEnabled=\(edgeEnabled) edgeDelegate=\(edgeDelegateType) isFullScreenPop=\(isFullScreenPop) contentPop=exists:\(contentExists),enabled:\(contentEnabled) hasFullScreenPan=\(hasFullScreenPan) sameNav=\(sameNav) navID=\(navOID) enablerID=\(enablerOID.map(String.init(describing:)) ?? "nil")"
+        let back = swipes(on: nav)
+        let swiped = "swipesBegan=\(back.began) swipeFarthest=\(String(format: "%.2f", Double(back.farthest)))"
+        return "\(swiped) vcCount=\(vcCount) hidesBack=\(hidesBack) barHidden=\(barHidden) edgeEnabled=\(edgeEnabled) edgeDelegate=\(edgeDelegateType) isFullScreenPop=\(isFullScreenPop) contentPop=exists:\(contentExists),enabled:\(contentEnabled) hasFullScreenPan=\(hasFullScreenPan) sameNav=\(sameNav) navID=\(navOID) enablerID=\(enablerOID.map(String.init(describing:)) ?? "nil")"
     }
 
     private static func findChatNav(in window: UIWindow) -> UINavigationController? {
