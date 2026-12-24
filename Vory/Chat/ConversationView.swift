@@ -298,7 +298,7 @@ struct ConversationView: View {
                     // By the page in the Chats path, where the chat opens for it: the same chat may be open on Home's stack
                     // or a bot's too, and would ask a second time.
                     // One question at a time: while the one asked about has its card, another request isn't taken, and its own card waits in the chat.
-                    .onChange(of: model.approvalConfirm, initial: true) { _, c in if inChats, let c, c.storedID == chat.storedID, confirming.flatMap({ chat.approvalCard(named: [$0.cardID]) }) == nil { confirming = c } }
+                    .onChange(of: model.approvalConfirm, initial: true) { _, c in if inChats, let c, c.storedID == chat.storedID, chat.approvalCard(named: [c.cardID]) != nil, confirming.flatMap({ chat.approvalCard(named: [$0.cardID]) }) == nil { confirming = c } }
                     .onAppear {
                         pageLifecycle.isOnScreen = true
                         // On screen while one of its views is up: its re-attach gets the schedule and the line (#641).

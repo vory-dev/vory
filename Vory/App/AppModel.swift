@@ -1471,6 +1471,8 @@ struct ApprovalConfirm: Equatable {
         default: return approval.map(ApprovalRisk.isRisky) ?? true
         }
     }
+    /// Each press is its own: the same answer pressed again is asked again.
+    let id = UUID()
     var storedID: String
     var cardID: String
     /// "once" or "deny".
