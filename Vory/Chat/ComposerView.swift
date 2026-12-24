@@ -45,6 +45,15 @@ struct ComposerView: View {
     @Environment(\.composerFocusesAfterSend) private var focusesAfterSend
     /// The tour's bar takes no typing (#490); it keeps the card.
     @Environment(\.composerReadOnly) private var readOnlyBar
+    /// When Send was last tapped (`systemUptime`), for the quick second tap (`SecondTapRule`). A Return doesn't set it.
+    @State private var sendTappedAt: TimeInterval?
+    /// When Stop last took Send's place by itself (`SecondTapRule.stopCame`): a tap on Stop waits from then on too.
+    @State private var stopCameAt: TimeInterval?
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverOn
+    #if DEBUG
+    /// How many taps were held back, for the UI tests.
+    @State private var heldTaps = 0
+    #endif
     /// 59: the pill's controls and the card's, matched as one becomes the other.
     @Namespace private var barSpace
     @AppStorage(VoiceSettings.holdMicKey) private var holdMicRaw = VoiceSettings.HoldMicAction.dictate.rawValue
@@ -549,6 +558,12 @@ struct ComposerView: View {
         #if os(iOS)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { stackWidth = $0 }
         #if DEBUG
+        .overlay(alignment: .topLeading) {
+            if SecondTapRule.counts {
+                Color.clear.frame(width: 1, height: 1).accessibilityElement()
+                    .accessibilityIdentifier("debug.heldTaps").accessibilityValue("\(heldTaps)")
+            }
+        }
         // 59's UI tests: how many times the fake dictation started (`-vory-fake-dictation`), on a 1 pt element.
         .overlay(alignment: .topLeading) {
             if DictationController.fakeWords != nil {
@@ -567,6 +582,9 @@ struct ComposerView: View {
             if open { attachRowsShown = true } else { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { if !showAttach { attachRowsShown = false } } }
         }
         #endif
+        .onChange(of: slot) { was, now in
+            if SecondTapRule.stopCame(from: was, to: now) { stopCameAt = ProcessInfo.processInfo.systemUptime }
+        }
         .animation(.snappy(duration: 0.25), value: menuItems.map(\.id))
         .animation(.snappy(duration: 0.25), value: mentionSuggestions.map(\.name))
         .animation(.snappy(duration: 0.2), value: dictation.isListening)
@@ -1160,7 +1178,7 @@ struct ComposerView: View {
     /// The mic in a 36 pt well, as + has: the same `TalkButton` and closure as the card's idle mic.
     private var micWell: some View {
         TalkButton(dictation: dictation, engine: chat.runtime.voice,
-                   onHold: holdStartsVoiceMode ? { HandsFreeSession.shared.start(chat: chat) } : nil) { transcript in
+                   onHold: holdStartsVoiceMode ? { HandsFreeSession.shared.start(chat: chat) } : nil, holdsBackTap: { heldBack() }) { transcript in
             text = transcript; focused = true; if VoiceSettings.sendAfterDictation { Task { await send() } }
         }
         .frame(width: 36, height: 36)
@@ -1190,15 +1208,33 @@ struct ComposerView: View {
     }
     #endif
 
+    /// A tap in the place Send has just left, too soon after the tap on Send to be meant for what stands there now, or too soon
+    /// after `other`.
+    private func heldBack(orSince other: TimeInterval? = nil) -> Bool {
+        let last = [sendTappedAt, other].compactMap { $0 }.max()
+        let since = last.map { ProcessInfo.processInfo.systemUptime - $0 }
+        let held = SecondTapRule.holdsBack(sinceSend: since, moment: SecondTapRule.moment, voiceOver: voiceOverOn)
+        #if DEBUG
+        if held { heldTaps += 1 }
+        #endif
+        return held
+    }
+
+    /// How far past its 28 pt circle a button of the trailing slot takes a touch, on each side: 44 pt in all. The same
+    /// padding is taken back outside the button, so the circle keeps its place.
+    private static let slotTouch: CGFloat = 8
+
     /// The reply's stop, shared by the card's trailing slot and the pill (59): today's button, moved here unchanged.
     private var stopButton: some View {
-        Button { Task { await chat.stop() } } label: {
+        Button { if !heldBack(orSince: stopCameAt) { Task { await chat.stop() } } } label: {
             Image(systemName: "stop.fill").font(.caption.weight(.bold)).foregroundStyle(.white)
                 .frame(width: 28, height: 28).background(.red, in: .circle)
+                .padding(Self.slotTouch).contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Stop")
         .accessibilityShowsLargeContentViewer { Label("Stop", systemImage: "stop.fill") }
+        .padding(-Self.slotTouch)
     }
 
     /// The staged files, along the top of the card: a real preview of each, × on the corner. One on its way has no × (#981),
@@ -1396,6 +1432,19 @@ struct ComposerView: View {
         return "\(k(used))/\(k(maximum))K"
     }
 
+    /// What stands after the words, for the second tap: the conditions of the branches below, in their order. The two have to be
+    /// kept together.
+    private var slot: SecondTapRule.Slot {
+        #if os(iOS)
+        if holding { return .other }
+        #endif
+        if newMessage != nil || dictation.isListening || dictation.isTranscribing { return .other }
+        if chat.isRunning, text.isEmpty { return .stop }
+        if collapsed || (text.isEmpty && chat.barFiles.isEmpty && !HandsFreeSession.shared.isActive) { return .other }
+        // An edit's words stay in the field until its answer is there, but they have been sent.
+        return .send(words: !text.isEmpty && !chat.resending)
+    }
+
     @ViewBuilder private var trailingControl: some View {
         if let newMessage {
             newMessageControl(newMessage)
@@ -1413,20 +1462,22 @@ struct ComposerView: View {
             // audio session under the engine).
             // Held, the mic does what Settings › Voice › Hold the mic to says: dictation, or
             // the whole conversation by voice on this chat (the Mac's mic is a click; it keeps it).
-            TalkButton(dictation: dictation, engine: chat.runtime.voice, onHold: holdStartsVoiceMode ? { HandsFreeSession.shared.start(chat: chat) } : nil) { transcript in text = transcript; focused = true; if VoiceSettings.sendAfterDictation { Task { await send() } } }
+            TalkButton(dictation: dictation, engine: chat.runtime.voice, onHold: holdStartsVoiceMode ? { HandsFreeSession.shared.start(chat: chat) } : nil, holdsBackTap: { heldBack() }) { transcript in text = transcript; focused = true; if VoiceSettings.sendAfterDictation { Task { await send() } } }
                 .modifier(BarMatch(id: "mic", space: barSpace, on: !reduceMotion))
         } else {
             // An edit on its way is sent once (#556), and so are files that upload (#981).
             let disabled = (text.trimmingCharacters(in: .whitespaces).isEmpty && chat.stagedForNext.isEmpty) || chat.resending
-            Button { Task { await send() } } label: {
+            Button { sendTappedAt = ProcessInfo.processInfo.systemUptime; Task { await send() } } label: {
                 Image(systemName: "arrow.up").font(.body.weight(.bold)).foregroundStyle(.white)
                     .frame(width: 28, height: 28).background(disabled ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Color.vory), in: .circle)
+                    .padding(Self.slotTouch).contentShape(.rect)
             }
             .buttonStyle(.plain)
             .disabled(disabled)
             .accessibilityLabel(chat.editingID != nil ? "Send edited message" : chat.isRunning ? "Queue message" : "Send")
             .accessibilityShowsLargeContentViewer { Label(chat.editingID != nil ? "Send edited message" : chat.isRunning ? "Queue message" : "Send", systemImage: "arrow.up") }
             .accessibilityIdentifier("composer.send")
+            .padding(-Self.slotTouch)
         }
     }
 
@@ -1511,26 +1562,31 @@ struct ComposerView: View {
     /// The New Message sheet's slot: the mic while nothing is written (voice mode with the bot
     /// chosen, after whatever is attached), the send arrow once there are words or files.
     @ViewBuilder private func newMessageControl(_ n: ComposerRole.NewMessage) -> some View {
+        // A group's first message has no + in its row: the wider area would reach into the words.
+        let touch = n.group ? 0 : Self.slotTouch
         // A group starts with words only: its files do not count toward sending.
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, n.group || chat.staged.isEmpty {
             Button { n.voice() } label: {
                 Image(systemName: "mic.fill").font(.body.weight(.semibold))
                     .foregroundStyle(n.enabled && !n.group ? Color.primary : Color.secondary)
-                    .frame(width: 28, height: 28).contentShape(.circle)
+                    .frame(width: 28, height: 28).padding(touch).contentShape(.rect)
             }
             .buttonStyle(.plain)
             .disabled(!n.enabled || n.group)
             .accessibilityLabel("Voice mode")
             .accessibilityIdentifier("newchat.voice")
+            .padding(-touch)
         } else {
             Button { Task { await send() } } label: {
                 Image(systemName: "arrow.up").font(.body.weight(.bold)).foregroundStyle(.white)
                     .frame(width: 28, height: 28).background(n.enabled ? AnyShapeStyle(Color.vory) : AnyShapeStyle(.tertiary), in: .circle)
+                    .padding(touch).contentShape(.rect)
             }
             .buttonStyle(.plain)
             .disabled(!n.enabled)
             .accessibilityLabel("Send")
             .accessibilityIdentifier("newchat.send")
+            .padding(-touch)
         }
     }
 

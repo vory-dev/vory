@@ -56,7 +56,7 @@ final class ReturnKeysUITests: XCTestCase {
 
     /// The app on Chats over the mock with the setting as given, the chat opened, its field focused and empty, and no
     /// reply running (one that an earlier test left ends by itself).
-    private func openChat(returnSends: Bool) throws {
+    private func openChat(returnSends: Bool, _ extra: [String] = []) throws {
         let e = ProcessInfo.processInfo.environment
         guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty, !token.isEmpty,
               let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty else {
@@ -65,7 +65,7 @@ final class ReturnKeysUITests: XCTestCase {
         continueAfterFailure = false
         app = XCUIApplication(bundleIdentifier: bundle)
         app.launchArguments = ["-vory-demo-gateway", url, token, "Workshop", "-companionPromptShown", "YES", "-launchTab", "chats",
-                               "-restore.openChat", "none", "-colorSchemePreference", "light", "-chat.returnSends", returnSends ? "YES" : "NO"]
+                               "-restore.openChat", "none", "-colorSchemePreference", "light", "-chat.returnSends", returnSends ? "YES" : "NO"] + extra
         app.launch()
         let rows = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND identifier != 'chat.titlePill'", Self.chat))
         XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 40), "no chat rows")
@@ -109,12 +109,15 @@ final class ReturnKeysUITests: XCTestCase {
         XCTAssertTrue(waitUntil(5) { self.held != words }, "the send of '\(words)' didn't take")
         XCTAssertTrue(waitUntil(20) { self.stop.exists }, "the long reply didn't start (no Stop)")
         XCTAssertEqual(queued, 0, "'\(words)' was queued behind another reply")
+        // Past the half second in which Stop ignores a tap (`SecondTapRule`).
+        pause(0.6)
     }
 
     private func stopReply() {
         guard let app, app.state == .runningForeground else { return }
         if !held.isEmpty { clear() }
-        if stop.exists { stop.tap() }
+        // More than once: soon after Send a tap on Stop does nothing.
+        for _ in 0..<4 where stop.exists { stop.tap(); _ = waitUntil(4) { !self.stop.exists } }
         say("teardown: the reply \(waitUntil(15) { !self.stop.exists } ? "stopped" : "still showed Stop after 15 s")")
         app.terminate()
     }
@@ -210,4 +213,236 @@ final class ReturnKeysUITests: XCTestCase {
 
     func testShiftReturnAddsALineWithReturnKeySendsOff() throws { try shiftReturnBothWays(returnSends: false) }
     func testShiftReturnAddsALineWithReturnKeySendsOn() throws { try shiftReturnBothWays(returnSends: true) }
+
+    // MARK: The touch area of Stop and Send: 44 pt round a 28 pt circle
+
+    /// A tap `dx`, `dy` from the middle of a button that stands still (the same frame twice). Returns where it stood.
+    /// 17 pt from the middle is 3 pt off the circle.
+    private func tap(_ button: XCUIElement, dx: Double, dy: Double) -> CGRect {
+        var at = CGRect.null
+        for _ in 0..<15 {
+            let now = button.frame
+            if now == at { break }
+            at = now
+            pause(0.2)
+        }
+        app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: at.midX + dx, dy: at.midY + dy)).tap()
+        return at
+    }
+
+    private func tapStop(_ place: String, dx: Double, dy: Double) {
+        let at = tap(stop, dx: dx, dy: dy)
+        XCTAssertTrue(waitUntil(5) { !self.stop.exists }, "\(place): the tap didn't stop the reply; Stop at \(at)")
+        say("stop, \(place) PASS: the reply stopped; Stop was at \(at)")
+    }
+
+    /// Above Stop's circle on the card. The tap on its middle first shows that Stop works here.
+    func testStopOnTheCardTakesATapBesideItsCircle() throws {
+        try openChat(returnSends: false)
+        startReply()
+        tapStop("card, its middle", dx: 0, dy: 0)
+        startReply()
+        tapStop("card, above it", dx: 0, dy: -17)
+    }
+
+    /// Beside Stop's circle, towards the mic, on the bar at rest.
+    func testStopOnTheBarTakesATapBesideItsCircle() throws {
+        try openChat(returnSends: false)
+        startReply()
+        // A tap in the blank beside a message of your own puts the keyboard away, and the bar is at rest.
+        let row = app.descendants(matching: .any).matching(identifier: "thread.row.user").allElementsBoundByIndex.last { $0.exists && $0.isHittable }
+        try XCTUnwrap(row, "NOT TESTED: no message of your own on screen").coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+            .withOffset(CGVector(dx: 8, dy: 0)).tap()
+        let pill = app.descendants(matching: .any).matching(identifier: "composer.pill").firstMatch
+        guard waitUntil(5, { pill.exists }), stop.exists else { XCTFail("NOT TESTED: no bar at rest with Stop on it"); throw NotTested() }
+        tapStop("bar, towards the mic", dx: -17, dy: 0)
+    }
+
+    /// Above Send's circle on the card: the message goes, once.
+    func testSendTakesATapBesideItsCircle() throws {
+        try openChat(returnSends: false)
+        let words = type(message())
+        let send = app.buttons.matching(identifier: "composer.send").firstMatch
+        XCTAssertTrue(send.waitForExistence(timeout: 5), "no Send")
+        let at = tap(send, dx: 0, dy: -17)
+        XCTAssertTrue(waitUntil(10) { self.sent(words) > 0 }, "card, above it: the tap didn't send; Send at \(at)")
+        pause(2)
+        XCTAssertEqual(sent(words), 1, "not sent once")
+        say("send, card, above it PASS: sent once; Send was at \(at)")
+        app.terminate()
+    }
+
+    // MARK: A quick second tap on Send
+
+    /// How many taps the app held back; nil in a build that doesn't count them.
+    private var heldTaps: String? {
+        let e = app.descendants(matching: .any).matching(identifier: "debug.heldTaps").firstMatch
+        return e.exists ? e.value as? String : nil
+    }
+
+    private func requireHeld(_ n: String, _ what: String) throws {
+        guard heldTaps == n else {
+            XCTFail("NOT TESTED: \(what): the app counts \(heldTaps ?? "no") held taps, not \(n)")
+            throw NotTested()
+        }
+    }
+
+    /// The app's half second is 12 s here, so a test's own taps fall inside it. After Return, Stop works at once. After a
+    /// tap on Send it ignores a tap, and the first one past the 12 s ends the reply.
+    func testStopIgnoresATapSoonAfterSend() throws {
+        try openChat(returnSends: true, ["-vory-second-tap-moment", "12"])
+        addTeardownBlock { @MainActor [weak self] in self?.stopReply() }
+        _ = type("long 90")
+        field.typeText("\n")
+        XCTAssertTrue(waitUntil(20) { self.stop.exists }, "NOT TESTED: Return didn't start the long reply (no Stop)")
+        stop.tap()
+        XCTAssertTrue(waitUntil(5) { !self.stop.exists }, "after Return: the tap on Stop didn't end the reply")
+        say("stop, after Return PASS: the first tap ended the reply")
+
+        let before = Date()
+        startReply()
+        guard Date().timeIntervalSince(before) < 10 else { XCTFail("NOT TESTED: the reply took too long to start"); throw NotTested() }
+        let started = Date()
+        stop.tap()
+        XCTAssertFalse(waitUntil(4) { !self.stop.exists }, "soon after Send: the tap on Stop ended the reply")
+        try requireHeld("1", "the tap soon after Send")
+        XCTAssertTrue(stop.isEnabled, "Stop is dimmed")
+        say("stop, soon after Send PASS: the reply runs on")
+
+        pause(max(0, 12.5 - Date().timeIntervalSince(started)))
+        XCTAssertTrue(stop.exists, "NOT TESTED: the reply ended by itself")
+        stop.tap()
+        XCTAssertTrue(waitUntil(5) { !self.stop.exists }, "past the moment: the tap on Stop didn't end the reply")
+        try requireHeld("1", "the tap past the moment")
+        say("stop, past the moment PASS: the tap ended the reply")
+    }
+
+    // MARK: Stop in Send's place, with no tap on Send
+
+    /// Asks the mock for `path`. False when it refuses.
+    private func mock(_ path: String) -> Bool {
+        final class Answer: @unchecked Sendable { var ok = false }
+        guard let url = URL(string: (ProcessInfo.processInfo.environment["HERMES_E2E_URL"] ?? "") + path) else { return false }
+        let answer = Answer(), done = expectation(description: path)
+        URLSession.shared.dataTask(with: url) { _, response, _ in
+            answer.ok = (response as? HTTPURLResponse)?.statusCode == 200
+            done.fulfill()
+        }.resume()
+        wait(for: [done], timeout: 10)
+        return answer.ok
+    }
+
+    private func notTested(_ why: String) -> NotTested { XCTFail("NOT TESTED: \(why)"); return NotTested() }
+
+    /// The mock answers one kind of call 15 s late until the test ends: `slow-upload` or `slow-resume`.
+    private func slow(_ mode: String) throws {
+        addTeardownBlock { @MainActor [weak self] in _ = self?.mock("/mock/fault?mode=none") }
+        guard mock("/mock/fault?mode=\(mode)&count=15") else { throw notTested("the mock doesn't know \(mode)") }
+    }
+
+    /// Send has just been tapped and is gray until the mock's 15 s are over; then Stop stands there. The 12 s that count from
+    /// the tap are over by then too, so only Stop's coming can hold the next tap back.
+    private func stopWaitsAfterAGraySend(_ what: String, tapped: Date) throws {
+        let send = app.buttons.matching(identifier: "composer.send").firstMatch
+        guard waitUntil(5, { send.exists && !send.isEnabled }) else { throw notTested("\(what): Send isn't gray") }
+        let came = waitUntil(30) { self.stop.exists }, now = Date(), after = now.timeIntervalSince(tapped)
+        guard came, after > 13 else { throw notTested("\(what): Stop \(came ? "came" : "wasn't there") \(after) s after the tap on Send") }
+        try stopWaits(what, since: now)
+    }
+
+    /// Stop has just come, at `came`. In the 12 s after that a tap does nothing; the first one past them ends the reply.
+    private func stopWaits(_ what: String, since came: Date) throws {
+        stop.tap()
+        XCTAssertFalse(waitUntil(4) { !self.stop.exists }, "\(what): the tap on Stop ended the reply")
+        let took = Date().timeIntervalSince(came)
+        guard took < 11 else { throw notTested("\(what): the tap came too late, \(took) s with the 4 s after it") }
+        try requireHeld("1", what)
+        pause(max(0, 12.5 - Date().timeIntervalSince(came)))
+        guard stop.exists else { throw notTested("\(what): the reply ended by itself") }
+        stop.tap()
+        XCTAssertTrue(waitUntil(5) { !self.stop.exists }, "\(what), past the moment: the tap on Stop didn't end the reply")
+        try requireHeld("1", "\(what), the tap past the moment")
+        say("stop, \(what) PASS: one tap held back, the next ended the reply")
+    }
+
+    /// A file stands in the bar and nothing is written, so Send is there. A turn begins on another device, and Stop takes its
+    /// place: a tap that was meant for Send leaves that reply running.
+    func testStopIgnoresATapSoonAfterATurnElsewhere() throws {
+        try openChat(returnSends: false, ["-vory-second-tap-moment", "12", "-vory-test-stage", "notes.pdf"])
+        addTeardownBlock { @MainActor [weak self] in self?.stopReply() }
+        let send = app.buttons.matching(identifier: "composer.send").firstMatch
+        guard send.waitForExistence(timeout: 10), send.isEnabled, held.isEmpty, !stop.exists else {
+            throw notTested("no Send to tap with a file in the bar and nothing written")
+        }
+        guard mock("/mock/start-turn?session=nightly+export&prompt=long+90"), waitUntil(10, { self.stop.exists }) else {
+            throw notTested("no turn began elsewhere")
+        }
+        try stopWaits("after a turn elsewhere", since: Date())
+    }
+
+    /// A message's own file goes up for 15 s.
+    func testStopIgnoresATapSoonAfterAnUpload() throws {
+        try openChat(returnSends: false, ["-vory-second-tap-moment", "12", "-vory-test-stage", "notes.pdf"])
+        addTeardownBlock { @MainActor [weak self] in self?.stopReply() }
+        try slow("slow-upload")
+        _ = type("long 90")
+        let send = app.buttons.matching(identifier: "composer.send").firstMatch
+        XCTAssertTrue(send.waitForExistence(timeout: 5), "no Send")
+        send.tap()
+        try stopWaitsAfterAGraySend("after an upload", tapped: Date())
+    }
+
+    /// An edit's answer takes 15 s. Its words stay in the field until then.
+    func testStopIgnoresATapSoonAfterAnEdit() throws {
+        try openChat(returnSends: false, ["-vory-second-tap-moment", "12"])
+        addTeardownBlock { @MainActor [weak self] in self?.stopReply() }
+        let words = type(message()), send = app.buttons.matching(identifier: "composer.send").firstMatch
+        XCTAssertTrue(send.waitForExistence(timeout: 5), "no Send")
+        send.tap()
+        guard waitUntil(10, { self.sent(words) > 0 }) else { throw notTested("the message to edit wasn't sent") }
+        pause(2)
+        guard waitUntil(60, { !self.stop.exists }) else { throw notTested("the reply to the message to edit never ended") }
+        let bubble = app.staticTexts.matching(NSPredicate(format: "label == %@", words)).allElementsBoundByIndex.first { $0.isHittable }
+        try XCTUnwrap(bubble, "NOT TESTED: the message to edit isn't on screen").press(forDuration: 1.2)
+        let edit = app.buttons["Edit & resend"].firstMatch
+        guard edit.waitForExistence(timeout: 5) else { throw notTested("the message offers no Edit & resend") }
+        edit.tap()
+        guard waitUntil(5, { self.held == words }) else { throw notTested("the field holds '\(held)', not the message to edit") }
+        field.tap()
+        clear()
+        _ = type("long 90")
+        guard send.label == "Send edited message", send.isEnabled else { throw notTested("no Send for the edit, but '\(send.label)'") }
+        try slow("slow-resume")
+        send.tap()
+        try stopWaitsAfterAGraySend("after an edit", tapped: Date())
+    }
+
+    /// Two taps on Send in one gesture, with the app's real half second.
+    func testADoubleTapOnSendLeavesTheReplyRunning() throws {
+        try openChat(returnSends: false, ["-vory-held-taps"])
+        addTeardownBlock { @MainActor [weak self] in self?.stopReply() }
+        let words = type("long 90 \(Int.random(in: 10000...99999))")
+        let send = app.buttons.matching(identifier: "composer.send").firstMatch
+        XCTAssertTrue(send.waitForExistence(timeout: 5), "no Send")
+        var at = CGRect.null
+        for _ in 0..<15 {
+            let now = send.frame
+            if now == at { break }
+            at = now
+            pause(0.2)
+        }
+        app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: at.midX, dy: at.midY)).doubleTap()
+        XCTAssertTrue(waitUntil(10) { self.sent(words) > 0 }, "NOT TESTED: the double tap didn't send")
+        XCTAssertEqual(sent(words), 1, "not sent once")
+        XCTAssertEqual(queued, 0, "sent a second time, into the queue")
+        _ = waitUntil(10) { self.stop.exists }
+        pause(3)
+        XCTAssertTrue(stop.exists, "the second tap stopped the reply (or it never started)")
+        try requireHeld("1", "the second tap")
+        say("double tap on Send PASS: sent once, one tap held back, the reply runs")
+        stop.tap()
+        XCTAssertTrue(waitUntil(5) { !self.stop.exists }, "the tap on Stop didn't end the reply")
+    }
 }

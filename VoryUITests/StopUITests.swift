@@ -46,6 +46,8 @@ final class StopUITests: XCTestCase {
         XCTAssertTrue(streaming.waitForExistence(timeout: 30), "the reply never started")
         let stop = try XCTUnwrap(hittable(app.buttons.matching(NSPredicate(format: "label == %@", "Stop")), timeout: 10),
                                  "no Stop button while the reply runs")
+        // Past the half second after Send in which Stop ignores a tap (`SecondTapRule`).
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
         stop.tap()
 
         let interrupted = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Interrupted")).firstMatch
