@@ -320,6 +320,8 @@ struct EnvView: View {
     @State private var vars: [String: EnvVarInfo] = [:]
     @State private var error: String?
     @State private var editing: String?
+    /// The key a row's Clear asks about.
+    @State private var pendingClear: String?
     @State private var newValue = ""
     @State private var search = ""
     @State private var showAdd = false
@@ -359,7 +361,7 @@ struct EnvView: View {
                         .tint(.primary)
                         .disabled(model.isInDemo)
                         .rowActions {
-                            if vars[k]?.hasValue == true, !model.isInDemo { Button(role: .destructive) { Task { await clear(k) } } label: { Label("Clear", systemImage: "trash") } }
+                            if vars[k]?.hasValue == true, !model.isInDemo { Button(role: .destructive) { pendingClear = k } label: { Label("Clear", systemImage: "trash") } }
                         }
                     }
                 }
@@ -380,6 +382,10 @@ struct EnvView: View {
             if vars[editing ?? ""]?.hasValue == true { Button("Clear", role: .destructive) { if let k = editing { Task { await clear(k) } } } }
             Button("Cancel", role: .cancel) {}
         } message: { Text("The value is sent to your gateway's .env and never shown again.") }
+        .alert(Text(verbatim: "Clear \(pendingClear ?? "")?"), isPresented: Binding(get: { pendingClear != nil }, set: { if !$0 { pendingClear = nil } })) {
+            Button("Clear", role: .destructive) { if let k = pendingClear { Task { await clear(k) } } }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("This removes the key from the gateway. Vory can't bring it back.") }
         .alert("Add variable", isPresented: $showAdd) {
             TextField("NAME", text: $newKey).textInputAutocapitalization(.characters)
             SecureField("Value", text: $newValue)
@@ -1076,6 +1082,7 @@ struct SessionsView: View {
     @State private var error: String?
     @State private var stats: JSONValue?
     @State private var showAdvanced = false
+    @State private var pendingDelete: StoredSession?
     @State private var loads = LatestLoad()
     let bot: PageBot?
     /// The Sessions tab's root under the phone's morph bar, which draws Options.
@@ -1094,7 +1101,7 @@ struct SessionsView: View {
                         VStack(alignment: .leading) { Text(s.displayTitle).lineLimit(1); Text("\(s.messageCount ?? 0) messages · \(s.model ?? "")").font(.caption).foregroundStyle(.secondary) }
                     }
                     .tint(.primary)
-                    .rowActions { Button(role: .destructive) { Task { await delete(s) } } label: { Label("Delete", systemImage: "trash") } }
+                    .rowActions { Button(role: .destructive) { pendingDelete = s } label: { Label("Delete", systemImage: "trash") } }
                 }
             }
         }
@@ -1122,6 +1129,10 @@ struct SessionsView: View {
                                            menu: [.init(label: "Advanced", symbol: "internaldrive") { showAdvanced = true }])],
                           on: pushedUnderBar)
         .sheet(isPresented: $showAdvanced) { SessionStoreSheet(stats: stats).sheetFrame().withAppModel() }
+        .alert("Delete chat?", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } })) {
+            Button("Delete", role: .destructive) { if let s = pendingDelete { Task { await delete(s) } } }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("This removes the session and its transcript from the gateway.") }
     }
 
     private func load() async {

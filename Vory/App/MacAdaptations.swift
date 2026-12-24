@@ -128,8 +128,9 @@ extension View {
     }
 
     /// A row's actions: a swipe on the phone, a right-click menu on the Mac (whose settings
-    /// forms do not swipe).
-    @ViewBuilder func rowActions<Actions: View>(allowsFullSwipe: Bool = true, @ViewBuilder _ actions: () -> Actions) -> some View {
+    /// forms do not swipe). A full swipe only shows the buttons, unless a page asks for more: the first
+    /// one mostly takes something away.
+    @ViewBuilder func rowActions<Actions: View>(allowsFullSwipe: Bool = false, @ViewBuilder _ actions: () -> Actions) -> some View {
         #if os(macOS)
         contextMenu { actions() }
         #else
