@@ -3427,8 +3427,8 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// the pending approvals) may still have it: put back, an answered card asked for attention
     /// again and a second tap answered a request already closed.
     private var removedHereAt: [String: Date] = [:]
-    /// The names (`names(of:)`) of each card whose answer is on its way to a gateway that replies to it. Until then the
-    /// gateway may go on listing the card, however late the list was asked for (`removedHere`).
+    /// The names (`names(of:)`) of each card whose answer is on its way (`respond`). Until the gateway has it, it may
+    /// go on listing the card, however late the list was asked for (`removedHere`).
     private var answersOut: [UUID: [String]] = [:]
     /// When each list of open questions still to come was asked for (a snapshot, a look at the
     /// pending approvals). Looks overlap: kept only past the newest one, a card taken down
@@ -3649,7 +3649,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
 
     /// What came of an answer to a card, as far as this device can tell.
     public enum AnswerOutcome: Sendable {
-        /// The gateway took it. The answer to a request of the bot's own gets no reply: handed to the socket, it counts as
+        /// The gateway took it. The answer to a request of the bot's own gets no reply: once it has left, it counts as
         /// taken.
         case taken
         /// Nothing waited for it any more: answered elsewhere, or over.
@@ -3676,9 +3676,9 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         if card.method == "approval" {
             runtime.pushRegistrar?.noteAnswer(requestID: card.approval?.requestId ?? card.id, session: storedID, runtime: runtime)
         }
-        // The next two ways get a reply.
+        // Until the answer is out, no list brings the card back.
         let answer = UUID()
-        if card.viaPrompt || card.viaApprovalRPC { answersOut[answer] = Self.names(of: card) }
+        answersOut[answer] = Self.names(of: card)
         defer { answersOut[answer] = nil }
         if card.viaPrompt, let promptID = card.promptID, let generation = card.generation {
             let outcome = await respondToPrompt(card, promptID: promptID, generation: generation, result: result, asOf: asOf)
@@ -3706,8 +3706,17 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
                 return Self.outcome(of: error, sent: sent)
             }
         }
-        if let c = inlineAnswers.removeValue(forKey: card.id) { c.resume(returning: result) }
-        else { await runtime.socket.respond(to: card.id, result: result) }
+        // The bot's own request: its answer gets no reply, so it counts as taken once it has left. If it can't leave, the
+        // card is back at once and nothing goes later by itself: by then the person may want something else (#997).
+        let waiter = inlineAnswers.removeValue(forKey: card.id)
+        guard await answerLeaves(result, to: card.id) else {
+            waiter?.resume(returning: nil)
+            restoreCard(card, asOf: asOf)
+            items.append(TranscriptItem(id: UUID().uuidString, kind: .error(text: "Your answer didn't go through.")))
+            return .notTaken
+        }
+        waiter?.resume(returning: result)
+        answerSettled(card)
         if card.method == "approval" {
             items.append(TranscriptItem(id: UUID().uuidString, kind: .system(text: "Approval: \(result["choice"]?.stringValue ?? "?")", symbol: "checkmark.shield")))
         }
@@ -3735,6 +3744,13 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     private func answerReady() async throws {
         if let readyStandIn { return try await readyStandIn() }
         if gatewayStandIn == nil { try await runtime.socket.waitUntilReady() }
+    }
+
+    /// Sends the answer to a request of the bot's own. Whether it left.
+    private func answerLeaves(_ result: JSONValue, to id: String) async -> Bool {
+        if let readyStandIn { return (try? await readyStandIn()) != nil }
+        if gatewayStandIn != nil { return true }
+        return await runtime.socket.respond(to: id, result: result)
     }
 
     /// What came of an answer that failed. The error alone doesn't say: the socket fails a call it loses with the same

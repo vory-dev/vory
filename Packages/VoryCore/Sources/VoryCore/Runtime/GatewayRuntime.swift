@@ -247,7 +247,10 @@ public final class GatewayRuntime {
             } },
             onServerRequest: { [weak self] req in
                 guard let self else { return nil }
-                return await self.answer(serverRequest: req)
+                // What a person answered has left already (`ChatSession.respond`). Only the empty answer to a request
+                // that's over goes from here.
+                guard let answer = await self.answer(serverRequest: req), answer == .null else { return nil }
+                return answer
             },
             onReconnected: { [weak self] in await self?.didReconnect() },
             onFirstConnected: { [weak self] in await self?.didConnectFirst() },

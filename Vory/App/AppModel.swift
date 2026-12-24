@@ -1288,9 +1288,7 @@ final class AppModel {
             // Quick actions from the notification: reply or answer the approval without opening the chat.
             if action == LocalNotifier.replyAction {
                 guard let text = r.replyText, !text.isEmpty else { return }
-                // The socket may still be connecting right after a background launch.
-                let deadline = Date().addingTimeInterval(12)
-                while rt.socketState != .open, Date() < deadline { try? await Task.sleep(for: .milliseconds(250)) }
+                await Self.waitForSocket(of: rt)
                 if let chat = try? await rt.openChat(storedID: r.storedSessionID, title: nil, profile: r.profile) {
                     LiveActivityController.note("reply from notification → sending to \(r.storedSessionID.prefix(12))")
                     let before = Self.errorRows(of: chat)
@@ -1312,6 +1310,8 @@ final class AppModel {
                 }
                 return
             }
+            // An answer doesn't go without a connection either (`ChatSession.respond`).
+            await Self.waitForSocket(of: rt)
             if let chat = try? await rt.openChat(storedID: r.storedSessionID, title: nil, profile: r.profile) {
                 let choice = action == LocalNotifier.approveOnceAction ? "once" : "deny"
                 guard let card = await Self.approvalCard(for: r, in: chat) else {
@@ -1327,6 +1327,10 @@ final class AppModel {
                     // conversation asks once more and only then answers.
                     approvalConfirm = ApprovalConfirm(storedID: chat.storedID, cardID: card.id, choice: choice)
                     LiveActivityController.note("\(choice) from the Lock Screen: waiting for the confirmation")
+                } else if sending.isUp {
+                    // The time in the background ended meanwhile, and the app may run on hours later: an old answer doesn't
+                    // go then (#997).
+                    notAnswered(r, shown: shown, on: rt)
                 } else {
                     // Over, refused, or nobody knows whether it went: the chat says which.
                     let end = await chat.respond(card: card, result: ["choice": .string(choice)])
@@ -1334,6 +1338,12 @@ final class AppModel {
                 }
             } else { notAnswered(r, shown: shown, on: rt) }
         }
+    }
+
+    /// The socket may still be connecting right after a background launch: up to 12 s for it to open.
+    private static func waitForSocket(of rt: GatewayRuntime) async {
+        let deadline = Date().addingTimeInterval(12)
+        while rt.socketState != .open, Date() < deadline { try? await Task.sleep(for: .milliseconds(250)) }
     }
 
     /// An answer couldn't be given on `rt`: its chat comes to the front, unless it was asked for already. Not once another
