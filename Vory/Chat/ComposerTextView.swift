@@ -447,6 +447,34 @@ final class ComposedKeys {
     #endif
 }
 
+/// The field's own texts on their way through the app (#845). The field hands every change up, and the next redraw brings it
+/// back. A redraw already on its way can still bring an older one, and written into the field it would wipe what was typed
+/// since. So a text the field sent itself is not written back. Any other is the app's own change (a send's clear, a
+/// completed command, a draft, dictated words) and is.
+struct FieldEchoes: Equatable {
+    enum Answer { case same, behind, write }
+    /// The last text both sides had, then each one the field has sent since.
+    private(set) var texts: [String]
+    static let cap = 64
+
+    init(_ text: String = "") { texts = [text] }
+
+    mutating func agreed(_ text: String) { texts = [text] }
+
+    mutating func typed(_ text: String) {
+        texts.append(text)
+        if texts.count > Self.cap { texts.removeFirst(texts.count - Self.cap) }
+    }
+
+    /// What a redraw's text asks of the field. An older text stays on the list: the next redraw may bring it once more.
+    mutating func answer(app: String, field: String) -> Answer {
+        if app == field { agreed(app); return .same }
+        if let i = texts.lastIndex(of: app) { texts.removeFirst(i); return .behind }
+        agreed(app)
+        return .write
+    }
+}
+
 /// The composer's text field as a UIKit text view. SwiftUI's TextField lost Paste on the phone
 /// and could not take an image from the pasteboard, so the keyboard never offered its
 /// "Paste from Screenshots". This one declares a paste configuration for text, images, video
@@ -559,6 +587,7 @@ struct ComposerTextView: UIViewRepresentable {
         v.setContentHuggingPriority(.defaultLow, for: .horizontal)
         v.placeholderLabel.text = placeholder
         v.text = text
+        context.coordinator.echoes.agreed(text)
         v.placeholderLabel.isHidden = !text.isEmpty
         v.coordinator = context.coordinator
         fieldState?.field = v
@@ -589,7 +618,10 @@ struct ComposerTextView: UIViewRepresentable {
             v.isSelectable = !readOnly
             if readOnly, v.isFirstResponder { v.resignFirstResponder() }
         }
-        if v.text != text {
+        switch context.coordinator.echoes.answer(app: text, field: v.text) {
+        case .same: break
+        case .behind: context.coordinator.lookAgain(v)
+        case .write:
             v.text = text
             v.placeholderLabel.isHidden = !text.isEmpty
         }
@@ -679,6 +711,25 @@ struct ComposerTextView: UIViewRepresentable {
         /// Duo only: true synchronously while `PasteTextView.resignFirstResponder()` is running so
         /// SwiftUI updates triggered by `keyboardWillHideNotification` do not queue a stale re-focus.
         var isResigning = false
+        var echoes = FieldEchoes()
+        private var looking = false
+
+        /// A redraw brought an older text of the field's own. The newer one is nearly always on its way. If the app meant the
+        /// older one (a send's clear right after the first key), its text still differs once the redraw is over: written then.
+        func lookAgain(_ v: PasteTextView) {
+            guard !looking else { return }
+            looking = true
+            DispatchQueue.main.async { [weak self, weak v] in
+                guard let self else { return }
+                self.looking = false
+                let text = self.parent.text
+                guard let v, v.text != text else { return }
+                self.echoes.agreed(text)
+                v.text = text
+                v.placeholderLabel.isHidden = !text.isEmpty
+                v.invalidateIntrinsicContentSize()
+            }
+        }
 
         /// 60: the keyboard for a field with a window, once: first responder if it isn't; resign and become it again if it
         /// is (its keyboard didn't come back with it).
@@ -702,6 +753,7 @@ struct ComposerTextView: UIViewRepresentable {
 
         func textViewDidChange(_ v: UITextView) {
             (v as? PasteTextView)?.placeholderLabel.isHidden = !v.text.isEmpty
+            echoes.typed(v.text)
             if parent.text != v.text { parent.text = v.text }
         }
         func textViewDidBeginEditing(_ v: UITextView) { if !refocusing, !parent.focused { parent.focused = true } }
