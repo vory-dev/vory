@@ -568,9 +568,11 @@ import Testing
         try await SharedSessionGate.run {
         let store = ConnectionStore(defaults: UserDefaults(suiteName: "dev.vory.tests.demotrace." + UUID().uuidString)!, connections: [])
         let demo = GatewayRuntime(connection: .demo, store: store, transport: .demo(DemoGateway(pace: .quick)))
-        #expect(AppRestore.kept(id: DemoContent.botChatID, chat: nil, runtime: demo) == nil, "a demo chat was kept to reopen")
+        let demoChat = ChatSession(runtime: demo, storedID: DemoContent.botChatID, title: nil, profile: "gizmo")
+        #expect(AppRestore.kept(demoChat, readOnly: false) == nil, "a demo chat was kept to reopen")
         let own = GatewayRuntime(connection: GatewayConnection(name: "own", gateway: try GatewayURL.normalize("https://127.0.0.1:1"), authMode: .sessionToken), store: store)
-        #expect(AppRestore.kept(id: "20261013_101500_abc123", chat: nil, runtime: own)?.storedID == "20261013_101500_abc123")
+        let ownChat = ChatSession(runtime: own, storedID: "20261013_101500_abc123", title: nil, profile: "gizmo")
+        #expect(AppRestore.kept(ownChat, readOnly: false)?.storedID == "20261013_101500_abc123")
         }
     }
     #endif

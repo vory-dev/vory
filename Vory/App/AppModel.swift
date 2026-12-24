@@ -263,10 +263,16 @@ final class AppModel {
         if !chatAsked, selectedTab != tab { selectedTab = tab }
     }
     /// The chat on screen right now (stored id), on any tab's stack. A chat asked for goes by the Chats path instead
-    /// (`takeRoute`).
-    var visibleChatID: String?
+    /// (`takeRoute`). The chat's own id, not one noted as its page came up: the gateway can give a chat another (one it
+    /// compacted), and by the old one Back left the chat on screen for the app (#986).
+    var visibleChatID: String? { visibleChat?.storedID }
     /// The chat on screen itself (a fresh one has no stored id yet): the one that came up last, on whichever tab.
-    var visibleChat: ChatSession?
+    private(set) var visibleChat: ChatSession?
+    /// The page that shows it only shows it: another bot's, opened from a notice.
+    var visibleChatIsReadOnly: Bool {
+        guard let visibleChat else { return false }
+        return shownPages.last { $0.chat === visibleChat }?.chatsRoute?.readOnly == true
+    }
     /// Each chat page on show, by the page's own id, in the order they appeared (`chatAppeared`, `chatGone`), with the tab it's
     /// on: everywhere but on the Duo a page stays on show while another tab is in front.
     private var shownPages: [ShownPage] = []
@@ -293,7 +299,6 @@ final class AppModel {
         shownPages.removeAll { $0.page == page || $0.chat == nil }
         let shown = ShownPage(page: page, tab: tab, chat: chat, chatsRoute: chatsRoute, isNewChats: isNewChats)
         shownPages.append(shown)
-        visibleChatID = chat.storedID
         visibleChat = chat
         guard chatsRoute != nil else { return }
         comingChat = nil
@@ -314,9 +319,7 @@ final class AppModel {
         if let route = gone?.chatsRoute, lastChatsPage?.route == route, lastChatsPage?.chat === chat,
            let up = shownPages.last(where: { $0.chatsRoute != nil }) { shownOnChats(up) }
         if shownPages.contains(where: { $0.chat === chat }) { return true }
-        let stillUp = shownPages.last { $0.tab == tab }?.chat
-        if visibleChatID == chat.storedID { visibleChatID = stillUp?.storedID }
-        if visibleChat === chat { visibleChat = stillUp }
+        if visibleChat === chat { visibleChat = shownPages.last { $0.tab == tab }?.chat }
         return false
     }
     /// ⌘F on the Mac: put the cursor in the chat list's search field.
@@ -1200,7 +1203,6 @@ final class AppModel {
         chatAsked = false
         shownPages.removeAll()
         visibleChat = nil
-        visibleChatID = nil
         companionUpdateAvailable = false
         companionInstalledVersion = nil
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()

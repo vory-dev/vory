@@ -39,9 +39,10 @@ enum AppRestore {
     nonisolated static let shortLaunch: TimeInterval = 60
 
     /// Whether to open `saved` again: the same gateway (the saved connection, or one at the same
-    /// address), under an hour away, and not after a crash loop.
+    /// address), under an hour away, and not after a crash loop. Nor without the chat's bot (#986): the
+    /// list opens then.
     nonisolated static func reopening(_ saved: Saved?, now: Date, connection: UUID?, gateway: String?, shortLaunches: Int) -> Saved? {
-        guard let saved, shortLaunches < 2, connection != nil else { return nil }
+        guard let saved, saved.profile?.isEmpty == false, shortLaunches < 2, connection != nil else { return nil }
         guard saved.connectionID == connection || (saved.gateway != nil && saved.gateway == gateway) else { return nil }
         let away = now.timeIntervalSince(saved.leftAt)
         return away >= 0 && away < longestAway ? saved : nil
@@ -87,20 +88,22 @@ enum AppRestore {
     /// The app leaving the screen: the chat on it (or none) is remembered.
     static func leftFront(_ model: AppModel, defaults: UserDefaults = .standard) {
         lasted(defaults: defaults)
-        guard let saved = kept(id: model.visibleChatID, chat: model.visibleChat, runtime: model.runtime) else {
+        guard let saved = kept(model.visibleChat, readOnly: model.visibleChatIsReadOnly) else {
             defaults.removeObject(forKey: savedKey)
             return
         }
         if let data = try? JSONEncoder().encode(saved) { defaults.set(data, forKey: savedKey) }
     }
 
-    /// What is kept of the chat on screen as the app leaves it: nothing for the demo (#494: its chat, under its gateway's
-    /// id, stayed on the device until the next launch).
-    static func kept(id: String?, chat: ChatSession?, runtime rt: GatewayRuntime?, now: Date = Date()) -> Saved? {
-        guard let id, !id.isEmpty, let rt, !rt.isEphemeral else { return nil }
-        let chat = chat?.storedID == id ? chat : nil
-        return Saved(storedID: id, profile: chat?.profileName ?? rt.selectedProfile, connectionID: rt.connection.id,
-                     gateway: rt.connection.gateway.description, leftAt: now, title: chat?.title)
+    /// What is kept of the chat on screen as the app leaves it: its own id, bot and gateway, as they are now. Nothing for
+    /// the demo (#494: its chat, under its gateway's id, stayed on the device until the next launch), nor for a page that
+    /// only shows its chat (`readOnly`): opened again it could be written in. And nothing without the chat's own bot, never
+    /// the selected one in its place: opened under another bot, the gateway moves the chat into that bot's store (#986).
+    static func kept(_ chat: ChatSession?, readOnly: Bool, now: Date = Date()) -> Saved? {
+        guard let chat, !readOnly, !chat.storedID.isEmpty, !chat.runtime.isEphemeral,
+              let bot = chat.profile ?? chat.info?.profileName, !bot.isEmpty else { return nil }
+        let own = chat.runtime.connection
+        return Saved(storedID: chat.storedID, profile: bot, connectionID: own.id, gateway: own.gateway.description, leftAt: now, title: chat.title)
     }
 
     /// Once per process, the first time it is in front with the saved gateway up (whichever of
@@ -152,7 +155,7 @@ struct RestoreSceneKeeper: ViewModifier {
             .onChange(of: phase) { _, _ in sceneChat = held }
     }
 
-    /// The chat on screen, or none in the demo (#494).
-    private var held: String { AppRestore.kept(id: model.visibleChatID, chat: nil, runtime: model.runtime)?.storedID ?? "" }
+    /// The chat on screen, where it's one the app would keep.
+    private var held: String { AppRestore.kept(model.visibleChat, readOnly: model.visibleChatIsReadOnly)?.storedID ?? "" }
 }
 #endif
