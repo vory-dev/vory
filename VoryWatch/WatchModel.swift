@@ -488,25 +488,37 @@ final class WatchModel {
                     let named = names.isEmpty ? (approvals.count == 1 ? approvals.first : nil) : approvals.first { c in
                         names.contains { PendingCard.isNamed(id: c["id"] as? String ?? "", requestID: c["request"] as? String, by: $0) }
                     }
-                    guard let card = named, let id = card["id"] as? String else {
-                        WatchNotifier.notSent(names.isEmpty && approvals.count > 1 ? "Several approvals are waiting. Open the chat to answer the one you mean."
-                                              : "The approval was not found. It may have been answered already.")
+                    // A chat the iPhone has just opened may not have its list yet: the approval goes by the name the
+                    // notification has for it, and the iPhone looks for it (`WatchSync`).
+                    guard let id = named?["id"] as? String ?? names.first else {
+                        WatchNotifier.notSent(WatchFeedRules.notFoundWords(named: !names.isEmpty, waiting: approvals.count))
                         return
                     }
-                    let a = try await connectivity.request(base.merging(["op": "approval", "card": id, "choice": choice]) { $1 })
-                    if a["ok"] as? Bool != true { WatchNotifier.notSent(a["error"] as? String) }
+                    let a = try await connectivity.request(base.merging(["op": "approval", "card": id, "request": names.last ?? id, "choice": choice]) { $1 })
+                    if a["ok"] as? Bool != true { WatchNotifier.notSent(WatchFeedRules.failureWords(reply: a, approval: true)) }
                 } catch { WatchNotifier.notSent(error.localizedDescription) }
             }
             return
         }
         Task {
-            guard let chat = try? await rt.openChat(storedID: sid, title: nil, profile: hermes["profile"] as? String) else { return }
+            // Whatever keeps the answer from the gateway is said, as through the iPhone above (#917).
+            guard let chat = try? await rt.openChat(storedID: sid, title: nil, profile: hermes["profile"] as? String) else {
+                WatchNotifier.notSent("The Watch couldn't open the chat.")
+                return
+            }
             if action == WatchNotifier.replyAction, let text = replyText, !text.isEmpty {
                 if case .notSent(let why)? = await chat.send(text) { WatchNotifier.notSent(why) }
                 return
             }
             let choice = action == WatchNotifier.approveOnceAction ? "once" : "deny"
-            if let card = await chat.approvalToAnswer(named: names, waitingUpTo: 8) { await chat.respond(card: card, result: ["choice": .string(choice)]) }
+            guard let card = await chat.approvalToAnswer(named: names, waitingUpTo: 8) else {
+                let waiting = chat.cards.filter { $0.method == "approval" }.count
+                WatchNotifier.notSent(chat.resumeError.map { "The Watch couldn't open the chat: \($0)" }
+                                      ?? WatchFeedRules.notFoundWords(named: !names.isEmpty, waiting: waiting))
+                return
+            }
+            let end = await ChatSession.AnswerOutcome.within(WatchFeedRules.answerLimit, on: chat.runtime) { await chat.respond(card: card, result: ["choice": .string(choice)]) }
+            if let words = WatchFeedRules.answerWords(WatchFeedRules.endNow(end, of: card, in: chat.cards), approval: true) { WatchNotifier.notSent(words) }
         }
     }
 }

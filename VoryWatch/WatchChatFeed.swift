@@ -67,6 +67,8 @@ final class WatchChatFeed {
     @ObservationIgnored private var followTask: Task<Void, Never>?
     @ObservationIgnored private var liveDebounce: Task<Void, Never>?
     @ObservationIgnored private var lastLiveSync = Date.distantPast
+    /// The live chat's banner as it was last read.
+    @ObservationIgnored private var lastBanner: String?
     /// Messages sent from the Watch on the phone path, shown until the history has them.
     @ObservationIgnored private var sentLocally: [TranscriptItem] = []
 
@@ -175,14 +177,20 @@ final class WatchChatFeed {
         // Still resuming, the chat shows its cached transcript: the gate learns, and announces nothing until the load is done.
         apply(settled: settled, cards: c.cards, working: c.isRunning, status: c.statusLine, tools: WatchFeedRules.turnTools(all),
               loaded: !c.isResuming)
-        if c.interruptCause != nil, let b = c.banner { problem = WatchFeedProblem(kind: .interrupted, text: b) }
+        if c.interruptCause != nil, let b = c.banner { say(WatchFeedProblem(kind: .interrupted, text: b)) }
         else if let b = c.banner {
             // A refused Stop's banner is the line only while the reply runs on: the turn's end clears it (#684).
             let said = WatchFeedProblem.from(b)
-            if said.kind != .stopRefused || c.isRunning { problem = said }
+            if said.kind != .stopRefused || c.isRunning { say(said) }
         }
+        lastBanner = c.banner
         isLoading = c.showsSyncing
         observe(c)
+    }
+
+    /// What the live chat's banner says, as the line.
+    private func say(_ banner: WatchFeedProblem) {
+        problem = WatchFeedRules.problemAfterBanner(problem, banner: banner, isNew: banner.text != lastBanner)
     }
 
     /// One read of the chat's state; any change to it, or to the socket, asks for the next read.
@@ -252,7 +260,11 @@ final class WatchChatFeed {
         // Only what changed: a fresh array every read laid out every row again.
         if shown.map(\.id) != items.map(\.id) || shown.last?.kind != items.last?.kind { items = shown }
         if route == .live { hasEarlier = settled.count > limit }
-        if newCards.map(\.id) != cards.map(\.id) { cards = newCards }
+        if newCards.map(\.id) != cards.map(\.id) {
+            // "Still waiting" goes with its card (#917).
+            problem = WatchFeedRules.problemAfterCards(problem, was: cards, now: newCards)
+            cards = newCards
+        }
         // The turn over: a refusal to stop it is out of date (#684).
         if isWorking, !working { problem = WatchFeedRules.problemAfterTurn(problem) }
         if working != isWorking { isWorking = working }
@@ -388,27 +400,54 @@ final class WatchChatFeed {
 
     /// An approval by the gateway's choice key ("once", "session", "always", "deny"); a question by one of its offered
     /// answers.
-    func answer(_ card: PendingCard, choice: String) async throws {
-        guard card.method == "approval" else { return try await answer(card, text: choice) }
-        if route == .live, let c = chat {
-            await c.respond(card: card, result: ["choice": .string(choice)])
-            return
-        }
-        let r = try await model.askPhone(["op": "approval", "session": storedID, "profile": profile ?? "", "card": card.id, "choice": choice])
-        guard r["ok"] as? Bool == true else { throw WatchFeedSendError(r["error"] as? String ?? "The iPhone could not answer it.") }
-        cards.removeAll { $0.id == card.id }
+    func answer(_ card: PendingCard, choice: String) async {
+        guard card.method == "approval" else { return await answer(card, text: choice) }
+        await answer(card, ["choice": .string(choice)], throughPhone: ["op": "approval", "choice": choice])
     }
 
     /// A question answered in words, or a value prompt's value.
-    func answer(_ card: PendingCard, text: String) async throws {
+    func answer(_ card: PendingCard, text: String) async {
         let key = card.method == "clarify" ? "answer" : "value"
+        await answer(card, .object([key: .string(text)]), throughPhone: ["op": "answer", "text": text])
+    }
+
+    /// The answer on the live chat or through the iPhone. One the gateway didn't take, or didn't say it took, is said on the
+    /// line for it (#917): under its card, or above another one that's in front (`WatchFeedRules.stands`). It isn't said in the
+    /// card, whose view goes while its answer is out and is a new one when it comes back.
+    private func answer(_ card: PendingCard, _ result: JSONValue, throughPhone request: [String: Any]) async {
+        problem = WatchFeedRules.problemAtAnswer(problem)
         if route == .live, let c = chat {
-            await c.respond(card: card, result: .object([key: .string(text)]))
+            let end = await ChatSession.AnswerOutcome.within(WatchFeedRules.answerLimit, on: c.runtime) { await c.respond(card: card, result: result) }
+            // One the gateway says was over has a row of the chat's own. Otherwise the chat's own cards say whether it still
+            // waits: this feed hears of them a moment later.
+            let now = WatchFeedRules.endNow(end, of: card, in: c.cards)
+            answered(card, failure: end == .over ? nil : WatchFeedRules.answerProblem(now, to: card))
+            // The way went over to the iPhone meanwhile: this chat's cards are old, and nothing else reads them there at rest.
+            if route != .live || chat !== c { wake(.sent) }
             return
         }
-        let r = try await model.askPhone(["op": "answer", "session": storedID, "profile": profile ?? "", "card": card.id, "text": text])
-        guard r["ok"] as? Bool == true else { throw WatchFeedSendError(r["error"] as? String ?? "The iPhone could not answer it.") }
-        cards.removeAll { $0.id == card.id }
+        var failure: WatchFeedProblem?
+        do {
+            let about: [String: Any] = ["session": storedID, "profile": profile ?? "", "card": card.id, "request": card.approval?.requestId ?? card.id]
+            let r = try await model.askPhone(about.merging(request) { $1 })
+            failure = WatchFeedRules.answerProblem(reply: r, to: card)
+        } catch is CancellationError {
+            return
+        } catch {
+            failure = WatchFeedRules.answerProblem(noReply: error.localizedDescription, to: card)
+        }
+        answered(card, failure: failure)
+        guard failure != nil else { return }
+        // Felt, as the live chat's own row for it is, and the thread goes to the line.
+        event = WatchFeedEvent(kind: .turnFailed(itemID: nil))
+        wake(.sent)
+    }
+
+    /// An answer is back: the cards and the line for it.
+    private func answered(_ card: PendingCard, failure: WatchFeedProblem?) {
+        let now = WatchFeedRules.cardsAfterAnswer(cards, to: card, failure: failure)
+        if now.map(\.id) != cards.map(\.id) { cards = now }
+        problem = WatchFeedRules.problemAfterAnswer(problem, failure: failure)
     }
 
     /// Where Talk (a hold on the mic) sends: the live chat on its socket, else the iPhone.

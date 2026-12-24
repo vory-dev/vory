@@ -207,6 +207,58 @@ final class WatchChatUITests: WatchUITestCase {
         return (most, rowSeen, labels)
     }
 
+    /// #917: a Deny the gateway refuses is said on the Watch, and its card is still there to answer. With the mock's --authority
+    /// and its /mock/refuse-answer, off unless asked for: the first Deny is refused, one line under the card says so, and Deny
+    /// again answers the card and takes the line with it. Skipped on a mock that can't refuse an answer.
+    func testARefusedDenyIsSaidAndItsCardStays() async throws {
+        guard try await refuseAnswers(1) else { throw XCTSkip("the mock can't refuse an answer, or runs without --authority") }
+        try openExportChat()
+        try await startTurn("tour")
+        let deny = app.buttons["Deny"].firstMatch
+        XCTAssertTrue(app.buttons["Allow once"].firstMatch.waitForExistence(timeout: 30), "no approval card arrived")
+        sleep(1)
+        reach(deny).tap()
+        mark("deny 1 tapped")
+        let lines = app.staticTexts.matching(NSPredicate(format: "label == %@", "Your answer didn't go through. The approval is still waiting."))
+        let line = lines.firstMatch
+        let said = line.waitForExistence(timeout: 15)
+        sleep(1)
+        shot("chat-deny-refused")
+        mark("deny 1: \(lines.count) line(s) \(line.exists ? line.frame : .null), Deny \(deny.exists ? deny.frame : .null)")
+        if !said { mark("chat-deny-refused tree:\n\(app.debugDescription)") }
+        XCTAssertTrue(said, "a refused Deny said nothing")
+        XCTAssertEqual(lines.count, 1, "the refusal is said more than once")
+        XCTAssertTrue(deny.exists, "the card went with a Deny the gateway refused")
+        XCTAssertGreaterThanOrEqual(line.frame.minY, deny.frame.maxY, "the line isn't under its card")
+        XCTAssertTrue(app.windows.firstMatch.frame.contains(line.frame), "the line is off the screen")
+        reach(deny).tap()
+        mark("deny 2 tapped")
+        XCTAssertTrue(deny.waitForNonExistence(timeout: 20), "Deny again did not answer the card")
+        sleep(1)
+        XCTAssertFalse(line.exists, "the line stayed after the answer was taken")
+        shot("chat-deny-taken")
+    }
+
+    /// The mock's next `count` answers to an approval are refused. False when it has no such setting.
+    private func refuseAnswers(_ count: Int) async throws -> Bool {
+        guard let base = ProcessInfo.processInfo.environment["HERMES_E2E_URL"], !base.isEmpty else { return false }
+        let url = try XCTUnwrap(URL(string: base + "/mock/refuse-answer?count=\(count)"))
+        let (data, response) = try await URLSession.shared.data(from: url)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { return false }
+        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["refuse"] as? Int == count
+    }
+
+    /// `button` where a finger reaches it: a card can be taller than the screen, so the Crown brings it in.
+    private func reach(_ button: XCUIElement) -> XCUIElement {
+        for _ in 0..<10 where !(button.exists && button.isHittable) {
+            let above = button.exists && button.frame.midY < app.windows.firstMatch.frame.midY
+            XCUIDevice.shared.rotateDigitalCrown(delta: above ? -0.2 : 0.2)
+            usleep(500_000)
+        }
+        XCTAssertTrue(button.exists && button.isHittable, "'\(button.label)' cannot be reached")
+        return button
+    }
+
     /// Onboarding's Watch picture (#388 beat 5, `TourWatch`): the mock's tour ask in "Disk cleanup on the log host", as
     /// the Watch shows it. Made by Tools/dev/tour-frames.sh; skipped unless TOUR_FRAMES_OUT names the folder.
     func testTheToursAskOnTheWatch() async throws {

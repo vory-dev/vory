@@ -204,14 +204,13 @@ final class WatchSync: NSObject, WCSessionDelegate {
         case "approval":
             // By its id or its request's (`ChatSession.approvalCard(named:)`): the approval queue's
             // card the watch was shown gives way to the request's own when that comes.
-            guard let rid = m["card"] as? String, let choice = m["choice"] as? String, let card = chat.approvalCard(named: [rid]) else { return ["ok": false, "error": "no such card"] }
-            await chat.respond(card: card, result: ["choice": .string(choice)])
-            return ["ok": true]
+            guard let choice = m["choice"] as? String else { return ["ok": false, "error": "no choice"] }
+            let names = ["card", "request"].compactMap { m[$0] as? String }
+            return await answered(approval: true, in: chat, { _ in ["choice": .string(choice)] }) { chat.approvalCard(named: names) }
         case "answer":
-            guard let rid = m["card"] as? String, let card = chat.cards.first(where: { $0.id == rid }) else { return ["ok": false, "error": "no such card"] }
-            let key = card.method == "clarify" ? "answer" : "value"
-            await chat.respond(card: card, result: .object([key: .string(m["text"] as? String ?? "")]))
-            return ["ok": true]
+            guard let rid = m["card"] as? String else { return WatchFeedRules.notFoundReply(approval: false) }
+            let text = JSONValue.string(m["text"] as? String ?? "")
+            return await answered(approval: false, in: chat, { .object([$0.method == "clarify" ? "answer" : "value": text]) }) { chat.cards.first(where: { $0.id == rid }) }
         case "cards":
             // The whole card, so the Watch shows the same card on both paths (#387), with the words and request an older
             // Watch reads and an approval's choices and scope (`WatchFeedRules.cardMessage`).
@@ -225,6 +224,38 @@ final class WatchSync: NSObject, WCSessionDelegate {
             return ["ok": false, "error": "unknown op"]
         }
     }
+
+    /// The Watch's answer to a card, on this phone's chat, and the reply the Watch gets (#917): what came of it, within the
+    /// time this phone has in the background, a wait for the connection included. `card` looks for it, and `result` is the answer
+    /// in the words of the one that's found. A chat just opened asks for its approvals by itself and
+    /// isn't waited for: one that isn't up yet is asked for here, and looked for once more. Still not there then, it's said to be
+    /// not found; a look that got no list, or didn't end in time, can't say that. Nothing is sent after either.
+    @MainActor
+    private static func answered(approval: Bool, in chat: ChatSession, _ result: @escaping @MainActor (PendingCard) -> JSONValue,
+                                 card: @escaping @MainActor () -> PendingCard?) async -> [String: Any] {
+        let look = Look()
+        // The one that's up, for an answer whose time is over before there's a connection.
+        look.found = card()
+        let end = await ChatSession.AnswerOutcome.within(WatchFeedRules.answerLimit, on: chat.runtime) {
+            look.found = card()
+            if look.found == nil, approval {
+                let listed = await chat.readPendingApprovals()
+                look.found = look.over ? nil : card()
+                // The gateway gave no list, so nobody has looked.
+                if look.found == nil, !listed { return .unknown }
+            }
+            guard let found = look.found else { return .over }
+            return await chat.respond(card: found, result: result(found))
+        }
+        look.over = true
+        guard let found = look.found else {
+            // Only a look that ended says that it's gone: not one without a connection or a list, and not one whose time ran out.
+            return end == .over ? WatchFeedRules.notFoundReply(approval: approval) : WatchFeedRules.answerReply(.unknown, approval: approval)
+        }
+        return WatchFeedRules.answerReply(WatchFeedRules.endNow(end, of: found, in: chat.cards), approval: approval)
+    }
+    /// The look for a card: the one it found, and whether its time is over.
+    @MainActor private final class Look { var found: PendingCard?, over = false }
 
     /// The Watch's Stop, on this phone's chat, and the answer the Watch gets (#684): "ok" when the gateway took it, and
     /// otherwise the refusal in the words this iPhone's banner shows. It was "ok" whatever happened, so a refused Stop

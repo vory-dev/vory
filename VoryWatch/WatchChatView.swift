@@ -48,9 +48,11 @@ struct WatchChatView: View {
                     ForEach(feed.items) { item in WatchTranscriptRow(item: item, profile: feed.profile).id(item.id) }
                     if feed.isWorking { Text(Self.workingLine(feed)).font(.caption2).foregroundStyle(.secondary) }
                     // What went wrong (a send that did not get through, the iPhone out of reach, a Talk that heard nothing).
-                    if let p = feed.problem { Text(p.text).font(.caption2).foregroundStyle(.red).onTapGesture { feed.dismissProblem() } }
+                    // An answer that didn't go through stands under the card it was for, and here when that one isn't in front (#917).
+                    if let p = feed.problem, !WatchFeedRules.stands(p, under: feed.cards.first) { problemLine(p) }
                     if let talkNote { Text(talkNote).font(.caption2).foregroundStyle(.red).onTapGesture { self.talkNote = nil } }
                     if let card = feed.cards.first { WatchCardView(feed: feed, card: card).id(card.id) }
+                    if let p = feed.problem, WatchFeedRules.stands(p, under: feed.cards.first) { problemLine(p) }
                     // Room for the bottom bar under the last row, the bar's own height as measured: the bar is laid over
                     // the content, and the last lines (or a card's buttons) ran under it. With the bar gone for a card,
                     // a little room for the screen's rounded edge.
@@ -81,6 +83,8 @@ struct WatchChatView: View {
                 }
             }
             .onChange(of: feed.event) { _, event in arrived(event, proxy) }
+            // The Watch's own chat says it without an arrival (#917).
+            .onChange(of: feed.problem) { _, p in if p?.kind == .answerFailed { withAnimation { toWhatFailed(proxy) } } }
             // One line, cut at its end, in the room the bar gives it: the system's own title of a long chat ran on as a
             // marquee under Back ("…k cleanup"). VoiceOver reads it whole.
             .navigationTitle {
@@ -132,8 +136,22 @@ struct WatchChatView: View {
             }
         case .turnFailed:
             WKInterfaceDevice.current().play(.failure)
-            withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+            withAnimation { toWhatFailed(proxy) }
         }
+    }
+
+    /// The thread's end, where what failed is said. With a card in front that it isn't about, the line stands above that card:
+    /// there then, and not at the card's last buttons.
+    private func toWhatFailed(_ proxy: ScrollViewProxy) {
+        if let p = feed?.problem, let front = feed?.cards.first, !WatchFeedRules.stands(p, under: front) {
+            proxy.scrollTo("problem", anchor: .top)
+        } else {
+            proxy.scrollTo("bottom", anchor: .bottom)
+        }
+    }
+
+    private func problemLine(_ p: WatchFeedProblem) -> some View {
+        Text(WatchFeedRules.words(of: p, front: feed?.cards.first)).font(.caption2).foregroundStyle(.red).onTapGesture { feed?.dismissProblem() }.id("problem")
     }
 
     /// "Working…", the gateway's own words when it has some, and how many steps this turn has taken.
@@ -216,7 +234,6 @@ struct WatchCardView: View {
     var card: PendingCard
     @State private var answer = ""
     @State private var sending = false
-    @State private var failed: String?
     @State private var confirmAlways = false
 
     var body: some View {
@@ -258,7 +275,6 @@ struct WatchCardView: View {
                 SecureField("Value", text: $answer)
                 Button("Send") { reply(answer) }.disabled(answer.isEmpty)
             }
-            if let failed { Text(failed).font(.caption2).foregroundStyle(.red) }
         }
         .disabled(sending)
         .padding(10)
@@ -267,17 +283,17 @@ struct WatchCardView: View {
 
     /// An approval by the gateway's choice key, or a question by one of its offered answers.
     private func choose(_ choice: String) {
-        act { try await feed.answer(card, choice: choice) }
+        act { await feed.answer(card, choice: choice) }
     }
 
     private func reply(_ text: String) {
-        act { try await feed.answer(card, text: text) }
+        act { await feed.answer(card, text: text) }
     }
 
-    private func act(_ work: @escaping () async throws -> Void) {
-        sending = true; failed = nil
+    private func act(_ work: @escaping () async -> Void) {
+        sending = true
         Task {
-            do { try await work() } catch { failed = error.localizedDescription }
+            await work()
             sending = false
         }
     }

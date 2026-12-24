@@ -1937,14 +1937,17 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
 
     /// The fallback the gateway offers for a missed approval frame: anything still waiting on
     /// this session becomes a card answered through `approval.respond`.
-    public func pollPendingApprovals() async {
+    public func pollPendingApprovals() async { _ = await readPendingApprovals() }
+
+    /// The same, and whether the gateway gave its list.
+    public func readPendingApprovals() async -> Bool {
         // The session authority's prompts come and go by event, and its list carries no execution to answer with.
-        guard !runtime.sessionAuthority else { return }
+        guard !runtime.sessionAuthority else { return true }
         let asked = Date()
         lastApprovalCheck = asked
         let asking = askingForList(at: asked)
         defer { listCame(asking) }
-        guard let r = try? await rpc("approval.pending", ["session_id": .string(runtimeID)], timeout: 10) else { return }
+        guard let r = try? await rpc("approval.pending", ["session_id": .string(runtimeID)], timeout: 10) else { return false }
         // The gateway's own list of what still waits, when it sent one (an older gateway
         // answers with a single approval, which says nothing about the others).
         let waiting = r["approvals"]?.arrayValue ?? r["pending"]?.arrayValue
@@ -1973,6 +1976,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             // after that, and a snapshot asked for in between may have been read before it.
             addCard(PendingCard(id: "queue-\(rid)", method: "approval", params: .object(params), viaApprovalRPC: true))
         }
+        return true
     }
 
     public func loadUsage() async {
