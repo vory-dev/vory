@@ -19,6 +19,8 @@ struct NewChatSheet: View {
     var runtime: GatewayRuntime
     var initialProjectID: String? = nil
     var initialProfile: String? = nil
+    /// The bot whose projects "In:" offers while To: is empty; `initialProjectID` is one of its own. Nil: the selected one.
+    var listBot: String? = nil
     var initialVoice: Bool = false
     var onStart: (Start) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -51,14 +53,16 @@ struct NewChatSheet: View {
     /// close takes them away.
     @State private var started = false
     @Namespace private var composerSpace
-    /// The project picked for the chat, with its bot: at first the Chats filter's project, else the
-    /// gateway's active one, both the selected bot's. Another bot in To: clears it (#887).
+    /// The project picked for the chat, with its bot: at first the Chats filter's project, else the bot's
+    /// active one, both `firstBot`'s. Another bot in To: clears it (#887).
     @State private var picked: NewChatProject?
     /// The projects of the bots asked by name from here, for one the chat list hasn't read.
     @State private var asked: [String: [Project]] = [:]
 
-    /// The bot "In:" lists the projects of: the one in To:, else the selected one.
-    private var projectBot: String { chosen.first?.name ?? runtime.selectedProfile ?? "" }
+    /// The bot the sheet opens for.
+    private var firstBot: String { initialProfile ?? listBot ?? runtime.selectedProfile ?? "" }
+    /// The bot "In:" lists the projects of: the one in To:, else the one the sheet opened for.
+    private var projectBot: String { chosen.first?.name ?? listBot ?? runtime.selectedProfile ?? "" }
     /// That bot's projects; nil while they aren't known.
     private var projects: [Project]? { runtime.projects.open(for: projectBot) ?? asked[projectBot] }
     /// The project the chat starts in.
@@ -181,7 +185,7 @@ struct NewChatSheet: View {
             .allowsHitTesting(!listSqueezed)
             .accessibilityHidden(listSqueezed)
             #endif
-            .onAppear { if let initialProjectID, picked == nil { picked = NewChatProject(bot: runtime.selectedProfile ?? "", id: initialProjectID) } }
+            .onAppear { if let initialProjectID, picked == nil { picked = NewChatProject(bot: firstBot, id: initialProjectID) } }
 
             // Not for a bot known to have no projects.
             if chosen.count <= 1, runtime.projects.available == true, projects?.isEmpty != true {

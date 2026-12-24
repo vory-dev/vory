@@ -675,7 +675,23 @@ final class AppModel {
     /// Each root page's pull-to-refresh state, for the bar's title capsule to host the wheel.
     var pullStates: [AppTab: PullRefreshState] = [:]
     #endif
-    /// The bot the Chats list's chip shows. Opening a chat selects that chat's bot, and the
+    /// The bot a new chat starts with (`NewChatBot`). It goes by the tab in front, so whoever leaves that tab for the new chat
+    /// asks first.
+    var newChatBot: String? {
+        let list = selectedTab == .chats ? runtime.flatMap { ChatListPrefs.shared.listed($0).bot }.map(ListBot.one) : nil
+        return NewChatBot.bot(inFront: chatInFront?.profileName ?? botInFront, list: list, selected: runtime?.selectedProfile)
+    }
+    /// New Chat With, on the Chats tab from whichever tab is in front.
+    func askForNewChatSheet() {
+        newChatSheetBot = newChatBot
+        if selectedTab != .chats { selectedTab = .chats }
+        newChatSheetRequest = UUID()
+    }
+    /// The bot by the same rule as the sheet was asked for: it offers that bot's projects until one is picked in it.
+    private(set) var newChatSheetBot: String?
+
+    /// The bot the bar's face shows. On the Chats tab the one its list shows, whatever chat is open. With every bot listed,
+    /// and on the other tabs, the selected one, as follows. Opening a chat selects that chat's bot, and the
     /// list goes back to the default bot once the chat is gone: while the chat covers the list
     /// the chip shows the bot it will come back to, not the drifted one (the chip read one
     /// colour through the swipe back and switched after it, 2026-10-12). With the chat
@@ -683,6 +699,7 @@ final class AppModel {
     /// is too: it showed the default bot over another bot's chats there.
     var listChipProfile: String? {
         guard let rt = runtime else { return nil }
+        if selectedTab == .chats, let bot = ChatListPrefs.shared.listed(rt).bot { return bot }
         if chatCoversList, let chat = visibleChat, rt.selectedProfile == chat.profileName, let d = rt.defaultProfile { return d }
         return rt.selectedProfile
     }
@@ -1063,6 +1080,8 @@ final class AppModel {
         ChatListPrefs.shared.inDemo = connection.isDemo
         // The demo (#392) runs on its own gateway inside the app, and registers nowhere for push.
         let rt = GatewayRuntime(connection: connection, store: store, transport: connection.isDemo ? .demo(DemoGateway()) : .network)
+        // The chat list's bot and project are this gateway's own from here.
+        ChatListPrefs.shared.open(connection.id, selected: rt.selectedProfile)
         if !rt.isEphemeral { rt.pushRegistrar = push }
         rt.cardNotifier = LocalCardNotifier()
         #if os(iOS)

@@ -417,7 +417,7 @@ struct BotsSettingsView: View {
                     }
                     .onChange(of: defaultProfile) { _, _ in rt.returnToDefaultProfile() }
                 } footer: {
-                    Text("The bot the app comes back to: on launch, and after a chat with another bot. Chats from other bots still open; the selection just does not stay on them. Follow the gateway keeps whatever bot is active there.")
+                    Text("The bot the app comes back to: on launch, and after a chat with another bot. Chats from other bots still open; the selection just does not stay on them. When Vory opens, a chat list that shows one bot starts with this one. After that it stays on the bot you pick there. Follow the gateway keeps whatever bot is active there.")
                 }
             }
             #if os(iOS)

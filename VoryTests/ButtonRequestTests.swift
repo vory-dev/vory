@@ -324,13 +324,18 @@ import UIKit
             window.isHidden = true
         }
         window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
-        window.rootViewController = UIHostingController(rootView: NavigationStack { ConversationView(route: ChatRoute(storedID: "typed in")) }.environment(m))
+        let page = UIHostingController(rootView: AnyView(NavigationStack { ConversationView(route: ChatRoute(storedID: "typed in")) }.environment(m)))
+        window.rootViewController = page
         window.isHidden = false
         for _ in 0..<100 where m.visibleChat == nil { try await Task.sleep(for: .milliseconds(50)) }
         try #require(m.visibleChat === chat, "the chat's page didn't come up")
         _ = await chat.send("/new")
         #expect(m.newChatRequest?.profile == "work", "the page didn't name its chat's bot")
         #expect(m.composeProfile == nil, "the bot was left for the next chat")
+        // Back on the list, the chat's page is gone. Still up, it would be the chat in front, whose bot the next one is with.
+        page.rootView = AnyView(EmptyView())
+        for _ in 0..<100 where m.chatInFront != nil { try await Task.sleep(for: .milliseconds(50)) }
+        try #require(m.chatInFront == nil, "NOT TESTED: the chat's page is still up, with \(m.chatInFront?.profileName ?? "no bot")")
         try opensThatOneOnlyWithWork(m)
     }
 

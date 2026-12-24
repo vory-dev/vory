@@ -896,10 +896,40 @@ private enum OwnMove { @TaskLocal static var isUnderWay = false }
         let taken = TakenRows(["c1"], from: &list, &found, &dropped, on: here, search: "s")
         #expect(list.map(\.id) == ["c2"] && found.map(\.id) == ["c2"])
         #expect(await refusal { try await p.rt.deleteChat("c1", title: "Logs", profile: "ada", tap: p.rt.chatTap()) } == .unchecked)
-        taken.putBack("c1", to: &list, &found, &dropped, listOf: here, bot: "ada", resultsOf: here, search: "s")
+        taken.putBack("c1", to: &list, &found, &dropped, listOf: here, bots: .one("ada"), needsYou: false, resultsOf: here, search: "s")
         #expect(list.map(\.id).sorted() == ["c1", "c2"] && found.map(\.id).sorted() == ["c1", "c2"])
         // Nothing filters it out of the next read.
         #expect(dropped.filter(rows, on: here) == rows && p.changes.isEmpty)
+    }
+
+    /// A row of any kept list says no bot, and its Delete question opens. Meanwhile the first list is read, without a name as
+    /// the gateway hasn't named its bots yet. The chat counted as read that way too, and its delete went to the bot in use.
+    @Test func aChatOfUnknownBotIsNotDeletedWhenTheFirstListComesDuringItsQuestion() async throws {
+        let p = try page()
+        var rows = [StoredSession(id: "c1", title: "Logs")], readFor: ListedBots?
+        let one = ChosenChats(rows[0], readFor: readFor), several = ChosenChats(["c1"], in: rows, readFor: readFor) { _ in false }
+        // The first list has a chat of that id as well.
+        rows = [StoredSession(id: "c1", title: "Logs"), StoredSession(id: "c2", title: "Disk")]
+        readFor = .nameless
+        let now = ChosenChats(["c1"], in: rows, readFor: readFor) { _ in false }
+        #expect(now.owned(now: .nameless).map { $0.owner } == [.nameless])
+        let answered = several.still(in: now)
+        #expect(answered.id == ["c1"])
+        func delete(_ chats: ChosenChats) async -> [any Error] {
+            var failed: [any Error] = []
+            for (s, owner) in chats.owned(now: .nameless) {
+                do { try await p.rt.deleteChat(s.id, title: s.title, profile: owner.name(), tap: p.rt.chatTap()) } catch { failed.append(error) }
+            }
+            return failed
+        }
+        for asked in [one, several, answered] {
+            let failed = await delete(asked)
+            #expect(failed.count == 1 && failed.allSatisfy { $0 is RowOwner.NotKnown })
+        }
+        #expect(p.changes.isEmpty)
+        // The control: a chat that says its bot is deleted there.
+        #expect(await delete(ChosenChats(StoredSession(id: "c1", title: "Logs", profile: "ada"), readFor: nil)).isEmpty)
+        #expect(p.changes == ["DELETE /api/sessions/c1 ada"])
     }
 
     // MARK: A chat that isn't yet what it becomes
@@ -1314,6 +1344,30 @@ private enum OwnMove { @TaskLocal static var isUnderWay = false }
         #expect(sent.ids == ["session.mutate"])
     }
 
+    /// Two bots' chats stand open under one id, the other bot's first: its last attach brought that id. The move is fenced by the
+    /// revision of its own bot's.
+    @Test func aMoveIsFencedByItsOwnBotsChat() async throws {
+        let p = try page(), sent = Sent()
+        p.rt.sessionAuthority = true
+        let theirs = ChatSession(runtime: p.rt, storedID: "before", title: "Theirs", profile: "gizmo")
+        theirs.gatewayStandIn = { _, _ in .object([:]) }
+        p.rt.registry.add(theirs)
+        let own = open("shared", "Own", in: p)
+        for (chat, revision) in [(theirs, 9), (own, 4)] {
+            await chat.apply(snapshot: .object(["session_id": .string("live-\(revision)"), "stored_session_id": "shared", "running": false,
+                                                "revision": .number(Double(revision)), "execution_generation": 1, "messages": .array([])]))
+        }
+        try #require(p.rt.chats.map(\.storedID) == ["shared", "shared"] && p.rt.chats.first === theirs)
+        try #require(theirs.revision == 9 && own.revision == 4)
+        p.rt.projects.gateway?.call = { method, params, bot in
+            guard method == "session.mutate" else { return ["cwd": "/srv"] }
+            sent.ids.append("\(bot ?? "-") \(params["session_id"]?.stringValue ?? "-") \(params["expected_revision"]?.intValue ?? -1)")
+            return .object([:])
+        }
+        #expect(try await p.rt.projects.move(["shared"], to: nil, profile: "ada").moved == ["shared"])
+        #expect(sent.ids == ["ada shared 4"])
+    }
+
     /// "This" would name none of several.
     @Test func aMoveOfSeveralSaysThatOneIsNotChecked() async throws {
         let p = try page(), sent = Sent(), chats = ["c1", "c2"].map { StoredSession(id: $0, title: "Logs", profile: "ada") }
@@ -1550,12 +1604,12 @@ private enum OwnMove { @TaskLocal static var isUnderWay = false }
         let taken = TakenRows(["c1", "c2"], from: &list, &found, &dropped, on: here, search: "logs")
         #expect(ids(list) == ["c3"] && ids(found) == ["c3"] && dropped.ids == ["c1", "c2"])
         for _ in 0..<2 {
-            taken.putBack("c2", to: &list, &found, &dropped, listOf: here, bot: "ada", resultsOf: here, search: "logs")
+            taken.putBack("c2", to: &list, &found, &dropped, listOf: here, bots: .one("ada"), needsYou: false, resultsOf: here, search: "logs")
             #expect(ids(list) == ["c2", "c3"] && ids(found) == ["c2", "c3"] && dropped.ids == ["c1"])
         }
         // This one wasn't among the results, and a read has it in the list already.
         list.append(row("c1"))
-        taken.putBack("c1", to: &list, &found, &dropped, listOf: here, bot: "ada", resultsOf: here, search: "logs")
+        taken.putBack("c1", to: &list, &found, &dropped, listOf: here, bots: .one("ada"), needsYou: false, resultsOf: here, search: "logs")
         #expect(ids(list) == ["c1", "c2", "c3"] && ids(found) == ["c2", "c3"] && dropped.ids.isEmpty)
     }
 
@@ -1565,13 +1619,39 @@ private enum OwnMove { @TaskLocal static var isUnderWay = false }
         for (listOf, bot, resultsOf, search, wanted) in [(there, "ada", there, "logs", [0, 0]), (here, "gizmo", here, "logs", [0, 1]), (here, "ada", here, "disk", [1, 0])] {
             var list = [row("c1")], found = [row("c1")], dropped = DroppedChats()
             let taken = TakenRows(["c1"], from: &list, &found, &dropped, on: here, search: "logs")
-            taken.putBack("c1", to: &list, &found, &dropped, listOf: listOf, bot: bot, resultsOf: resultsOf, search: search)
+            taken.putBack("c1", to: &list, &found, &dropped, listOf: listOf, bots: .one(bot), needsYou: false, resultsOf: resultsOf, search: search)
             #expect([list.count, found.count] == wanted)
         }
         // All bots are shown.
         var list = [row("c1", bot: nil)], found: [StoredSession] = [], dropped = DroppedChats()
         let taken = TakenRows(["c1"], from: &list, &found, &dropped, on: here, search: "")
-        taken.putBack("c1", to: &list, &found, &dropped, listOf: here, bot: nil, resultsOf: nil, search: "")
+        taken.putBack("c1", to: &list, &found, &dropped, listOf: here, bots: .every(["ada", "gizmo"]), needsYou: false, resultsOf: nil, search: "")
         #expect(list.count == 1 && found.isEmpty)
+    }
+
+    /// Deleted while the gateway named no bots, and refused once it had, with ada's list on show: the row went into it as one
+    /// of ada's, and the next tap on it was sent to ada.
+    @Test func aRowWithoutABotDoesNotGoBackIntoABotsList() {
+        let cases: [(now: ListedBots, needsYou: Bool, back: Bool)] = [(.nameless, false, true), (.one("ada"), false, false), (.one("ada"), true, false)]
+        // An empty name is no name either.
+        for bot in [nil, ""] as [String?] {
+            for (now, needsYou, back) in cases {
+                var list = [row("c1", bot: bot)], found: [StoredSession] = [], dropped = DroppedChats()
+                let taken = TakenRows(["c1"], from: &list, &found, &dropped, on: here, search: "")
+                taken.putBack("c1", to: &list, &found, &dropped, listOf: here, bots: now, needsYou: needsYou, resultsOf: nil, search: "")
+                #expect(list.map(\.profile) == (back ? [bot] : []) && dropped.ids.isEmpty)
+            }
+        }
+    }
+
+    /// A list of one bot has another bot's chat in it while that one needs you, so it's there again after a refused delete too.
+    /// Not once it has been answered meanwhile.
+    @Test func anotherBotsChatThatNeedsYouGoesBackIntoAListOfOneBot() {
+        for needsYou in [true, false] {
+            var list = [row("c1"), row("c2", bot: "gizmo")], found: [StoredSession] = [], dropped = DroppedChats()
+            let taken = TakenRows(["c2"], from: &list, &found, &dropped, on: here, search: "")
+            taken.putBack("c2", to: &list, &found, &dropped, listOf: here, bots: .one("ada"), needsYou: needsYou, resultsOf: nil, search: "")
+            #expect(ids(list) == (needsYou ? ["c1", "c2"] : ["c1"]) && dropped.ids.isEmpty)
+        }
     }
 }

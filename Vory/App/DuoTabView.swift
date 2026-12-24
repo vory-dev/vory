@@ -135,17 +135,21 @@ struct DuoComposeSheetRequest: Identifiable, Equatable, Sendable {
     let id: UUID
     let mode: Mode
     let initialProfile: String?
+    /// The bot whose projects the sheet offers until one is picked in it (`AppModel.newChatBot`).
+    let listBot: String?
     let sourceTab: AppModel.AppTab
 
     nonisolated init(
         id: UUID = UUID(),
         mode: Mode,
         initialProfile: String? = nil,
+        listBot: String? = nil,
         sourceTab: AppModel.AppTab = .chats
     ) {
         self.id = id
         self.mode = mode
         self.initialProfile = initialProfile
+        self.listBot = listBot
         self.sourceTab = sourceTab
     }
 }
@@ -324,7 +328,7 @@ extension AppModel {
     var isDuo: Bool { DuoState.shared.isDuo }
 
     private var activeComposeBot: String? {
-        let candidate = botInFront ?? runtime?.selectedProfile ?? listChipProfile
+        let candidate = newChatBot ?? listChipProfile
         guard let candidate, !candidate.isEmpty else { return nil }
         return candidate
     }
@@ -335,6 +339,7 @@ extension AppModel {
         DuoState.shared.composeSheet = DuoComposeSheetRequest(
             mode: mode,
             initialProfile: initialProfile,
+            listBot: newChatBot,
             sourceTab: selectedTab
         )
     }
@@ -357,16 +362,17 @@ extension AppModel {
 
     /// Non-Duo `VoryTabBar` quick-compose action: keeps non-Duo iPhones' quick-chat circle behavior unchanged.
     func nonDuoStartNewChat() {
-        let front = botInFront
-        if front == nil { duoLeaveForChats() }
-        newChatRequest = NewChatRequest(profile: front)
+        // Before the tab changes: from Home it's the bot Home shows, not the chat list's.
+        let bot = newChatBot
+        if botInFront == nil { duoLeaveForChats() }
+        newChatRequest = NewChatRequest(profile: bot)
     }
 
     /// Non-Duo `VoryTabBar` standalone mic-circle action: keeps non-Duo iPhones' voice circle behavior unchanged.
     func nonDuoStartVoiceChat(_ profile: String? = nil) {
-        let front = botInFront
+        let bot = profile ?? newChatBot
         duoLeaveForChats()
-        voiceChatRequest = VoiceChatRequest(profile: profile ?? front)
+        voiceChatRequest = VoiceChatRequest(profile: bot)
     }
 
     /// Stages the chat or group chat started from the New Message sheet so it pushes onto `tab`'s
@@ -892,7 +898,7 @@ struct DuoComposeToolbarButton: View {
 
     private var botLabel: String {
         guard let rt = model.runtime else { return "bot" }
-        let name = model.botInFront ?? rt.selectedProfile ?? ""
+        let name = model.newChatBot ?? ""
         return rt.profiles.first { $0.name == name }?.label ?? (name.isEmpty ? "bot" : name)
     }
 
@@ -1289,8 +1295,7 @@ struct DuoComposeSheetHost: View {
 
     private var initialProjectID: String? {
         guard let runtime = model.runtime else { return nil }
-        let filter = ChatListPrefs.shared.projectFilter
-        return filter.isEmpty || filter == "__none__" ? runtime.projects.activeID : filter
+        return ChatListView.sheetProject(for: request.initialProfile ?? request.listBot, filter: ChatListPrefs.shared.project, projects: runtime.projects)
     }
 
     var body: some View {
@@ -1300,6 +1305,7 @@ struct DuoComposeSheetHost: View {
                     runtime: runtime,
                     initialProjectID: initialProjectID,
                     initialProfile: request.initialProfile,
+                    listBot: request.listBot,
                     initialVoice: request.mode == .voice
                 ) { start in
                     model.stageComposedStart(start, on: request.sourceTab)

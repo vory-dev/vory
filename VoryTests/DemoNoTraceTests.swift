@@ -131,8 +131,9 @@ import Testing
         #expect(Self.demoFiles().isEmpty)
         let cacheBefore = Self.cacheStamps()
         // The person's own settings and looks the app's screens could write from the demo (#494), as they were.
+        let prefs = ChatListPrefs.shared
         let ownKeys = [GatewayRuntime.defaultProfileKey, "chats.filter.project", "chats.byProject.collapsed", "chats.archivedRooms",
-                       "companionPromptShown", "notificationsSetupCardDone"]
+                       "companionPromptShown", "notificationsSetupCardDone"] + ListChoices.Key.all
         let ownBefore = ownKeys.map { UserDefaults.standard.object(forKey: $0).map { "\($0)" } }
         let looksBefore = Keychain.get(account: BotLooks.account)
         let photosBefore = Self.files(in: Self.botPhotos)
@@ -181,13 +182,15 @@ import Testing
         chat.stageAttachment(data: Data("hello".utf8), name: "note.txt", kind: .file)
         #expect(chat.staged.first?.localURL?.path.hasPrefix(scratch.path) == true)
         // What the app's own screens write, done as they do it in the demo (#494): Home's month for the widgets, a default
-        // bot chosen, the chat list's project filter, folded projects and archived rooms, and the looks' copy.
+        // bot chosen, the chat list's bot, project filter, choices, folded projects and archived rooms, and the looks' copy.
         let month: UsageAnalytics = try await rt.api.get("/api/analytics/usage", query: [URLQueryItem(name: "days", value: "30")])
         DashboardView.keepForWidgets(month, sessions: nil, runtime: rt)
         rt.defaultProfileChoice = DemoContent.bots.last?.name ?? "default"
-        let prefs = ChatListPrefs.shared
         prefs.inDemo = true
-        prefs.projectFilter = "demo-project"; prefs.collapsedRaw = "demo-project"; prefs.archivedRoomsRaw = "room-weekend"
+        prefs.open(GatewayConnection.demoID, selected: "default")
+        prefs.choose(prefs.bot == .all ? .one("default") : .all)
+        prefs.choices.show = .pinned; prefs.choices.archived.toggle(); prefs.choices.sort = .name
+        prefs.project = .project(id: "demo-project", bot: "default"); prefs.collapsedRaw = "demo-project"; prefs.archivedRoomsRaw = "room-weekend"
         prefs.inDemo = false
         DemoLooks.set(on: true)
         BotLooksMirror.mirror()
@@ -197,7 +200,7 @@ import Testing
         // No trace. The defaults: no key of the core's for the demo, and nothing that names its gateway or a chat of it.
         let demoIDs = [GatewayConnection.demoID.uuidString, chat.storedID] + DemoContent.chats.map(\.id)
         let added = UserDefaults.standard.dictionaryRepresentation().filter { defaultsBefore[$0.key] == nil }.map(\.key)
-        let ours = added.filter { key in demoIDs.contains { key.contains($0) } || ["kanban.", "gateway.", "chat.", "chats.", "transcript"].contains { key.hasPrefix($0) } }
+        let ours = added.filter { key in demoIDs.contains { key.contains($0) } || ["kanban.", "gateway.", "chat.", "chats.", "list.", "transcript"].contains { key.hasPrefix($0) } }
         #expect(ours.isEmpty, "the demo wrote defaults: \(ours.sorted())")
         // From the clean start: no key names the demo or a chat of it, and no file is named after it, at all.
         #expect(Self.demoKeys(demoIDs).isEmpty, "keys that name the demo: \(Self.demoKeys(demoIDs))")
@@ -476,35 +479,67 @@ import Testing
         }
     }
 
-    /// The chat list's filter by project, folded projects and archived rooms are the demo's while it runs (#494): kept,
-    /// they left the person's list filtered to a project they don't have. Leaving it brings the person's own back.
-    @Test func theChatListsProjectFilterIsTheDemosForItsLife() async throws {
-        try await SharedSessionGate.run {
-        let prefs = ChatListPrefs.shared
-        let keys = ["chats.filter.project", "chats.byProject.collapsed", "chats.archivedRooms"]
-        let before = keys.map { UserDefaults.standard.object(forKey: $0) }
+    /// The person's gateway in the four tests below, with a list that shows one bot, and the keys of what's the demo's for
+    /// its life. The demo's gateway is opened, and the person's again, as `AppModel.activate` does it.
+    private static let ownGateway = UUID()
+    private static let ownListKeys = [ListChoices.Key.project(ownGateway), "chats.byProject.collapsed", "chats.archivedRooms"]
+    private static let mine = ProjectChoice.project(id: "mine", bot: "ada")
+    private static func enterDemo(_ prefs: ChatListPrefs) {
+        prefs.inDemo = true
+        prefs.open(GatewayConnection.demoID, selected: "default")
+    }
+    private static func leaveDemo(_ prefs: ChatListPrefs) {
+        prefs.inDemo = false
+        prefs.open(ownGateway, selected: "ada")
+    }
+    private static func chooseInDemo(_ prefs: ChatListPrefs) {
+        prefs.choose(.one("scout"))
+        prefs.project = .project(id: "proj-lake", bot: "scout"); prefs.collapsedRaw = "proj-lab"; prefs.archivedRoomsRaw = "room-weekend"
+    }
+    /// Runs `body` with the person's gateway open, and puts the defaults and the prefs back.
+    private static func withOwnList(_ body: (ChatListPrefs) throws -> Void) rethrows {
+        let prefs = ChatListPrefs.shared, d = UserDefaults.standard
+        let botKey = ListChoices.Key.bot(ownGateway)
+        let before = ownListKeys.map { d.object(forKey: $0) }
         defer {
+            // No gateway open, as before.
+            prefs.inDemo = true
             prefs.inDemo = false
-            for (k, v) in zip(keys, before) { if let v { UserDefaults.standard.set(v, forKey: k) } else { UserDefaults.standard.removeObject(forKey: k) } }
+            for (k, v) in zip(ownListKeys, before) { if let v { d.set(v, forKey: k) } else { d.removeObject(forKey: k) } }
+            d.removeObject(forKey: botKey)
         }
         prefs.inDemo = false
-        prefs.projectFilter = "mine"; prefs.collapsedRaw = "a"; prefs.archivedRoomsRaw = "r1"
-        prefs.inDemo = true
-        #expect(prefs.projectFilter == "" && prefs.collapsedRaw == "" && prefs.archivedRoomsRaw == "", "the demo's list took the person's filter")
-        prefs.projectFilter = "proj-lake"; prefs.collapsedRaw = "proj-lab"; prefs.archivedRoomsRaw = "room-weekend"
-        #expect(UserDefaults.standard.string(forKey: "chats.filter.project") == "mine", "the demo's filter was kept")
-        #expect(UserDefaults.standard.string(forKey: "chats.byProject.collapsed") == "a")
-        #expect(UserDefaults.standard.string(forKey: "chats.archivedRooms") == "r1")
-        prefs.inDemo = false
-        #expect(prefs.projectFilter == "mine" && prefs.collapsedRaw == "a" && prefs.archivedRoomsRaw == "r1", "leaving the demo did not bring the person's own back")
+        d.set("ada", forKey: botKey)
+        prefs.open(ownGateway, selected: "ada")
+        try body(prefs)
+        #expect(d.string(forKey: botKey) == "ada", "the demo's bot was kept as the person's")
+    }
 
-        // Where the person has none, leaving writes none: putting theirs back wrote "" over an absent key.
-        for k in keys { UserDefaults.standard.removeObject(forKey: k) }
-        prefs.inDemo = true
-        prefs.projectFilter = "proj-lake"; prefs.collapsedRaw = "proj-lab"; prefs.archivedRoomsRaw = "room-weekend"
-        prefs.inDemo = false
-        #expect(keys.allSatisfy { UserDefaults.standard.object(forKey: $0) == nil }, "leaving the demo wrote \(keys.compactMap { k in UserDefaults.standard.object(forKey: k).map { "\(k)=\($0)" } })")
-        #expect(prefs.projectFilter == "" && prefs.collapsedRaw == "" && prefs.archivedRoomsRaw == "")
+    /// The chat list's bot, its filter by project, folded projects and archived rooms are the demo's while it runs (#494):
+    /// kept, they left the person's list filtered to a project they don't have. Leaving it brings the person's own back.
+    @Test func theChatListsProjectFilterIsTheDemosForItsLife() async throws {
+        try await SharedSessionGate.run {
+        let keys = Self.ownListKeys
+        Self.withOwnList { prefs in
+            prefs.project = Self.mine; prefs.collapsedRaw = "a"; prefs.archivedRoomsRaw = "r1"
+            Self.enterDemo(prefs)
+            #expect(prefs.project == .any && prefs.collapsedRaw == "" && prefs.archivedRoomsRaw == "", "the demo's list took the person's filter")
+            Self.chooseInDemo(prefs)
+            #expect(prefs.bot == .one("scout"))
+            #expect(UserDefaults.standard.string(forKey: keys[0]) == Self.mine.kept, "the demo's filter was kept")
+            #expect(UserDefaults.standard.string(forKey: keys[1]) == "a")
+            #expect(UserDefaults.standard.string(forKey: keys[2]) == "r1")
+            Self.leaveDemo(prefs)
+            #expect(prefs.bot == .one("ada") && prefs.project == Self.mine && prefs.collapsedRaw == "a" && prefs.archivedRoomsRaw == "r1", "leaving the demo did not bring the person's own back")
+
+            // Where the person has none, leaving writes none: putting theirs back wrote "" over an absent key.
+            for k in keys { UserDefaults.standard.removeObject(forKey: k) }
+            Self.enterDemo(prefs)
+            Self.chooseInDemo(prefs)
+            Self.leaveDemo(prefs)
+            #expect(keys.allSatisfy { UserDefaults.standard.object(forKey: $0) == nil }, "leaving the demo wrote \(keys.compactMap { k in UserDefaults.standard.object(forKey: k).map { "\(k)=\($0)" } })")
+            #expect(prefs.project == .any && prefs.collapsedRaw == "" && prefs.archivedRoomsRaw == "")
+        }
         }
     }
 
@@ -513,23 +548,18 @@ import Testing
     /// `string(forKey:)`, which turns a number into "1". Each key keeps what it held.
     @Test func aNumberUnderTheChatListsOwnKeysIsNotWrittenOverOnLeavingTheDemo() async throws {
         try await SharedSessionGate.run {
-        let prefs = ChatListPrefs.shared
         let d = UserDefaults.standard
-        let keys = ["chats.filter.project", "chats.byProject.collapsed", "chats.archivedRooms"]
-        let before = keys.map { d.object(forKey: $0) }
-        defer {
-            prefs.inDemo = false
-            for (k, v) in zip(keys, before) { if let v { d.set(v, forKey: k) } else { d.removeObject(forKey: k) } }
-        }
-        for held in [NSNumber(value: 1), NSNumber(value: true)] {
-            prefs.inDemo = false
-            for k in keys { d.set(held, forKey: k) }
-            prefs.inDemo = true
-            prefs.projectFilter = "proj-lake"; prefs.collapsedRaw = "proj-lab"; prefs.archivedRoomsRaw = "room-weekend"
-            prefs.inDemo = false
-            for k in keys {
-                #expect(!(d.object(forKey: k) is String) && (d.object(forKey: k) as? NSNumber) == held,
-                        "\(k) was written over on leaving the demo: now \(d.string(forKey: k).map { "\"\($0)\"" } ?? "absent")")
+        let keys = Self.ownListKeys
+        Self.withOwnList { prefs in
+            for held in [NSNumber(value: 1), NSNumber(value: true)] {
+                for k in keys { d.set(held, forKey: k) }
+                Self.enterDemo(prefs)
+                Self.chooseInDemo(prefs)
+                Self.leaveDemo(prefs)
+                for k in keys {
+                    #expect(!(d.object(forKey: k) is String) && (d.object(forKey: k) as? NSNumber) == held,
+                            "\(k) was written over on leaving the demo: now \(d.string(forKey: k).map { "\"\($0)\"" } ?? "absent")")
+                }
             }
         }
         }
@@ -539,24 +569,41 @@ import Testing
     /// there and with none: no write of the three keys goes through the prefs, as their write trace counts them.
     @Test func puttingThePersonsOwnBackFromTheDefaultsWritesNothing() async throws {
         try await SharedSessionGate.run {
-        let prefs = ChatListPrefs.shared
         let d = UserDefaults.standard
-        let keys = ["chats.filter.project", "chats.byProject.collapsed", "chats.archivedRooms"]
-        let before = keys.map { d.object(forKey: $0) }
-        defer {
-            prefs.inDemo = false
-            for (k, v) in zip(keys, before) { if let v { d.set(v, forKey: k) } else { d.removeObject(forKey: k) } }
+        let keys = Self.ownListKeys
+        Self.withOwnList { prefs in
+            for own in [[Self.mine.kept, "a", "r1"], nil] {
+                for (i, k) in keys.enumerated() { if let own { d.set(own[i], forKey: k) } else { d.removeObject(forKey: k) } }
+                Self.enterDemo(prefs)
+                Self.chooseInDemo(prefs)
+                let writes = ChatListPrefs.ownWriteCountForTests
+                Self.leaveDemo(prefs)
+                #expect(ChatListPrefs.ownWriteCountForTests == writes, "leaving the demo wrote: \(ChatListPrefs.ownWritesForTests.suffix(ChatListPrefs.ownWriteCountForTests - writes))")
+                #expect([prefs.project.kept, prefs.collapsedRaw, prefs.archivedRoomsRaw] == (own ?? ["", "", ""]), "the person's own didn't come back")
+                #expect(keys.map { d.string(forKey: $0) } == (own.map { $0.map { Optional($0) } } ?? [nil, nil, nil]), "the defaults changed")
+            }
         }
-        for own in [["mine", "a", "r1"], nil] {
-            prefs.inDemo = false
-            for (i, k) in keys.enumerated() { if let own { d.set(own[i], forKey: k) } else { d.removeObject(forKey: k) } }
-            prefs.inDemo = true
-            prefs.projectFilter = "proj-lake"; prefs.collapsedRaw = "proj-lab"; prefs.archivedRoomsRaw = "room-weekend"
+        }
+    }
+
+    /// The person's gateway names its bots again once the demo is left, and one of them is the default bot: the list went to
+    /// it as if the app had just started, over the bot and the project the person had.
+    @Test func theAnswerAfterTheDemoLeavesThePersonsBotAndProject() async throws {
+        try await SharedSessionGate.run {
+        let d = UserDefaults.standard
+        Self.withOwnList { prefs in
+            // The app's start is over: the gateway has answered once.
+            prefs.settle(bots: ["ada", "bob"], selected: "ada", defaultBot: nil)
+            prefs.project = Self.mine
+            Self.enterDemo(prefs)
+            prefs.settle(bots: ["default", "scout"], selected: "default", defaultBot: "default")
+            Self.chooseInDemo(prefs)
             let writes = ChatListPrefs.ownWriteCountForTests
-            prefs.inDemo = false
-            #expect(ChatListPrefs.ownWriteCountForTests == writes, "leaving the demo wrote: \(ChatListPrefs.ownWritesForTests.suffix(ChatListPrefs.ownWriteCountForTests - writes))")
-            #expect([prefs.projectFilter, prefs.collapsedRaw, prefs.archivedRoomsRaw] == (own ?? ["", "", ""]), "the person's own didn't come back")
-            #expect(keys.map { d.string(forKey: $0) } == (own.map { $0.map { Optional($0) } } ?? [nil, nil, nil]), "the defaults changed")
+            Self.leaveDemo(prefs)
+            prefs.settle(bots: ["ada", "bob"], selected: "ada", defaultBot: "bob")
+            #expect(prefs.bot == .one("ada") && prefs.project == Self.mine)
+            #expect(ChatListPrefs.ownWriteCountForTests == writes)
+            #expect(d.string(forKey: ListChoices.Key.project(Self.ownGateway)) == Self.mine.kept)
         }
         }
     }

@@ -554,7 +554,7 @@ struct DashboardView: View {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
                                 ForEach(idle) { p in
-                                    Button { rt.selectedProfile = p.name; model.selectedTab = .chats } label: {
+                                    Button { showChats(of: p.name, on: rt) } label: {
                                         BotAvatar(profile: p.name, size: idleFace).frame(width: idleFace + 8, height: idleFace + 8).contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
@@ -783,6 +783,13 @@ struct DashboardView: View {
 
     // MARK: Bots
 
+    /// A bot tapped on Home: it's selected, and the chat list shows its chats.
+    private func showChats(of bot: String, on rt: GatewayRuntime) {
+        rt.selectedProfile = bot
+        ChatListPrefs.shared.choose(.one(bot))
+        model.selectedTab = .chats
+    }
+
     private func botStatus(_ rt: GatewayRuntime, _ p: ProfileInfo) -> (working: ChatSession?, waiting: Bool) {
         let chats = rt.chats.filter { $0.profileName == p.name }
         return (chats.first { $0.isRunning }, chats.contains { $0.needsAttention })
@@ -792,7 +799,7 @@ struct DashboardView: View {
     /// its chats. The Bots card's list, and the desk's who's working.
     private func botRow(_ rt: GatewayRuntime, _ p: ProfileInfo) -> some View {
         let (working, waiting) = botStatus(rt, p)
-        return Button { rt.selectedProfile = p.name; model.selectedTab = .chats } label: {
+        return Button { showChats(of: p.name, on: rt) } label: {
             HStack(spacing: 12) {
                 BotAvatar(profile: p.name, size: 36, active: working != nil, mood: BotFaceView.Mood(session: working?.storedID, state: waiting ? .awaitingApproval : (working?.botState ?? .idle)))
                 VStack(alignment: .leading, spacing: 2) {
@@ -812,10 +819,7 @@ struct DashboardView: View {
         cardBackground(VStack(alignment: .leading, spacing: 10) {
             Text("Bots").font(.headline)
             if let rt = runtime, !rt.profiles.isEmpty {
-                DashboardBotsCardContent(runtime: rt, full: full) { profileName in
-                    rt.selectedProfile = profileName
-                    model.selectedTab = .chats
-                }
+                DashboardBotsCardContent(runtime: rt, full: full) { showChats(of: $0, on: rt) }
             } else {
                 Text("Connect a gateway to see your bots.").font(.subheadline).foregroundStyle(.secondary)
             }

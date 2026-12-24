@@ -16,13 +16,15 @@ extension ChatSession {
 struct BotRowMenu: ViewModifier {
     var on: Bool
     var session: StoredSession
+    /// The page's bot.
+    var bot: String
     var onDelete: () -> Void
 
     func body(content: Content) -> some View {
         if on {
             content.contextMenu {
                 Button(role: .destructive, action: onDelete) { Label("Delete", systemImage: "trash") }
-            } preview: { SessionPreview(session: session).withAppModel() }
+            } preview: { SessionPreview(session: session, owner: .bot(bot)).withAppModel() }
         } else {
             content
         }

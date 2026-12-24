@@ -40,7 +40,7 @@ struct ChatListOrder {
 
     /// `chats` and `scheduled` arrive filtered and sorted, and keep that order. `rooms`: the group chats to show, in any
     /// order. `groups`: the chats by project, or nil for one flat list.
-    init(chats: [StoredSession], scheduled: [StoredSession], scheduledOpen: Bool, rooms: [Room], sort: String,
+    init(chats: [StoredSession], scheduled: [StoredSession], scheduledOpen: Bool, rooms: [Room], sort: ListSort,
          groups: [ChatProjectGroup]? = nil, collapsed: Set<String> = [], shownInFull: Set<String> = []) {
         self.scheduled = scheduled
         self.scheduledOpen = scheduledOpen
@@ -71,15 +71,15 @@ struct ChatListOrder {
     }
 
     /// The chats in the order they came in; group chats join them by recency under the Recent order, by name under
-    /// Title, and after them otherwise. (This used to re-sort everything by date, which undid the Title / Bot / Model
+    /// Name, and after them otherwise. (This used to re-sort everything by date, which undid the Name / Bot / Model
     /// orders.)
-    static func merge(_ sessions: [StoredSession], _ rooms: [Room], sort: String = "recent") -> [Entry] {
+    static func merge(_ sessions: [StoredSession], _ rooms: [Room], sort: ListSort = .recent) -> [Entry] {
         let chats = sessions.map(Entry.session)
         guard !rooms.isEmpty else { return chats }
         switch sort {
-        case "recent":
+        case .recent:
             return (chats + rooms.map(Entry.room)).sorted { ($0.pinned ? 1 : 0, $0.date) > ($1.pinned ? 1 : 0, $1.date) }
-        case "title":
+        case .name:
             let byName = rooms.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }.map(Entry.room)
             var out: [Entry] = [], r = byName.makeIterator(), next = r.next()
             for c in chats {
@@ -91,7 +91,7 @@ struct ChatListOrder {
             }
             while let n = next { out.append(n); next = r.next() }
             return out
-        default:
+        case .bot, .model:
             return chats + rooms.sorted { $0.updatedAt > $1.updatedAt }.map(Entry.room)
         }
     }

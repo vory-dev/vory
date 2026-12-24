@@ -13,7 +13,7 @@ import Testing
     private func group(_ id: String, _ chats: [StoredSession]) -> ChatProjectGroup {
         ChatProjectGroup(id: id, project: Project(id: id, name: id), profile: "default", sessions: chats)
     }
-    private func order(_ chats: [StoredSession], scheduled: [StoredSession] = [], open: Bool = false, rooms: [Room] = [], sort: String = "recent",
+    private func order(_ chats: [StoredSession], scheduled: [StoredSession] = [], open: Bool = false, rooms: [Room] = [], sort: ListSort = .recent,
                        groups: [ChatProjectGroup]? = nil, collapsed: Set<String> = [], inFull: Set<String> = []) -> ChatListOrder {
         ChatListOrder(chats: chats, scheduled: scheduled, scheduledOpen: open, rooms: rooms, sort: sort,
                       groups: groups, collapsed: collapsed, shownInFull: inFull)
@@ -76,13 +76,13 @@ import Testing
         #expect(ids(o) == drawn(o))
     }
 
-    @Test func byTitleTheGroupChatsStandWhereTheirNamesDo() {
-        let o = order([chat("zed", pinned: true), chat("Alpha"), chat("mike")], rooms: [room("nora"), room("Bravo")], sort: "title")
+    @Test func byNameTheGroupChatsStandWhereTheirNamesDo() {
+        let o = order([chat("zed", pinned: true), chat("Alpha"), chat("mike")], rooms: [room("nora"), room("Bravo")], sort: .name)
         #expect(ids(o) == ["pinned:zed", "Alpha", "room:Bravo", "mike", "room:nora"])
     }
 
     @Test func underTheOtherSortsTheChatsKeepTheirOrderAndTheGroupChatsFollow() {
-        for sort in ["bot", "model"] {
+        for sort in [ListSort.bot, .model] {
             let o = order([chat("b", at: 1), chat("a", at: 9)], rooms: [room("old", at: 2), room("new", at: 8)], sort: sort)
             #expect(ids(o) == ["b", "a", "room:new", "room:old"])
         }

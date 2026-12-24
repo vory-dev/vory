@@ -758,6 +758,11 @@ public final class GatewayRuntime {
 
     public func chat(runtimeID: String) -> ChatSession? { registry.byRuntime(runtimeID) }
     public func chatForStored(_ storedID: String) -> ChatSession? { registry.byStored(storedID) }
+    /// The same when it's `bot`'s chat, nil when only another bot's is open: two bots can each have a chat of that id, and both
+    /// can be open. Without a name, whosever it is.
+    func chatForStored(_ storedID: String, of bot: String?) -> ChatSession? {
+        storedID.isEmpty ? nil : registry.all.first { $0.storedID == storedID && (bot == nil || $0.profileName == bot) }
+    }
 
     /// Opens (or returns) the live chat for a stored session id.
     /// Returns immediately with the cached transcript; the live attach runs behind it
@@ -1015,6 +1020,7 @@ public final class GatewayRuntime {
             // begins after this broadcast, and the refresh's load shares that read, not an older one.
             projects.requestTree()
             projects.requestRefresh()
+            projects.requestOthersAgain()
         case "cron.changed":
             NotificationCenter.default.post(name: .hermesCronChanged, object: nil)
         default:

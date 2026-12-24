@@ -13,6 +13,8 @@ public final class ProjectsStore {
     private var failures: [String: String] = [:]
     /// The selected bot's.
     public var lastError: String? { failures[selectedBot] }
+    /// The same for `profile` (nil or "": the selected bot).
+    public func lastError(of profile: String?) -> String? { failures[bot(profile)] }
     /// One bot's projects, the active one, and which of its chats is in which.
     public struct Scope: Equatable, Sendable {
         public var projects: [Project] = []
@@ -41,6 +43,8 @@ public final class ProjectsStore {
         let selected = selectedBot
         return scopes.filter { $0.key != selected && !$0.key.isEmpty }
     }
+    /// What `profile` (nil or "": the selected bot) is known to have, nil while it hasn't been read.
+    public func scope(of profile: String?) -> Scope? { scopes[bot(profile)] }
 
     /// The store's way to the gateway: `attach(_:)` sets it from the runtime, and the tests give it a fake.
     struct Gateway: Sendable {
@@ -143,6 +147,10 @@ public final class ProjectsStore {
     /// False once the bot was let go (`keepOnly`): what a read still brings for it then isn't shown.
     private func isKept(_ r: Reads) -> Bool { reads[r.bot] === r }
     private func isSelected(_ r: Reads) -> Bool { r.bot == selectedBot }
+    /// Whether a read of this bot that nobody named still counts: it's the selected one, or the one the chat list shows,
+    /// which stays there while a chat with another bot is open. With every bot listed only the selected one: going through
+    /// several must not read each, and the list's next load has them all read.
+    private func isWanted(_ r: Reads) -> Bool { isSelected(r) || pendingOthers == [r.bot] }
 
     /// Puts what a bot's reads brought in its place, once both halves are there: its projects alone would show every
     /// chat of it as being in none. The same answer again writes nothing: whoever shows any bot's projects is redrawn by
@@ -254,17 +262,37 @@ public final class ProjectsStore {
     /// that read got. Another bot's read doesn't hold this one up. Silently unavailable when the gateway has no projects
     /// support.
     public func refresh() async { await refresh(reads(of: nil), named: false) }
+    /// The same for one bot by name, whichever is selected (nil or "": the selected one).
+    public func refresh(of profile: String?) async {
+        guard let profile, !profile.isEmpty else { await refresh(); return }
+        await refresh(reads(of: profile), named: true)
+    }
 
     /// The same read, for whoever has nothing to wait for: the gateway's `projects.changed`, and the runtime as another
     /// bot is selected, which has more to ask the gateway after it.
     public func requestRefresh() { _ = askRefresh(reads(of: nil), named: false) }
+    /// The same for one bot by name (nil or "": the selected one).
+    public func requestRefresh(of profile: String?) {
+        guard let profile, !profile.isEmpty else { requestRefresh(); return }
+        _ = askRefresh(reads(of: profile), named: true)
+    }
 
-    /// The same read for one of the chat list's loads, a pull included. It waits for the read it begins, which paces the
-    /// loads. With one running already it asks for the next and returns at once: the list's next load begins only when
-    /// this one ends, and shouldn't be held up by a read somebody else began. `allBots`: the other bots are asked for
-    /// next, and that does nothing until it's known whether the gateway has projects, so until then it waits.
-    public func refreshForList(allBots: Bool) async {
-        if reads(of: nil).refreshing, !(allBots && available == nil) { requestRefresh() } else { await refresh() }
+    /// The projects for one of the chat list's loads, a pull included: those of the `bots` it shows ("" for a gateway that
+    /// names none). A list of one bot that isn't the selected one asks for that bot alone.
+    ///
+    /// For the selected bot it waits for the read it begins, which paces the loads. With one running already it asks for
+    /// the next and goes on: the list's next load begins only when this one ends, and shouldn't be held up by a read
+    /// somebody else began. The other bots can't be asked until it's known whether the gateway has projects, and the
+    /// selected bot's read tells: until then it's asked too, and waited for.
+    public func refreshForList(_ bots: [String]) async {
+        let named = bots.filter { !$0.isEmpty }, others = named.contains { $0 != selectedBot }
+        // Whose projects the list shows, the selected one's too, and before the first wait: another bot can be selected
+        // during it, and the read under way still counts then (`isWanted`).
+        if !Task.isCancelled { pendingOthers = named }
+        if named.count != 1 || !others || available != true {
+            if reads(of: nil).refreshing, !(others && available == nil) { requestRefresh() } else { await refresh() }
+        }
+        await refreshOthers(named)          // the selected one is passed over there
     }
 
     /// `named`: the caller asked for this bot whichever is selected.
@@ -297,8 +325,8 @@ public final class ProjectsStore {
         return r.refreshStarted
     }
 
-    /// A trailing read nobody named is let go once another bot is selected: that one has its own, and this one is read
-    /// again when it's next asked for.
+    /// A trailing read that nobody named or waits for is let go once another bot is selected (`isWanted`): that one has its
+    /// own, and this one is read again when it's next asked for. One that somebody waits for counts as named.
     private func runRefreshLoop(_ r: Reads, named: Bool) async {
         defer {
             r.refreshing = false
@@ -311,10 +339,11 @@ public final class ProjectsStore {
             r.refreshDone = r.refreshStarted
             resumeRefreshWaiters(of: r, upTo: r.refreshDone)
             guard r.refreshQueued else { return }
-            named = r.refreshNamed
+            // Whoever waits for it needs both halves, so it reads the grouping too, as one that's asked for by name.
+            named = r.refreshNamed || !r.refreshWaiters.isEmpty
             r.refreshQueued = false
             r.refreshNamed = false
-            guard named || isSelected(r), isKept(r) else { return }
+            guard named || isWanted(r), isKept(r) else { return }
             r.refreshStarted += 1
         }
     }
@@ -343,7 +372,7 @@ public final class ProjectsStore {
             }
             // Another bot is selected by now, and nobody asked for this one by its name: the grouping is the gateway's
             // heavy call, and going through several bots made one for each.
-            guard named || isSelected(r) else { return }
+            guard named || isWanted(r) else { return }
             await refreshTree(r)
         } catch let e as RPCError where e.code == -32601 {
             noteAvailable(false)
@@ -494,7 +523,7 @@ public final class ProjectsStore {
     /// A trailing read nobody waits for is let go once another bot is selected: it was for the lists that show the
     /// selected bot, and that one has its own. The next load of this bot doesn't share the read before it, then.
     private func trailingTreeIsWanted(_ r: Reads) -> Bool {
-        if isSelected(r) || !r.treeWaiters.isEmpty { return true }
+        if isWanted(r) || !r.treeWaiters.isEmpty { return true }
         r.treeAskedSinceStart = true
         return false
     }
@@ -522,7 +551,7 @@ public final class ProjectsStore {
     private func readSharedTree(_ r: Reads) async {
         guard gateway != nil, available == true else { return }
         let number = r.treeTurn.begin()
-        guard let m = await readTree(r, number) else {
+        guard let m = try? await readTree(r, number) else {
             r.treeReadFailed = true
             // The grouping can't be had: a bot read for the first time shows its projects without it, as on a gateway that
             // has no grouping. Said here, where the read failed: whoever asked for it can be gone by now.
@@ -552,10 +581,10 @@ public final class ProjectsStore {
     /// a cut project keeps the members the last one found, except a chat the usual read lists anywhere (that is the newer
     /// word) or one moved since (`refreshAfterMove` takes those out). `number`: the read's turn. One that no longer applies
     /// (a move came after it began, or a newer read ended) leaves the kept members as they are: they'd be from before it.
-    private func readTree(_ r: Reads, _ number: Int) async -> [String: String]? {
-        guard let gateway,
-              let narrow: ProjectsTreeResponse = try? await gateway.call("projects.tree", Self.treeParams(limit: Self.treeSessionLimit), r.profile).decode()
-        else { return nil }
+    /// Throws what the usual read ended with: only -32601 says that the gateway has no grouping.
+    private func readTree(_ r: Reads, _ number: Int) async throws -> [String: String] {
+        guard let gateway else { throw CancellationError() }
+        let narrow: ProjectsTreeResponse = try await gateway.call("projects.tree", Self.treeParams(limit: Self.treeSessionLimit), r.profile).decode()
         var m = Self.membership(from: narrow)
         let cut = Self.cutProjects(narrow)
         guard !cut.isEmpty else {
@@ -684,8 +713,15 @@ public final class ProjectsStore {
         return since >= gap ? nil : gap - since
     }
 
-    /// Reads each wanted bot in turn. A load canceled partway stops asking; what a bot shows changes only from a
-    /// read of that bot that finished whole.
+    /// The gateway said that projects changed, not whose: the other bots the chat list asked for last are read again, within
+    /// the same window. Nobody waits for it, and it runs in the store's own task.
+    func requestOthersAgain() {
+        guard pendingOthers.contains(where: { $0 != selectedBot }) else { return }
+        Task { await self.refreshOthers(self.pendingOthers) }
+    }
+
+    /// Reads each wanted bot in turn. A load canceled partway stops asking, and a read of a bot that it cuts short changes
+    /// nothing of what that bot shows.
     private func refreshOthersOnce() async {
         guard let gateway, available == true else { return }
         for p in pendingOthers {
@@ -700,15 +736,28 @@ public final class ProjectsStore {
     /// One other bot's projects and grouping, read now, past the window: after a move of one of its chats.
     func refreshOneOther(_ profile: String) async { await readWhole(reads(of: profile)) }
 
-    /// Both halves of one bot, which show together or not at all.
+    /// Both halves of one bot, which show together. On a gateway that says it has no grouping, a bot that has none yet shows its
+    /// projects without it. Any other failure changes nothing: a bot nobody has read stays that way, or each of its chats would
+    /// stand under no project, and a later load asks again.
     private func readWhole(_ r: Reads) async {
         guard let gateway else { return }
         let listNumber = r.listTurn.begin(), treeNumber = r.treeTurn.begin()
         guard let answer: ProjectsListResponse = try? await gateway.call("projects.list", [:], r.profile).decode(),
-              isKept(r), let m = await readTree(r, treeNumber) else { return }
+              isKept(r) else { return }
+        let m: [String: String]?
+        do {
+            m = try await readTree(r, treeNumber)
+        } catch let e as RPCError where e.code == RPCError.methodNotFound {
+            m = nil
+        } catch { return }
+        guard isKept(r) else { return }
         // Each half only where no newer read of this bot already shows.
         if r.listTurn.take(listNumber) { r.list = (answer.projects, answer.activeId) }
-        if r.treeTurn.take(treeNumber) { r.membership = m }
+        if let m {
+            if r.treeTurn.take(treeNumber) { r.membership = m }
+        } else if r.membership == nil {
+            r.membership = [:]
+        }
         show(r)
     }
 
@@ -771,8 +820,8 @@ public final class ProjectsStore {
                 let id = try await allowMove(tapped, owner, tap)
                 // Which way it goes, too: the connection can be a new one by now.
                 authority = runtime?.sessionAuthority == true
-                // An open chat of it: its revision and execution, and its title.
-                let open = runtime?.registry.all.first { $0.storedID == id }
+                // An open chat of it, and of its bot: its revision and execution, and its title.
+                let open = runtime?.chatForStored(id, of: owner)
                 title = open?.title
                 if authority {
                     // Fenced by the chat's revision and execution: an open chat's, else 0 and the refusal's (#666). It's sent

@@ -14,7 +14,7 @@ import Testing
 
     private func chat(_ id: String, _ bot: String) -> StoredSession { StoredSession(id: id, title: id, profile: bot) }
 
-    private func isGrouped(_ s: ProjectsStore, byProject: Bool = true, filter: String = "", search: String = "") -> Bool {
+    private func isGrouped(_ s: ProjectsStore, byProject: Bool = true, filter: ProjectChoice = .any, search: String = "") -> Bool {
         ChatProjectGroups.isGrouped(byProject: byProject, filter: filter, search: search, projects: s)
     }
 
@@ -34,7 +34,8 @@ import Testing
         #expect(s.open(for: nil) == nil)
         #expect(isGrouped(s))
         #expect(!isGrouped(s, byProject: false))
-        #expect(!isGrouped(s, filter: "p1"))
+        #expect(!isGrouped(s, filter: .project(id: "p1", bot: "a")))
+        #expect(!isGrouped(s, filter: .none))
         #expect(!isGrouped(s, search: "disk"))
     }
 
@@ -64,17 +65,19 @@ import Testing
         #expect(unread[0].sessions.map(\.id) == ["d1", "d2"])
     }
 
-    /// "Chats in no project" stood over a list narrowed to a project of a's as soon as b was selected.
+    /// "Chats in no project" stood over a list narrowed to a project that wasn't known. It's named whichever bot is selected:
+    /// the list stays on its own.
     @Test func aProjectThatIsNotKnownIsNotNoProject() async {
         let clock = TestClock(), fake = Fake(), s = PerBot.store(fake, clock)
-        #expect(ChatProjectGroups.filterLine("p1", projects: s).words == "Chats in one project")
+        let one = ProjectChoice.project(id: "p1", bot: "a")
+        #expect(ChatProjectGroups.filterLine(one, projects: s).words == "Chats in one project")
+        #expect(ChatProjectGroups.filterLine(one, projects: s).project == nil)
         await s.refresh()
-        #expect(ChatProjectGroups.filterLine("p1", projects: s).words == "A one")
-        #expect(ChatProjectGroups.filterLine("p1", projects: s).project?.id == "p1")
+        #expect(ChatProjectGroups.filterLine(one, projects: s).words == "A one")
+        #expect(ChatProjectGroups.filterLine(one, projects: s).project?.id == "p1")
         fake.selected = "b"
-        #expect(ChatProjectGroups.filterLine("p1", projects: s).words == "Chats in one project")
-        #expect(ChatProjectGroups.filterLine("p1", projects: s).project == nil)
-        #expect(ChatProjectGroups.filterLine(ChatProjectGroups.noneID, projects: s).words == "Chats in no project")
+        #expect(ChatProjectGroups.filterLine(one, projects: s).words == "A one")
+        #expect(ChatProjectGroups.filterLine(.none, projects: s).words == "Chats in no project")
     }
 
     /// On a gateway that names no bots the chats still say "default", and they're filed all the same.
