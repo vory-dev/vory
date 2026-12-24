@@ -2273,6 +2273,26 @@ enum ComposerDrafts {
         if text.isEmpty { if stored != nil { UserDefaults.standard.removeObject(forKey: k) } }
         else if stored != text { UserDefaults.standard.set(text, forKey: k) }
     }
+
+    private static var lastNumber = 0
+    /// For words that are sent now (`UnsentWords.sent`).
+    static func nextNumber() -> Int { lastNumber += 1; return lastNumber }
+    /// What came back to a chat's draft, what was written there, and how the draft read then. Good as long as it still reads so.
+    private static var cameBack: [String: (all: [UnsentWords], written: String, draft: String)] = [:]
+
+    /// One of several that may come back: they stand in the order they were sent, whoever hears first that it didn't go (#988).
+    static func putBack(_ words: UnsentWords, inOrderFor chat: ChatSession) {
+        let k = key(for: chat), draft = load(for: chat) ?? ""
+        let last = cameBack[k].flatMap { $0.draft == draft ? $0 : nil }
+        var all = last?.all ?? []
+        let written = last?.written ?? draft
+        all.insert(words, at: all.firstIndex { $0.sent > words.sent } ?? all.endIndex)
+        save(written, for: chat)
+        for one in all.reversed() { putBack(one, for: chat.storedID, on: chat.runtime) }
+        let now = load(for: chat) ?? ""
+        // Unchanged: they went to another page's draft, and aren't put there twice.
+        cameBack[k] = now == written ? nil : (all, written, now)
+    }
 }
 
 extension ChatSession {
@@ -2280,6 +2300,9 @@ extension ChatSession {
     /// when the chat isn't attached, and the banner says why (#924). False when something went back.
     @discardableResult
     func sendFromBar(_ words: UnsentWords) async -> Bool {
+        // Before the first wait: whichever of several hears first that it didn't go, they come back in this order (#988).
+        var words = words
+        words.sent = ComposerDrafts.nextNumber()
         switch await send(words.message, takingFiles: true) {
         case nil: return true
         case .prefill(let given)?: putBack(UnsentWords(given))
@@ -2293,8 +2316,10 @@ extension ChatSession {
     /// Back into the reply bar. The chat's draft has the words at once, so that they're there whatever becomes of the app; a
     /// page that shows the chat takes them into what's in its bar.
     func putBack(_ words: UnsentWords) {
-        ComposerDrafts.putBack(words, for: storedID, on: runtime)
-        if isOnScreen { unsent.append(words) }
+        var words = words
+        if words.sent == 0 { words.sent = ComposerDrafts.nextNumber() }
+        ComposerDrafts.putBack(words, inOrderFor: self)
+        if isOnScreen { unsent.insert(words, at: unsent.firstIndex { $0.sent > words.sent } ?? unsent.endIndex) }
     }
 
     /// The reply bar once it has the words that wait for it; they wait no longer. A page that comes up with an empty bar takes

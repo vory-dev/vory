@@ -5,11 +5,16 @@ public struct UnsentWords: Equatable, Sendable {
     public var words: String
     /// The message they answer, empty for none.
     public var quote: String
+    /// When it was sent from a reply bar, as a number that only goes up; 0 if it wasn't. Several that come back stand in that order
+    /// (#988). It doesn't make two with the same words different.
+    public var sent = 0
 
     public init(_ words: String, quote: String = "") {
         self.words = words
         self.quote = quote
     }
+
+    public static func == (a: UnsentWords, b: UnsentWords) -> Bool { a.words == b.words && a.quote == b.quote }
 
     /// The words as they're sent: what they answer comes first, as a Markdown quote.
     public var message: String {
