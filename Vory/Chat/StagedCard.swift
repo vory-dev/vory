@@ -12,7 +12,8 @@ struct StagedCard: View {
     /// × stays as it is so the file can still be taken out.
     var notSent = false
     var onOpen: () -> Void
-    var onRemove: () -> Void
+    /// Nil for a file on its way: it can't be taken out any more, and has no × (#981).
+    var onRemove: (() -> Void)?
     @State private var thumbnail: UIImage?
     /// The pointer is over the card (the Mac): the × shows then, as in Mail and Messages.
     @State private var hovering = false
@@ -77,22 +78,24 @@ struct StagedCard: View {
             .buttonStyle(.plain)
             .opacity(notSent ? 0.4 : 1)
             .accessibilityLabel("\(label): \(attachment.name)")
-            .accessibilityValue(notSent ? "Not sent in a group chat" : "")
-            Button(action: onRemove) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 24, height: 24)
-                    .background(Circle().fill(.black.opacity(0.75)))
-                    .overlay(Circle().strokeBorder(.white.opacity(0.9), lineWidth: 1.5))
+            .accessibilityValue(notSent ? "Not sent in a group chat" : onRemove == nil ? "Sending" : "")
+            if let onRemove {
+                Button(action: onRemove) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 24, height: 24)
+                        .background(Circle().fill(.black.opacity(0.75)))
+                        .overlay(Circle().strokeBorder(.white.opacity(0.9), lineWidth: 1.5))
+                }
+                .buttonStyle(.plain)
+                .offset(x: 6, y: -6)
+                #if os(macOS)
+                .opacity(hovering ? 1 : 0)
+                .animation(.easeOut(duration: 0.12), value: hovering)
+                #endif
+                .accessibilityLabel("Remove \(attachment.name)")
             }
-            .buttonStyle(.plain)
-            .offset(x: 6, y: -6)
-            #if os(macOS)
-            .opacity(hovering ? 1 : 0)
-            .animation(.easeOut(duration: 0.12), value: hovering)
-            #endif
-            .accessibilityLabel("Remove \(attachment.name)")
         }
         .padding(.top, 6).padding(.trailing, 6).padding(.bottom, 8)
         #if os(macOS)

@@ -1253,10 +1253,20 @@ struct QueueStrip: View {
                     // is: the secondary color, and then the regular weight in dark, fell short of contrast on the strip's
                     // glass.
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(q.text).font(.subheadline).lineLimit(2)
+                        // Its files stand with it, not in the reply bar (#981): a paperclip and how many. In a message of only
+                        // files that is its text.
+                        if q.text.isEmpty, !q.files.isEmpty {
+                            HStack(spacing: 4) { Self.paperclip; Text(Self.filesLine(q.files.count)) }.font(.subheadline)
+                        } else {
+                            Text(q.text).font(.subheadline).lineLimit(2)
+                            if !q.files.isEmpty {
+                                HStack(spacing: 4) { Self.paperclip; Text("\(q.files.count)").accessibilityLabel(Self.filesLine(q.files.count)) }
+                                    .font(.caption.weight(.semibold)).foregroundStyle(.primary)
+                            }
+                        }
                         if let note = q.note { Text(note).font(.caption.weight(.semibold)).foregroundStyle(.primary) }
                     }
-                    .accessibilityElement(children: q.note == nil ? .contain : .combine)
+                    .accessibilityElement(children: q.note == nil && q.files.isEmpty ? .contain : .combine)
                     Spacer()
                     // Into the running turn now (#546), as the composer's Steer now: only while a turn runs. In the system's
                     // bordered style, as a capsule (#811): the word on a tinted capsule of the page's own background fell
@@ -1264,7 +1274,8 @@ struct QueueStrip: View {
                     // the tint, over any color the label sets, and the accent's blue on its own fill fell short of contrast.
                     // In the large control size, the capsule itself is the tap target,
                     // at least 44 points each way: a frame outside the button would size its layout, not where it takes a tap.
-                    if chat.isRunning {
+                    // None on a message with files (#981): a steer takes words only.
+                    if chat.isRunning, q.files.isEmpty {
                         Button {
                             // The focused Steer goes with its row while the Steer is out: VoiceOver is told what happened,
                             // a refusal or a failure, once the strip is back, if it still holds then (#811).
@@ -1291,6 +1302,7 @@ struct QueueStrip: View {
                         Image(systemName: "trash").frame(width: 44, height: 44).contentShape(.rect)
                     }
                     .buttonStyle(.plain).accessibilityLabel("Delete").accessibilityIdentifier("queue.delete")
+                    .accessibilityHint(q.files.isEmpty ? "" : "Puts its files back in the message bar")
                 }
             }
         }
@@ -1298,10 +1310,20 @@ struct QueueStrip: View {
         .glassEffect(.regular, in: .rect(cornerRadius: 16))
         .alert("Edit queued message", isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
             TextField("Message", text: $draft)
-            Button("Save") { if let e = editing { chat.updateQueued(e.id, text: draft) }; editing = nil }
+            Button("Save") { if let e = editing { Self.save(draft, for: e, in: chat) }; editing = nil }
             Button("Cancel", role: .cancel) { editing = nil }
         }
     }
+
+    /// Save in "Edit queued message". With no words and no files there'd be nothing left to send: the message then stays as
+    /// it was, as with Cancel (#981). Not a Save that's turned off: the system draws that one just as blue.
+    static func save(_ words: String, for q: QueuedMessage, in chat: ChatSession) {
+        guard !q.files.isEmpty || !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        chat.updateQueued(q.id, text: words)
+    }
+
+    private static var paperclip: some View { Image(systemName: "paperclip").accessibilityHidden(true) }
+    private static func filesLine(_ count: Int) -> String { count == 1 ? "1 file" : "\(count) files" }
 
     /// Said to VoiceOver as the dock says its own lines (`BottomDock.announce`), but at high priority, and a moment after
     /// the strip has come back, so the layout's own change doesn't cut it off. Only if `stillShown` holds then: a reply's
@@ -2258,7 +2280,7 @@ extension ChatSession {
     /// when the chat isn't attached, and the banner says why (#924). False when something went back.
     @discardableResult
     func sendFromBar(_ words: UnsentWords) async -> Bool {
-        switch await send(words.message) {
+        switch await send(words.message, takingFiles: true) {
         case nil: return true
         case .prefill(let given)?: putBack(UnsentWords(given))
         case .notSent(let why)?:

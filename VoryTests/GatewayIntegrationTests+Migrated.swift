@@ -157,7 +157,7 @@ extension GatewayIntegrationTests {
         defer { e.store.delete(id: e.conn.id) }
         let chat = try await e.runtime.newChat()
         chat.stageAttachment(data: Self.tinyPDF, name: "e2e.pdf", kind: .pdf)
-        _ = await chat.send("read the file")
+        _ = await chat.send("read the file", takingFiles: true)
         #expect(await untilAnswering(20, chat) { !chat.isRunning && self.replies(chat) > 0 || !self.errors(chat).isEmpty })
         #expect(errors(chat).isEmpty, "error rows: \(errors(chat))")
         if E2EWire.current == .migrated {
@@ -174,7 +174,7 @@ extension GatewayIntegrationTests {
         defer { e.store.delete(id: e.conn.id) }
         let chat = try await e.runtime.newChat()
         chat.stageAttachment(data: Self.tinyPNG, name: "e2e.png", kind: .image)
-        _ = await chat.send("look at this")
+        _ = await chat.send("look at this", takingFiles: true)
         #expect(await untilAnswering(20, chat) { !chat.isRunning && self.replies(chat) > 0 || !self.errors(chat).isEmpty })
         let attachments = try await lastSubmit()?["attachments"]?.arrayValue ?? []
         #expect(attachments.count == 1, "the turn got \(attachments.count) attachment(s)")

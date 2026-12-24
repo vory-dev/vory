@@ -192,7 +192,7 @@ struct ComposerView: View {
         ReplyBarRules.collapses(.init(chatsOwn: newMessage == nil && !readOnlyBar,
                                       focused: ReplyBarKeyboardMotion.effectiveFocused(isDuo: duoReplyBar, focused: focused, keyboardExpanded: keyboardExpanded),
                                       textEmpty: text.isEmpty,
-                                      staged: !chat.staged.isEmpty, quoted: !quote.isEmpty, editing: chat.editingID != nil,
+                                      staged: !chat.barFiles.isEmpty, quoted: !quote.isEmpty, editing: chat.editingID != nil,
                                       listOpen: !menuItems.isEmpty || menuLoading || !mentionSuggestions.isEmpty || showContextSheet,
                                       longTextOffer: longTextOffer, holdNote: holdNote != nil,
                                       dictating: dictation.isListening || dictation.isTranscribing))
@@ -305,7 +305,7 @@ struct ComposerView: View {
         // With a reply quoted, files staged or a message being edited the text goes out as a message, not a command
         // (ChatSession.send, `resend`), so the command waits in the field instead.
         let outcome = SlashMenu.outcome(of: item, in: text, wholeText: menuContext?.wholeText == true,
-                                        completing: completing, canRun: quote.isEmpty && chat.staged.isEmpty && chat.editingID == nil)
+                                        completing: completing, canRun: quote.isEmpty && chat.stagedForNext.isEmpty && chat.editingID == nil)
         switch outcome {
         case .run(let command):
             text = command
@@ -327,7 +327,7 @@ struct ComposerView: View {
     /// SlashMenu.returnAction). With a reply quoted, files staged or a message being edited that text would go to the bot
     /// as a message, so it stays in the field instead. True when Return was used here.
     private func takeOnReturn() -> Bool {
-        let canRun = quote.isEmpty && chat.staged.isEmpty && chat.editingID == nil
+        let canRun = quote.isEmpty && chat.stagedForNext.isEmpty && chat.editingID == nil
         switch SlashMenu.returnAction(menuItems, context: openMenuContext, marked: markedIndex, canRun: canRun) {
         case .take(let item): pick(item); return true
         case .send: Task { await send() }; return true
@@ -527,15 +527,22 @@ struct ComposerView: View {
                 HStack {
                     Text("Agent is working. Send queues the message.").font(.caption2).foregroundStyle(.secondary)
                     Spacer()
-                    Button { steerNow() } label: {
-                        Text("Steer now").font(.caption2)
-                            #if os(iOS)
-                            // A 44 pt high target, the audit's smallest, the words their usual size (as the banner's
-                            // close button): at caption size alone it was 13.5 pt high and a tap could miss it.
-                            .frame(minHeight: 44).contentShape(.rect)
-                            #endif
+                    // By the rule hardware Return has (#981): with a file, a quote or an edit it would send only the words.
+                    if canSteer {
+                        Button { steerNow() } label: {
+                            Text("Steer now").font(.caption2)
+                                #if os(iOS)
+                                // A 44 pt high target, the audit's smallest, the words their usual size (as the banner's
+                                // close button): at caption size alone it was 13.5 pt high and a tap could miss it.
+                                .frame(minHeight: 44).contentShape(.rect)
+                                #endif
+                        }
                     }
                 }
+                #if os(iOS)
+                // As high without the button, so the bar stays where it is when a file or a "/" takes it away.
+                .frame(minHeight: 44)
+                #endif
                 .padding(.horizontal, 8)
             }
         }
@@ -583,11 +590,11 @@ struct ComposerView: View {
                 let pdf = p.hasItemConformingToTypeIdentifier(UTType.pdf.identifier)
                 let type = pdf ? UTType.pdf : UTType.image
                 // Counted from here, while the phone's picture comes over: a send meanwhile waits for it.
-                chat.stagingBegan()
+                let staging = chat.stagingBegan()
                 _ = p.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
-                    guard let data else { Task { @MainActor in chat.stagingEnded() }; return }
+                    guard let data else { Task { @MainActor in chat.stagingEnded(staging) }; return }
                     let name = (p.suggestedName ?? (pdf ? "Scan" : "Photo")) + (pdf ? ".pdf" : ".jpg")
-                    Task { @MainActor in chat.stageAttachment(data: data, name: name, kind: pdf ? .pdf : .image); chat.stagingEnded() }
+                    Task { @MainActor in chat.stageAttachment(data: data, name: name, kind: pdf ? .pdf : .image, within: staging); chat.stagingEnded(staging) }
                 }
             }
             return !providers.isEmpty
@@ -711,7 +718,10 @@ struct ComposerView: View {
         #endif
         .photosPicker(isPresented: $showPhotos, selection: $photoItems, maxSelectionCount: 6, matching: .any(of: [.images, .videos]))
         // Counted while the photos load: a send meanwhile waits for them.
-        .onChange(of: photoItems) { _, items in chat.stagingBegan(); Task { await importPhotos(items); chat.stagingEnded() } }
+        .onChange(of: photoItems) { _, items in
+            let staging = chat.stagingBegan()
+            Task { await importPhotos(items, within: staging); chat.stagingEnded(staging) }
+        }
         #if os(iOS)
         #if os(iOS)
         .fullScreenCover(isPresented: $showCamera) { CameraPicker { data, name in chat.stageAttachment(data: data, name: name, kind: .image) }.ignoresSafeArea().withAppModel().modelConfirmationCover() }
@@ -737,10 +747,7 @@ struct ComposerView: View {
                          onReturn: { takeOnReturn() },
                          // Hardware Return steers while a turn runs (#816), plain words only (see
                          // ComposerSteerRule).
-                         canSteer: {
-                             ComposerSteerRule.canSteer(running: chat.isRunning, newMessage: newMessage != nil, text: text, quote: quote,
-                                                        staged: !chat.staged.isEmpty, editing: chat.editingID != nil)
-                         },
+                         canSteer: { canSteer },
                          onSteer: { steerNow() },
                          returnSends: returnSends,
                          menuOpen: !menuItems.isEmpty || menuLoading,
@@ -802,7 +809,7 @@ struct ComposerView: View {
     /// hover.
     private var card: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if !chat.staged.isEmpty { thumbnails }
+            if !chat.barFiles.isEmpty { thumbnails }
             if chat.editingID != nil { editStrip }
             if !quote.isEmpty { quoteStrip }
             #if os(macOS)
@@ -897,7 +904,7 @@ struct ComposerView: View {
         let showTextField = !isPill && !dictation.isListening
         return VStack(alignment: .leading, spacing: isPill ? 0 : 6) {
             if !isPill {
-                if !chat.staged.isEmpty { thumbnails }
+                if !chat.barFiles.isEmpty { thumbnails }
                 if chat.editingID != nil { editStrip }
                 if !quote.isEmpty { quoteStrip }
                 if let holdNote {
@@ -1194,14 +1201,16 @@ struct ComposerView: View {
         .accessibilityShowsLargeContentViewer { Label("Stop", systemImage: "stop.fill") }
     }
 
-    /// The staged files, along the top of the card: a real preview of each, × on the corner.
+    /// The staged files, along the top of the card: a real preview of each, × on the corner. One on its way has no × (#981),
+    /// and a queued message's stand with it in the Queued strip.
     private var thumbnails: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        let next = Set(chat.stagedForNext.map(\.id))
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
-                ForEach(chat.staged) { a in
+                ForEach(chat.barFiles) { a in
                     // In a group's first message the files stay behind (the sheet says so): dimmed.
                     StagedCard(attachment: a, notSent: group, onOpen: { stagedPreview = a.localURL },
-                               onRemove: { withAnimation(.snappy) { chat.removeStaged(a.id) } })
+                               onRemove: next.contains(a.id) ? { withAnimation(.snappy) { chat.removeStaged(a.id) } } : nil)
                         .transition(.scale(scale: 0.9).combined(with: .opacity))
                 }
             }
@@ -1399,7 +1408,7 @@ struct ComposerView: View {
             ProgressView().controlSize(.small).frame(width: 28, height: 28).accessibilityLabel("Transcribing")
         } else if chat.isRunning, text.isEmpty {
             stopButton.modifier(BarMatch(id: "stop", space: barSpace, on: !reduceMotion))
-        } else if text.isEmpty && chat.staged.isEmpty && !HandsFreeSession.shared.isActive {
+        } else if text.isEmpty && chat.barFiles.isEmpty && !HandsFreeSession.shared.isActive {
             // Dictation steps aside while voice mode has the microphone (its recorder reset the
             // audio session under the engine).
             // Held, the mic does what Settings › Voice › Hold the mic to says: dictation, or
@@ -1407,8 +1416,8 @@ struct ComposerView: View {
             TalkButton(dictation: dictation, engine: chat.runtime.voice, onHold: holdStartsVoiceMode ? { HandsFreeSession.shared.start(chat: chat) } : nil) { transcript in text = transcript; focused = true; if VoiceSettings.sendAfterDictation { Task { await send() } } }
                 .modifier(BarMatch(id: "mic", space: barSpace, on: !reduceMotion))
         } else {
-            // An edit on its way is sent once (#556).
-            let disabled = (text.trimmingCharacters(in: .whitespaces).isEmpty && chat.staged.isEmpty) || chat.resending
+            // An edit on its way is sent once (#556), and so are files that upload (#981).
+            let disabled = (text.trimmingCharacters(in: .whitespaces).isEmpty && chat.stagedForNext.isEmpty) || chat.resending
             Button { Task { await send() } } label: {
                 Image(systemName: "arrow.up").font(.body.weight(.bold)).foregroundStyle(.white)
                     .frame(width: 28, height: 28).background(disabled ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Color.vory), in: .circle)
@@ -1556,6 +1565,12 @@ struct ComposerView: View {
         NotificationCenter.default.post(name: .hermesMessageSent, object: chat)
     }
 
+    /// Whether the field's words may go into the running turn, for the Steer now button and a hardware Return.
+    private var canSteer: Bool {
+        ComposerSteerRule.canSteer(running: chat.isRunning, newMessage: newMessage != nil, text: text, quote: quote,
+                                   staged: !chat.stagedForNext.isEmpty, editing: chat.editingID != nil)
+    }
+
     /// Steer now, from the pill or a hardware Return (#816): the field's words into the running
     /// turn. They join history recall as a sent message's words do. A steer that fell back to a
     /// send has added them already, so they are added only when history doesn't end with them
@@ -1593,20 +1608,20 @@ struct ComposerView: View {
         return true
     }
 
-    private func importPhotos(_ items: [PhotosPickerItem]) async {
+    private func importPhotos(_ items: [PhotosPickerItem], within staging: ChatSession.Staging) async {
         for item in items {
             let isVideo = item.supportedContentTypes.contains { $0.conforms(to: .movie) }
             guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
             let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? (isVideo ? "mov" : "jpg")
-            await chat.stageAttachmentAsync(data: data, name: "\(isVideo ? "video" : "photo")-\(Int(Date().timeIntervalSince1970)).\(ext)", kind: isVideo ? .video : .image)
+            await chat.stageAttachmentAsync(data: data, name: "\(isVideo ? "video" : "photo")-\(Int(Date().timeIntervalSince1970)).\(ext)", kind: isVideo ? .video : .image, within: staging)
         }
         photoItems = []
     }
 
-    /// A picked or dropped file, read off the main thread and staged. Counted from the pick (or, with `counted`, by the
+    /// A picked or dropped file, read off the main thread and staged. Counted from the pick (or, with `begun`, by the
     /// drop that brought it): a send made while it is read waits for it.
-    private func importFile(_ url: URL, kind: AttachmentPreview.Kind? = nil, counted: Bool = false) {
-        if !counted { chat.stagingBegan() }
+    private func importFile(_ url: URL, kind: AttachmentPreview.Kind? = nil, begun: ChatSession.Staging? = nil) {
+        let staging = begun ?? chat.stagingBegan()
         let scoped = url.startAccessingSecurityScopedResource()
         enum Read: Sendable { case file(Data, AttachmentPreview.Kind), problem(String) }
         Task.detached(priority: .userInitiated) {
@@ -1622,10 +1637,10 @@ struct ComposerView: View {
                 return .file(data, k)
             }()
             switch read {
-            case .file(let data, let k): await chat.stageAttachmentAsync(data: data, name: url.lastPathComponent, kind: k)
+            case .file(let data, let k): await chat.stageAttachmentAsync(data: data, name: url.lastPathComponent, kind: k, within: staging)
             case .problem(let message): await MainActor.run { chat.banner = message }
             }
-            await MainActor.run { chat.stagingEnded() }
+            await MainActor.run { chat.stagingEnded(staging) }
         }
     }
 
@@ -1653,11 +1668,11 @@ struct ComposerView: View {
             if p.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
                 took = true
                 // Counted from the drop, while the file comes over and is read: a send meanwhile waits for it.
-                chat.stagingBegan()
+                let staging = chat.stagingBegan()
                 p.loadItem(forTypeIdentifier: UTType.fileURL.identifier) { item, _ in
                     let url = (item as? URL) ?? (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
-                    guard let url else { Task { @MainActor in chat.stagingEnded() }; return }
-                    Task { @MainActor in importFile(url, counted: true) }
+                    guard let url else { Task { @MainActor in chat.stagingEnded(staging) }; return }
+                    Task { @MainActor in importFile(url, begun: staging) }
                 }
             } else if let type = p.registeredTypeIdentifiers.compactMap({ UTType($0) }).first(where: { $0.conforms(to: .content) }) {
                 // A card dragged out of a chat (any file: a PDF, a CSV, a log), or a picture, PDF
@@ -1668,17 +1683,17 @@ struct ComposerView: View {
                 let family = [UTType.image, .pdf, .movie, .audio].first { type.conforms(to: $0) }
                 guard family != nil || p.hasRepresentationConforming(toTypeIdentifier: type.identifier, fileOptions: []) else { continue }
                 took = true
-                chat.stagingBegan()
+                let staging = chat.stagingBegan()
                 let fallback = (p.suggestedName.map { ($0 as NSString).deletingPathExtension } ?? "Dropped") + "." + (type.preferredFilenameExtension ?? family?.preferredFilenameExtension ?? "bin")
                 _ = p.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
-                    guard let url, let data = try? Data(contentsOf: url) else { Task { @MainActor in chat.stagingEnded() }; return }
+                    guard let url, let data = try? Data(contentsOf: url) else { Task { @MainActor in chat.stagingEnded(staging) }; return }
                     // The representation's file is named after the item and typed again by the
                     // provider ("report.pdf.pdf"): one extension, the type's.
                     let ext = type.preferredFilenameExtension ?? family?.preferredFilenameExtension ?? url.pathExtension
                     var base = url.deletingPathExtension().lastPathComponent
                     if !ext.isEmpty, base.lowercased().hasSuffix("." + ext.lowercased()) { base = String(base.dropLast(ext.count + 1)) }
                     let name = url.pathExtension.isEmpty ? fallback : (ext.isEmpty ? base : base + "." + ext)
-                    Task { @MainActor in stagePasted(data, name: name, type: type); chat.stagingEnded() }
+                    Task { @MainActor in stagePasted(data, name: name, type: type, within: staging); chat.stagingEnded(staging) }
                 }
             }
         }
@@ -1689,9 +1704,9 @@ struct ComposerView: View {
     /// Something other than text pasted into the field (the edit menu, or the keyboard's
     /// "Paste from Screenshots"): staged like a picked file. A large one stages off the main thread and is counted at
     /// once (`stageAttachment`), so a send right after it waits for it.
-    private func stagePasted(_ data: Data, name: String, type: UTType) {
+    private func stagePasted(_ data: Data, name: String, type: UTType, within staging: ChatSession.Staging? = nil) {
         let kind: AttachmentPreview.Kind = type.conforms(to: .image) ? .image : type.conforms(to: .movie) ? .video : type.conforms(to: .pdf) ? .pdf : type.conforms(to: .audio) ? .audio : .file
-        withAnimation(.snappy) { chat.stageAttachment(data: data, name: name, kind: kind) }
+        withAnimation(.snappy) { chat.stageAttachment(data: data, name: name, kind: kind, within: staging) }
     }
 }
 

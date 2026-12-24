@@ -11,6 +11,8 @@ public struct QueuedMessage: Identifiable, Hashable, Sendable {
     /// What its row says under the words: a Steer on it that the running reply didn't take (`steerRefusedNote`). Gone
     /// once it's steered, sent or edited, and once no reply runs (#811).
     public var note: String? = nil
+    /// The staged files that go with it, by id (#981). They are out of the reply bar while it waits.
+    public internal(set) var files: Set<String> = []
 
     public init(text: String, voice: VoiceTurn? = nil) {
         self.text = text
@@ -373,9 +375,26 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     }
     public var queue: [QueuedMessage] = []
     public var staged: [AttachmentPreview] = []
-    /// Stagings under way (`stagingBegan`): a send waits for them (`stagingSettled`), so a file dropped, pasted or picked
-    /// just before Return goes with that message, not after it.
-    private var stagingInFlight = 0
+    /// The staged files of the messages Send was tapped for, until each has gone or waits in the queue (#981). They stay in
+    /// the bar meanwhile; no other message takes them.
+    private var uploading: Set<String> = []
+    /// The staged files the next message would take.
+    public var stagedForNext: [AttachmentPreview] { barFiles.filter { !uploading.contains($0.id) } }
+    /// The files the reply bar shows: those, and what is on its way. A queued message's stand with it in the queue.
+    public var barFiles: [AttachmentPreview] { staged.filter { a in !queue.contains { $0.files.contains(a.id) } } }
+    /// Stagings under way (`stagingBegan`): a send waits for those that began before it (`stagingSettled`), so a file
+    /// dropped, pasted or picked just before Return goes with that message, not after it.
+    @ObservationIgnored private var stagings: Set<Staging> = []
+    /// The taps on Send that still wait for their files or for the chat to open, the oldest first.
+    @ObservationIgnored private var taps: [Tap] = []
+    @ObservationIgnored private var tapWaiters: [CheckedContinuation<Void, Never>] = []
+    /// The message on its way: from the moment it's its turn until its reply runs (`isRunning`) or it didn't go. Nothing
+    /// else is sent then.
+    @ObservationIgnored private var setOut: SetOut?
+    /// How many messages have gone out, so that one the gateway answers late knows whether it's still the last.
+    @ObservationIgnored private var messagesSent = 0
+    /// Closed or deleted (`close`): nothing that still waited is sent. Leaving the chat's page isn't closing.
+    @ObservationIgnored private var closed = false
     public var composerHistory: [String] = []
     public var lastSubmitStatus: String?
     public var stale = false
@@ -1684,25 +1703,125 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// The banner of a message that couldn't go. Its words are in the reply bar again.
     public nonisolated static func notSentLine(_ why: String) -> String { "Your message wasn't sent. " + why }
 
-    /// Sends text (with staged attachments), queued behind a running turn. `voice` marks a spoken turn: the gateway
-    /// then answers in short plain sentences, with the recent spoken exchange in mind. Returns nil unless it leaves something.
+    /// Sends text, queued behind a running turn. `voice` marks a spoken turn: the gateway then answers in short plain
+    /// sentences, with the recent spoken exchange in mind. `takingFiles`: with the files that stand in the reply bar, for the
+    /// bar itself and voice mode in its chat. Words from anywhere else (the Watch, a notification, Siri) leave those to the
+    /// message they were staged for (#1008). Returns nil unless it leaves something.
     @discardableResult
-    public func send(_ rawText: String, voice: VoiceTurn? = nil) async -> SendLeft? {
+    public func send(_ rawText: String, voice: VoiceTurn? = nil, takingFiles: Bool = false) async -> SendLeft? {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-        // A file still staging is part of this message: waited for before anything is decided, so a message of only
-        // that file is not taken for an empty one.
-        await stagingSettled()
-        guard !text.isEmpty || !staged.isEmpty else { return nil }
+        // The files in the bar are this message's from the tap on, and so is one still staging (#981): waited for before
+        // anything is decided, so a message of only that file is not taken for an empty one.
+        let mine = tapBegan(takingFiles: takingFiles)
+        defer { tapEnded(mine) }
+        await stagingSettled(for: mine)
+        let hasFiles = tapHasFiles(mine)
+        guard !text.isEmpty || hasFiles else { return nil }
+        // A command isn't a message: it neither waits for one nor holds one up.
+        let command = text.hasPrefix("/") && !hasFiles
+        if command { tapEnded(mine) } else { await tapsBefore(mine) }
         await awaitResume()
+        if closed { return .notSent(Self.closedLine) }
         if let e = resumeError { return .notSent("This chat could not be opened on the gateway: \(e)") }
         if !text.isEmpty { composerHistory.append(text) }
-        if text.hasPrefix("/"), staged.isEmpty { return (await dispatchSlash(text)).map { .prefill($0) } }
-        if isRunning {
-            queue.append(QueuedMessage(text: text, voice: voice))
+        if command { return (await dispatchSlash(text)).map { .prefill($0) } }
+        let files = tapEnded(mine)
+        // Behind a message on its way too, or it would overtake it (#981).
+        if isRunning || setOut != nil {
+            enqueue(text, voice: voice, files: files)
             return nil
         }
-        await submit(text: text, queued: false, voice: voice)
+        setsOut(with: files)
+        await submit(text: text, queued: false, voice: voice, files: files)
         return nil
+    }
+
+    private nonisolated static let closedLine = "This chat was closed."
+
+    /// Puts a message at the queue's end, with its files.
+    private func enqueue(_ text: String, voice: VoiceTurn?, files: Set<String>) {
+        var message = QueuedMessage(text: text, voice: voice)
+        message.files = files
+        queue.append(message)
+    }
+
+    // MARK: Which message has which file, and whose turn it is (#981)
+
+    /// One tap on Send: the files it takes along, and the stagings under way then, whose files are its as well.
+    private struct Tap {
+        let id = UUID()
+        var files: Set<String>
+        var stagings: Set<Staging>
+        /// Edit & resend's: it goes in place of the chat's last message, so it passes nothing that waits in the queue.
+        var isEdit = false
+    }
+
+    private struct SetOut {
+        /// What waited in the queue already when it set out.
+        var before: Set<UUID>
+        /// It was its turn in the queue. Not so for one from the bar, or one that goes in place of another that didn't.
+        var hadTheTurn = false
+        /// A reply ended meanwhile, and the queue's next message was held back for this one.
+        var queueIsDue = false
+    }
+
+    /// A tap on Send takes what stands in the bar. What is added after it is the next message's. Words that take no files
+    /// wait their turn among the taps too.
+    private func tapBegan(takingFiles: Bool = true, isEdit: Bool = false) -> UUID {
+        let taken = taps.reduce(into: Set<Staging>()) { $0.formUnion($1.stagings) }
+        var tap = takingFiles ? Tap(files: Set(stagedForNext.map(\.id)), stagings: stagings.subtracting(taken)) : Tap(files: [], stagings: [])
+        tap.isEdit = isEdit
+        taps.append(tap)
+        if !tap.files.isEmpty { uploading.formUnion(tap.files) }
+        return tap.id
+    }
+
+    private func tapHasFiles(_ id: UUID) -> Bool { taps.first { $0.id == id }?.files.isEmpty == false }
+
+    /// Returns once no older tap waits any more: messages go in the order they were tapped.
+    private func tapsBefore(_ id: UUID) async {
+        while let first = taps.first, first.id != id, taps.contains(where: { $0.id == id }) {
+            await withCheckedContinuation { tapWaiters.append($0) }
+        }
+    }
+
+    /// The tap's wait is over. Its files are back in the bar, unless the caller gives them to a message at once.
+    @discardableResult private func tapEnded(_ id: UUID) -> Set<String> {
+        guard let i = taps.firstIndex(where: { $0.id == id }) else { return [] }
+        let files = taps.remove(at: i).files
+        if !files.isEmpty { uploading.subtract(files) }
+        let waiting = tapWaiters
+        tapWaiters = []
+        for w in waiting { w.resume() }
+        return files
+    }
+
+    /// A message is on its way with these files: said in the same turn as it's decided, before any wait. `before` is given
+    /// for one that goes in place of another that didn't: what waited before that one, not all that waits now.
+    private func setsOut(with files: Set<String>, before: Set<UUID>? = nil, hadTheTurn: Bool = false) {
+        setOut = SetOut(before: before ?? Set(queue.map(\.id)), hadTheTurn: hadTheTurn)
+        if !files.isEmpty { uploading.formUnion(files) }
+    }
+
+    /// The message on its way has arrived, or it didn't go.
+    private func setOutEnded() -> SetOut {
+        defer { setOut = nil }
+        return setOut ?? SetOut(before: Set(queue.map(\.id)))
+    }
+
+    /// After a message that didn't go: no reply's end comes to send what was queued behind it, so that goes now.
+    /// - It was its turn in the queue: the turn is the next one's, so nothing passes an older one. If nothing was sent
+    ///   behind it the queue rests, as each failed send would use up one more. A tap that still waits, for its file say,
+    ///   was sent behind it too: it would pass the queue once it's ready. One with nothing left to send hands its turn on
+    ///   in any case.
+    /// - It came from the bar: the older ones wait on, unless a reply ended meanwhile. Then the turn is theirs.
+    /// Which ones are older is handed on, so when the next one doesn't go either, the one behind that does.
+    private func sendNext(after out: SetOut, hadNothingLeft: Bool = false) {
+        guard !closed, !isRunning, setOut == nil else { return }
+        let behind = queue.firstIndex { !out.before.contains($0.id) }
+        let sentBehind = behind != nil || taps.contains { !$0.isEdit }
+        if out.queueIsDue || (out.hadTheTurn && (hadNothingLeft || sentBehind)) { drainQueue(before: out.before); return }
+        if let behind { sendQueued(at: behind, before: out.before) }
     }
 
     // MARK: Edit & resend (#556)
@@ -1779,12 +1898,32 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     public func resend(_ rawText: String) async -> ResendOutcome {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let id = editingID, !text.isEmpty else { return .failed("nothing to send") }
+        // The files in the bar go along, as with a new message.
+        let mine = tapBegan(isEdit: true)
+        defer { tapEnded(mine) }
         await awaitResume()
+        if closed { return .failed("the chat was closed") }
         if let e = resumeError { return .failed(e) }
-        guard !isRunning else { return .busy }
+        // Nor past a message on its way, or one tapped before this (#981).
+        guard !isRunning, setOut == nil, taps.first?.id == mine else { return .busy }
         guard id == lastResendableID else { return .notLast }
         resending = true
         defer { resending = false }
+        setsOut(with: [])
+        if let stopped = await takeBack(id) {
+            sendNext(after: setOutEnded())
+            return stopped
+        }
+        composerHistory.append(text)
+        await stagingSettled(for: mine)
+        let files = tapEnded(mine)
+        if !files.isEmpty { uploading.formUnion(files) }
+        return await submit(text: text, queued: false, files: files) ? .sent : .sendFailed
+    }
+
+    /// `resend`'s first half: the gateway takes the edited message and what followed it back, and the chat is read again.
+    /// Nil once that's done, otherwise how the resend ends.
+    private func takeBack(_ id: String) async -> ResendOutcome? {
         if runtime.sessionAuthority {
             if let stopped = await rewindForResend(id) { return stopped }
         } else {
@@ -1803,8 +1942,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         }
         editingID = nil
         do { try await resumeFromGateway() } catch { return .reloadFailed(error.localizedDescription) }
-        composerHistory.append(text)
-        return await submit(text: text, queued: false) ? .sent : .sendFailed
+        return nil
     }
 
     /// Edit & resend's take-back on Hermes's session authority, which has no session.undo: a rewind to the edited
@@ -1856,15 +1994,22 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// A turn's input id: a fresh uuid as lowercase hex, 32 characters (#682).
     nonisolated static func newInputID() -> String { UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() }
 
-    @discardableResult private func submit(text: String, queued: Bool, voice: VoiceTurn? = nil) async -> Bool {
-        await stagingSettled()
+    /// Sends the message that has set out (`setsOut`), with its files. False when it didn't go; what waits behind it is on
+    /// its way then.
+    @discardableResult private func submit(text: String, queued: Bool, voice: VoiceTurn? = nil, files own: Set<String> = []) async -> Bool {
+        // The chat was closed before this one's turn came. Once its upload has begun it goes.
+        guard !closed else {
+            if !own.isEmpty { uploading.subtract(own) }
+            _ = setOutEnded()
+            return false
+        }
         interruptCause = nil
         var outgoing = text
         var previews: [AttachmentPreview] = []
         // Pictures Hermes's session authority staged for this turn: they go with the submit, not in its text.
         var pictures: [StagedPicture] = []
         let authority = runtime.sessionAuthority
-        for a in staged {
+        for a in staged.filter({ own.contains($0.id) }) {
             // That authority takes at most ten pictures a message: the rest aren't sent, and each says so.
             if authority, a.kind == .image, pictures.count >= Self.picturesPerMessage {
                 items.append(TranscriptItem(id: UUID().uuidString, kind: .error(text: Self.pictureLimitWords(name: a.name))))
@@ -1884,7 +2029,21 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
                 items.append(TranscriptItem(id: UUID().uuidString, kind: .error(text: Self.attachmentFailure(name: a.name, kind: sentAs, error: error))))
             }
         }
-        staged = []
+        // Only these: one added while they uploaded is the next message's. A message without files changes neither.
+        if !own.isEmpty {
+            staged.removeAll { own.contains($0.id) }
+            uploading.subtract(own)
+        }
+        // Asked after the last wait, for every way in: a queued message may have been edited down to nothing, and none of a
+        // message's files may have been taken (each says so above). Nothing empty goes to the gateway.
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !previews.isEmpty else {
+            sendNext(after: setOutEnded(), hadNothingLeft: true)
+            return false
+        }
+        // From here on `isRunning` holds the others back.
+        let out = setOutEnded()
+        messagesSent += 1
+        let number = messagesSent
         items.append(TranscriptItem(id: UUID().uuidString, kind: .user(text: text, attachments: previews)))
         startedHere = true
         isRunning = true
@@ -1912,10 +2071,14 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             runtime.pushRegistrar?.noteSend(session: storedID, runtime: runtime)
             return true
         } catch {
+            items.append(TranscriptItem(id: UUID().uuidString, kind: .error(text: error.localizedDescription)))
+            // A reply can end before this answer comes. The one that runs now is the next message's then, or another
+            // device's, and its end sends what waits.
+            guard startedHere, number == messagesSent else { return false }
             startedHere = false
             isRunning = false
             statusLine = nil
-            items.append(TranscriptItem(id: UUID().uuidString, kind: .error(text: error.localizedDescription)))
+            sendNext(after: out)
             return false
         }
     }
@@ -2022,13 +2185,14 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// into one it can, returning the new bytes and file name. Nil leaves the image as it is.
     nonisolated(unsafe) public static var imageTranscoder: (@Sendable (Data, String) -> (Data, String)?)?
 
-    public func stageAttachment(data: Data, name: String, kind: AttachmentPreview.Kind) {
+    /// `outer`: the staging this file comes out of, when one began before its bytes were in hand.
+    public func stageAttachment(data: Data, name: String, kind: AttachmentPreview.Kind, within outer: Staging? = nil) {
         if data.count > 512 * 1024 {
             // Counted now, not when the task gets to run: a send right after this waits for it.
-            stagingBegan()
+            let staging = stagingBegan(within: outer)
             Task { [weak self] in
-                await self?.stageOffMain(data: data, name: name, kind: kind)
-                self?.stagingEnded()
+                await self?.stageOffMain(data: data, name: name, kind: kind, staging: staging)
+                self?.stagingEnded(staging)
             }
             return
         }
@@ -2040,36 +2204,66 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         let url = dir.appendingPathComponent(UUID().uuidString + "-" + name)
         do {
             try data.write(to: url)
-            staged.append(AttachmentPreview(id: url.lastPathComponent, name: name, serverPath: nil, kind: kind, localURL: url, byteCount: data.count))
+            stage(AttachmentPreview(id: url.lastPathComponent, name: name, serverPath: nil, kind: kind, localURL: url, byteCount: data.count), of: outer)
         } catch {
             banner = "Could not stage \(name): \(error.localizedDescription)"
         }
     }
 
     /// Asynchronous staging for large payloads off @MainActor. A send made meanwhile waits for it.
-    public func stageAttachmentAsync(data: Data, name: String, kind: AttachmentPreview.Kind) async {
-        stagingBegan()
-        await stageOffMain(data: data, name: name, kind: kind)
-        stagingEnded()
+    public func stageAttachmentAsync(data: Data, name: String, kind: AttachmentPreview.Kind, within outer: Staging? = nil) async {
+        let staging = stagingBegan(within: outer)
+        await stageOffMain(data: data, name: name, kind: kind, staging: staging)
+        stagingEnded(staging)
+    }
+
+    /// One staging under way. Which one matters (#981): under way at a tap on Send, its files are that message's; begun
+    /// after it, the next one's.
+    public struct Staging: Hashable, Sendable {
+        private let id = UUID()
+        fileprivate init() {}
     }
 
     /// A staging that starts before its bytes are in hand (a drop, a file being read, photos loading): counted from
     /// now, so a send made meanwhile waits for it. Each `stagingBegan` is matched by one `stagingEnded`, when the
-    /// file is staged or given up.
-    public func stagingBegan() { stagingInFlight += 1 }
-
-    public func stagingEnded() { stagingInFlight = max(0, stagingInFlight - 1) }
-
-    /// Returns once no staging is under way, or after `seconds` at most: a staging that never ends (a drop whose
-    /// provider never answers) holds one message up for that long, never every message after it, since what is still
-    /// counted then is given up (an end that comes later finds nothing to take away).
-    func stagingSettled(upTo seconds: Double = 60) async {
-        let deadline = Date().addingTimeInterval(seconds)
-        while stagingInFlight > 0, Date() < deadline { try? await Task.sleep(for: .milliseconds(50)) }
-        stagingInFlight = 0
+    /// file is staged or given up. One `within` another is the same message's.
+    @discardableResult public func stagingBegan(within outer: Staging? = nil) -> Staging {
+        let staging = Staging()
+        stagings.insert(staging)
+        if let i = tapIndex(of: outer) { taps[i].stagings.insert(staging) }
+        return staging
     }
 
-    private func stageOffMain(data: Data, name: String, kind: AttachmentPreview.Kind) async {
+    public func stagingEnded(_ staging: Staging) { stagings.remove(staging) }
+
+    /// The tap on Send this staging's files go with.
+    private func tapIndex(of staging: Staging?) -> Int? {
+        staging.flatMap { s in taps.firstIndex { $0.stagings.contains(s) } }
+    }
+
+    private func stage(_ file: AttachmentPreview, of staging: Staging?) {
+        if let i = tapIndex(of: staging) {
+            taps[i].files.insert(file.id)
+            uploading.insert(file.id)
+        }
+        staged.append(file)
+    }
+
+    /// Returns once none of the tap's stagings (with no tap, none at all) is under way, or after `seconds` at most: a
+    /// staging that never ends (a drop whose provider never answers) holds one message up for that long, never every
+    /// message after it, since what is still counted then is given up. A file that comes of it later is the next message's.
+    func stagingSettled(for tap: UUID? = nil, upTo seconds: Double = 60) async {
+        func waitedFor() -> Set<Staging> { tap == nil ? stagings : taps.first { $0.id == tap }?.stagings ?? [] }
+        let deadline = Date().addingTimeInterval(seconds)
+        // Slept in a task of its own: in one that's canceled a sleep ends at once, and this would spin without letting the
+        // staging finish.
+        while !stagings.isDisjoint(with: waitedFor()), Date() < deadline { await Task { try? await Task.sleep(for: .milliseconds(50)) }.value }
+        let over = waitedFor()
+        stagings.subtract(over)
+        for i in taps.indices { taps[i].stagings.subtract(over) }
+    }
+
+    private func stageOffMain(data: Data, name: String, kind: AttachmentPreview.Kind, staging: Staging) async {
         let dir = runtime.scratchDirectory.appendingPathComponent("staged-\(runtimeID)", isDirectory: true)
         let transcoder = Self.imageTranscoder
         let result: Result<AttachmentPreview, Error> = await Task.detached(priority: .userInitiated) {
@@ -2086,13 +2280,15 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         }.value
         switch result {
         case .success(let preview):
-            staged.append(preview)
+            stage(preview, of: staging)
         case .failure(let error):
             banner = "Could not stage \(name): \(error.localizedDescription)"
         }
     }
 
+    /// Takes a file out of the bar. One that belongs to a message already, on its way or queued, stays with it (#981).
     public func removeStaged(_ id: String) {
+        guard stagedForNext.contains(where: { $0.id == id }) else { return }
         if let a = staged.first(where: { $0.id == id }), let u = a.localURL { try? FileManager.default.removeItem(at: u) }
         staged.removeAll { $0.id == id }
     }
@@ -2182,7 +2378,8 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// changed.
     @discardableResult
     public func steerQueued(_ id: UUID) async -> String? {
-        guard isRunning, let i = queue.firstIndex(where: { $0.id == id }) else { return nil }
+        // A steer is words only: a message with files waits its turn (#981).
+        guard isRunning, let i = queue.firstIndex(where: { $0.id == id }), queue[i].files.isEmpty else { return nil }
         let message = queue.remove(at: i)
         do {
             guard try await steerSending(message.text) == "rejected" else { return nil }
@@ -2259,20 +2456,32 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
 
     nonisolated static let steerUnsureLine = "This may not have reached the bot. It was sent as the turn ended."
 
+    /// Its files are the next message's again, in the bar (`barFiles`).
     public func removeQueued(_ id: UUID) { queue.removeAll { $0.id == id } }
     /// An edited message's row loses a refused Steer's note (#811): the words it was about are gone.
+    /// Kept as Send keeps words: without the spaces around them.
     public func updateQueued(_ id: UUID, text: String) {
-        if let i = queue.firstIndex(where: { $0.id == id }) { queue[i].text = text; queue[i].note = nil }
+        guard let i = queue.firstIndex(where: { $0.id == id }) else { return }
+        queue[i].text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        queue[i].note = nil
     }
 
     /// Voice mode is on for this chat with this state line (nil: it ended); the platform's turn
     /// surface shows it.
     public func noteVoiceMode(_ line: String?) { activity.voiceMode(for: self, line: line) }
 
-    private func drainQueue() {
-        guard !isRunning, !queue.isEmpty else { return }
-        let next = queue.removeFirst()
-        Task { await submit(text: next.text, queued: true, voice: next.voice) }
+    private func drainQueue(before: Set<UUID>? = nil) {
+        guard !closed, !isRunning, !queue.isEmpty else { return }
+        // Not past a message on its way (#981): its own reply's end sends the next, or its failure does (`sendNext`).
+        guard setOut == nil else { setOut?.queueIsDue = true; return }
+        sendQueued(at: 0, before: before, hadTheTurn: true)
+    }
+
+    private func sendQueued(at i: Int, before: Set<UUID>? = nil, hadTheTurn: Bool = false) {
+        let next = queue.remove(at: i)
+        // On its way before the task gets to run: nothing sent meanwhile passes it, or takes its files.
+        setsOut(with: next.files, before: before, hadTheTurn: hadTheTurn)
+        Task { await submit(text: next.text, queued: true, voice: next.voice, files: next.files) }
     }
 
     // MARK: Slash commands
@@ -2444,7 +2653,14 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             case "exec", "plugin":
                 items.append(TranscriptItem(id: UUID().uuidString, kind: .system(text: r.display ?? r.output ?? r.notice ?? "/\(name) done", symbol: "terminal")))
             case "send", "skill":
-                if let m = r.message { await submit(text: m, queued: false) }
+                if let m = r.message, !closed {
+                    // Behind a running reply and a message on its way, as any other (#981). It takes no files along: those in
+                    // the bar are the next message's.
+                    if isRunning || setOut != nil { enqueue(m, voice: nil, files: []) } else {
+                        setsOut(with: [])
+                        await submit(text: m, queued: false)
+                    }
+                }
             case "prefill":
                 return r.message
             case "alias":
@@ -2845,6 +3061,8 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// a late detach of an old subscription only answers `detached: false`. On the old wire, `session.close`, sent as
     /// before. Nobody waits on its answer.
     func close() async {
+        // What still waits here isn't sent any more (#981).
+        closed = true
         // A pick still waiting for the person's answer leaves with the chat, and so does a replay gap's re-attach.
         cancelModelConfirmation()
         stopGapReattach()

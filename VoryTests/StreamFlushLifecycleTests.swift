@@ -141,8 +141,8 @@ import Testing
         let bogusAttachment = AttachmentPreview(id: "bogus", name: "missing.dat", serverPath: nil, kind: .file, localURL: bogusURL, byteCount: 100)
         c.staged = [bogusAttachment]
 
-        // Send a message; upload will fail because file does not exist
-        _ = await c.send("Test message with missing attachment")
+        // Send a message from the reply bar, with its file; upload will fail because file does not exist
+        _ = await c.barSend("Test message with missing attachment")
 
         // Chat should report an error item rather than falsely including the missing attachment
         let hasErrorItem = c.items.contains { item in
