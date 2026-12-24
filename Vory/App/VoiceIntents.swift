@@ -306,8 +306,9 @@ enum SiriAsk {
     static func ask(_ question: String, bot: BotEntity? = nil) async -> String {
         let q = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return "I didn't catch a question." }
+        let sending = SendTime()
         #if os(iOS)
-        let time = BackgroundTime("vory.siri.ask")
+        let time = BackgroundTime("vory.siri.ask", sending: sending)
         defer { time.end() }
         #endif
         let rt: GatewayRuntime
@@ -320,13 +321,24 @@ enum SiriAsk {
         await chat.beginQuickAnswers()
         defer { Task { await chat.endQuickAnswers() } }
         let waiter = ReplyWaiter(storedID: chat.storedID)
-        if let left = await chat.send(q, voice: VoiceTurn()) { waiter.stop(); return left.said }
+        if let why = await put(q, in: chat, within: sending) { waiter.stop(); return why }
         if let reply = await waiter.wait(seconds: waitLimit, chat: chat) {
             let spoken = SpokenText.forSpeech(reply)
             if spoken.isEmpty { return "The bot answered; the answer is in the chat." }
             return spoken.count > answerLimit ? String(spoken.prefix(answerLimit - 1)) + "…" : spoken
         }
         return "I'm on it. I'll let you know when it's done; the answer will be in the Siri chat."
+    }
+
+    /// Sends the question. When it didn't go, what Siri says. Once Siri's time is up nobody hears that, so the question waits in
+    /// the chat's reply bar then (#988).
+    static func put(_ question: String, in chat: ChatSession, within time: SendTime?) async -> String? {
+        let left = await chat.send(question, voice: VoiceTurn(), within: time)
+        if case .notSent(let why)? = left, time?.isUp == true {
+            chat.putBack(UnsentWords(question))
+            chat.banner = ChatSession.notSentLine(why)
+        }
+        return left?.said
     }
 
     /// The one chat Siri talks in with a bot, reopened each time; a new one when it is gone.

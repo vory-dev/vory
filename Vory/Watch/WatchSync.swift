@@ -149,12 +149,12 @@ final class WatchSync: NSObject, WCSessionDelegate {
         let hold = WatchRequestHold(reply: replyHandler)
         let incoming = UncheckedBox(message)
         Task { @MainActor in
-            hold.finish(await WatchSync.handle(incoming.value))
+            hold.finish(await WatchSync.handle(incoming.value, within: hold.sending))
         }
     }
 
     @MainActor
-    static func handle(_ m: [String: Any]) async -> [String: Any] {
+    static func handle(_ m: [String: Any], within time: SendTime? = nil) async -> [String: Any] {
         guard let model = AppDelegate.model, let op = m["op"] as? String else { return ["ok": false, "error": "app not ready"] }
         switch op {
         case RelayWire.op: return await relay(m, model: model)
@@ -198,7 +198,7 @@ final class WatchSync: NSObject, WCSessionDelegate {
             // A failure is the watch's to show: "ok" while nothing was sent left it on "Working…".
             // Talk on the watch marks a spoken turn: short, plain answers, as on the phone.
             let voice: VoiceTurn? = m["voice"] as? Bool == true ? VoiceTurn() : nil
-            if case .notSent(let why)? = await chat.send(text, voice: voice) { return ["ok": false, "error": why] }
+            if case .notSent(let why)? = await chat.send(text, voice: voice, within: time) { return ["ok": false, "error": why] }
             if !chat.isRunning, chat.queue.isEmpty, case .error(let why)? = chat.items.last?.kind { return ["ok": false, "error": why] }
             return ["ok": true, "running": chat.isRunning]
         case "approval":
@@ -359,10 +359,12 @@ final class WatchRequestHold: @unchecked Sendable {
     private let lock = NSLock()
     private var answered = false
     private var time: BackgroundTime?
+    /// A message that hasn't set out once the Watch hears that the time is up doesn't go any more (#988).
+    let sending = SendTime(keepsWords: false)
 
     init(reply: @escaping ([String: Any]) -> Void, start: BackgroundTime.Start = BackgroundTime.system) {
         self.reply = reply
-        time = BackgroundTime("watch-request", start: start) { [weak self] in
+        time = BackgroundTime("watch-request", start: start, sending: sending) { [weak self] in
             self?.answer(RelayWire.unavailable("The iPhone ran out of background time."))
         }
     }

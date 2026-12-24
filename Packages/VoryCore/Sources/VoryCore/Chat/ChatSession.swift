@@ -860,8 +860,8 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     @ObservationIgnored private var attachAsked: Task<String?, Never>?
     /// Why the last one of those failed, until the chat is attached.
     @ObservationIgnored private var whyNotAttached: String?
-    /// Whoever sent a held message and waits to hear how it went, with the words it had then.
-    @ObservationIgnored private var heldSends: [UUID: (words: String, race: TryRace)] = [:]
+    /// Whoever sent a held message and waits to hear how it went, with the words it had then and the time it has.
+    @ObservationIgnored private var heldSends: [UUID: (words: String, race: TryRace, time: SendTime?)] = [:]
 
     /// Attaches a chat the gateway let go, once for all who ask meanwhile. Why it couldn't, or nil; also nil when there was
     /// nothing to do.
@@ -924,22 +924,39 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
 
     /// A message in a chat the gateway let go: in the queue while the chat attaches, in sight and behind what waits there.
     /// Whoever sent it hears how it went. If a reply runs before its turn comes, it waits like any other from then on.
-    private func sendHeld(_ text: String, voice: VoiceTurn?, files: Set<String>) async -> SendLeft? {
-        let race = TryRace()
-        heldSends[enqueue(text, voice: voice, files: files, held: true)] = (text, race)
+    private func sendHeld(_ text: String, voice: VoiceTurn?, files: Set<String>, within time: SendTime?) async -> SendLeft? {
+        let race = TryRace(), id = UUID()
+        keep(text, of: id, within: time)
+        heldSends[id] = (text, race, time)
+        enqueue(text, voice: voice, files: files, held: id)
         _ = await attachLetGo()
         if case .failure(let error) = await race.wait() { return .notSent(error.localizedDescription) }
         if !text.isEmpty { composerHistory.append(text) }
         return nil
     }
 
+    /// The words of a message that waits for its chat, on disk. The demo writes nothing. Nor does the Watch app: nothing there reads it.
+    private func keep(_ words: String, of id: UUID, within time: SendTime?) {
+        #if !os(watchOS)
+        if !runtime.isEphemeral, time?.keepsWords != false { HeldWords.keep(words, of: id, in: storedID) }
+        #endif
+    }
+
+    /// Whether a held message may not set out any more. One edited in the queue is the person's here, whoever sent it.
+    private func isLate(_ message: QueuedMessage) -> Bool {
+        guard let sent = heldSends[message.id], sent.words == message.text else { return false }
+        return sent.time?.isUp == true
+    }
+
     /// Tells whoever sent a held message how it went. Every way out of the queue comes here.
     private func heard(_ id: UUID, _ why: String? = nil) {
+        HeldWords.drop(id.uuidString)
         heldSends.removeValue(forKey: id)?.race.settle(why.map { .failure(NotSent(why: $0)) } ?? .success(()))
     }
 
-    /// A reply runs: what was held waits like any other message now.
+    /// A reply runs: what was held waits like any other message now, unless its time is up.
     private func holdEnds() {
+        giveBackHeld(Self.timeUpLine, onlyLate: true)
         for i in queue.indices where queue[i].held {
             queue[i].held = false
             heard(queue[i].id)
@@ -948,8 +965,8 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
 
     /// The chat isn't attached: what was held for it is its sender's again, words and files, the oldest first. One that was
     /// edited in the queue meanwhile stays there, and the line above the box says why.
-    private func giveBackHeld(_ why: String) {
-        for message in queue where message.held {
+    private func giveBackHeld(_ why: String, onlyLate: Bool = false) {
+        for message in queue where message.held && (!onlyLate || isLate(message)) {
             guard let sent = heldSends[message.id] else { continue }
             if sent.words == message.text {
                 queue.removeAll { $0.id == message.id }
@@ -964,6 +981,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     private nonisolated static func notOpenedLine(_ why: String) -> String { "This chat could not be opened on the gateway: \(why)" }
     private nonisolated static let closedAgainLine = notOpenedLine("it closed the chat again.")
     private nonisolated static let movedLine = "The connection to this chat changed twice while the files were on their way."
+    private nonisolated static let timeUpLine = "Vory ran out of time in the background."
 
     /// The commands the app does itself, with no need of the chat.
     private nonisolated static let appsOwnCommands: Set<String> = ["approve", "deny", "stop", "new", "reset", "clear", "help", "commands"]
@@ -1979,9 +1997,9 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// Sends text, queued behind a running turn. `voice` marks a spoken turn: the gateway then answers in short plain
     /// sentences, with the recent spoken exchange in mind. `takingFiles`: with the files that stand in the reply bar, for the
     /// bar itself and voice mode in its chat. Words from anywhere else (the Watch, a notification, Siri) leave those to the
-    /// message they were staged for (#1008). Returns nil unless it leaves something.
+    /// message they were staged for (#1008). `time`: how long those may still set out. Returns nil unless it leaves something.
     @discardableResult
-    public func send(_ rawText: String, voice: VoiceTurn? = nil, takingFiles: Bool = false) async -> SendLeft? {
+    public func send(_ rawText: String, voice: VoiceTurn? = nil, takingFiles: Bool = false, within time: SendTime? = nil) async -> SendLeft? {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         // The files in the bar are this message's from the tap on, and so is one still staging (#981): waited for before
         // anything is decided, so a message of only that file is not taken for an empty one.
@@ -1992,8 +2010,11 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         guard !text.isEmpty || hasFiles else { return nil }
         // A command isn't a message: it neither waits for one nor holds one up.
         let command = text.hasPrefix("/") && !hasFiles
+        // On disk while it waits for a chat that's still opening, too (#988).
+        if !command, isResuming || letGo { keep(text, of: mine, within: time) }
         if command { tapEnded(mine) } else { await tapsBefore(mine) }
         await awaitResume()
+        HeldWords.drop(mine.uuidString)
         if closed { return .notSent(Self.closedLine) }
         if let e = resumeError { return .notSent(Self.notOpenedLine(e)) }
         // A chat the gateway let go is attached first (#988). The app's own commands don't need that.
@@ -2001,7 +2022,8 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             if let why = await attachLetGo() { return .notSent(why) }
             if closed { return .notSent(Self.closedLine) }
         }
-        if letGo, !command { return await sendHeld(text, voice: voice, files: tapEnded(mine)) }
+        if time?.isUp == true { return .notSent(Self.timeUpLine) }
+        if letGo, !command { return await sendHeld(text, voice: voice, files: tapEnded(mine), within: time) }
         if !text.isEmpty { composerHistory.append(text) }
         if command { return (await dispatchSlash(text)).map { .prefill($0) } }
         let files = tapEnded(mine)
@@ -2019,12 +2041,11 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     private nonisolated static let closedLine = "This chat was closed."
 
     /// Puts a message at the queue's end, with its files.
-    @discardableResult private func enqueue(_ text: String, voice: VoiceTurn?, files: Set<String>, held: Bool = false) -> UUID {
+    private func enqueue(_ text: String, voice: VoiceTurn?, files: Set<String>, held: UUID? = nil) {
         var message = QueuedMessage(text: text, voice: voice)
         message.files = files
-        message.held = held
+        if let held { message.id = held; message.held = true }
         queue.append(message)
-        return message.id
     }
 
     // MARK: Which message has which file, and whose turn it is (#981)
@@ -2346,6 +2367,11 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             again = true
             items.removeAll { up.rows.contains($0.id) }
             up = await uploads(of: files, with: text, authority: authority)
+        }
+        // The step in which it goes (#988): not any more once its sender's time is up, and from here its words aren't on disk.
+        if let row {
+            if isLate(row) { return undone(Self.timeUpLine, files: own, rows: up.rows, from: row) }
+            HeldWords.drop(row.id.uuidString)
         }
         // Only these: one added while they uploaded is the next message's. A message without files changes neither.
         if !own.isEmpty {
@@ -2861,6 +2887,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         guard let i = queue.firstIndex(where: { $0.id == id }) else { return }
         queue[i].text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         queue[i].note = nil
+        if heldSends[id] != nil { keep(queue[i].text, of: id, within: nil) }
     }
 
     /// Voice mode is on for this chat with this state line (nil: it ended); the platform's turn

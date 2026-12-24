@@ -2263,6 +2263,17 @@ enum ComposerDrafts {
         if runtime.isEphemeral { demo[k] = text } else { UserDefaults.standard.set(text, forKey: k) }
     }
 
+    /// Words that still waited for their chat when the app ended last (#988): in front of its draft, once. Asked for every chat
+    /// before this run holds any itself.
+    static func takeHeld(for chat: String? = nil) {
+        for held in HeldWords.all.reversed() where chat == nil || held["chat"] == chat {
+            guard let id = held["id"], let chat = held["chat"], let words = held["words"] else { continue }
+            let k = "composerDraft." + chat
+            UserDefaults.standard.set(UnsentWords(words).back(into: UserDefaults.standard.string(forKey: k) ?? "", quote: "").words, forKey: k)
+            HeldWords.drop(id)
+        }
+    }
+
     static func save(_ text: String, for chat: ChatSession) {
         guard chat.runtime !== over else { return }
         if chat.runtime.isEphemeral { demo[key(for: chat)] = text.isEmpty ? nil : text; return }

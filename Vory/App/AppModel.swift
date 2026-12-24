@@ -82,7 +82,11 @@ extension PendingRoute {
 final class AppModel {
     /// The one model, owned here rather than by the scene, so a notification action that launches
     /// the app in the background (no window yet) still has somewhere to go.
-    static let shared = AppModel()
+    static let shared: AppModel = {
+        // Words that still waited for their chat when the app ended last (#988): before this run holds any.
+        ComposerDrafts.takeHeld()
+        return AppModel()
+    }()
     let store: ConnectionStore
     /// Signing a gateway in again by itself, after Face ID, from a sign-in this device was asked
     /// to remember, when the session runs out for good.
@@ -1263,8 +1267,9 @@ final class AppModel {
     private func ensureConnection(for r: PendingRoute, shown: Bool = true) async {
         // Launched in the background for a notification action: keep the process alive long enough
         // to connect and send, and bring the saved gateway up first.
+        let sending = SendTime()
         #if os(iOS)
-        let time = BackgroundTime("vory.notification.route")
+        let time = BackgroundTime("vory.notification.route", sending: sending)
         defer { time.end() }
         #endif
         if runtime == nil { await activateSavedConnection() }
@@ -1289,7 +1294,7 @@ final class AppModel {
                 if let chat = try? await rt.openChat(storedID: r.storedSessionID, title: nil, profile: r.profile) {
                     LiveActivityController.note("reply from notification → sending to \(r.storedSessionID.prefix(12))")
                     let before = Self.errorRows(of: chat)
-                    let left = await chat.send(text)
+                    let left = await chat.send(text, within: sending)
                     switch left {
                     case nil: break
                     case .prefill(let words)?: chat.putBack(UnsentWords(words))
