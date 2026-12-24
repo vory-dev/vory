@@ -81,6 +81,19 @@ public enum RelayWire {
         path.hasPrefix("/api/") && !path.contains("..") && !path.contains("://")
     }
 
+    /// Whether this would change a chat. The Watch only reads them, and what isn't done to a Bot Chat is asked about where
+    /// the change is made (#725), which a call handed on here would go past. Read as the gateway reads a path.
+    public static func changesAChat(_ r: RelayedRequest) -> Bool {
+        if ["GET", "HEAD"].contains(r.method.uppercased()) { return false }
+        guard let path = r.path.removingPercentEncoding else { return true }
+        let parts = path.lowercased().split { "/?#".contains($0) }.filter { $0 != "." }
+        return parts.contains("..") || parts.starts(with: ["api", "sessions"])
+    }
+
+    /// The answer to such a call. It isn't `unavailable`: the Watch would try its own way to the gateway then.
+    public static let chatStays = RelayedResponse(status: 403, contentType: "application/json",
+                                                  body: Data(#"{"detail": "A chat can't be changed from the Watch. Use your iPhone."}"#.utf8))
+
     public static func compress(_ d: Data) -> Data {
         guard !d.isEmpty, let z = try? (d as NSData).compressed(using: .lzfse) as Data else { return Data() }
         return z

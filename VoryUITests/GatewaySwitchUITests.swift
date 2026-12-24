@@ -547,6 +547,103 @@ final class GatewaySwitchUITests: XCTestCase {
         XCTAssertFalse(still, "the question about the first gateway's bot is still there")
     }
 
+    // MARK: Chats
+
+    /// A chat both mocks have, under one id: what one gateway's list asks about can be done on the other.
+    private static let chat = (title: "Rewrite the nightly export job", id: "20260921_093355_d4e5f6")
+
+    /// Whether a mock still has the chat; nil when it didn't say.
+    private func hasTheChat(_ base: String) -> Bool? {
+        ((ask(base, "GET", "/api/sessions?limit=100") as? [String: Any])?["sessions"] as? [[String: Any]])?.contains { $0["id"] as? String == Self.chat.id }
+    }
+    /// The menu of the chat's row on Chats, and one of its items tapped.
+    private func inTheChatsMenu(_ item: String) throws {
+        try tapTab("chats", title: "Chats"); pause(2)
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND NOT (identifier BEGINSWITH 'chat.')", Self.chat.title)).firstMatch
+        guard row.waitForExistence(timeout: 20), bringClear(row, "the chat") else { throw XCTSkip("NOT TESTED: the chat's row can't be reached") }
+        row.press(forDuration: 1.2); pause(1.5)
+        let button = app.buttons.matching(NSPredicate(format: "label == %@", item)).firstMatch
+        guard button.waitForExistence(timeout: 5), button.isHittable else { throw XCTSkip("NOT TESTED: no \(item) in the row's menu") }
+        button.tap(); pause(1.5)
+    }
+
+    /// The question before a chat is deleted is about one of the first gateway's. The second has a chat with that id too (#1006).
+    func testAQuestionToDeleteAChatLeavesWithItsGateway() throws {
+        try launch(["-vory-demo-switch-on-return", Self.second])
+        guard hasTheChat(one) == true, hasTheChat(two) == true else { throw XCTSkip("NOT TESTED: the mocks don't both have the chat") }
+        try addTheSecond()
+        try inTheChatsMenu("Delete")
+        let question = app.alerts["Delete chat?"].firstMatch
+        guard question.waitForExistence(timeout: 5) else { throw XCTSkip("NOT TESTED: Delete didn't ask") }
+        try switchFromOutside()
+        let still = question.exists
+        if still { question.buttons["Delete"].firstMatch.tap(); pause(5) }
+        guard let first = hasTheChat(one), let second = hasTheChat(two) else { throw XCTSkip("NOT TESTED: a mock didn't list its chats") }
+        print("GATEWAY after the switch the chat's question \(still ? "is still there, and was answered with Delete" : "is gone"); the chat is on \(Self.first) \(first), on \(Self.second) \(second)")
+        continueAfterFailure = true
+        XCTAssertTrue(first && second, "a chat was deleted on a gateway the question wasn't about")
+        XCTAssertFalse(still, "the question about the first gateway's chat is still there")
+    }
+
+    /// Chats chosen on the first gateway aren't chosen on the second, where Select's actions would take the chats of their ids.
+    func testTheChosenChatsLeaveWithTheirGateway() throws {
+        try launch(["-vory-demo-switch-on-return", Self.second])
+        try addTheSecond()
+        try inTheChatsMenu("Select")
+        let done = app.buttons["chats.select.done"].firstMatch
+        let count = app.descendants(matching: .any).matching(NSPredicate(format: "label == '1 Selected' OR identifier == '1 Selected'")).firstMatch
+        guard done.waitForExistence(timeout: 5), count.exists else { throw XCTSkip("NOT TESTED: the chat wasn't chosen and counted") }
+        try switchFromOutside()
+        let selecting = done.exists, counted = count.exists
+        print("GATEWAY after the switch Select is \(selecting ? "still on" : "off"), the first gateway's chat \(counted ? "still counted" : "not counted")")
+        XCTAssertFalse(selecting || counted, "what was chosen on the first gateway is still chosen on the second")
+    }
+
+    /// Chats chosen from one bot's list aren't chosen on another's, where they can't be seen. The other bot is picked by a tap on
+    /// it on Home: with Select on, the list's own bar has no bot to pick, and a chat opened by a link leaves the list as it is.
+    func testTheChosenChatsLeaveWithTheirBot() throws {
+        try launch(["-chats.allBots", "<false/>"], tabs: "dashboard,chats,bots,settings")
+        // Without this the mock gives every bot the same chats, and the list couldn't show whose it is.
+        guard ask(one, "POST", "/api/_mock/bot-faults", ["own": true]) != nil else { throw XCTSkip("NOT TESTED: the mock didn't take its settings") }
+        // Opened under the work bot, this chat is that bot's from here on: the one row on its list.
+        app.open(try XCTUnwrap(URL(string: "vory://chat/20260921_154212_a1b2c3?profile=work"))); pause(6)
+        let pill = any("chat.titlePill"), list = any("chats.profile")
+        guard pill.waitForExistence(timeout: 10), pill.label.contains("Disk cleanup") else { throw XCTSkip("NOT TESTED: the link didn't open its chat") }
+        // On an iPad the list stands beside the chat.
+        if !list.exists || !list.isHittable { try back() }
+
+        try inTheChatsMenu("Select")
+        let done = app.buttons["chats.select.done"].firstMatch
+        let count = app.descendants(matching: .any).matching(NSPredicate(format: "label == '1 Selected' OR identifier == '1 Selected'")).firstMatch
+        guard done.waitForExistence(timeout: 5), count.exists else { throw XCTSkip("NOT TESTED: the chat wasn't chosen and counted") }
+        let home = try XCTUnwrap(URL(string: "vory://home"))
+        // The control: leaving for Home and coming back by the tab leaves Select on, so it's the other bot that ends it.
+        app.open(home)
+        guard any("home.heading").waitForExistence(timeout: 15) else { throw XCTSkip("NOT TESTED: the link didn't lead to Home") }
+        try tapTab("chats", title: "Chats"); pause(2)
+        guard done.exists, count.exists else { throw XCTSkip("NOT TESTED: Select ended with the way to Home and back: Done there \(done.exists), counted \(count.exists)") }
+        app.open(home); pause(2)
+        let bot = app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] 'work, ' OR label BEGINSWITH[c] 'work: '")).firstMatch
+        guard bot.waitForExistence(timeout: 15), bringClear(bot, "the work bot on Home") else { throw XCTSkip("NOT TESTED: the work bot can't be tapped on Home") }
+        bot.tap()
+        // Its list has the chat opened under it, and not the chosen one. A row's words begin with its chat's title. An open chat's
+        // own title begins with the bot.
+        func row(_ title: String) -> XCUIElement { app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] %@", title)).firstMatch }
+        let theirs = row("Disk cleanup on the log host"), chosen = row(Self.chat.title)
+        guard wait(15, for: { theirs.exists && theirs.isHittable && !chosen.exists }) else {
+            throw XCTSkip("NOT TESTED: the list didn't come to the work bot's chats: its own there \(theirs.exists), the other bot's there \(chosen.exists)")
+        }
+        let selecting = done.exists, counted = count.exists
+        let was = "Select was \(selecting ? "still on" : "off"), the other bot's chat \(counted ? "still counted" : "not counted")"
+        // The list's bar names its bot only once Select is off.
+        if selecting { done.tap(); pause(2) }
+        guard list.waitForExistence(timeout: 10), list.label.lowercased().hasSuffix(": work") else {
+            throw XCTSkip("NOT TESTED: the work bot isn't the one in use (\(list.exists ? list.label : "no bot shown")). \(was)")
+        }
+        print("GATEWAY with the bot in use '\(list.label)', \(was)")
+        XCTAssertFalse(selecting || counted, "what was chosen from one bot's chats is still chosen on another bot's list")
+    }
+
     // MARK: The Companion
 
     /// The Companion's page, once it has read the gateway.

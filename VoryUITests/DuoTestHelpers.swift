@@ -261,6 +261,32 @@ enum DuoTestHelpers {
         return labels
     }
 
+    /// The demo asks for notifications on its first message (#501), and XCTest taps Allow on a question no test answers.
+    /// For a class that sends there: "Don't Allow", at the first touch the question is in the way of. Any other alert is
+    /// left as it was.
+    static func declineNotificationsAtATouch(in test: XCTestCase) {
+        _ = test.addUIInterruptionMonitor(withDescription: "The notification question") { declineNotifications($0, "at a touch") }
+    }
+
+    /// The same at once and with no wait, for a test with no touch after its send.
+    static func declineNotificationsIfAsked(_ tag: String) {
+        let alert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
+        if alert.exists { _ = declineNotifications(alert, tag) }
+    }
+
+    /// Prints DECLINED only once the question is gone. True when Don't Allow was tapped, even if the question stayed: a
+    /// false hands it to XCTest, which taps Allow.
+    private static func declineNotifications(_ alert: XCUIElement, _ tag: String) -> Bool {
+        let label = alert.label
+        guard label.localizedCaseInsensitiveContains("Notification") else { return false }
+        let deny = alert.buttons.matching(NSPredicate(format: "label == \"Don't Allow\" OR label == \"Don’t Allow\"")).firstMatch
+        guard deny.exists else { print("NOTIFICATIONS NOT DECLINED \(tag): no Don't Allow on '\(label)'"); return false }
+        deny.tap()
+        let gone = alert.waitForNonExistence(timeout: 2)
+        print(gone ? "NOTIFICATIONS DECLINED \(tag): '\(label)'" : "NOTIFICATIONS NOT DECLINED \(tag): still up 2 s after the tap, '\(label)'")
+        return true
+    }
+
     /// Takes a picture and prints what is in front (navigation titles, top headings, and any alerts)
     /// before a test skips or fails.
     static func captureFailureDiagnostics(_ test: XCTestCase, tag: String, app: XCUIApplication) {

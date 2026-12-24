@@ -149,7 +149,7 @@ import Testing
 
     /// Signed in again while the chat is being made, and the default bot is in front on the new connection: the chat is opened
     /// with the bot it was made with. The gateway can't say whose it is, since nothing was said in it yet. It's asked only once
-    /// it has no bot of that name any more.
+    /// it has no bot of that name any more. Then nobody has the chat, and it isn't opened with the one that's only in front (#991).
     @Test(arguments: [true, false]) func aChatIsOpenedAgainWithItsOwnBot(stillThere: Bool) async throws {
         try await onAPath { starts, _, runtime, gateway in
             let (again, its) = try await ChatsPage.gateway("first", as: runtime.connection)
@@ -165,10 +165,17 @@ import Testing
             try #require(again.selectedProfile == "home")
             let new = Task { try await start.chat(for: route, on: again) }
             gateway.release()
-            let first = try await old.value, second = try await new.value
+            let first = try await old.value
+            guard stillThere else {
+                await #expect(throws: GatewayRuntime.NoOwner.self) { try await new.value }
+                #expect(its.count("session.resume") == 0 && its.made == 0, "opened with another bot")
+                await again.stop()
+                return
+            }
+            let second = try await new.value
             #expect(second.runtime === again && second.storedID == first.storedID)
             for _ in 0..<100 where its.count("session.resume") == 0 { try await Task.sleep(for: .milliseconds(20)) }
-            #expect(Set(its.bots(of: "session.resume")) == [stillThere ? "work" : "home"], "opened with another bot")
+            #expect(Set(its.bots(of: "session.resume")) == ["work"], "opened with another bot")
             #expect(its.made == 0)
             await again.stop()
         }

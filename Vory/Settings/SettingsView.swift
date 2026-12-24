@@ -417,7 +417,7 @@ struct BotsSettingsView: View {
                     }
                     .onChange(of: defaultProfile) { _, _ in rt.returnToDefaultProfile() }
                 } footer: {
-                    Text("The bot the app comes back to: on launch, and after a chat with another bot. Chats from other bots still open; the selection just does not stay on them. Follow the gateway keeps whatever bot is active there.")
+                    Text("The bot the app comes back to: on launch, and after a chat with another bot. Chats from other bots still open; the selection just does not stay on them. When Vory opens, a chat list that shows one bot starts with this one. After that it stays on the bot you pick there. Follow the gateway keeps whatever bot is active there.")
                 }
             }
             #if os(iOS)
@@ -765,7 +765,7 @@ struct AppearanceView: View {
                 Toggle("Close keyboard after sending", isOn: $closeKeyboardAfterSend)
                     .accessibilityIdentifier("settings.closeKeyboardAfterSend")
             } header: { Text("Composer") } footer: {
-                Text("Return key sends: off, the on-screen keyboard's Return adds a line, as in Messages, and the arrow sends; on, Return sends. A hardware keyboard keeps its own rules either way: Return sends (or steers the reply in progress), Shift-Return queues the message behind it, Option-Return adds a line, and ⌘-Return sends too. Close keyboard after sending: on, the keyboard goes down when a message goes; off, it stays up for the next one; with a hardware keyboard attached the caret stays in the field either way. A tap in the chat closes it either way.")
+                Text("Return key sends: off, the on-screen keyboard's Return adds a line, as in Messages, and the arrow sends; on, Return sends. A hardware keyboard keeps its own rules either way: Return sends (or steers the reply in progress), Option-Return queues the message behind it, or sends it when no reply is running, Shift-Return adds a line, and ⌘-Return sends too. Close keyboard after sending: on, the keyboard goes down when a message goes; off, it stays up for the next one; with a hardware keyboard attached the caret stays in the field either way. A tap in the chat closes it either way.")
             }
             if !StockBars.usesMore(isDuo: model.isDuo) {
                 Section {

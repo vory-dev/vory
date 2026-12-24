@@ -17,6 +17,8 @@ import Testing
         private var block: (@Sendable (Bool) -> Void)?
         /// Signalled when the first call returns: the time is given back.
         let returned = DispatchSemaphore(value: 0)
+        /// Signalled when the time's end has been answered.
+        let ended = DispatchSemaphore(value: 0)
 
         var start: BackgroundTime.Start {
             { [self] _, block in
@@ -31,7 +33,7 @@ import Testing
         /// The system saying the time is up, from another queue.
         func expire() {
             let b = lock.withLock { block }
-            DispatchQueue.global().async { b?(true) }
+            DispatchQueue.global().async { b?(true); self.ended.signal() }
         }
     }
 

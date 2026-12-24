@@ -6,7 +6,9 @@ import XCTest
 /// VoiceOver's touch-to-explore makes: a thread element whose frame runs up under the header
 /// (the last reply of a long chat does) and wins it there means a finger on Back hears the
 /// message behind it. 1.4 (8)'s per-message groups did that to all three circles.
-/// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set (the mock gateway).
+/// Buttons with nothing behind them would show nothing, so a message must be read behind the header first.
+/// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set (the mock gateway) and HERMES_E2E_BUNDLE names the copy of the
+/// app to drive, which has the gateway from its launch.
 @MainActor
 final class HeaderHittableUITests: XCTestCase {
     private var app: XCUIApplication!
@@ -17,9 +19,15 @@ final class HeaderHittableUITests: XCTestCase {
     }()
 
     override func setUpWithError() throws {
+        let e = ProcessInfo.processInfo.environment
+        guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty, !token.isEmpty,
+              let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty else {
+            throw XCTSkip("NOT TESTED: needs the mock (HERMES_E2E_URL / TOKEN / BUNDLE)")
+        }
         continueAfterFailure = true
-        app = XCUIApplication()
-        app.launchArguments = ["-launchTab", "chats"]
+        app = XCUIApplication(bundleIdentifier: bundle)
+        app.launchArguments = ["-vory-demo-gateway", url, token, "Workshop", "-companionPromptShown", "YES", "-launchTab", "chats",
+                               "-restore.openChat", "none"]
         app.launch()
     }
 
@@ -30,52 +38,10 @@ final class HeaderHittableUITests: XCTestCase {
         print("CHAT-SHOT \(shotDir.appendingPathComponent("\(name).png").path)")
     }
 
-    private var env: (String, String)? {
-        let e = ProcessInfo.processInfo.environment
-        guard let u = e["HERMES_E2E_URL"], let t = e["HERMES_E2E_TOKEN"], !u.isEmpty, !t.isEmpty else { return nil }
-        return (u, t)
-    }
-
-    @discardableResult
-    private func scrollUntilVisible(_ element: XCUIElement, swipes: Int = 6) -> Bool {
-        for _ in 0..<swipes {
-            if element.exists && element.isHittable { return true }
-            app.swipeUp(velocity: .slow)
-        }
-        return element.exists
-    }
-
-    private func dismissKeyboard() {
-        if app.keyboards.buttons["Return"].firstMatch.exists { app.keyboards.buttons["Return"].firstMatch.tap() }
-        else if app.keyboards.buttons["return"].firstMatch.exists { app.keyboards.buttons["return"].firstMatch.tap() }
-    }
-
-    private func connectIfNeeded(url: String, token: String) {
-        let start = app.buttons["onboarding.getStarted"].firstMatch
-        let skip = app.buttons["onboarding.skip"].firstMatch
-        let add = app.buttons["onboarding.addGateway"].firstMatch
-        guard start.waitForExistence(timeout: 40) || skip.exists || add.exists else { return }
-        if start.exists { start.tap() }
-        if skip.waitForExistence(timeout: 10) { skip.tap() }
-        XCTAssertTrue(add.waitForExistence(timeout: 10))
-        add.tap()
-        let name = app.textFields["gateway.name"].firstMatch
-        XCTAssertTrue(name.waitForExistence(timeout: 10))
-        name.tap(); name.typeText("Workshop")
-        let urlField = app.textFields["gateway.url"].firstMatch
-        urlField.tap(); urlField.typeText(url)
-        let tokenField = app.secureTextFields["gateway.sessionToken"].firstMatch
-        XCTAssertTrue(tokenField.waitForExistence(timeout: 5))
-        tokenField.tap(); tokenField.typeText(token)
-        dismissKeyboard()
-        let test = app.buttons["gateway.test"].firstMatch
-        XCTAssertTrue(scrollUntilVisible(test), "Test Connection button never came into view")
-        test.tap()
-        let wsResult = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'gateway.ready received'")).firstMatch
-        let deadline = Date().addingTimeInterval(60)
-        while !wsResult.exists, Date() < deadline { app.swipeUp(velocity: .slow); _ = wsResult.waitForExistence(timeout: 2) }
-        XCTAssertTrue(wsResult.exists, "WebSocket leg did not pass")
-        app.buttons["gateway.save"].firstMatch.tap()
+    /// The message behind the header, at the height of the header's middle, where its buttons are; nil when there is none.
+    private func rowBehind(_ header: CGRect) -> XCUIElement? {
+        app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'thread.row.'")).allElementsBoundByIndex
+            .first { $0.exists && $0.frame.minY < header.midY && $0.frame.maxY > header.midY && $0.frame.intersects(header) }
     }
 
     /// Hittable within a few seconds: the header pops in and the thread lands at its end first.
@@ -89,12 +55,10 @@ final class HeaderHittableUITests: XCTestCase {
     }
 
     func testHeaderButtonsAreHittableOverALongThread() throws {
-        guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
-        connectIfNeeded(url: url, token: token)
-        let w = app.windows.firstMatch.frame
-        print("POSE HeaderHittableUITests window \(Int(w.width))x\(Int(w.height))")
         let text = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup'")).firstMatch
         XCTAssertTrue(text.waitForExistence(timeout: 40), "the chat list never showed the mock's chats")
+        let w = app.windows.firstMatch.frame
+        print("POSE HeaderHittableUITests window \(Int(w.width))x\(Int(w.height))")
         // Every tab stays mounted, so the Home page's "Since you were here" carries the same
         // title out of sight: the hittable match is the list's row.
         let candidates = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup'")).allElementsBoundByIndex
@@ -109,6 +73,17 @@ final class HeaderHittableUITests: XCTestCase {
         XCTAssertTrue(lastReply.waitForExistence(timeout: 30), "the thread never showed the chat's history")
         // Past "Syncing…" and landed at the end.
         sleep(3)
+        // The end of the thread can have a gap between two messages there: a short drag or two moves one behind the header.
+        guard let header = app.chatHeaderFrame(timeout: 5) else { throw XCTSkip("NOT TESTED: the chat's header wasn't read") }
+        var behind = rowBehind(header)
+        for _ in 0..<4 where behind == nil {
+            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.5))
+            from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 60)))
+            sleep(1)
+            behind = rowBehind(header)
+        }
+        guard let behind else { throw XCTSkip("NOT TESTED: no message runs behind the header at \(header)") }
+        print("HEADER-HITTABLE behind \(behind.identifier) \(behind.frame) header \(header)")
         shot("header-hittable-1-chat")
         print("AX-TREE-BEGIN\n\(app.debugDescription)\nAX-TREE-END")
 

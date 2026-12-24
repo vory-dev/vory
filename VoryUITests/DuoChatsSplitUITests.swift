@@ -55,6 +55,12 @@ final class DuoChatsSplitUITests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(seconds))
     }
 
+    /// On the screen: one that has gone can still exist, below the window.
+    private var keyboardIsUp: Bool {
+        let keys = app.keyboards.firstMatch
+        return keys.exists && !keys.frame.isEmpty && keys.frame.minY < app.windows.firstMatch.frame.maxY - 20
+    }
+
     private func byID(_ id: String) -> XCUIElement {
         app.descendants(matching: .any).matching(identifier: id).firstMatch
     }
@@ -80,7 +86,13 @@ final class DuoChatsSplitUITests: XCTestCase {
         return CGRect(x: nums[0], y: nums[1], width: nums[2], height: nums[3])
     }
 
-    private func launchDemo(look: String, probes: Bool, tab: String = "chats") {
+    /// The reply bar's and the page's bottom inset's moves so far, by the app's own notes (`-vory-thread-notes`).
+    private func barMoves() -> [String] {
+        (elementText("debug.chatpath") ?? "").split(separator: "\n").map(String.init)
+            .filter { $0.contains(" dock ") || $0.contains(" page ") || $0.contains(" refused ") }
+    }
+
+    private func launchDemo(look: String, probes: Bool, tab: String = "chats", moves: Bool = false) {
         let env = ProcessInfo.processInfo.environment
         let bundle = (env["HERMES_E2E_BUNDLE"] ?? env["VORY_E2E_BUNDLE"]).flatMap { $0.isEmpty ? nil : $0 }
         app = bundle.map { XCUIApplication(bundleIdentifier: $0) } ?? XCUIApplication()
@@ -98,6 +110,7 @@ final class DuoChatsSplitUITests: XCTestCase {
         if probes {
             args += ["-vory-geometry-probe", "-vory-path-probe"]
         }
+        if moves { args.append("-vory-thread-notes") }
         app.launchArguments = args
         app.launch()
     }
@@ -304,7 +317,7 @@ final class DuoChatsSplitUITests: XCTestCase {
             XCTAssertEqual(geo.split, "yes", "upright-\(look): expected the split")
             XCTAssertEqual(geo.columns, "detailOnly", "upright-\(look): the list must stay away from a chat a link opened")
             XCTAssertFalse(anyRowHittable(packing), "upright-\(look): the list stands over the chat")
-            XCTAssertTrue(tabs.isEmpty, "upright-\(look): the tab bar must stay away over a chat a link opened (saw \(tabs))")
+            XCTAssertFalse(tabs.isEmpty, "upright-\(look): the tab bar must stay under a chat a link opened")
         }
         let show = app.buttons["Show Sidebar"].firstMatch
         guard becomesHittable(show) else {
@@ -322,14 +335,13 @@ final class DuoChatsSplitUITests: XCTestCase {
 
     // MARK: - 3b. A Link From an Open Home Chat Into Upright Chats
 
-    /// Open Duo upright with a chat already open on Home (hiding the tab bar via `DuoTabBarHider`),
-    /// then a link opens a chat in Chats' detail column (where `DuoTabBarHider` is off): asserts one reading
-    /// taken just before the link shows no tabs, then, once the link has been opened, samples with
+    /// Open Duo upright with a chat already open on Home, then a link opens a chat in Chats' detail column: asserts one
+    /// reading taken just before the link shows the tabs, then, once the link has been opened, samples with
     /// single-snapshot reads for 3 s, prints the actual achieved period and first reading time, verifies the
-    /// linked chat itself opened, and asserts the tabs stay hidden at every reading. Any reading with tabs
+    /// linked chat itself opened, and asserts the tabs are there at every reading. Any reading without tabs
     /// fails, even when too few readings came; with none, too few readings or a slowest gap over
     /// `samplerSlowestGapLimitMs` is NOT TESTED.
-    func testUprightLinkFromOpenHomeChatKeepsTabsAway() throws {
+    func testUprightLinkFromOpenHomeChatKeepsTabs() throws {
         let look = ProcessInfo.processInfo.environment["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"
         launchDemo(look: look, probes: true, tab: "dashboard")
         defer { app.terminate() }
@@ -386,12 +398,9 @@ final class DuoChatsSplitUITests: XCTestCase {
         pause(1.0)
         DuoTestHelpers.capturePicture(self, name: "duo-split-home-link-before-\(look)", app: app)
         let beforeTabs = visibleTabButtons()
-        guard beforeTabs.isEmpty else {
-            XCTFail("NOT TESTED: tab bar was not hidden over Home's open chat before link (saw \(beforeTabs))")
-            return
-        }
+        XCTAssertFalse(beforeTabs.isEmpty, "upright-\(look): tab bar must stay under Home's open chat")
 
-        // One reading just before the link (asserted: no tabs), then single-snapshot reads for 3 s once it is opened.
+        // One reading just before the link (asserted: tabs), then single-snapshot reads for 3 s once it is opened.
         let packingPredicate = NSPredicate(format: "label CONTAINS[c] 'Packing list'")
         let packingPill = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == 'chat.titlePill' AND label CONTAINS[c] 'Packing list'"))
@@ -437,7 +446,7 @@ final class DuoChatsSplitUITests: XCTestCase {
             Double(preTick.tabBarFrame.width), Double(preTick.tabBarFrame.height),
             preTick.tabShown ? "yes" : "no", preTick.tabs.joined(separator: ",")
         ))
-        XCTAssertFalse(preTick.tabShown, "upright-\(look): the reading just before the link showed tabs over Home's open chat (tabs=\(preTick.tabs) frame=\(preTick.tabBarFrame))")
+        XCTAssertTrue(preTick.tabShown, "upright-\(look): the reading just before the link showed no tabs under Home's open chat (frame=\(preTick.tabBarFrame))")
 
         let actionStart = Date()
         app.open(URL(string: "vory://chat/20261014_081500_sprout?profile=default")!)
@@ -478,11 +487,11 @@ final class DuoChatsSplitUITests: XCTestCase {
         }
 
         DuoTestHelpers.capturePicture(self, name: "duo-split-home-link-after-\(look)", app: app)
-        // Any reading that showed tabs fails, whatever else came: too few readings or slow gaps can't make it NOT TESTED.
-        let shownTicks = ticks.filter(\.tabShown)
-        XCTAssertEqual(shownTicks.count, 0, "upright-\(look): tabs appeared on \(shownTicks.count) of \(ticks.count) readings after the link from Home's open chat, first at t=\(shownTicks.first.map { String(format: "%.3fs", $0.t) } ?? "-") (tabs=\(shownTicks.first?.tabs ?? []))")
+        // Any reading without tabs fails, whatever else came: too few readings or slow gaps can't make it NOT TESTED.
+        let bareTicks = ticks.filter { !$0.tabShown }
+        XCTAssertEqual(bareTicks.count, 0, "upright-\(look): the tabs were away on \(bareTicks.count) of \(ticks.count) readings after the link from Home's open chat, first at t=\(bareTicks.first.map { String(format: "%.3fs", $0.t) } ?? "-")")
         guard ticks.count >= Self.minimumSamplerReadings, let first = ticks.first, let last = ticks.last else {
-            guard shownTicks.isEmpty else { return }
+            guard bareTicks.isEmpty else { return }
             throw XCTSkip("NOT TESTED: too few readings after opening link (\(ticks.count) < \(Self.minimumSamplerReadings))")
         }
         let gaps = zip(ticks, ticks.dropFirst()).map { $1.t - $0.t }
@@ -492,7 +501,7 @@ final class DuoChatsSplitUITests: XCTestCase {
             format: "DUO_SPLIT HOME_LINK_TIMING upright-%@ openReturned=%.3fs firstReading=%.3fs (postReturn=%.3fs) readings=%d achievedPeriodMean=%dms achievedPeriodMax=%dms",
             look, openReturned, first.t, max(0, first.t - openReturned), ticks.count, meanMs, maxMs
         ))
-        if shownTicks.isEmpty, maxMs > Self.samplerSlowestGapLimitMs {
+        if bareTicks.isEmpty, maxMs > Self.samplerSlowestGapLimitMs {
             throw XCTSkip("NOT TESTED: the slowest gap between readings was \(maxMs) ms, over the \(Self.samplerSlowestGapLimitMs) ms limit, so a shorter flash could fall between two readings")
         }
         print(String(
@@ -505,13 +514,20 @@ final class DuoChatsSplitUITests: XCTestCase {
             XCTFail("NOT TESTED: link did not open 'Packing list' in Chats within 3 s (soilPill=\(soilPill.exists))")
             return
         }
+        // With a hardware keyboard, which the simulator can have from the Mac, the linked chat may take the cursor while it
+        // loads. The keyboard covers the tabs then, so it goes first.
+        if keyboardIsUp {
+            print("DUO_SPLIT HOME_LINK_KEYBOARD upright-\(look) | up after the link, swiped away")
+            app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.28))
+                .press(forDuration: 0.05, thenDragTo: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.80)))
+            pause(1.5)
+            guard !keyboardIsUp else { return XCTFail("NOT TESTED: the keyboard stayed over the tabs") }
+        }
         let settledLiveTabs = visibleTabButtons()
         let geo = readGeometrySplitState()
-        print("DUO_SPLIT HOME_LINK_SUMMARY upright-\(look) samples=\(ticks.count) tabShownCount=\(shownTicks.count) firstShown=\(first.tabShown) lastShown=\(last.tabShown) liveTabs=\(settledLiveTabs) columns=\(geo.columns ?? "?") path=\(pathCount() ?? "?")")
+        print("DUO_SPLIT HOME_LINK_SUMMARY upright-\(look) samples=\(ticks.count) tabsAwayCount=\(bareTicks.count) firstShown=\(first.tabShown) lastShown=\(last.tabShown) liveTabs=\(settledLiveTabs) columns=\(geo.columns ?? "?") path=\(pathCount() ?? "?")")
 
-        XCTAssertFalse(first.tabShown, "upright-\(look): tabs appeared at first reading t=\(String(format: "%.3fs", first.t)) after link from Home's open chat (tabs=\(first.tabs) frame=\(first.tabBarFrame))")
-        XCTAssertFalse(last.tabShown, "upright-\(look): tabs were visible at end of 3 s window after link from Home's open chat (tabs=\(last.tabs) frame=\(last.tabBarFrame))")
-        XCTAssertTrue(settledLiveTabs.isEmpty, "upright-\(look): live tabs check saw visible tabs over linked chat: \(settledLiveTabs)")
+        XCTAssertFalse(settledLiveTabs.isEmpty, "upright-\(look): live tabs check saw no tabs under the linked chat")
         XCTAssertEqual(geo.columns, "detailOnly", "upright-\(look): list must stay away over linked chat")
         XCTAssertFalse(anyRowHittable(packingPredicate), "upright-\(look): list row stands over linked chat")
     }
@@ -519,11 +535,11 @@ final class DuoChatsSplitUITests: XCTestCase {
     // MARK: - 4. Turn From Side to Upright With a Chat Open
 
     /// Open Duo on its side with a chat open, turned upright by the runner (a rotate cue): the chat stays at count 1,
-    /// the list stays away, and the tab bar stays hidden over the open upright chat. A second rotate cue turns it back
+    /// the list stays away, and the tab bar is under the open upright chat. A second rotate cue turns it back
     /// on its side.
-    func testTurnFromSideToUprightHidesTabBarOverOpenChat() throws {
+    func testTurnFromSideToUprightKeepsTabBarUnderOpenChat() throws {
         let look = ProcessInfo.processInfo.environment["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"
-        launchDemo(look: look, probes: true)
+        launchDemo(look: look, probes: true, moves: true)
         defer { app.terminate() }
 
         let packing = NSPredicate(format: "label CONTAINS[c] 'Packing list'")
@@ -556,6 +572,8 @@ final class DuoChatsSplitUITests: XCTestCase {
         XCTAssertEqual(pathCount(), "count 1", "open-side-\(look): expected count 1 before turn")
         DuoTestHelpers.capturePicture(self, name: "duo-split-turn-side-\(look)", app: app)
 
+        let sideGap = Double(app.windows.firstMatch.frame.maxY - byID("chat.dock").frame.maxY)
+        let movesOnSide = barMoves()
         cue("rotate")
         let turnDeadline = Date().addingTimeInterval(60)
         var reachedUpright = false
@@ -576,20 +594,22 @@ final class DuoChatsSplitUITests: XCTestCase {
 
         let geo = readGeometrySplitState()
         let tabs = visibleTabButtons()
+        print("DUO_SPLIT TURN-MOVES-\(look) | \(barMoves().filter { !movesOnSide.contains($0) })")
         print("DUO_SPLIT TURN upright-\(look) | columns=\(geo.columns ?? "?") path=\(pathCount() ?? "?") list=\(anyRowHittable(packing)) tabs=\(tabs)")
         XCTAssertEqual(pathCount(), "count 1", "turn-upright-\(look): chat must stay at count 1 after turning from side")
         XCTAssertTrue(packingPill.exists, "turn-upright-\(look): open chat pill disappeared after turning from side")
         XCTAssertEqual(geo.columns, "detailOnly", "turn-upright-\(look): list must stay away after turning from side")
         XCTAssertFalse(anyRowHittable(packing), "turn-upright-\(look): list row stands over the open chat after turn")
-        XCTAssertTrue(tabs.isEmpty, "turn-upright-\(look): tab bar must stay away over open chat after turning from side (saw \(tabs))")
+        XCTAssertFalse(tabs.isEmpty, "turn-upright-\(look): tab bar must be under the open chat after turning from side")
+        XCTAssertEqual(Double(app.tabBars.firstMatch.frame.minY - byID("chat.dock").frame.maxY), 8, accuracy: 1.5,
+                       "turn-upright-\(look): the reply bar's gap above the tab bar after turning from side")
 
         let show = app.buttons["Show Sidebar"].firstMatch
         XCTAssertTrue(becomesHittable(show, timeout: 6), "turn-upright-\(look): Show Sidebar must be reachable after turn")
-        // Control on upright: opening the sidebar overlay restores the bottom tab bar, proving visibleTabButtons() sees it.
+        // The tab bar stays with the list over the chat as well.
         show.tap()
         pause(1.2)
-        let uprightControlTabs = visibleTabButtons()
-        XCTAssertFalse(uprightControlTabs.isEmpty, "turn-upright-\(look): control failed — tabs check did not see restored upright tab bar after Show Sidebar")
+        XCTAssertFalse(visibleTabButtons().isEmpty, "turn-upright-\(look): tab bar must stay with the list over the chat")
 
         cue("rotate")
         let backDeadline = Date().addingTimeInterval(60)
@@ -607,16 +627,20 @@ final class DuoChatsSplitUITests: XCTestCase {
         guard backOnSide else {
             throw XCTSkip("NOT TESTED: turn back to the side did not take (window \(Int(backWin.width))x\(Int(backWin.height)))")
         }
+        pause(1.5)
+        let backGap = Double(app.windows.firstMatch.frame.maxY - byID("chat.dock").frame.maxY)
+        print("DUO_SPLIT TURN-BACK-GAP \(look) | reply bar \(backGap) pt above the window's bottom, \(sideGap) before the turn")
+        XCTAssertEqual(backGap, sideGap, accuracy: 1.5, "turn-back-\(look): the reply bar isn't down again on the side")
     }
 
     // MARK: - 5. Fold and Reopen With a Chat Open
 
     /// Open Duo with a chat open, folded to closed and reopened (the runner presses on the cue line printed beside each
     /// READY line):
-    /// the chat stays open throughout and the tab bar stays hidden when closed and when upright.
-    func testFoldAndReopenKeepsChatAndHidesTabBar() throws {
+    /// the chat stays open throughout, the tabs are away when closed, and the tab bar is under the chat when upright.
+    func testFoldAndReopenKeepsChatAndTabBar() throws {
         let look = ProcessInfo.processInfo.environment["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"
-        launchDemo(look: look, probes: true)
+        launchDemo(look: look, probes: true, moves: true)
         defer { app.terminate() }
 
         let packing = NSPredicate(format: "label CONTAINS[c] 'Packing list'")
@@ -652,7 +676,7 @@ final class DuoChatsSplitUITests: XCTestCase {
         pause(1.0)
         XCTAssertEqual(pathCount(), "count 1", "fold-open-\(look): expected count 1 before fold")
         if startPose == .openUpright {
-            XCTAssertTrue(visibleTabButtons().isEmpty, "fold-open-\(look): tab bar must hide over upright open chat before fold")
+            XCTAssertFalse(visibleTabButtons().isEmpty, "fold-open-\(look): tab bar must stay under the upright open chat before fold")
         }
         DuoTestHelpers.capturePicture(self, name: "duo-split-fold-before-\(look)", app: app)
 
@@ -682,6 +706,12 @@ final class DuoChatsSplitUITests: XCTestCase {
         XCTAssertFalse(byID("chat.back").exists, "fold-closed-\(look): custom chat.back must not appear")
         XCTAssertTrue(closedTabs.isEmpty, "fold-closed-\(look): tabs (tab bar or side strip) must stay hidden over chat when closed (saw \(closedTabs))")
 
+        // Folded, nothing of the open Duo's tab bar is kept free under the reply bar.
+        let foldedGap = Double(app.windows.firstMatch.frame.maxY - byID("chat.dock").frame.maxY)
+        print("DUO_SPLIT FOLD closed-\(look) | reply bar \(foldedGap) pt above the window's bottom")
+        XCTAssertLessThan(foldedGap, 34, "fold-closed-\(look): the reply bar stands too high when closed")
+
+        let movesFolded = barMoves()
         print("DUO_SPLIT REOPEN-READY-\(look)")
         fflush(nil)
         cue("open")
@@ -701,6 +731,8 @@ final class DuoChatsSplitUITests: XCTestCase {
         pause(1.5)
         DuoTestHelpers.capturePicture(self, name: "duo-split-fold-reopened-\(look)", app: app)
         let reopenWin = app.windows.firstMatch.frame
+        // Each move of the reply bar as the Duo opened, and the page's inset as it was measured.
+        print("DUO_SPLIT REOPEN-MOVES-\(look) | \(barMoves().filter { !movesFolded.contains($0) })")
         let reopenGeo = readGeometrySplitState()
         let reopenTabs = visibleTabButtons()
         print("DUO_SPLIT REOPEN \(Int(reopenWin.width))x\(Int(reopenWin.height))-\(look) | columns=\(reopenGeo.columns ?? "?") path=\(pathCount() ?? "?") list=\(anyRowHittable(packing)) tabs=\(reopenTabs)")
@@ -711,7 +743,9 @@ final class DuoChatsSplitUITests: XCTestCase {
         if reopenWin.width >= 600, reopenWin.width < 700, reopenWin.height > reopenWin.width {
             XCTAssertEqual(reopenGeo.columns, "detailOnly", "fold-reopen-upright-\(look): list must stay away over reopened upright chat")
             XCTAssertFalse(anyRowHittable(packing), "fold-reopen-upright-\(look): list row stands over reopened upright chat")
-            XCTAssertTrue(reopenTabs.isEmpty, "fold-reopen-upright-\(look): tab bar must stay away over reopened upright chat (saw \(reopenTabs))")
+            XCTAssertFalse(reopenTabs.isEmpty, "fold-reopen-upright-\(look): tab bar must be back under the reopened upright chat")
+            XCTAssertEqual(Double(app.tabBars.firstMatch.frame.minY - byID("chat.dock").frame.maxY), 8, accuracy: 1.5,
+                           "fold-reopen-upright-\(look): the reply bar's gap above the tab bar after reopening")
         }
     }
 
@@ -870,7 +904,7 @@ final class DuoChatsSplitUITests: XCTestCase {
                 winFrame.width * 0.80,
                 "\(tag): dock width \(Int(dock.frame.width)) must span at least 80% of window \(Int(winFrame.width))"
             )
-            XCTAssertTrue(visibleTabButtons().isEmpty, "\(tag): tab bar must hide over an open upright chat with list closed")
+            XCTAssertFalse(visibleTabButtons().isEmpty, "\(tag): tab bar must stay under an open upright chat with list closed")
 
             // Open the overlay list over the open chat via Show Sidebar.
             let showSidebar = app.buttons["Show Sidebar"].firstMatch
@@ -889,8 +923,27 @@ final class DuoChatsSplitUITests: XCTestCase {
             XCTAssertNotNil(overlayLayout.columnListFrame, "\(tag): Show Sidebar did not bring the list overlay over the chat")
             XCTAssertTrue(anyRowHittable(packingLabel), "\(tag): Packing list row not hittable in upright overlay")
             XCTAssertTrue(anyRowHittable(soilLabel), "\(tag): Soil row not hittable in upright overlay")
-            XCTAssertFalse(composer.isHittable, "\(tag): composer.pill must not be hittable underneath the dimmed list overlay")
             XCTAssertFalse(visibleTabButtons().isEmpty, "\(tag): control failed — tabs check saw no upright tabs with list overlay open")
+
+            // A tap on the message field's part beside the list lands on what dims the chat: no cursor, no keyboard. The field
+            // stands above the tab bar, so the test's own hit test finds it there, dimmed or not.
+            let field = composer.frame, listEdge = overlayLayout.columnListFrame?.maxX ?? winFrame.maxX
+            guard field.maxX > listEdge + 40 else {
+                return XCTFail("NOT TESTED: \(tag): no part of the message field beside the list (\(field), list to \(listEdge))")
+            }
+            app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: (listEdge + field.maxX) / 2, dy: field.midY)).tap()
+            pause(1.5)
+            print("DUO_SPLIT DIMMED_TAP \(tag) | field \(formatRect(field)) list to \(listEdge), keyboard \(keyboardIsUp), list \(anyRowHittable(packingLabel))")
+            XCTAssertFalse(keyboardIsUp, "\(tag): a tap beside the open list reached the message field")
+            XCTAssertTrue(becomesHittable(composer, timeout: 3), "\(tag): the message field took the tap beside the open list")
+            if !anyRowHittable(packingLabel) {
+                guard becomesHittable(showSidebar, timeout: 5) else { return XCTFail("NOT TESTED: \(tag): Show Sidebar missing after the tap") }
+                showSidebar.tap()
+                let againDeadline = Date().addingTimeInterval(6)
+                while Date() < againDeadline, !(anyRowHittable(packingLabel) && anyRowHittable(soilLabel)) { pause(0.2) }
+                pause(0.6)
+            }
 
             // Upright re-tap check: tapping the already-open "Packing list" row closes the list overlay and keeps the chat open.
             hittableRow(packingLabel).tap()
@@ -987,5 +1040,134 @@ final class DuoChatsSplitUITests: XCTestCase {
         pause(1.5)
 
         app.assertRowTopClearsChrome(log: "DUO_SPLIT", pose: poseTag, beside: pose == .openSide)
+    }
+
+    // MARK: - A Chat Opened From Home, Folded and Opened Both Ways
+
+    /// A chat opened from Home on the open Duo upright has the five tabs under it; folded closed (the runner presses on the cue
+    /// line) it has none, and Back brings them. Opened from Home when closed it has none; opened upright it has the five again.
+    func testHomesChatHasItsTabsOpenUprightAndNoneClosed() throws {
+        let look = ProcessInfo.processInfo.environment["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"
+        launchDemo(look: look, probes: true, tab: "dashboard", moves: true)
+        defer { app.terminate() }
+        guard byID("home.heading").waitForExistence(timeout: 30) else { return XCTFail("NOT TESTED: Home did not come up within 30 s") }
+        let start = app.windows.firstMatch.frame
+        guard start.width >= 600, start.width < 700, start.height > start.width else {
+            return XCTFail("NOT TESTED: not the open Duo upright (\(Int(start.width))x\(Int(start.height)))")
+        }
+        let soil = NSPredicate(format: "label CONTAINS[c] 'Soil for the raised beds'")
+        let pill = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'chat.titlePill' AND label CONTAINS[c] 'Soil for the raised beds'")).firstMatch
+        func soilRow() -> XCUIElement? { app.buttons.matching(soil).allElementsBoundByIndex.first { $0.exists && $0.isHittable } }
+        func openFromHome() -> Bool {
+            for _ in 0..<8 where soilRow() == nil {
+                let w = app.windows.firstMatch
+                w.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.7))
+                    .press(forDuration: 0.05, thenDragTo: w.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.35)))
+                pause(0.5)
+            }
+            guard let row = soilRow() else { return false }
+            row.tap()
+            guard pill.waitForExistence(timeout: 15), byID("chat.dock").waitForExistence(timeout: 10) else { return false }
+            pause(1.5)
+            return true
+        }
+
+        // Opened upright, then folded.
+        pause(1.5)
+        guard openFromHome() else { return XCTFail("NOT TESTED: the chat didn't open from Home on the open Duo") }
+        let openTabs = visibleTabButtons()
+        let openGap = Double(app.tabBars.firstMatch.frame.minY - byID("chat.dock").frame.maxY)
+        print("DUO_SPLIT HOME-UPRIGHT \(look) | tabs \(openTabs), reply bar \(openGap) pt above the tab bar")
+        XCTAssertEqual(openTabs.count, 5, "home-upright-\(look): the five tabs can't all be tapped under the chat (\(openTabs))")
+        XCTAssertEqual(openGap, 8, accuracy: 1.5, "home-upright-\(look): the reply bar's gap above the tab bar")
+        let movesOpen = barMoves()
+        cue("closed")
+        guard windowBecomes({ $0.width < 500 && $0.height > $0.width }) else { return XCTFail("NOT TESTED: the Duo didn't close within 60 s") }
+        pause(1.5)
+        let foldedTabs = visibleTabButtons()
+        print("DUO_SPLIT HOME-THEN-CLOSED \(look) | chat \(pill.exists), tabs \(foldedTabs), moves \(barMoves().filter { !movesOpen.contains($0) })")
+        DuoTestHelpers.capturePicture(self, name: "duo-split-home-then-closed-\(look)", app: app)
+        XCTAssertTrue(pill.exists, "home-then-closed-\(look): the chat is gone after closing the Duo")
+        XCTAssertTrue(foldedTabs.isEmpty, "home-then-closed-\(look): the tabs stand beside the chat on the closed Duo (\(foldedTabs))")
+        guard stockChatBack.waitForExistence(timeout: 5), stockChatBack.isHittable else { return XCTFail("NOT TESTED: no Back in the chat on the closed Duo") }
+        stockChatBack.tap()
+        pause(2)
+        let controlTabs = visibleTabButtons()
+        print("DUO_SPLIT HOME-BACK closed-\(look) | chat \(pill.exists), tabs \(controlTabs)")
+        XCTAssertFalse(pill.exists, "home-back-\(look): Back didn't leave the chat")
+        guard !controlTabs.isEmpty else { return XCTFail("home-back-\(look): no tabs on Home after Back on the closed Duo") }
+
+        // Opened when closed, then opened upright.
+        guard openFromHome() else { return XCTFail("NOT TESTED: the chat didn't open from Home on the closed Duo") }
+        let closedTabs = visibleTabButtons()
+        print("DUO_SPLIT HOME-FOLDED closed-\(look) | tabs before \(controlTabs), with the chat \(closedTabs)")
+        DuoTestHelpers.capturePicture(self, name: "duo-split-home-closed-chat-\(look)", app: app)
+        XCTAssertTrue(closedTabs.isEmpty, "home-closed-\(look): the tabs didn't go when the chat opened on the closed Duo (\(closedTabs))")
+
+        let movesClosed = barMoves()
+        cue("open")
+        guard windowBecomes({ min($0.width, $0.height) >= 600 }) else { return XCTFail("NOT TESTED: the Duo didn't open within 60 s") }
+        pause(1.5)
+        let win = app.windows.firstMatch.frame
+        guard win.width < 700, win.height > win.width else { return XCTFail("NOT TESTED: open, but not upright (\(Int(win.width))x\(Int(win.height)))") }
+        let tabs = visibleTabButtons(), bar = app.tabBars.firstMatch.frame, dock = byID("chat.dock").frame
+        print("DUO_SPLIT HOME-OPENED upright-\(look) | tabs \(tabs), tab bar \(bar), reply bar \(dock), moves \(barMoves().filter { !movesClosed.contains($0) })")
+        DuoTestHelpers.capturePicture(self, name: "duo-split-home-opened-chat-\(look)", app: app)
+        XCTAssertTrue(pill.exists, "home-opened-\(look): the chat is gone after opening the Duo")
+        XCTAssertEqual(tabs.count, 5, "home-opened-\(look): the five tabs can't all be tapped under the chat (\(tabs))")
+        XCTAssertEqual(Double(bar.minY - dock.maxY), 8, accuracy: 1.5, "home-opened-\(look): the reply bar's gap above the tab bar")
+    }
+
+    /// The open Duo upright with a chat open, then half open (the runner presses on the cue line): the tab bar stays, and
+    /// neither the reply bar nor any button stands on the fold.
+    func testHalfOpenUprightKeepsTheTabBarAndClearsTheFold() throws {
+        launchDemo(look: "light", probes: true, moves: true)
+        defer { app.terminate() }
+        let packing = NSPredicate(format: "label CONTAINS[c] 'Packing list'")
+        guard app.chatListRows(packing).firstMatch.waitForExistence(timeout: 30) else { return XCTFail("NOT TESTED: no chat list within 30 s") }
+        pause(1.5)
+        let start = app.windows.firstMatch.frame
+        guard start.width >= 600, start.width < 700, start.height > start.width else {
+            return XCTFail("NOT TESTED: not the open Duo upright (\(Int(start.width))x\(Int(start.height)))")
+        }
+        hittableRow(packing).tap()
+        guard byID("chat.titlePill").waitForExistence(timeout: 15), byID("chat.dock").waitForExistence(timeout: 10) else {
+            return XCTFail("NOT TESTED: the chat didn't open")
+        }
+        pause(1.5)
+        let movesFlat = barMoves()
+        cue("half")
+        let end = Date().addingTimeInterval(60)
+        var folds: [CGRect] = []
+        while Date() < end, folds.isEmpty {
+            pause(0.5)
+            folds = FoldPoseUITests.activeFolds(in: elementText("geometry.regions") ?? "")
+        }
+        guard let fold = folds.first else { return XCTFail("NOT TESTED: the app read no fold within 60 s") }
+        pause(1.5)
+        let win = app.windows.firstMatch.frame, bar = app.tabBars.firstMatch.frame, dock = byID("chat.dock").frame, tabs = visibleTabButtons()
+        print("DUO_SPLIT HALF upright | window \(win), fold \(fold), tabs \(tabs), tab bar \(bar), reply bar \(dock), moves \(barMoves().filter { !movesFlat.contains($0) })")
+        DuoTestHelpers.capturePicture(self, name: "duo-split-half-upright", app: app)
+        guard win.height > win.width, fold.width > fold.height else { return XCTFail("NOT TESTED: the fold doesn't lie across an upright window") }
+        XCTAssertEqual(tabs.count, 5, "half-upright: the five tabs can't all be tapped under the chat (\(tabs))")
+        XCTAssertFalse(dock.intersects(fold), "half-upright: the reply bar \(dock) stands on the fold \(fold)")
+        XCTAssertLessThanOrEqual(dock.maxY, bar.minY, "half-upright: the reply bar stands on the tab bar")
+        for id in ["chat.titlePill", "chat.more", "composer.attach", "composer.pill", "composer.text", "composer.modelChip", "mic", "composer.voiceMode"] {
+            let e = byID(id)
+            guard e.exists, !e.frame.isEmpty else { continue }
+            XCTAssertFalse(e.frame.intersects(fold), "half-upright: \(id) \(e.frame) stands on the fold \(fold)")
+        }
+        let show = app.buttons["Show Sidebar"].firstMatch
+        XCTAssertTrue(show.exists && !show.frame.intersects(fold), "half-upright: Show Sidebar is missing or stands on the fold")
+    }
+
+    private func windowBecomes(_ fits: (CGRect) -> Bool) -> Bool {
+        let end = Date().addingTimeInterval(60)
+        while Date() < end {
+            if fits(app.windows.firstMatch.frame) { return true }
+            pause(0.25)
+        }
+        return false
     }
 }

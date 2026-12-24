@@ -428,6 +428,54 @@ import UIKit
         }
     }
 
+    /// Real-stack test: a button on a pushed page hands that page over, so its New Message chat goes on top of it although
+    /// the tab noted it as gone. The page is the one `pushedPage()` gives the views on it.
+    @Test func askingPageGetsItsChatWhenNotedAsGone() throws {
+        let tab = AppModel.AppTab.settings
+        try withCleanTab(tab) {
+            let state = DuoState.shared
+            let prevSheet = state.composeSheet
+            defer { state.composeSheet = prevSheet }
+            let m = AppModel()
+            m.selectedTab = tab
+            let pageBox = PageBox()
+            try onScreen(
+                DuoTabNavigationStack(tab: tab) {
+                    List { NavigationLink { AskingPage(box: pageBox).pushedPage() } label: { Text("Open") } }
+                        .tabRoot(tab)
+                }
+                .environment(\.pageTab, tab),
+                m
+            ) { host in
+                let nav = try #require(findNav(in: host), "NOT TESTED: no navigation controller found")
+                try openLink(in: nav)
+                let before = nav.viewControllers
+                let page = try #require(pageBox.page, "the pushed page's views weren't given their page")
+
+                // Control: noted as gone, the page doesn't get the chat of a sheet that names no page.
+                state.sheetChatPageDisappeared(page, on: tab)
+                state.openSheetChat(sampleChat(), on: tab)
+                try #require(state.sheetChatOwnerByTab[tab]?.token !== page, "NOT TESTED: the page noted as gone still gets the chat")
+                state.clearSheetChat(on: tab)
+                try #require(pages(nav) == 2 && nav.viewControllers == before, "NOT TESTED: the control left another page in front")
+                state.sheetChatPageDisappeared(page, on: tab)
+
+                m.duoStartNewChatSheet("work", over: page)
+                #expect(state.composeSheet?.initialProfile == "work" && state.composeSheet?.sourceTab == tab)
+                m.stageComposedStart(
+                    .chat(profile: "work", text: "", attachments: [], cwd: nil, voice: false, model: nil, reasoning: nil),
+                    on: tab
+                )
+                m.consumePendingComposePush()
+                #expect(pages(nav) == 3, "the chat didn't open over the page that asked")
+                #expect(state.sheetChatOwnerByTab[tab]?.token === page)
+
+                _ = nav.popViewController(animated: false)
+                #expect(pages(nav) == 2 && nav.topViewController === before[1], "Back didn't land on the page that asked")
+            }
+        }
+    }
+
     // MARK: - Stack helpers
 
     private func onScreen(_ page: some View, _ m: AppModel, _ check: (UIViewController) throws -> Void) throws {
@@ -480,6 +528,19 @@ import UIKit
         links.delegate?.collectionView?(links, didSelectItemAt: row)
         if pages(nav) == count { links.delegate?.collectionView?(links, performPrimaryActionForItemAt: row) }
         try #require(pages(nav) == count + 1, "NOT TESTED: plain link didn't open its page")
+    }
+}
+
+@MainActor private final class PageBox {
+    var page: DuoState.SheetChatPageToken?
+}
+
+/// A pushed page that keeps the page it was given in `box`.
+private struct AskingPage: View {
+    @Environment(\.sheetChatPage) private var page
+    let box: PageBox
+    var body: some View {
+        Text("Asking page").onAppear { box.page = page }
     }
 }
 

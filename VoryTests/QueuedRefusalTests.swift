@@ -262,7 +262,7 @@ import Testing
     // MARK: The race with the reply's end
 
     /// 11. A refusal that lands after the reply's end: no note, and the message goes, once, as before. Behind another, the
-    /// end has sent that one already, and this one goes right behind it, as the base's drain does; the gateway queues it.
+    /// end has sent that one already, and this one waits for that one's reply to end, as every queued message does (#981).
     @Test func aRefusalAfterTheEndHasNoNote() async throws {
         let (c, calls) = try chat(authority: false)
         await ownTurn(c)
@@ -289,6 +289,12 @@ import Testing
         let dWords = await d.steerQueued(d.queue[1].id)
         await settle()
         #expect(dWords == nil)
+        #expect(dCalls.submitted == ["t1", "a"])
+        #expect(d.queue.map(\.text) == ["b"])
+        #expect(d.queue.first?.note == nil)
+        start(d)
+        complete(d)
+        await settle()
         #expect(dCalls.submitted == ["t1", "a", "b"])
         #expect(d.queue.isEmpty)
     }

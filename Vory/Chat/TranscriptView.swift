@@ -9,6 +9,8 @@ struct TranscriptView: View {
     var onEditMessage: (String, String?) -> Void = { _, _ in }
     /// A "Messaged X" or "Message from X" notice was tapped: open X's chat.
     var onOpenBot: (String) -> Void = { _ in }
+    /// Whether those notices open anything: not in a Bot Chat, where they are lines to read.
+    var noticesOpen = true
     /// Reply on a bubble: the composer quotes it above the next message.
     var onReply: (String) -> Void = { _ in }
     @State private var showModelSheet = false
@@ -19,6 +21,9 @@ struct TranscriptView: View {
     var dockTop: CGFloat = 0
     /// What to use until the dock has been measured.
     var fallbackInset: CGFloat = 60
+    /// What a tab bar that stays under the chat adds to the page's bottom inset (the open Duo upright), 0 with none. The
+    /// scroll view insets its content by that too.
+    var barBelow: CGFloat = 0
     @State private var scrollBottom: CGFloat = 0
     /// What the scroll view insets its content by on its own (safe area, ancestors' margins),
     /// found by subtracting the margin this view set from the inset it reports. Without this,
@@ -28,7 +33,10 @@ struct TranscriptView: View {
     /// Not re-derived on every report: while the dock resizes (the slash list opening, say) a
     /// report lags the margin by a frame, and a value fed straight back into the margin chased
     /// itself frame after frame.
-    private var autoInset: CGFloat { autoInsetFixed ?? 0 }
+    private var autoInset: CGFloat {
+        guard let fixed = autoInsetFixed, fixed > 0 else { return 0 }
+        return fixed + barBelow
+    }
     @State private var autoInsetFixed: CGFloat?
     /// How far the dock reaches up into the scroll view's frame: what the overlays clear.
     private var dockReach: CGFloat { dockTop > 0 && scrollBottom > dockTop ? scrollBottom - dockTop : fallbackInset }
@@ -50,7 +58,7 @@ struct TranscriptView: View {
     /// no dock position this view had measured could explain, so the floor holds on its own.
     private var bottomInset: CGFloat {
         let measured = dockTop > 0 && visibleBottom > dockTop ? visibleBottom - dockTop : fallbackInset
-        return max(measured, keyboardFloor > 0 ? keyboardFloor + 44 : 0)
+        return max(measured, keyboardFloor > 0 ? keyboardFloor - barBelow + 44 : 0)
     }
     /// The keyboard's height once it has settled. The floor is not applied while the keyboard
     /// rises: a content margin does not animate, so the thread jumped up a beat before the
@@ -358,8 +366,11 @@ struct TranscriptView: View {
             .modifier(ThreadGeometryWatch(chat: chat, metrics: metrics, position: String(describing: scrollPosition),
                                           hidden: (chat.isResuming && chat.items.isEmpty) || landingOutOfSight))
             #endif
-            .onScrollGeometryChange(for: CGFloat.self) { $0.contentInsets.bottom } action: { _, v in
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentInsets.bottom } action: { was, v in
                 metrics.reportedInsetBottom = v
+                #if DEBUG
+                ChatPathProbe.shared.moved("inset", was, v)
+                #endif
                 guard autoInsetFixed == nil, dockTop > 0 else { return }
                 #if os(iOS)
                 let raw = max(0, v - (bottomInset + 8))
@@ -377,7 +388,10 @@ struct TranscriptView: View {
                                         frame: { scrollTop = $0.minY; scrollBottom = $0.maxY },
                                         shapeChanged: { autoInsetFixed = nil },
                                         keyboard: { keyboardMoved(to: $0) }))
-            .onScrollGeometryChange(for: [CGFloat].self) { [$0.contentOffset.y, $0.contentInsets.top] } action: { _, new in
+            .onScrollGeometryChange(for: [CGFloat].self) { [$0.contentOffset.y, $0.contentInsets.top] } action: { old, new in
+                #if DEBUG
+                ChatPathProbe.shared.moved("thread", old[0], new[0])
+                #endif
                 metrics.offsetY = new[0]; metrics.insetTop = new[1]
                 guard ThreadFix.on else { return }
                 // Each offset report is the place keeper's baseline for the rows' next moves (`ThreadAnchor.report`).
@@ -809,7 +823,7 @@ extension TranscriptView {
                           showStats: showTurnStats, interruptCause: chat.interruptCause, lastID: chat.items.last?.id,
                           resendableID: chat.runtime.undoUnsupported ? nil : chat.lastResendableID,
                           openReasoning: openReasoning, openTools: openTools, showToolOutput: showToolOutput, compactTools: compactTools,
-                          wide: wideReplies, maxBubble: bubbleCap, actions: actions)
+                          wide: wideReplies, maxBubble: bubbleCap, noticesOpen: noticesOpen, actions: actions)
     }
 
     /// A card opening or closing keeps its place: for the length of the toggle's animation the thread's size changes
@@ -1820,6 +1834,8 @@ struct RowContext: Equatable {
     var compactTools: Bool
     var wide: Bool
     var maxBubble: CGFloat
+    /// Whether a notice between bots opens the other bot's chat (`TranscriptView.noticesOpen`).
+    var noticesOpen = true
     var actions: RowActions
 
     static func == (a: RowContext, b: RowContext) -> Bool {
@@ -1827,7 +1843,7 @@ struct RowContext: Equatable {
             && a.currentStepOnly == b.currentStepOnly && a.showStats == b.showStats && a.interruptCause == b.interruptCause && a.lastID == b.lastID
             && a.resendableID == b.resendableID
             && a.openReasoning == b.openReasoning && a.openTools == b.openTools && a.showToolOutput == b.showToolOutput
-            && a.compactTools == b.compactTools && a.wide == b.wide && a.maxBubble == b.maxBubble
+            && a.compactTools == b.compactTools && a.wide == b.wide && a.maxBubble == b.maxBubble && a.noticesOpen == b.noticesOpen
     }
 
     /// The tool name for the typing bubble, given only to the row that draws it: a reply with no words yet, still
@@ -1885,7 +1901,7 @@ struct RowContext: Equatable {
                       onSelectText: actions.onSelectText,
                       onShowAll: actions.onShowAll, botLabel: botLabel,
                       toolOpen: openTools.contains(id), setToolOpen: { actions.setToolOpen(id, $0) },
-                      showToolOutput: showToolOutput, compactTools: compactTools, wide: wide, maxBubble: maxBubble)
+                      showToolOutput: showToolOutput, compactTools: compactTools, wide: wide, maxBubble: maxBubble, noticesOpen: noticesOpen)
             // Equatable on what it draws (the closures and the binding are
             // compared by value): a row whose message did not change is not
             // rebuilt when the thread re-evaluates for a scroll or a token.
@@ -2267,7 +2283,7 @@ enum ChatStyle {
     static let showToolCalls = "chat.showToolCalls"
     /// The on-screen keyboard's Return sends (as it did before 1.4) instead of adding a line; off
     /// by default. A hardware keyboard is not governed by it: its Return sends or steers the
-    /// running turn, Shift-Return queues, Option-Return adds a line, Cmd-Return sends (#816).
+    /// running turn, Option-Return queues, Shift-Return adds a line, Cmd-Return sends (#816).
     static let returnSends = "chat.returnSends"
     /// A send puts the on-screen keyboard away (#350); off by default, so a quick follow-up needs no tap. The demo's
     /// and the tour's chats put it away either way (`ComposerFocusRule`).
@@ -2556,7 +2572,7 @@ struct TranscriptRow: View, Equatable {
             && a.showReasoning == b.showReasoning && a.showStats == b.showStats
             && a.reasoningOpen == b.reasoningOpen && a.toolOpen == b.toolOpen
             && a.showToolOutput == b.showToolOutput && a.compactTools == b.compactTools && a.wide == b.wide
-            && a.maxBubble == b.maxBubble && a.interruptCause == b.interruptCause
+            && a.maxBubble == b.maxBubble && a.interruptCause == b.interruptCause && a.noticesOpen == b.noticesOpen
     }
     var item: TranscriptItem
     /// The bot beside its bubble, as in a group chat; nil for none. Only the last bubble of a
@@ -2613,6 +2629,8 @@ struct TranscriptRow: View, Equatable {
     var wide = false
     /// The widest a bubble or card may be (the Mac's share of the reading column).
     var maxBubble: CGFloat = .infinity
+    /// Whether a notice between bots opens the other bot's chat.
+    var noticesOpen = true
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -2652,7 +2670,7 @@ struct TranscriptRow: View, Equatable {
             // Another bot wrote in: a compact notice with the words folded under it, not a
             // bubble of ours.
             let m = AgentMessage.parse(text)!
-            BotMessageNotice(handle: m.key, label: m.sender, headline: "Message from \(m.sender)", body: m.body, pending: false, onOpen: onOpenBot, onShowAll: onShowAll)
+            BotMessageNotice(handle: m.key, label: m.sender, headline: "Message from \(m.sender)", body: m.body, pending: false, onOpen: noticesOpen ? onOpenBot : nil, onShowAll: onShowAll)
         case .user(let text, let attachments):
             HStack {
                 Spacer(minLength: 56)
@@ -2810,9 +2828,9 @@ struct TranscriptRow: View, Equatable {
             // A message to another bot: "Messaging X…", then "Messaged X", then X's answer.
             let d = act.delivery!
             VStack(spacing: 4) {
-                BotMessageNotice(handle: d.target, label: d.target, headline: act.status == .running ? "Messaging \(d.target)…" : "Messaged \(d.target)", body: d.message, pending: act.status == .running, onOpen: onOpenBot, onShowAll: onShowAll)
+                BotMessageNotice(handle: d.target, label: d.target, headline: act.status == .running ? "Messaging \(d.target)…" : "Messaged \(d.target)", body: d.message, pending: act.status == .running, onOpen: noticesOpen ? onOpenBot : nil, onShowAll: onShowAll)
                 if let reply = act.deliveryReply {
-                    BotMessageNotice(handle: d.target, label: d.target, headline: "Message from \(d.target)", body: reply, pending: false, onOpen: onOpenBot, onShowAll: onShowAll)
+                    BotMessageNotice(handle: d.target, label: d.target, headline: "Message from \(d.target)", body: reply, pending: false, onOpen: noticesOpen ? onOpenBot : nil, onShowAll: onShowAll)
                 }
             }
         case .tool(let act):
@@ -4375,12 +4393,13 @@ struct BotMessageNotice: View {
     var headline: String
     var body_: String?
     var pending: Bool
-    var onOpen: (String) -> Void
+    /// Nil in a Bot Chat: the notice is a line to read there, with no button around it.
+    var onOpen: ((String) -> Void)?
     /// The whole message on the Select Text sheet, under its headline, when the notice shows only its start.
     var onShowAll: ((_ title: String, _ text: String) -> Void)?
     @State private var open = false
 
-    init(handle: String, label: String, headline: String, body: String?, pending: Bool, onOpen: @escaping (String) -> Void,
+    init(handle: String, label: String, headline: String, body: String?, pending: Bool, onOpen: ((String) -> Void)?,
          onShowAll: ((_ title: String, _ text: String) -> Void)? = nil) {
         self.handle = handle; self.label = label; self.headline = headline; self.body_ = body; self.pending = pending; self.onOpen = onOpen
         self.onShowAll = onShowAll
@@ -4388,17 +4407,15 @@ struct BotMessageNotice: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            Button { onOpen(handle) } label: {
-                HStack(spacing: 6) {
-                    BotAvatar(profile: handle, size: 18, active: pending)
-                    Text(headline).font(.caption).foregroundStyle(.secondary)
-                    if pending { ProgressView().controlSize(.mini) }
-                }
-                .padding(.horizontal, 10).padding(.vertical, 5)
-                .glassEffect(.regular.interactive(), in: .capsule)
+            if let onOpen {
+                Button { onOpen(handle) } label: { line.glassEffect(.regular.interactive(), in: .capsule) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(headline). Opens \(label)'s chat")
+            } else {
+                line
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(headline)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(headline). Opens \(label)'s chat")
             if let text = body_, !text.isEmpty {
                 Button { withAnimation(.snappy) { open.toggle() } } label: {
                     Text(open ? "hide message" : "show message").font(.caption2).foregroundStyle(.tertiary)
@@ -4419,6 +4436,15 @@ struct BotMessageNotice: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 2)
+    }
+
+    private var line: some View {
+        HStack(spacing: 6) {
+            BotAvatar(profile: handle, size: 18, active: pending)
+            Text(headline).font(.caption).foregroundStyle(.secondary)
+            if pending { ProgressView().controlSize(.mini) }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 5)
     }
 }
 

@@ -131,11 +131,16 @@ import VoryCore
     /// Before the gateway has answered for its bots, All bots searches the selected one: nothing was asked otherwise, and
     /// a gateway that couldn't be reached never said so.
     @Test func everyBotIsSearchedOnlyOnceTheBotsAreKnown() {
-        #expect(ChatListView.searchedBots(allBots: true, loaded: nil, selected: "ada") == ["ada"])
-        #expect(ChatListView.searchedBots(allBots: true, loaded: ["ada", "bob"], selected: "ada") == ["ada", "bob"])
-        #expect(ChatListView.searchedBots(allBots: true, loaded: [], selected: "ada").isEmpty)
-        #expect(ChatListView.searchedBots(allBots: false, loaded: ["ada", "bob"], selected: "bob") == ["bob"])
-        #expect(ChatListView.searchedBots(allBots: false, loaded: nil, selected: nil) == [""])
+        func searched(_ list: ListBot?, _ bots: [String]?, selected: String?) -> [String] {
+            ChatListView.searchedBots(ListedBots(list, bots: bots), selected: selected)
+        }
+        #expect(searched(.all, nil, selected: "ada") == ["ada"])
+        #expect(searched(.all, ["ada", "bob"], selected: "ada") == ["ada", "bob"])
+        // A gateway without bots is asked once, without a name. Nobody was, and a search there found nothing.
+        #expect(searched(.all, [], selected: "ada") == [""])
+        // The list's bot, not the selected one.
+        #expect(searched(.one("bob"), ["ada", "bob"], selected: "ada") == ["bob"])
+        #expect(searched(nil, nil, selected: nil) == [""])
     }
 
     @Test func noBotsIsAnEmptyAnswerAtOnce() async throws {

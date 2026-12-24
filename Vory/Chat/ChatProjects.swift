@@ -41,6 +41,21 @@ enum ChatProjectGroups {
         return out
     }
 
+    /// Whether the list stands under projects: the switch is on, the gateway has projects, and the list isn't narrowed to
+    /// one of them or showing search results. Not whether the selected bot's are known: with every bot listed, the others'
+    /// projects went each time a bot was selected that hadn't been read.
+    @MainActor static func isGrouped(byProject: Bool, filter: ProjectChoice, search: String, projects: ProjectsStore) -> Bool {
+        byProject && projects.available == true && filter == .any && search.isEmpty
+    }
+
+    /// The line over a list narrowed by `filter`: the project's name, or what can be said without it. A project that isn't
+    /// known (its bot isn't read yet) is still one, not "no project".
+    @MainActor static func filterLine(_ filter: ProjectChoice, projects: ProjectsStore) -> (project: Project?, words: String) {
+        guard case .project(let id, let bot) = filter else { return (nil, "Chats in no project") }
+        let project = projects.project(id: id, of: bot)
+        return (project, project?.name ?? "Chats in one project")
+    }
+
     /// The collapsed projects, remembered as their ids joined by commas.
     static func collapsed(_ raw: String) -> Set<String> { Set(raw.split(separator: ",").map(String.init)) }
     static func toggled(_ raw: String, _ id: String) -> String {
@@ -109,24 +124,66 @@ struct ProjectSectionHeader: View {
 /// folder, so a move changes the folder the bot works in from then on; nothing on disk moves.
 @MainActor
 enum ProjectMover {
-    /// Returns what went wrong in words, or nil.
-    static func move(_ sessions: [StoredSession], to project: Project?, runtime: GatewayRuntime) async -> String? {
-        // Projects belong to a bot, so each bot's chats are moved with that bot's name on the call.
-        let byBot = Dictionary(grouping: sessions) { $0.profile ?? runtime.selectedProfile ?? "" }
+    /// Returns what went wrong in words, or nil. A Bot Chat among them stays where it is, and that's said too (#725), also when
+    /// one bot's move fails after it. `readFor`: the list the rows were read for, as `RowOwner` has it.
+    static func move(_ sessions: [StoredSession], to project: Project?, runtime: GatewayRuntime, readFor: ListedBots? = nil) async -> String? {
+        // Projects belong to a bot, so each bot's chats are moved with that bot's name on the call. With one among them whose
+        // bot can't be told, none is moved.
+        let now = ChatListPrefs.shared.listed(runtime)
+        let byBot = Dictionary(grouping: sessions) { RowOwner($0.profile, readFor: readFor, now: now) }
+        if byBot[.unknown] != nil { return RowOwner.NotKnown().localizedDescription }
+        let tap = runtime.chatTap(about: sessions)
+        var stayed: Set<String> = [], went = false, failed: String?
         do {
-            for (bot, list) in byBot {
-                try await runtime.projects.move(list.map(\.id), to: project, profile: bot.isEmpty ? nil : bot)
+            for (owner, list) in byBot {
+                let done = try await runtime.projects.move(list.map(\.id), to: project, profile: owner.name(), tap: tap)
+                stayed.formUnion(done.stayed)
+                went = went || !done.moved.isEmpty
             }
-            NotificationCenter.default.post(name: .hermesSessionsChanged, object: nil)
-            return nil
         } catch {
-            return error.localizedDescription
+            failed = why(error, of: sessions.count, went: went)
+            // The bot it failed for can't say which of its chats stayed for being one.
+            stayed.formUnion(sessions.map(\.id).filter { runtime.botChats.isBotChat($0) == true })
         }
+        // After a failure as well: the bots before it have moved theirs.
+        if stayed.count < sessions.count { NotificationCenter.default.post(name: .hermesSessionsChanged, object: nil) }
+        let kept = words(stayed: sessions.filter { stayed.contains($0.id) }.map(\.displayTitle), of: sessions.count)
+        return failed.map { [$0, kept].compactMap { $0 }.joined(separator: " ") } ?? kept
+    }
+
+    /// Why a move of `count` chats failed. "This" names none of several, and "nothing was changed" isn't true once another
+    /// bot's chats `went`.
+    static func why(_ error: Error, of count: Int, went: Bool) -> String {
+        guard error is BotChats.Refusal, count > 1 else { return error.localizedDescription }
+        return ProjectsStore.MoveError.unchecked(some: went).localizedDescription
+    }
+
+    /// What's said of the Bot Chats among `count` chats, or nil with none.
+    static func words(stayed: [String], of count: Int) -> String? {
+        guard let first = stayed.first, let why = BotChats.Refusal.botChat(.move).errorDescription else { return nil }
+        if count == 1 { return why }
+        return (stayed.count == 1 ? "\u{201C}\(first)\u{201D} stayed where it is. " : "\(stayed.count) chats stayed where they are. ") + why
     }
 
     /// The bots the chats belong to. More than one means there is no project they can all go to.
-    static func bots(_ sessions: [StoredSession], runtime: GatewayRuntime) -> Set<String> {
-        Set(sessions.map { $0.profile ?? runtime.selectedProfile ?? "" })
+    static func bots(_ sessions: [StoredSession], runtime: GatewayRuntime, readFor: ListedBots? = nil) -> Set<RowOwner> {
+        let now = ChatListPrefs.shared.listed(runtime)
+        return Set(sessions.map { RowOwner($0.profile, readFor: readFor, now: now) })
+    }
+
+    /// The projects the chats are in, "" for none. A chat whose bot can't be told counts as in none.
+    static func current(_ sessions: [StoredSession], runtime: GatewayRuntime, readFor: ListedBots? = nil) -> Set<String> {
+        let now = ChatListPrefs.shared.listed(runtime)
+        return Set(sessions.map { s in
+            guard let bot = try? RowOwner(s.profile, readFor: readFor, now: now).name() else { return "" }
+            return runtime.projects.projectID(forSession: s.id, of: bot) ?? ""
+        })
+    }
+
+    /// The open projects the chats can go to: their bot's, nil while those aren't known. None with several bots.
+    static func open(for bots: Set<RowOwner>, runtime: GatewayRuntime) -> [Project]? {
+        guard bots.count == 1, let name = try? bots.first?.name() else { return [] }
+        return runtime.projects.open(for: name)
     }
 
     /// What stands in for the choices while the chats' bot's projects aren't known (#872). Which project the chats are
@@ -139,13 +196,22 @@ enum ProjectMover {
 struct ProjectMoveMenu: View {
     var sessions: [StoredSession]
     var runtime: GatewayRuntime
+    /// The list the rows were read for. Not needed for a chat that says its bot.
+    var readFor: ListedBots? = nil
     var onError: (String) -> Void
 
     var body: some View {
-        let store = runtime.projects
-        let bots = ProjectMover.bots(sessions, runtime: runtime)
-        let current = Set(sessions.map { store.projectID(forSession: $0.id) ?? "" })
-        let projects = bots.count == 1 ? store.open(for: bots.first) : []
+        let bots = ProjectMover.bots(sessions, runtime: runtime, readFor: readFor)
+        let current = ProjectMover.current(sessions, runtime: runtime, readFor: readFor)
+        let projects = ProjectMover.open(for: bots, runtime: runtime)
+        if bots.contains(.unknown) {
+            Text(RowOwner.NotKnown().localizedDescription)
+        } else {
+            choices(bots: bots, current: current, projects: projects)
+        }
+    }
+
+    @ViewBuilder private func choices(bots: Set<RowOwner>, current: Set<String>, projects: [Project]?) -> some View {
         if bots.count == 1, let projects {
             ForEach(projects) { p in
                 Button { run(p) } label: {
@@ -166,7 +232,7 @@ struct ProjectMoveMenu: View {
     }
 
     private func run(_ project: Project?) {
-        Task { if let why = await ProjectMover.move(sessions, to: project, runtime: runtime) { onError(why) } }
+        Task { if let why = await ProjectMover.move(sessions, to: project, runtime: runtime, readFor: readFor) { onError(why) } }
     }
 }
 
@@ -175,21 +241,25 @@ struct ProjectMoveMenu: View {
 struct MoveToProjectSheet: View {
     var sessions: [StoredSession]
     var runtime: GatewayRuntime
+    /// The list the rows were read for.
+    var readFor: ListedBots?
     var onDone: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var busy: String?
     @State private var error: String?
 
     var body: some View {
-        let store = runtime.projects
-        let bots = ProjectMover.bots(sessions, runtime: runtime)
-        let current = Set(sessions.map { store.projectID(forSession: $0.id) ?? "" })
-        let projects = bots.count == 1 ? store.open(for: bots.first) : []
+        let bots = ProjectMover.bots(sessions, runtime: runtime, readFor: readFor)
+        let known = !bots.contains(.unknown)
+        let current = ProjectMover.current(sessions, runtime: runtime, readFor: readFor)
+        let projects = ProjectMover.open(for: bots, runtime: runtime)
         NavigationStack {
             Form {
                 if let error { Section { Text(error).foregroundStyle(.red).font(.footnote) } }
                 Section {
-                    if bots.count == 1, let projects {
+                    if !known {
+                        Text(RowOwner.NotKnown().localizedDescription).foregroundStyle(.secondary)
+                    } else if bots.count == 1, let projects {
                         ForEach(projects) { p in
                             row(id: p.id, ticked: current == [p.id]) {
                                 ProjectIcon(project: p, size: 26)
@@ -206,7 +276,7 @@ struct MoveToProjectSheet: View {
                         Text("These chats belong to \(bots.count) bots. Each bot has its own projects, so there is no project they can all go to. Select one bot's chats to file them together.")
                             .font(.callout).foregroundStyle(.secondary)
                     }
-                    if projects != nil {
+                    if known, projects != nil {
                         row(id: ChatProjectGroups.noneID, ticked: current == [""]) {
                             Image(systemName: "tray").frame(width: 26, height: 26).foregroundStyle(.secondary)
                             Text("No project")
@@ -242,7 +312,7 @@ struct MoveToProjectSheet: View {
     private func move(_ project: Project?) {
         busy = project?.id ?? ChatProjectGroups.noneID
         Task {
-            error = await ProjectMover.move(sessions, to: project, runtime: runtime)
+            error = await ProjectMover.move(sessions, to: project, runtime: runtime, readFor: readFor)
             busy = nil
             if error == nil { onDone(); dismiss() }
         }
@@ -257,11 +327,13 @@ struct ChatProjectMenu: View {
     var body: some View {
         let store = chat.runtime.projects
         if store.available == true, store.canMove, !chat.storedID.isEmpty {
-            let row = StoredSession(id: chat.storedID, title: chat.title, profile: chat.profileName)
+            let bot = chat.profileName
+            let row = StoredSession(id: chat.storedID, title: chat.title, profile: bot)
             Menu {
                 ProjectMoveMenu(sessions: [row], runtime: chat.runtime) { chat.banner = $0 }
             } label: {
-                MenuLabel("Project: \(store.project(forSession: chat.storedID)?.name ?? "none")", systemImage: "folder")
+                // "none" only once it's known: until then the menu itself says that the projects haven't loaded.
+                MenuLabel(store.isRead(bot) ? "Project: \(store.project(forSession: chat.storedID, of: bot)?.name ?? "none")" : "Project", systemImage: "folder")
             }
         }
     }

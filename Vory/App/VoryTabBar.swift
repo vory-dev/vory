@@ -387,7 +387,7 @@ struct VoryTabBar: View {
     private func badge(for tab: AppModel.AppTab) -> CountBadge? {
         switch tab {
         case .chats:
-            let n = model.runtime?.needsAttention.count ?? 0
+            let n = model.runtime?.chatsWaiting.count ?? 0
             return n > 0 ? CountBadge(n) : nil
         case .settings:
             let n = SettingsAttention.reasons(for: model).count

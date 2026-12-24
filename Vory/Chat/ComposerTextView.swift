@@ -9,16 +9,19 @@ import UniformTypeIdentifiers
 
 /// What a Return in the composer does on the phone and the iPad, one rule for the on-screen
 /// keyboard and a hardware one. Hardware keys, as the issue asks (#816): a bare Return sends,
-/// or, while the agent is working, steers into the running turn; Shift-Return queues the
-/// message behind the turn; Option-Return adds the line (the Mac field's meaning of old);
+/// or, while the agent is working, steers into the running turn; Option-Return queues the
+/// message behind the turn, or sends it when none runs; Shift-Return adds the line;
 /// Cmd-Return sends. The on-screen keyboard keeps its rules untouched: Return adds a line or
 /// sends by the Setting, Shift-Return adds a line. A bare Return takes the open picker's
-/// item before any of it (a typed command is run, not sent).
+/// item before any of it (a typed command is run, not sent); Option and Shift skip the picker, for
+/// they mean the words as typed.
 enum ComposerReturnRule {
     enum Action: Equatable { case send, steer, queue, newline, pick }
     static func action(hardware: Bool, shift: Bool, option: Bool, command: Bool, pickerOpen: Bool, running: Bool, returnSends: Bool) -> Action {
-        if option { return .newline }
-        if shift { return hardware ? .queue : .newline }
+        // Option comes before the other modifiers: its words wait behind a running turn, and with
+        // none running there is nothing to wait behind, so they send.
+        if option { return hardware ? (running ? .queue : .send) : .newline }
+        if shift { return .newline }
         if command { return .send }
         if pickerOpen { return .pick }
         if hardware { return running ? .steer : .send }
@@ -119,7 +122,8 @@ extension UIResponder {
 
 #if os(macOS)
 /// The Mac composer: SwiftUI's own field, growing to `maxLines`. Return sends, Option-Return
-/// adds a line; Up and Down go to `onArrow` first (history recall, or the chooser's mark); an
+/// adds a line (on the iPhone and iPad, Option-Return queues the message instead, #816); Up and
+/// Down go to `onArrow` first (history recall, or the chooser's mark); an
 /// image, movie or document pasted with ⌘V goes out through `onPasteData` to become a staged
 /// attachment.
 struct ComposerTextView: View {
@@ -443,6 +447,34 @@ final class ComposedKeys {
     #endif
 }
 
+/// The field's own texts on their way through the app (#845). The field hands every change up, and the next redraw brings it
+/// back. A redraw already on its way can still bring an older one, and written into the field it would wipe what was typed
+/// since. So a text the field sent itself is not written back. Any other is the app's own change (a send's clear, a
+/// completed command, a draft, dictated words) and is.
+struct FieldEchoes: Equatable {
+    enum Answer { case same, behind, write }
+    /// The last text both sides had, then each one the field has sent since.
+    private(set) var texts: [String]
+    static let cap = 64
+
+    init(_ text: String = "") { texts = [text] }
+
+    mutating func agreed(_ text: String) { texts = [text] }
+
+    mutating func typed(_ text: String) {
+        texts.append(text)
+        if texts.count > Self.cap { texts.removeFirst(texts.count - Self.cap) }
+    }
+
+    /// What a redraw's text asks of the field. An older text stays on the list: the next redraw may bring it once more.
+    mutating func answer(app: String, field: String) -> Answer {
+        if app == field { agreed(app); return .same }
+        if let i = texts.lastIndex(of: app) { texts.removeFirst(i); return .behind }
+        agreed(app)
+        return .write
+    }
+}
+
 /// The composer's text field as a UIKit text view. SwiftUI's TextField lost Paste on the phone
 /// and could not take an image from the pasteboard, so the keyboard never offered its
 /// "Paste from Screenshots". This one declares a paste configuration for text, images, video
@@ -555,6 +587,7 @@ struct ComposerTextView: UIViewRepresentable {
         v.setContentHuggingPriority(.defaultLow, for: .horizontal)
         v.placeholderLabel.text = placeholder
         v.text = text
+        context.coordinator.echoes.agreed(text)
         v.placeholderLabel.isHidden = !text.isEmpty
         v.coordinator = context.coordinator
         fieldState?.field = v
@@ -585,7 +618,10 @@ struct ComposerTextView: UIViewRepresentable {
             v.isSelectable = !readOnly
             if readOnly, v.isFirstResponder { v.resignFirstResponder() }
         }
-        if v.text != text {
+        switch context.coordinator.echoes.answer(app: text, field: v.text) {
+        case .same: break
+        case .behind: context.coordinator.lookAgain(v)
+        case .write:
             v.text = text
             v.placeholderLabel.isHidden = !text.isEmpty
         }
@@ -675,6 +711,25 @@ struct ComposerTextView: UIViewRepresentable {
         /// Duo only: true synchronously while `PasteTextView.resignFirstResponder()` is running so
         /// SwiftUI updates triggered by `keyboardWillHideNotification` do not queue a stale re-focus.
         var isResigning = false
+        var echoes = FieldEchoes()
+        private var looking = false
+
+        /// A redraw brought an older text of the field's own. The newer one is nearly always on its way. If the app meant the
+        /// older one (a send's clear right after the first key), its text still differs once the redraw is over: written then.
+        func lookAgain(_ v: PasteTextView) {
+            guard !looking else { return }
+            looking = true
+            DispatchQueue.main.async { [weak self, weak v] in
+                guard let self else { return }
+                self.looking = false
+                let text = self.parent.text
+                guard let v, v.text != text else { return }
+                self.echoes.agreed(text)
+                v.text = text
+                v.placeholderLabel.isHidden = !text.isEmpty
+                v.invalidateIntrinsicContentSize()
+            }
+        }
 
         /// 60: the keyboard for a field with a window, once: first responder if it isn't; resign and become it again if it
         /// is (its keyboard didn't come back with it).
@@ -698,6 +753,7 @@ struct ComposerTextView: UIViewRepresentable {
 
         func textViewDidChange(_ v: UITextView) {
             (v as? PasteTextView)?.placeholderLabel.isHidden = !v.text.isEmpty
+            echoes.typed(v.text)
             if parent.text != v.text { parent.text = v.text }
         }
         func textViewDidBeginEditing(_ v: UITextView) { if !refocusing, !parent.focused { parent.focused = true } }
@@ -713,9 +769,10 @@ struct ComposerTextView: UIViewRepresentable {
             // A hardware Return the input method took while composing, handed on as a line break
             // once its text is in (Korean does): the hardware rule, as through the key commands.
             if let key = (v as? PasteTextView)?.takeComposedReturn() {
-                // Option-Return's meaning is the line break the field is already inserting.
-                if key.option { return true }
-                hardwareReturn(v, shift: key.shift, option: false, command: key.command)
+                // Shift-Return's meaning is the line break the field is already inserting. Option-Return's
+                // is not, so it goes on to the rule, with Shift held too.
+                if key.shift, !key.option { return true }
+                hardwareReturn(v, shift: key.shift, option: key.option, command: key.command)
                 return false
             }
             switch ComposerReturnRule.action(hardware: false, shift: false, option: false, command: false, pickerOpen: false, running: false, returnSends: parent.returnSends) {
@@ -731,7 +788,7 @@ struct ComposerTextView: UIViewRepresentable {
             }
         }
 
-        /// A hardware Return (#816): steer into a running turn, queue, or send; Option-Return adds
+        /// A hardware Return (#816): steer into a running turn, queue, or send; Shift-Return adds
         /// the line, and a bare Return takes the open chooser's item first.
         func hardwareReturn(_ v: UITextView, shift: Bool, option: Bool, command: Bool) {
             switch ComposerReturnRule.action(hardware: true, shift: shift, option: option, command: command, pickerOpen: false, running: parent.canSteer(), returnSends: parent.returnSends) {
@@ -741,10 +798,12 @@ struct ComposerTextView: UIViewRepresentable {
                 if !v.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { parent.onSteer() }
             case .queue:
                 // Queue means these words, behind the turn, not the item the chooser marks.
-                // A modifier skips the chooser, so Shift-Return never spends it (#816).
+                // A modifier skips the chooser, so Option-Return never spends it (#816).
                 if !v.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { parent.onSend() }
             case .pick, .send:
-                if parent.onReturn() { return }
+                // Option-Return with no turn running sends the words as typed, so it skips the chooser
+                // too; Cmd-Return asks it first, as before (#816).
+                if !option, parent.onReturn() { return }
                 if !v.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { parent.onSend() }
             }
         }
@@ -897,12 +956,12 @@ final class PasteTextView: UITextView {
         if isComposing { return [] }
         let up = UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: [], action: #selector(arrowUp))
         let down = UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: [], action: #selector(arrowDown))
-        // A hardware keyboard (#816): Return sends (or steers the running turn), Shift-Return
-        // queues behind it, Option-Return adds the line (what the Mac field's Return does),
+        // A hardware keyboard (#816): Return sends (or steers the running turn), Option-Return
+        // queues behind it (or sends, with none running), Shift-Return adds the line,
         // Cmd-Return sends too.
         let send = UIKeyCommand(input: "\r", modifierFlags: [], action: #selector(returnPressed))
-        let queue = UIKeyCommand(input: "\r", modifierFlags: .shift, action: #selector(shiftReturnPressed))
-        let newline = UIKeyCommand(input: "\r", modifierFlags: .alternate, action: #selector(optionReturnPressed))
+        let queue = UIKeyCommand(input: "\r", modifierFlags: .alternate, action: #selector(optionReturnPressed))
+        let newline = UIKeyCommand(input: "\r", modifierFlags: .shift, action: #selector(shiftReturnPressed))
         let commandSend = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(commandReturnPressed))
         var commands = [up, down, send, queue, newline, commandSend]
         // With the chooser open and a hardware keyboard (an iPad's, say): Tab completes the marked

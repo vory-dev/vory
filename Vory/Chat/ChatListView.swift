@@ -80,12 +80,15 @@ struct ChatListView: View {
     @State private var sessions: [StoredSession] = []
     /// The gateway `sessions` came from.
     @State private var sessionsFrom: UUID?
+    /// The list `sessions` was read for, which says whose rows show a face (`RowOwner.showsFace`). Nil for one kept on disk
+    /// that can be any list's.
+    @State private var sessionsFor: ListedBots?
     /// Bumped by a tap on the selected Chats tab: the list scrolls to its first row.
     @State private var scrollToTop = 0
     /// Rows waiting for their swipe action or menu to close before they move (#372): their pin
     /// and archive as they were, kept by a reload that lands in the wait, so the change cannot
-    /// arrive unanimated ahead of its own move.
-    @State private var heldRows: [String: (pinned: Bool?, archived: Bool?)] = [:]
+    /// arrive unanimated ahead of its own move. Once moved, their new ones, until the gateway answered (`HeldRows`).
+    @State private var heldRows = HeldRows()
     /// Until when a row's move is playing: a reload placed in the middle of it left a blank row
     /// where the moving one was going, so it waits.
     @State private var movingUntil = Date.distantPast
@@ -111,6 +114,8 @@ struct ChatListView: View {
     @State private var searchResults: [StoredSession] = []
     /// The gateway `searchResults` came from.
     @State private var searchedOn: UUID?
+    /// The list `searchResults` was searched for, as `sessionsFor`.
+    @State private var searchedFor: ListedBots?
     /// The search (`searchKey`) every bot has answered: until then, nothing found isn't "No results".
     @State private var searchAnswered: String?
     /// What went wrong with the last search: it failed, or some bots' did, so their chats aren't among the results.
@@ -137,11 +142,13 @@ struct ChatListView: View {
         get { model.chatSelectionID }
         nonmutating set { model.chatSelectionID = newValue }
     }
-    @State private var pendingDelete: StoredSession?
+    @State private var pendingDelete: ChosenChats?
     /// Every profile's chats in one list, newest first, with the bot's avatar on each row.
     @State private var showNewChat = false
     /// The New Message sheet started a chat (as against being cancelled).
     @State private var sheetStarted = false
+    /// The bot whose projects the sheet offers until one is picked in it.
+    @State private var sheetBot: String?
     @State private var showNewBot = false
     private var aiSummaries: Bool { prefs.aiTitles || prefs.aiPreviews }
     private var summarizer: ChatSummarizer { ChatSummarizer.shared }
@@ -158,12 +165,20 @@ struct ChatListView: View {
     /// Picking several chats to move, archive or delete together.
     @State private var selecting = false
     @State private var selection: Set<String> = []
-    @State private var movingSelection = false
+    /// The chosen chats as they were when the Move sheet, or Delete's question, opened: the list can change under either.
+    @State private var moving: ChosenChats?
+    @State private var asked: ChosenChats?
     @State private var pendingDeleteMany = false
     /// Rooms have no archive on the gateway; archived ones are remembered here.
     @State private var pendingRoomDelete: Room?
     private var archivedRooms: Set<String> { Set(prefs.archivedRoomsRaw.split(separator: ",").map(String.init)) }
-    private var filtering: Bool { prefs.pinnedOnly || prefs.needsYouOnly || prefs.liveOnly || prefs.groupsOnly || !prefs.showArchived || !prefs.showKanban || !prefs.projectFilter.isEmpty }
+    private var filtering: Bool { prefs.filtering }
+    /// The bots whose chats the list shows: its own choice, whichever bot is selected.
+    private var listedBots: ListedBots { runtime.map { prefs.listed($0) } ?? .nameless }
+    /// The list that the rows on the page were read for: the list's own, or the search's results.
+    private var rowsFor: ListedBots? { searchText.isEmpty ? sessionsFor : searchedFor }
+    /// Whose chat a row on the page is.
+    private func rowOwner(of s: StoredSession) -> RowOwner { RowOwner(s.profile, readFor: rowsFor, now: listedBots) }
     /// The profile menu's icons are rendered images; UIKit keeps the built menu, so it is given a
     /// new identity whenever a bot's colour or look changes.
     @Environment(\.colorScheme) private var colorScheme
@@ -171,25 +186,24 @@ struct ChatListView: View {
 
     private var runtime: GatewayRuntime? { model.runtime }
 
-    #if os(macOS)
-    /// The list as shown, for stepping through it from the keyboard.
-    private func entries(_ runtime: GatewayRuntime) -> [ListEntry] {
-        let (rows, scheduled) = parts(filtered(searchText.isEmpty ? sessions : searchResults, runtime: runtime))
-        // The scheduled chats first, as drawn, while their section is open (#673).
-        let runs = prefs.scheduledOpen ? scheduled.map(ListEntry.session) : []
-        let visibleRooms = prefs.groupsOnly
-            ? rooms.filter { (prefs.showArchived || !archivedRooms.contains($0.roomId)) && (searchText.isEmpty || $0.name.localizedCaseInsensitiveContains(searchText)) }
+    /// The list's one order, which the drawing, the Mac's keys and the scroll to the top read (`ChatListOrder`). `held`: what
+    /// the list holds with its filters on (`listed`).
+    private func ordered(_ held: [StoredSession], runtime: GatewayRuntime) -> ChatListOrder {
+        let drawn = parts(held)
+        // With the "Group chats" filter on, rooms sit among the chats by recency, as chats.
+        let visibleRooms = prefs.choices.groupChats
+            ? rooms.filter { (prefs.choices.archived || !archivedRooms.contains($0.roomId)) && (searchText.isEmpty || $0.name.localizedCaseInsensitiveContains(searchText)) }
             : []
-        if grouped(runtime) {
-            // Top to bottom as drawn: each open project's visible chats, then the group chats.
-            return runs + groups(rows, runtime: runtime).flatMap { g in collapsed.contains(g.id) ? [] : shown(g).map(ListEntry.session) } + visibleRooms.map(ListEntry.room)
-        }
-        return runs + Self.merge(rows, visibleRooms, sort: prefs.sortKey)
+        return ChatListOrder(chats: drawn.chats, scheduled: drawn.scheduled, scheduledOpen: prefs.scheduledOpen,
+                             rooms: visibleRooms, sort: prefs.choices.sort,
+                             groups: grouped(runtime) ? groups(drawn.chats, runtime: runtime) : nil,
+                             collapsed: collapsed, shownInFull: shownInFull)
     }
 
-    /// Opens the chat `direction` rows away from the open one (the first when none is open).
+    #if os(macOS)
+    /// Opens the chat `direction` rows away from the open one (the first when none is open), through the rows as drawn.
     private func step(_ direction: Int, runtime: GatewayRuntime) {
-        let list = entries(runtime)
+        let list = ordered(listed, runtime: runtime).entries
         guard !list.isEmpty else { return }
         let current = list.firstIndex { e in
             switch e {
@@ -199,7 +213,7 @@ struct ChatListView: View {
         }
         let next = current.map { min(max($0 + direction, 0), list.count - 1) } ?? 0
         switch list[next] {
-        case .session(let s): open(ChatRoute(storedID: s.id, title: s.displayTitle, profile: s.profile))
+        case .session(let s): open(ChatRoute(storedID: s.id, title: s.displayTitle, profile: rowOwner(of: s).bot))
         case .room(let r): open(RoomRoute(room: r))
         }
     }
@@ -232,15 +246,15 @@ struct ChatListView: View {
         }
     }
 
-    private var listWithChrome: some View {
+    private func listWithChrome(_ held: [StoredSession], chosen: ChosenChats) -> some View {
             Group {
                 if let runtime {
-                    list(runtime)
+                    list(runtime, held: held)
                 } else {
                     ContentUnavailableView("No gateway selected", systemImage: "antenna.radiowaves.left.and.right.slash", description: Text(model.activationError ?? "Choose a gateway in \(StockBars.usesMore(isDuo: model.isDuo) ? "More" : "Settings")."))
                 }
             }
-            .navigationTitle(windowTitle)
+            .navigationTitle(windowTitle(chosen))
             .navigationBarTitleDisplayMode(.inline)
             #if os(iOS)
             // The search field is tucked under the title and revealed by a pull, as on the Bots
@@ -273,7 +287,7 @@ struct ChatListView: View {
             // In two columns as well: the list column is narrow, and the system's centred
             // inline title had 30 pt between the bot circle and the trailing group ("Ch…" on
             // the open Duo, 2026-10-12). The morph bar draws the title itself on one column.
-            .pageHeading(selecting ? (selection.isEmpty ? "Select Chats" : "\(selection.count) Selected") : "Chats", on: !MorphTopBar.active(model),
+            .pageHeading(selecting ? chosen.title : "Chats", on: !MorphTopBar.active(model),
                          narrow: detailPath != nil && model.chatsListOverlays)
             #endif
             #if os(iOS)
@@ -299,13 +313,13 @@ struct ChatListView: View {
             }
             // A tap on the Chats tab while it is selected also brings the list back to the top.
             .onChange(of: model.tabReselected[.chats]) { _, _ in scrollToTop += 1 }
-            .toolbar { chatsToolbar() }
+            .toolbar { chatsToolbar(chosen) }
     }
 
     /// The list's compose/action handlers and sheets, split out of `content` so Swift's type
     /// checker evaluates each modifier chain independently on both iOS and macOS.
-    private var listWithSheets: some View {
-        listWithChrome
+    private func listWithSheets(_ held: [StoredSession], chosen: ChosenChats) -> some View {
+        listWithChrome(held, chosen: chosen)
             // Compose: one tap is a fresh chat with the current bot, straight in (a tester:
             // "I shouldn't have to name it or choose appearance"); a long press is the
             // Messages-style sheet (To: bots, project, first message, files).
@@ -323,30 +337,31 @@ struct ChatListView: View {
                 case .selectChats: withAnimation(selectMotion) { selecting = true }
                 // Select's controls in the morph bar (#408).
                 case .selectDone: endSelecting()
-                case .selectMove: movingSelection = true
-                case .selectArchive: let list = picked; endSelecting(); Task { await archive(list) }
-                case .selectDelete: pendingDeleteMany = true
+                case .selectMove: moveSelected()
+                case .selectArchive: archiveSelected()
+                case .selectDelete: askToDelete()
                 }
             }
             .onChange(of: model.newChatSheetRequest, initial: true) { _, _ in
                 guard model.takeNewChatSheetRequest() else { return }
                 guard runtime != nil else { returnFromCompose(); return }
                 sheetStarted = false
+                sheetBot = model.newChatSheetBot
                 showNewChat = true
             }
             // The mic circle beside it: a fresh chat, straight into voice mode (#237).
             .onChange(of: model.voiceChatRequest?.id, initial: true) { _, _ in if let r = model.takeVoiceChatRequest() { openVoiceChat(r) } }
             .sheet(isPresented: $showNewBot) { if let runtime { NewBotSheet(runtime: runtime).sheetFrame().withAppModel() } }
-            .sheet(isPresented: $showProjects) { NavigationStack { GatewayPage { ProjectsView(rt: $0, inSheet: true) }.toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { showProjects = false } } } }.sheetFrame().withAppModel() }
-            .sheet(isPresented: $movingSelection) {
+            .sheet(isPresented: $showProjects) { NavigationStack { GatewayPage { ProjectsView(rt: $0, inSheet: true, bot: listedBots.bot) }.toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { showProjects = false } } } }.sheetFrame().withAppModel() }
+            .sheet(item: $moving) { moving in
                 if let runtime {
-                    MoveToProjectSheet(sessions: picked, runtime: runtime) { endSelecting() }.sheetFrame(.compact).withAppModel()
+                    MoveToProjectSheet(sessions: moving.chats, runtime: runtime, readFor: moving.readFor) { endSelecting() }.sheetFrame(.compact).withAppModel()
                 }
             }
             // Cancelled from another tab's compose circle: straight back to that tab.
             .sheet(isPresented: $showNewChat, onDismiss: { if !sheetStarted { returnFromCompose() } }) {
                 if let runtime {
-                    NewChatSheet(runtime: runtime, initialProjectID: prefs.projectFilter.isEmpty || prefs.projectFilter == "__none__" ? runtime.projects.activeID : prefs.projectFilter) { start in
+                    NewChatSheet(runtime: runtime, initialProjectID: Self.sheetProject(for: sheetBot, filter: prefs.project, projects: runtime.projects), listBot: sheetBot) { start in
                         sheetStarted = true
                         let back = model.composeReturnTab
                         switch start {
@@ -366,8 +381,19 @@ struct ChatListView: View {
             .task(id: searchKey) { if searchAnswered != searchKey { await search(searchText) } }
     }
 
+    /// The page. What the list holds is worked out here, once each time the page is drawn, and handed on: while chats were
+    /// chosen the title, the bar and the rows each filtered and sorted the whole list for themselves.
     private var content: some View {
-        listWithSheets
+        #if DEBUG
+        ChatListProbe.shared.noteDraw()
+        #endif
+        let held = listed
+        return page(held, chosen: chosen(in: held))
+            .onChange(of: source) { was, now in if was.isLeft(for: now) { leaveChats() } }
+    }
+
+    private func page(_ held: [StoredSession], chosen: ChosenChats) -> some View {
+        listWithSheets(held, chosen: chosen)
             #if os(macOS)
             .refreshable { await refresh() }
             // Chat > Refresh Chats (Cmd-R). A held key repeats: `refreshFromKey()` keeps it to one load per window.
@@ -409,7 +435,12 @@ struct ChatListView: View {
             // The same key again (this body runs anew whenever the list appears, after Back or on a return to its
             // tab) is only a request, so the window holds. One task for all of them: more modifiers made this
             // chain too much for the compiler.
-            .task(id: listKey) { listLoads.keyed(listKey) }
+            .task(id: listKey) {
+                let key = listKey
+                settleList()
+                // Another bot now: the new key brings its own load.
+                if listKey == key { listLoads.keyed(key) }
+            }
             // The socket coming up is when the gateway becomes reachable; do not wait for a pull.
             .onChange(of: runtime?.socketState) { _, s in if case .open? = s { listLoads.request() } }
             .onReceive(NotificationCenter.default.publisher(for: .hermesSessionsChanged)) { _ in listLoads.request() }
@@ -421,22 +452,23 @@ struct ChatListView: View {
                     open(ChatRoute(storedID: r.storedSessionID, title: r.title ?? (r.kind == "readonly" ? "Bot Chat" : nil), profile: r.profile, readOnly: r.kind == "readonly"),
                          returningTo: r.returnTab, coming: .stored(r.storedSessionID))
                 }
-                if let ask = model.takeNewChat(gatewayUp: asked.gatewayUp) { openFreshChat(with: ask.profile) }
+                // Siri's and a Shortcut's go to the selected bot, whatever the list shows.
+                if let ask = model.takeNewChat(gatewayUp: asked.gatewayUp) { openFreshChat(with: ask.profile ?? runtime?.selectedProfile) }
             }
             .alert("Delete group chat?", isPresented: Binding(get: { pendingRoomDelete != nil }, set: { if !$0 { pendingRoomDelete = nil } })) {
-                Button("Delete", role: .destructive) { if let r = pendingRoomDelete { Task { await deleteRoom(r) } } }
+                Button("Delete", role: .destructive) { if let r = pendingRoomDelete, roomsAreTheirs { Task { await deleteRoom(r) } } }
                 Button("Cancel", role: .cancel) {}
             } message: { Text("This disbands the group on the gateway. Its messages stay in the gateway's log.") }
-            .alert(selection.count == 1 ? "Delete 1 chat?" : "Delete \(selection.count) chats?", isPresented: $pendingDeleteMany) {
+            .alert(asked?.deleteQuestion ?? "", isPresented: $pendingDeleteMany) {
                 Button("Delete", role: .destructive) { deleteSelected() }
                 Button("Cancel", role: .cancel) {}
             } message: { Text("This removes the sessions and their transcripts from the gateway.") }
             // A modifier of its own: one more alert inline put this chain past the type checker.
             .modifier(ActionFailureAlert(failure: $actionFailure))
             // Select mode's state for the morph bar (#408), a modifier of its own for the same reason.
-            .modifier(ChatsSelectPublisher(state: selectBarState))
+            .modifier(ChatsSelectPublisher(state: selectBarState(chosen)))
             .alert("Delete chat?", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } })) {
-                Button("Delete", role: .destructive) { if let s = pendingDelete { Task { await delete(s) } } }
+                Button("Delete", role: .destructive) { if let one = pendingDelete { send { await delete(one) } } }
                 Button("Cancel", role: .cancel) {}
             } message: { Text("This removes the session and its transcript from the gateway.") }
     }
@@ -444,7 +476,7 @@ struct ChatListView: View {
     /// The list's navigation bar items, kept in their own builder so `ChatListView.content` stays
     /// well within Swift's type-checker budget on both iOS and macOS.
     @MainActor @ToolbarContentBuilder
-    private func chatsToolbar() -> some ToolbarContent {
+    private func chatsToolbar(_ chosen: ChosenChats) -> some ToolbarContent {
         if selecting {
             // Select mode outlives a page switch now that the Mac keeps this page mounted;
             // its Done and actions stand in the bar only while the page is on show. Under
@@ -453,14 +485,14 @@ struct ChatListView: View {
             #if os(iOS)
             if pageShown, !MorphTopBar.active(model) {
                 ToolbarItem(placement: .topBarLeading) { Button("Done") { endSelecting() }.accessibilityIdentifier("chats.select.done") }
-                ToolbarItemGroup(placement: .topBarTrailing) { selectionActions }
+                ToolbarItemGroup(placement: .topBarTrailing) { selectionActions(chosen) }
             } else if MorphTopBar.active(model) {
                 ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 44).accessibilityHidden(true) }
             }
             #else
             if pageShown, !MorphTopBar.active(model) {
                 ToolbarItem(placement: .topBarLeading) { Button("Done") { endSelecting() }.accessibilityIdentifier("chats.select.done") }
-                ToolbarItemGroup(placement: .topBarTrailing) { selectionActions }
+                ToolbarItemGroup(placement: .topBarTrailing) { selectionActions(chosen) }
             }
             #endif
         } else {
@@ -495,7 +527,7 @@ struct ChatListView: View {
                 ToolbarItem(id: DuoStripItemID.chatsFilter, placement: .topBarTrailing) {
                     Menu { viewSortRow; viewFilterRow } label: {
                         Label(filtering ? "Filters (on)" : "Filter",
-                              systemImage: filtering || prefs.sortKey != "recent"
+                              systemImage: filtering || prefs.choices.sort != .recent
                                   ? "line.3.horizontal.decrease.circle.fill"
                                   : "line.3.horizontal.decrease.circle")
                     }
@@ -523,7 +555,7 @@ struct ChatListView: View {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Menu { viewSortRow; viewFilterRow } label: {
                         Label(filtering ? "Filters (on)" : "Filter",
-                              systemImage: filtering || prefs.sortKey != "recent"
+                              systemImage: filtering || prefs.choices.sort != .recent
                                   ? "line.3.horizontal.decrease.circle.fill"
                                   : "line.3.horizontal.decrease.circle")
                     }
@@ -589,7 +621,8 @@ struct ChatListView: View {
         // New Chat.
         let handoff = model.takeNewChatHandoff()
         guard model.selectedTab == .chats, let runtime else { returnFromCompose(); return }
-        var route = Self.composeRoute(bot, selectedProfile: runtime.selectedProfile, filter: prefs.projectFilter, projects: runtime.projects)
+        let bot = bot ?? model.newChatBot
+        var route = Self.composeRoute(bot, selectedProfile: runtime.selectedProfile, filter: prefs.project.id(for: bot), projects: runtime.projects)
         if let handoff {
             if handoff.sendImmediately { route.initialText = handoff.text } else { route.prefillText = handoff.text }
         }
@@ -608,11 +641,18 @@ struct ChatListView: View {
         projects.open(for: profile)?.first { $0.id == filter }?.startPath
     }
 
-    /// A fresh chat with the bot asked for (else the selected one), in the filter's project,
+    /// The project New Chat With begins in: the one the list is narrowed to when it's that bot's own, else that bot's active one.
+    static func sheetProject(for bot: String?, filter: ProjectChoice, projects: ProjectsStore) -> String? {
+        let own = filter.id(for: bot)
+        return own.isEmpty ? projects.scope(of: bot)?.activeID : own
+    }
+
+    /// A fresh chat with the bot asked for (else by `AppModel.newChatBot`), in the filter's project,
     /// and voice mode as soon as it exists; ending voice mode leaves the person in the chat.
     private func openVoiceChat(_ request: AppModel.VoiceChatRequest) {
         guard model.selectedTab == .chats, let runtime else { returnFromCompose(); return }
-        open(Self.voiceRoute(request, selectedProfile: runtime.selectedProfile, filter: prefs.projectFilter, projects: runtime.projects),
+        let bot = request.profile ?? model.newChatBot
+        open(Self.voiceRoute(request, selectedProfile: bot, filter: prefs.project.id(for: bot), projects: runtime.projects),
              returningTo: model.composeReturnTab)
     }
 
@@ -632,9 +672,9 @@ struct ChatListView: View {
 
     /// The list's title; while the Mac keeps this page mounted behind another page, that page's
     /// (the deepest title wins the window's, and this one read "Chats" over Settings).
-    private var windowTitle: String {
+    private func windowTitle(_ chosen: ChosenChats) -> String {
         if !pageShown { return model.selectedTab.title }
-        if selecting { return selection.isEmpty ? "Select Chats" : "\(selection.count) Selected" }
+        if selecting { return chosen.title }
         return "Chats"
     }
 
@@ -678,7 +718,7 @@ struct ChatListView: View {
     private var composeMenu: some View {
         Menu {
             Button { model.newChatRequest = AppModel.NewChatRequest() } label: { MenuLabel("New Chat", systemImage: "square.and.pencil") }
-            Button { model.newChatSheetRequest = UUID() } label: { MenuLabel("New Chat With…", systemImage: "person.2") }
+            Button { model.askForNewChatSheet() } label: { MenuLabel("New Chat With…", systemImage: "person.2") }
         } label: {
             Label("New Chat", systemImage: "square.and.pencil")
         } primaryAction: {
@@ -717,8 +757,8 @@ struct ChatListView: View {
         Menu {
             sortItems
         } label: {
-            Image(systemName: prefs.sortKey == "recent" ? "arrow.up.arrow.down" : "arrow.up.arrow.down.circle.fill")
-                .accessibilityLabel("Sort: \(prefs.sortKey)")
+            Image(systemName: prefs.choices.sort == .recent ? "arrow.up.arrow.down" : "arrow.up.arrow.down.circle.fill")
+                .accessibilityLabel("Sort: \(prefs.choices.sort.rawValue)")
         }
         .accessibilityIdentifier("chats.sort")
     }
@@ -743,7 +783,7 @@ struct ChatListView: View {
         Menu {
             sortItems
         } label: {
-            MenuLabel("Sort", systemImage: prefs.sortKey == "recent" ? "arrow.up.arrow.down" : "arrow.up.arrow.down.circle.fill")
+            MenuLabel("Sort", systemImage: prefs.choices.sort == .recent ? "arrow.up.arrow.down" : "arrow.up.arrow.down.circle.fill")
         }
         .accessibilityIdentifier("chats.sort")
     }
@@ -761,17 +801,30 @@ struct ChatListView: View {
 
     /// The filters and the sort applied to the loaded (or searched) sessions.
     private func filtered(_ list: [StoredSession], runtime: GatewayRuntime) -> [StoredSession] {
+        #if DEBUG
+        ChatListProbe.shared.noteFiltered()
+        #endif
         // A scheduled task's run with no messages is never listed, nor found (#673).
         var out = list.filter(ScheduledChats.isListed)
-        if prefs.pinnedOnly { out = out.filter { $0.pinned == true } }
-        if prefs.needsYouOnly { out = out.filter { runtime.needsAttention.contains($0.id) } }
-        if prefs.liveOnly { out = out.filter { runtime.chatForStored($0.id)?.isRunning ?? false } }
-        if !prefs.showArchived { out = out.filter { $0.archived != true } }
-        // The kanban workers' chats, while the filter has them out (#838).
-        if !prefs.showKanban { out = out.filter { !KanbanChats.isKanban($0) } }
-        if !prefs.projectFilter.isEmpty {
-            let m = runtime.projects.membership
-            out = out.filter { prefs.projectFilter == "__none__" ? m[$0.id] == nil : m[$0.id] == prefs.projectFilter }
+        let choices = prefs.choices
+        switch choices.show {
+        case .all: break
+        case .needsYou: out = out.filter { runtime.needsAttention.contains($0.id) }
+        case .working: out = out.filter { runtime.chatForStored($0.id)?.isRunning ?? false }
+        case .pinned: out = out.filter { $0.pinned == true }
+        }
+        if !choices.archived { out = out.filter { $0.archived != true } }
+        // The kanban workers' chats, while the filter has them out (#838), and the scheduled tasks'. The list isn't asked for
+        // them then, but a search's answer has them, and so have the rows from before the next load.
+        if !choices.kanban { out = out.filter { !KanbanChats.isKanban($0) } }
+        if !choices.scheduled { out = out.filter { !ScheduledChats.isScheduled($0) } }
+        if prefs.project != .any {
+            // Each chat by its own bot's grouping. One whose bot can't be told is in no project.
+            let projects = runtime.projects, readFor = rowsFor, now = listedBots
+            out = out.filter { s in
+                guard let bot = try? RowOwner(s.profile, readFor: readFor, now: now).name() else { return prefs.project == .none }
+                return prefs.project.lets(s.id, of: bot) { projects.projectID(forSession: $0, of: $1) }
+            }
         }
         // Every order keeps pinned chats first; within each half the chosen key decides, and
         // equal keys fall back to most recent (the sort is not stable on its own).
@@ -784,11 +837,11 @@ struct ChatListView: View {
         out.sort { a, b in
             let pa = a.pinned ?? false, pb = b.pinned ?? false
             if pa != pb { return pa }
-            switch prefs.sortKey {
-            case "title": return text(a.displayTitle, b.displayTitle, a, b)
-            case "bot": return text(a.profile ?? "", b.profile ?? "", a, b)
-            case "model": return text(shortModel(a), shortModel(b), a, b)
-            default: return recent(a, b)
+            switch choices.sort {
+            case .name: return text(a.displayTitle, b.displayTitle, a, b)
+            case .bot: return text(a.profile ?? "", b.profile ?? "", a, b)
+            case .model: return text(shortModel(a), shortModel(b), a, b)
+            case .recent: return recent(a, b)
             }
         }
         return out
@@ -837,19 +890,14 @@ struct ChatListView: View {
     }
     #endif
 
-    @ViewBuilder private func list(_ runtime: GatewayRuntime) -> some View {
-        let drawn = parts(filtered(searchText.isEmpty ? sessions : searchResults, runtime: runtime))
-        let rows = drawn.chats
-        let scheduled = drawn.scheduled
+    @ViewBuilder private func list(_ runtime: GatewayRuntime, held: [StoredSession]) -> some View {
+        let order = ordered(held, runtime: runtime)
+        let scheduled = order.scheduled
         #if DEBUG
         let _ = Perf.tick("chatlist-body")
         #endif
         ScrollViewReader { proxy in
         List {
-            // With the "Group chats" filter on, rooms sit among the chats by recency, as chats.
-            let visibleRooms = prefs.groupsOnly
-                ? rooms.filter { (prefs.showArchived || !archivedRooms.contains($0.roomId)) && (searchText.isEmpty || $0.name.localizedCaseInsensitiveContains(searchText)) }
-                : []
             #if os(macOS)
             topRows(runtime)
             // The scheduled tasks' chats, above the person's own, in a section of their own (#673).
@@ -869,10 +917,10 @@ struct ChatListView: View {
                 if !scheduled.isEmpty { scheduledSection(scheduled, runtime: runtime) }
             }
             #endif
-            if grouped(runtime) {
-                groupedRows(rows, rooms: visibleRooms, runtime: runtime)
-            } else {
-                let entries = Self.merge(rows, visibleRooms, sort: prefs.sortKey)
+            switch order.content {
+            case .grouped(let groups, let rooms):
+                groupedRows(groups, rooms: rooms, runtime: runtime)
+            case .flat(let entries):
                 if entries.isEmpty && scheduled.isEmpty && !loading && emptyIsKnown {
                     if let waiting = model.needsSignIn {
                         ContentUnavailableView("Sign in to see your chats", systemImage: "person.badge.key",
@@ -966,8 +1014,7 @@ struct ChatListView: View {
         .animation(.snappy, value: model.needsSignIn == nil)
         .onChange(of: scrollToTop) { _, _ in
             // The Scheduled section's row when there is one: it stands above the first chat (#673).
-            let first = scheduled.isEmpty ? Self.merge(rows, prefs.groupsOnly ? rooms : [], sort: prefs.sortKey).first?.id ?? rows.first?.id
-                : ScheduledChats.rowID
+            let first = scheduled.isEmpty ? order.entries.first?.id : ScheduledChats.rowID
             if let first { withAnimation(.snappy) { proxy.scrollTo(first, anchor: .top) } }
         }
         }
@@ -1044,12 +1091,14 @@ struct ChatListView: View {
         // A search's own line first while searching: its results aren't all there is.
         if let line = (searchText.isEmpty ? nil : searchProblem) ?? errorText, model.needsSignIn == nil { Text(line).foregroundStyle(.red).font(.footnote) }
         // Which project the list is narrowed to, since the rows' own chips are hidden then.
-        if !prefs.projectFilter.isEmpty {
+        if prefs.project != .any {
             HStack(spacing: 8) {
-                if let p = runtime.projects.project(id: prefs.projectFilter) { ProjectIcon(project: p, size: 22); Text(p.name).font(.subheadline.weight(.medium)) }
-                else { Image(systemName: "folder.badge.questionmark").foregroundStyle(.secondary); Text("Chats in no project").font(.subheadline.weight(.medium)) }
+                let line = ChatProjectGroups.filterLine(prefs.project, projects: runtime.projects)
+                if let p = line.project { ProjectIcon(project: p, size: 22) }
+                else { Image(systemName: prefs.project == .none ? "folder.badge.questionmark" : "folder").foregroundStyle(.secondary) }
+                Text(line.words).font(.subheadline.weight(.medium))
                 Spacer()
-                Button("Show all") { withAnimation { prefs.projectFilter = "" } }.font(.subheadline).buttonStyle(.borderless)
+                Button("Show all") { withAnimation { prefs.project = .any } }.font(.subheadline).buttonStyle(.borderless)
             }
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets(top: 2, leading: 20, bottom: 6, trailing: 16))
@@ -1081,31 +1130,26 @@ struct ChatListView: View {
     /// Projects on top, each opening to its chats: when the switch is on, the gateway has
     /// projects, and the list is not already narrowed to one or showing search results.
     private func grouped(_ runtime: GatewayRuntime) -> Bool {
-        prefs.byProject && runtime.projects.available == true && prefs.projectFilter.isEmpty && searchText.isEmpty
+        ChatProjectGroups.isGrouped(byProject: prefs.choices.layout == .byProject, filter: prefs.project, search: searchText, projects: runtime.projects)
     }
 
+    /// The projects of the list's bot, whichever is selected; with every bot listed the selected one's, and the others'.
     private func groups(_ rows: [StoredSession], runtime: GatewayRuntime) -> [ChatProjectGroup] {
-        let store = runtime.projects
-        return ChatProjectGroups.make(rows, own: store.projects, membership: store.membership, selected: runtime.selectedProfile,
-                                      others: prefs.allBots ? store.others : [:], keepEmpty: !filtering)
+        let store = runtime.projects, bot = listedBots.bot, own = store.scope(of: bot)
+        return ChatProjectGroups.make(rows, own: own?.projects ?? [], membership: own?.membership ?? [:], selected: bot ?? runtime.selectedProfile,
+                                      others: listedBots.several ? store.others : [:], keepEmpty: !filtering)
     }
 
-    /// The first few chats of a project, or all of them once "Show all" was chosen.
-    private func shown(_ g: ChatProjectGroup) -> [StoredSession] {
-        shownInFull.contains(g.id) || g.sessions.count <= ChatProjectGroups.previewCount + 1 ? g.sessions : Array(g.sessions.prefix(ChatProjectGroups.previewCount))
-    }
-
-    @ViewBuilder private func groupedRows(_ rows: [StoredSession], rooms: [Room], runtime: GatewayRuntime) -> some View {
-        ForEach(groups(rows, runtime: runtime)) { g in
-            let folded = collapsed.contains(g.id)
+    @ViewBuilder private func groupedRows(_ groups: [ChatListOrder.Group], rooms: [Room], runtime: GatewayRuntime) -> some View {
+        ForEach(groups) { g in
             if flatGroups {
                 // A row where a section's header was (#697): the header's own room around it, said as a header.
-                projectHeader(g, folded: folded, runtime: runtime, asRow: true)
+                projectHeader(g.project, folded: g.folded, runtime: runtime, asRow: true)
                     .listRowInsets(EdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20))
                     .listRowBackground(Color.clear)
-                projectRows(g, folded: folded, runtime: runtime)
+                projectRows(g, runtime: runtime)
             } else {
-                Section { projectRows(g, folded: folded, runtime: runtime) } header: { projectHeader(g, folded: folded, runtime: runtime, asRow: false) }
+                Section { projectRows(g, runtime: runtime) } header: { projectHeader(g.project, folded: g.folded, runtime: runtime, asRow: false) }
             }
         }
         if !rooms.isEmpty {
@@ -1113,25 +1157,24 @@ struct ChatListView: View {
                 Text("Group chats").font(.footnote).foregroundStyle(.secondary)
                     .accessibilityAddTraits(.isHeader)
                     .listRowBackground(Color.clear)
-                ForEach(rooms.sorted { $0.updatedAt > $1.updatedAt }, id: \.roomId) { roomRow($0, runtime: runtime) }
+                ForEach(rooms, id: \.listRowID) { roomRow($0, runtime: runtime) }
             } else {
-                Section("Group chats") { ForEach(rooms.sorted { $0.updatedAt > $1.updatedAt }, id: \.roomId) { roomRow($0, runtime: runtime) } }
+                Section("Group chats") { ForEach(rooms, id: \.listRowID) { roomRow($0, runtime: runtime) } }
             }
         }
     }
 
     /// A project's chats under its header: the first few, "Show all", or the line that says there are none.
-    @ViewBuilder private func projectRows(_ g: ChatProjectGroup, folded: Bool, runtime: GatewayRuntime) -> some View {
-        if !folded {
-            let visible = shown(g)
-            ForEach(visible, id: \.listRowID) { s in sessionRow(s, runtime: runtime, showProject: false) }
-            if visible.count < g.sessions.count {
+    @ViewBuilder private func projectRows(_ g: ChatListOrder.Group, runtime: GatewayRuntime) -> some View {
+        if !g.folded {
+            ForEach(g.visible, id: \.listRowID) { s in sessionRow(s, runtime: runtime, showProject: false) }
+            if g.visible.count < g.project.sessions.count {
                 Button { withAnimation(.snappy) { _ = shownInFull.insert(g.id) } } label: {
-                    Text("Show all \(g.sessions.count)").font(.subheadline).frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
+                    Text("Show all \(g.project.sessions.count)").font(.subheadline).frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
                 }
                 .buttonStyle(.borderless)
             }
-            if g.sessions.isEmpty {
+            if g.project.sessions.isEmpty {
                 Text("No chats here yet.").font(.subheadline).foregroundStyle(.secondary)
             }
         }
@@ -1141,7 +1184,7 @@ struct ChatListView: View {
         ProjectSectionHeader(group: g, collapsed: folded,
                              working: g.sessions.filter { runtime.chatForStored($0.id)?.isRunning ?? false }.count,
                              waiting: g.sessions.filter { runtime.needsAttention.contains($0.id) }.count,
-                             showBot: prefs.allBots,
+                             showBot: listedBots.several,
                              asRow: asRow,
                              onToggle: { withAnimation(.snappy) { prefs.collapsedRaw = ChatProjectGroups.toggled(prefs.collapsedRaw, g.id) } },
                              onNewChat: selecting ? nil : { startChat(in: g, runtime: runtime) })
@@ -1150,34 +1193,85 @@ struct ChatListView: View {
     /// The + on a project: a fresh chat with that project's bot, working in its folder. On the chats in no project, one
     /// with the bot the list shows.
     private func startChat(in g: ChatProjectGroup, runtime: GatewayRuntime) {
-        open(ChatRoute(storedID: nil, title: nil, profile: g.profile ?? runtime.selectedProfile, cwd: g.project?.startPath))
+        open(ChatRoute(storedID: nil, title: nil, profile: g.profile ?? listedBots.bot ?? runtime.selectedProfile, cwd: g.project?.startPath))
     }
 
     // MARK: Selecting several chats
 
-    /// The chosen chats, in the list's order.
-    private var picked: [StoredSession] { (searchText.isEmpty ? sessions : searchResults).filter { selection.contains($0.id) } }
+    /// What the list holds with its filters on, in its order.
+    private var listed: [StoredSession] { runtime.map { filtered(searchText.isEmpty ? sessions : searchResults, runtime: $0) } ?? [] }
+
+    /// The chosen chats: what the title and the question count, and what the actions act on. Out of what the list holds with
+    /// its filters on, not of all that is loaded: with "Needs you" on, a chosen chat leaves the list once it's answered on
+    /// another device, and it was still counted, and deleted with the others (#1001). A folded project's chats are held too.
+    private func chosen(in held: @autoclosure () -> [StoredSession]) -> ChosenChats {
+        ChosenChats(selection, in: rowsAreTheirs ? held() : [], readFor: rowsFor) { runtime?.isKnownBotChat($0) == true }
+    }
+    /// The same at a tap.
+    private var chosenNow: ChosenChats { chosen(in: listed) }
+
+    /// Whether the rows came from the gateway in use. Right after a switch they're still the last one's, until the list is read.
+    private var rowsAreTheirs: Bool { runtime.map { (searchText.isEmpty ? sessionsFrom : searchedOn) == $0.connection.id } ?? false }
+
+    private var roomsAreTheirs: Bool { runtime.map { listedRooms.connection == $0.connection.id } ?? false }
+
+    /// A tap's change to chats of the list, sent to the gateway they're on or to none.
+    private func send(_ change: @escaping @MainActor () async -> Void) {
+        guard rowsAreTheirs, let gateway = runtime?.connection.id else { return }
+        Task { if runtime?.connection.id == gateway { await change() } }
+    }
+
+    /// Whose chats the list shows. A chat opened with another bot changes nothing here.
+    private var source: ListSource { ListSource(gateway: runtime?.connection.id, bot: listedBots.bot, allBots: listedBots.several) }
+
+    /// Another gateway, or another bot: what was asked about the last one's chats goes, and so does the choice (#1006). A Delete
+    /// went to the new gateway with the old one's chats.
+    private func leaveChats() {
+        pendingDelete = nil
+        pendingRoomDelete = nil
+        pendingDeleteMany = false
+        moving = nil
+        if selecting { endSelecting() }
+    }
 
     private func endSelecting() { withAnimation(selectMotion) { selecting = false; selection = [] } }
 
-    /// Delete in select mode: the chosen rows go in the same update that ends select mode, before the gateway is asked,
+    private func moveSelected() {
+        let now = chosenNow
+        if !now.isEmpty { moving = now }
+    }
+
+    private func archiveSelected() {
+        let now = chosenNow
+        guard !now.isEmpty else { return }
+        endSelecting()
+        send { await archive(now) }
+    }
+
+    private func askToDelete() {
+        let now = chosenNow
+        guard !now.isEmpty else { return }
+        asked = now
+        pendingDeleteMany = true
+    }
+
+    /// Delete in select mode, its question answered: of the chats it asked about, those still in the list. The chosen rows
+    /// go in the same update that ends select mode, before the gateway is asked,
     /// as a single chat's row goes at once (`delete(_ s:)`). Left until every delete had answered, they went in an update
     /// of their own after select mode had ended, and the list could keep showing them, with other rows twice, until it
-    /// was scrolled (#858). A refusal brings its chat back with the reload (`delete(_ list:)`).
+    /// was scrolled (#858). A refusal brings its chat's row back at once (`delete(_ list:)`).
     private func deleteSelected() {
-        let list = picked
-        guard let runtime else { endSelecting(); return }
-        for s in list { dropped.insert(s.id, on: runtime.connection.id) }
-        let ids = Set(list.map(\.id))
+        guard let runtime, let list = asked?.still(in: chosenNow), !list.isEmpty else { endSelecting(); return }
+        // One whose bot can't be told keeps its row: nothing is sent for it.
+        let ids = Set(list.owned(now: listedBots).filter { $0.owner != .unknown }.map { $0.s.id })
         // Animated where select mode is (a wide window, the Mac): a list read that lands in it waits it out, as one in a
         // row's move does (`movingUntil`). The phone's is not animated, so nothing waits there.
         if selectMotion != nil { movingUntil = Date().addingTimeInterval(Self.moveLength) }
-        withAnimation(selectMotion) {
+        let taken = withAnimation(selectMotion) {
             selecting = false; selection = []
-            sessions.removeAll { ids.contains($0.id) }
-            searchResults.removeAll { ids.contains($0.id) }
+            return TakenRows(ids, from: &sessions, &searchResults, &dropped, on: runtime.connection.id, search: searchKey)
         }
-        Task { await delete(list) }
+        send { await delete(list, taken) }
     }
 
     /// Select mode on and off. Not animated where the pages had the cut (#372): a row is a
@@ -1190,67 +1284,82 @@ struct ChatListView: View {
 
     /// What the morph bar shows while selecting (#408): nil when not selecting, the page is not on
     /// show, or the bar is not over the list (a wide window, the Mac: the toolbar has them).
-    private var selectBarState: AppModel.ChatsSelect? {
+    private func selectBarState(_ chosen: ChosenChats) -> AppModel.ChatsSelect? {
         guard selecting, pageShown, MorphTopBar.active(model) else { return nil }
-        return AppModel.ChatsSelect(title: selection.isEmpty ? "Select Chats" : "\(selection.count) Selected",
-                                    canAct: !selection.isEmpty,
+        return AppModel.ChatsSelect(title: chosen.title,
+                                    canAct: !chosen.isEmpty,
                                     canMove: runtime?.projects.available == true && runtime?.projects.canMove == true)
     }
 
-    @ViewBuilder private var selectionActions: some View {
+    @ViewBuilder private func selectionActions(_ chosen: ChosenChats) -> some View {
+        let none = chosen.isEmpty
         if let runtime, runtime.projects.available == true, runtime.projects.canMove {
-            Button { movingSelection = true } label: { Label("Move to Project", systemImage: "folder") }
-                .disabled(selection.isEmpty).help("Move to Project").accessibilityIdentifier("chats.select.move")
+            Button { moveSelected() } label: { Label("Move to Project", systemImage: "folder") }
+                .disabled(none).help("Move to Project").accessibilityIdentifier("chats.select.move")
         }
-        Button { let list = picked; endSelecting(); Task { await archive(list) } } label: { Label("Archive", systemImage: "archivebox") }
-            .disabled(selection.isEmpty).help("Archive").accessibilityIdentifier("chats.select.archive")
-        Button(role: .destructive) { pendingDeleteMany = true } label: { Label("Delete", systemImage: "trash") }
-            .disabled(selection.isEmpty).help("Delete").accessibilityIdentifier("chats.select.delete")
+        Button { archiveSelected() } label: { Label("Archive", systemImage: "archivebox") }
+            .disabled(none).help("Archive").accessibilityIdentifier("chats.select.archive")
+        Button(role: .destructive) { askToDelete() } label: { Label("Delete", systemImage: "trash") }
+            .disabled(none).help("Delete").accessibilityIdentifier("chats.select.delete")
     }
 
-    private func archive(_ list: [StoredSession]) async {
+    private func archive(_ list: ChosenChats) async {
         guard let runtime else { return }
+        // Whose chats they are is settled at the tap: another bot can be chosen for the list before the last one is sent.
+        let tap = runtime.chatTap(), chats = list.owned(now: listedBots).filter { $0.s.archived != true }
         var failed: [(StoredSession, Error)] = []
-        for s in list where s.archived != true {
-            var body: [String: JSONValue] = ["archived": .bool(true)]
-            if s.pinned == true { body["pinned"] = .bool(false) }
-            do { try await SessionMutation.patch(runtime.api, id: s.id, profile: s.profile ?? runtime.selectedProfile, fields: body) }
+        for (s, owner) in chats {
+            do { try await runtime.archiveChat(s.id, title: s.title, profile: owner.name(), unpin: s.pinned == true, tap: tap) }
             catch { failed.append((s, error)) }
         }
         // One alert for the batch, not one per chat (and not a red line the reload below clears).
         if let (first, error) = failed.first {
-            actionFailure = ActionFailure(title: failed.count == 1 ? "Could not archive \u{201C}\(first.displayTitle)\u{201D}" : "Could not archive \(failed.count) chats",
+            actionFailure = ActionFailure(title: failed.count == 1 ? "Could not archive \(Self.named(first, on: runtime))" : "Could not archive \(failed.count) chats",
                                           message: PinSupport.reason(error))
         }
         // The chats archived marked so in the list before it's read again, as a row's own Archive does (`patch`): the
         // gateway may leave them out of its list now (#474), and the list keeps a left-out chat's flags as they were.
-        let done = Set(list.filter { s in s.archived != true && !failed.contains { $0.0.id == s.id } }.map(\.id))
-        withAnimation(.snappy) {
-            for i in sessions.indices where done.contains(sessions[i].id) { sessions[i].archived = true; sessions[i].pinned = false }
+        let done = Set(chats.map { $0.s.id }).subtracting(failed.map { $0.0.id })
+        // Not in the rows of a gateway that was picked meanwhile.
+        if sessionsFrom == runtime.connection.id {
+            withAnimation(.snappy) {
+                for i in sessions.indices where done.contains(sessions[i].id) { sessions[i].archived = true; sessions[i].pinned = false }
+            }
         }
         await loadNow()
     }
 
-    private func delete(_ list: [StoredSession]) async {
+    private func delete(_ list: ChosenChats, _ taken: TakenRows) async {
         guard let runtime else { return }
+        let tap = runtime.chatTap(), chats = list.owned(now: listedBots)
         var failed: [(StoredSession, Error)] = []
         // Their rows are gone already and their ids held (`deleteSelected()`).
-        for s in list {
-            if let chat = runtime.chatForStored(s.id) { runtime.closeChat(chat) }
+        for (s, owner) in chats {
             // A refusal is said, and the chat stays: swallowed, it came back with the next list as if deleted and
             // undeleted by itself (#467, a newer Hermes refusing every delete without its revision).
-            do { try await SessionMutation.deleteAndForget(runtime.api, id: s.id, profile: s.profile ?? runtime.selectedProfile, connection: runtime.connection.id) }
-            catch { failed.append((s, error)); dropped.remove(s.id, on: runtime.connection.id) }
+            do { try await runtime.deleteChat(s.id, title: s.title, profile: owner.name(), tap: tap) }
+            catch { failed.append((s, error)); await putBack(s.id, of: taken) }
         }
         if let (first, error) = failed.first {
-            actionFailure = ActionFailure(title: failed.count == 1 ? "Could not delete \u{201C}\(first.displayTitle)\u{201D}" : "Could not delete \(failed.count) chats",
+            actionFailure = ActionFailure(title: failed.count == 1 ? "Could not delete \(Self.named(first, on: runtime))" : "Could not delete \(failed.count) chats",
                                           message: PinSupport.reason(error))
-            // The chats that stay aren't among the results any more: the search has to be asked again, now or when its words
-            // are back.
+            // Read again all the same: only the rows the results had were put back.
             searchAnswered = nil
             if !searchText.isEmpty { await search(searchText) }
         }
         await loadNow()
+    }
+
+    /// The chat stays: the gateway refused its delete, or couldn't be asked. Its row is back at once (#1004), not animated, and
+    /// after a row's move under way (`movingUntil`).
+    private func putBack(_ id: String, of taken: TakenRows) async {
+        _ = await Self.settled(after: movingUntil.timeIntervalSinceNow, wanted: { true })
+        var still = Transaction()
+        still.disablesAnimations = true
+        withTransaction(still) {
+            taken.putBack(id, to: &sessions, &searchResults, &dropped, listOf: sessionsFrom,
+                          bots: listedBots, needsYou: runtime?.needsAttention.contains(id) ?? false, resultsOf: searchedOn, search: searchKey)
+        }
     }
 
     /// A pull, or Refresh on the Mac. When the gateway has not answered for its bots yet (the
@@ -1288,20 +1397,26 @@ struct ChatListView: View {
         return runtime.profiles.map(\.name)
     }
 
-    /// What the list shows, as one key for `LoadCoalescer.keyed(_:)`: the gateway, the selected bot, All bots,
-    /// Archived, Kanban chats (the list asks without them while they're hidden, `listQuery`), and the bots' names once
-    /// they have arrived ("-" before).
-    private var listKey: String {
-        [runtime?.connection.id.uuidString ?? "", runtime?.selectedProfile ?? "", "\(prefs.allBots)", "\(prefs.showArchived)",
-         "\(prefs.showKanban)", loadedBotNames?.joined(separator: ",") ?? "-"].joined(separator: "|")
+    /// The gateway has named its bots: the default bot as the app starts, and never one that's gone.
+    private func settleList() {
+        guard let runtime, let bots = loadedBotNames, prefs.gateway == runtime.connection.id else { return }
+        prefs.settle(bots: bots, selected: runtime.selectedProfile, defaultBot: runtime.defaultProfile)
     }
 
-    /// The bots whose chats a search looks through, as the list shows them (#874): every one with All bots; else, and
-    /// with All bots until the gateway has answered for its bots, the selected one, "" when none is.
-    private var searchedBots: [String] { Self.searchedBots(allBots: prefs.allBots, loaded: loadedBotNames, selected: runtime?.selectedProfile) }
-    nonisolated static func searchedBots(allBots: Bool, loaded: [String]?, selected: String?) -> [String] {
-        if allBots, let loaded { return loaded }
-        return [selected ?? ""]
+    /// What the list shows, as one key for `LoadCoalescer.keyed(_:)`: the gateway, the list's bot or every bot, the chats it
+    /// asks for only while they're shown (Archived, Kanban, Scheduled), and the bots' names once they have arrived ("-"
+    /// before). Not the selected bot: opening a chat selects its bot, and the list stays as it is.
+    private var listKey: String {
+        let c = prefs.choices
+        return [runtime?.connection.id.uuidString ?? "", listedBots.cache ?? "", "\(c.archived)", "\(c.kanban)", "\(c.scheduled)",
+                loadedBotNames?.joined(separator: ",") ?? "-"].joined(separator: "|")
+    }
+
+    /// The bots whose chats a search looks through, as the list shows them (#874). For every bot's, until the gateway has
+    /// answered for its bots, the selected one, "" when none is.
+    private var searchedBots: [String] { Self.searchedBots(listedBots, selected: runtime?.selectedProfile) }
+    nonisolated static func searchedBots(_ listed: ListedBots, selected: String?) -> [String] {
+        listed == .waiting ? [selected ?? ""] : listed.asked
     }
 
     /// The search field's words (#874): whose chats a search looks through, so a search of one bot doesn't read as one of
@@ -1316,9 +1431,11 @@ struct ChatListView: View {
         Self.searchPrompt(bots: searchedBots.map { bot in bot.isEmpty ? "" : runtime?.profiles.first { $0.name == bot }?.label ?? bot })
     }
 
-    /// What a search is of, as one key: the gateway, the bots, and the words.
+    /// What a search is of, as one key: the gateway, the list ("-" until the gateway has named its bots, while every bot's is
+    /// asked for), the bots, and the words. The list too, not only whom it asks: the results say which list they're for
+    /// (`searchedFor`), and before the names every bot's list asks the selected one alone, as that bot's own does.
     private var searchKey: String {
-        [runtime?.connection.id.uuidString ?? "", searchedBots.joined(separator: ","), searchText].joined(separator: "|")
+        [runtime?.connection.id.uuidString ?? "", listedBots == .waiting ? "-" : listedBots.cache ?? "", searchedBots.joined(separator: ","), searchText].joined(separator: "|")
     }
 
     /// How long the typing has to rest before every bot is asked: each search of All bots is one request a bot.
@@ -1326,16 +1443,12 @@ struct ChatListView: View {
     /// How long the first bots' matches wait for the others', so the rows come in once and not a bot at a time.
     static let searchHold: Duration = .seconds(1)
 
-    /// Whether the gateway can be asked for the list: with All bots, only once the gateway has
-    /// answered for its bots (an empty answer counts: such a gateway lists no chats).
-    static func canList(allBots: Bool, botsLoaded: Bool) -> Bool { !allBots || botsLoaded }
-
     /// What the page says with no chat in the list: that there are none; the wheel, while the gateway hasn't answered for its
     /// bots and so nobody has been asked for a chat; or nothing of its own, under the red line (#871). A gateway that needs a
     /// sign-in has its own words in place of "No chats yet".
     enum EmptyList { case known, waiting, failed }
     private var emptyList: EmptyList {
-        Self.emptyList(canList: Self.canList(allBots: prefs.allBots, botsLoaded: runtime?.profilesLoaded ?? false),
+        Self.emptyList(canList: listedBots != .waiting,
                        line: errorText, needsSignIn: model.needsSignIn != nil)
     }
     nonisolated static func emptyList(canList: Bool, line: String?, needsSignIn: Bool) -> EmptyList {
@@ -1459,69 +1572,56 @@ struct ChatListView: View {
     private func load() async {
         guard let runtime else { return }
         let shown = listKey
-        let cacheProfile = prefs.allBots ? "*" : runtime.selectedProfile
-        // Another gateway: the chats deleted on the last one are let go, and so are its rows, its group chats and its red line.
+        // The bots this load asks; the key above changes with them.
+        let listed = prefs.listed(runtime)
+        let cacheProfile = listed.cache
+        // Another gateway: the chats deleted or held on the last one are let go, and so are its rows, its group chats and its red line.
         // A bot there whose request fails keeps its rows (below), and they're never another gateway's, where a bot can have
         // the same name.
         if dropped.connection != runtime.connection.id { dropped.follow(runtime.connection.id) }
+        if heldRows.connection != runtime.connection.id { heldRows.follow(runtime.connection.id) }
         if listedRooms.connection != runtime.connection.id { listedRooms.follow(runtime.connection.id) }
         if sessionsFrom != runtime.connection.id { sessions = []; errorText = nil; sessionsFrom = runtime.connection.id }
         if sessions.isEmpty {
-            sessions = dropped.filter(SessionCache.load(connection: runtime.connection.id, profile: cacheProfile), on: runtime.connection.id)
+            sessions = dropped.filter(listed.marked(SessionCache.load(connection: runtime.connection.id, profile: cacheProfile)), on: runtime.connection.id)
+            sessionsFor = listed
             // A cold launch before the bot is known: any list for this gateway beats a blank page.
-            if sessions.isEmpty { sessions = dropped.filter(SessionCache.loadAny(connection: runtime.connection.id), on: runtime.connection.id) }
+            if sessions.isEmpty {
+                sessions = dropped.filter(SessionCache.loadAny(connection: runtime.connection.id), on: runtime.connection.id)
+                sessionsFor = nil
+            }
         }
         // All bots before the bots are known (a cold launch: every trigger, the socket's opening
         // included, can come before /api/profiles answers): nothing to ask for yet, and the empty
         // answer wiped the list until another page loaded it again (feedback on 1.5 (20)). The list
         // loads once the bots arrive (the `profiles` trigger above).
-        guard Self.canList(allBots: prefs.allBots, botsLoaded: runtime.profilesLoaded) else { return }
+        guard listed != .waiting else { return }
         loading = sessions.isEmpty; defer { loading = false }
-        // The projects with the rows, as part of this load: read beside them and awaited at the end, so a load that
-        // is canceled (another bot, the list gone) stops asking too. The store's own reads are shared and
-        // coalesced; this only asks for them.
-        let allBots = prefs.allBots
-        async let projectsRead: Void = Self.readProjects(runtime, allBots: allBots)
+        // The projects with the rows, as part of this load: read beside them and awaited at the end. A load that is
+        // canceled (another bot, the list gone) stops waiting, and asks for no more of the other bots. The store's own
+        // reads are shared and coalesced, and go on without it; this only asks for them.
+        let projects = runtime.projects, asked = listed.asked
+        async let projectsRead: Void = projects.refreshForList(asked)
         do {
-            var all: [StoredSession] = []
-            // With All bots, the bots whose request failed while another's didn't.
-            var failed: Set<String> = []
-            if prefs.allBots {
-                let bots = runtime.profiles.map(\.name)
-                let showArchived = prefs.showArchived
-                let showKanban = prefs.showKanban
-                let answers = try await Self.askEachBot(bots) { bot in
-                    // The bot's chats, and apart from them its scheduled chats with a reply (#673).
-                    try await ScheduledChats.fetch(
-                        chats: {
-                            let r: SessionListResponse = try await runtime.api.get("/api/sessions", query: Self.listQuery(limit: 50, showArchived: showArchived, showKanban: showKanban), profile: bot)
-                            return r.sessions
-                        },
-                        scheduled: {
-                            let r: SessionListResponse = try await runtime.api.get("/api/sessions", query: ScheduledChats.query(limit: ScheduledChats.limit, showArchived: showArchived), profile: bot)
-                            return r.sessions
-                        })
-                }
-                all = Self.oneList(answers, bots: bots)
-                failed = Set(bots).subtracting(answers.keys)
-            } else {
-                // Each row carries the bot it was listed for: opening it later must not depend
-                // on which bot is selected by then.
-                let listed = runtime.selectedProfile
-                let showArchived = prefs.showArchived
-                let showKanban = prefs.showKanban
-                // Its chats, and apart from them its scheduled chats with a reply (#673).
-                let rows = try await ScheduledChats.fetch(
+            let bots = listed.asked, page = listed.page
+            let choices = prefs.choices
+            // Each row carries the bot it was listed for: opening it later must not depend on which bot is selected by then.
+            let answers = try await Self.askEachBot(bots) { bot in
+                // The bot's chats, and apart from them its scheduled chats with a reply (#673), unless those are left out.
+                try await ScheduledChats.fetch(
                     chats: {
-                        let r: SessionListResponse = try await runtime.api.get("/api/sessions", query: Self.listQuery(limit: 100, showArchived: showArchived, showKanban: showKanban), profile: listed)
+                        let r: SessionListResponse = try await runtime.api.get("/api/sessions", query: Self.listQuery(limit: page, showArchived: choices.archived, showKanban: choices.kanban), profile: bot)
                         return r.sessions
                     },
                     scheduled: {
-                        let r: SessionListResponse = try await runtime.api.get("/api/sessions", query: ScheduledChats.query(limit: ScheduledChats.limit, showArchived: showArchived), profile: listed)
+                        guard choices.scheduled else { return [] }
+                        let r: SessionListResponse = try await runtime.api.get("/api/sessions", query: ScheduledChats.query(limit: ScheduledChats.limit, showArchived: choices.archived), profile: bot)
                         return r.sessions
                     })
-                all = rows.map { var s = $0; if s.profile == nil || s.profile!.isEmpty { s.profile = listed }; return s }
             }
+            var all = Self.oneList(answers, bots: bots)
+            // The bots whose request failed while another's didn't.
+            let failed = Set(bots).subtracting(answers.keys)
             // Canceled, or the answer is for a list no longer shown (another gateway, another bot, Archived): the load for
             // the one that is has its own.
             guard !Task.isCancelled, listKey == shown else { return }
@@ -1538,7 +1638,7 @@ struct ChatListView: View {
             // stored row on the first prompt and the row fills in as the turn flushes, so a chat
             // started moments ago (or one still running) could vanish from the list on the way
             // back from it. They stay listed from the live session until the gateway has them.
-            let listed = Set(all.map(\.id))
+            let known = Set(all.map(\.id))
             // No local "keep" of pinned rows the gateway left out: the gateway lists every
             // pinned chat itself, so the only rows such a keep held were stale ones (a chat
             // compressed onto a new id, one deleted elsewhere), and those could never be
@@ -1548,9 +1648,9 @@ struct ChatListView: View {
             // back, unarchived, while Archived was hidden. Kept archived, the filter decides.
             let before = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             let now = Date().timeIntervalSince1970
-            for chat in runtime.chats where !listed.contains(chat.storedID) && !chat.storedID.isEmpty
+            for chat in runtime.chats where !known.contains(chat.storedID) && !chat.storedID.isEmpty
                 && (chat.isRunning || !chat.items.isEmpty)
-                && (prefs.allBots || chat.profileName == (runtime.selectedProfile ?? chat.profileName)) {
+                && listed.shows(chatOf: chat.profileName, needsYou: runtime.needsAttention.contains(chat.storedID)) {
                 let last = chat.items.last?.timestamp.timeIntervalSince1970 ?? now
                 all.append(StoredSession(id: chat.storedID, title: chat.title == "New chat" ? nil : chat.title,
                                          preview: chat.items.first.flatMap { if case .user(let t, _) = $0.kind { return t }; return nil },
@@ -1571,19 +1671,16 @@ struct ChatListView: View {
             // A row's move under way plays out first; a row still waiting for its swipe or menu to
             // close keeps its pin and archive as they were until it moves (#372).
             guard await Self.settled(after: movingUntil.timeIntervalSinceNow, wanted: { listKey == shown }) else { return }
-            let held = heldRows
-            if !held.isEmpty {
-                all = all.map { s in
-                    guard let h = held[s.id] else { return s }
-                    var t = s; t.pinned = h.pinned; t.archived = h.archived; return t
-                }
-            }
+            // Once more after that wait: a refused delete can have put a row back in it (#1004).
+            all += Self.kept(sessions, of: failed, besides: all)
+            all = heldRows.applied(to: all, on: runtime.connection.id)
             // Never a chat deleted here: a read that set out before the delete still listed it (#858).
             all = dropped.filter(all, on: runtime.connection.id)
             // Placed without animation: rows whose words changed cross-faded over themselves.
             var tx = Transaction(); tx.disablesAnimations = true
             withTransaction(tx) {
                 sessions = all.sorted { ($0.pinned ?? false ? 1 : 0, $0.lastActive ?? 0) > ($1.pinned ?? false ? 1 : 0, $1.lastActive ?? 0) }
+                sessionsFor = listed
                 #if DEBUG
                 ChatListProbe.shared.noteApplied()
                 #endif
@@ -1614,12 +1711,6 @@ struct ChatListView: View {
         await projectsRead
     }
 
-    /// The selected bot's projects, and with All bots every other bot's too (projects are per bot).
-    @MainActor private static func readProjects(_ runtime: GatewayRuntime, allBots: Bool) async {
-        await runtime.projects.refresh()
-        if allBots { await runtime.projects.refreshOthers(runtime.profiles.map(\.name)) }
-    }
-
     /// A search's line while bots are still to answer, a row over the results: the last search's as a new one begins, so they
     /// don't jump with every letter, then that of the bots that have failed in this one. With no result listed there is none,
     /// and the wheel shows instead (#874).
@@ -1639,12 +1730,13 @@ struct ChatListView: View {
         }
         searchProblem = Self.lineKept(searchProblem, over: searchResults)
         let bots = searchedBots, several = bots.count > 1
-        let asked = searchKey
+        let asked = searchKey, list = listedBots
         func show(_ answers: [String: [StoredSession]]) {
             // Never a chat deleted here, as the list's own reads (#858); and one the list shows under a bot that hasn't
             // answered is still that bot's, so its face doesn't change as the late answers come.
             let found = Self.staying(Self.oneList(answers, bots: bots), with: Set(bots).subtracting(answers.keys), in: sessions)
             searchResults = dropped.filter(found, on: runtime.connection.id)
+            searchedFor = list
         }
         /// The red line for the bots in `missing`, in the order they were asked.
         func line(_ missing: Set<String>) -> String? {
@@ -1672,40 +1764,6 @@ struct ChatListView: View {
             if Task.isCancelled || searchKey != asked { return }
             searchProblem = Self.problemLine(error, searching: true)
             searchAnswered = nil
-        }
-    }
-
-    /// A row of the list: a chat, or a group chat when the filter lets them in.
-    enum ListEntry: Identifiable {
-        case session(StoredSession), room(Room)
-        var id: String { switch self { case .session(let s): return s.listRowID; case .room(let r): return "room:" + r.roomId } }
-        var pinned: Bool { if case .session(let s) = self { return s.pinned ?? false }; return false }
-        var date: Double { switch self { case .session(let s): return s.lastActive ?? 0; case .room(let r): return r.updatedAt } }
-    }
-
-    /// The chats in the order `filtered` chose; group chats join them by recency under the
-    /// Recent order, by name under Title, and after them otherwise. (This used to re-sort
-    /// everything by date, which undid the Title / Bot / Model orders.)
-    private static func merge(_ sessions: [StoredSession], _ rooms: [Room], sort: String = "recent") -> [ListEntry] {
-        let chats = sessions.map(ListEntry.session)
-        guard !rooms.isEmpty else { return chats }
-        switch sort {
-        case "recent":
-            return (chats + rooms.map(ListEntry.room)).sorted { ($0.pinned ? 1 : 0, $0.date) > ($1.pinned ? 1 : 0, $1.date) }
-        case "title":
-            let byName = rooms.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }.map(ListEntry.room)
-            var out: [ListEntry] = [], r = byName.makeIterator(), next = r.next()
-            for c in chats {
-                if case .session(let s) = c {
-                    while let n = next, case .room(let room) = n, !(s.pinned ?? false),
-                          room.name.localizedCaseInsensitiveCompare(s.displayTitle) == .orderedAscending { out.append(n); next = r.next() }
-                }
-                out.append(c)
-            }
-            while let n = next { out.append(n); next = r.next() }
-            return out
-        default:
-            return chats + rooms.sorted { $0.updatedAt > $1.updatedAt }.map(ListEntry.room)
         }
     }
 
@@ -1778,27 +1836,35 @@ struct ChatListView: View {
     }
     #endif
 
-    /// The bot beside each chat: with All bots on the phone, always on the Mac (the list reads
-    /// like a list of conversations with someone).
-    private var rowsShowBot: Bool {
+    /// The bot beside a chat: on the phone where the list's own bot doesn't say it (`RowOwner.showsFace`), always on the
+    /// Mac (the list reads like a list of conversations with someone).
+    private func showsFace(_ owner: RowOwner) -> Bool {
         #if os(macOS)
-        true
+        let always = true
         #else
-        prefs.allBots
+        let always = false
         #endif
+        return owner.showsFace(always: always, readFor: rowsFor, now: listedBots)
     }
 
     @ViewBuilder private func sessionRow(_ s: StoredSession, runtime: GatewayRuntime, showProject: Bool = true) -> some View {
-        let route = ChatRoute(storedID: s.id, title: s.displayTitle, profile: s.profile)
-                rowLink(route, selected: selectedID == s.id, pick: s.id, face: rowsShowBot ? RowFace(profile: s.profile ?? runtime.selectedProfile ?? "", session: s.id) : nil) {
-                    SessionRow(session: s, needsYou: runtime.needsAttention.contains(s.id), live: runtime.chatForStored(s.id)?.isRunning ?? false, showBot: rowsShowBot,
-                               botProfile: s.profile ?? runtime.selectedProfile,
+        // Taken with the row: its menu can be open while the list is read again.
+        let readFor = rowsFor
+        let owner = rowOwner(of: s), bot = owner.bot
+        let showBot = showsFace(owner)
+        let route = ChatRoute(storedID: s.id, title: s.displayTitle, profile: bot)
+        // A Bot Chat is opened and pinned here, and an archived one brought back. All that Select does isn't for it either:
+        // it can't be chosen, like a group chat.
+        let botChat = runtime.isKnownBotChat(s.id)
+                rowLink(route, selected: selectedID == s.id, pick: botChat ? nil : s.id, face: showBot ? RowFace(profile: bot ?? "", session: s.id) : nil) {
+                    SessionRow(session: s, needsYou: runtime.needsAttention.contains(s.id), live: runtime.chatForStored(s.id)?.isRunning ?? false, showBot: showBot,
+                               botProfile: bot,
                                thinking: runtime.chatForStored(s.id).map { $0.isRunning && ($0.statusLine ?? "Thinking…") == "Thinking…" } ?? false,
                                state: runtime.chatForStored(s.id)?.botState ?? .idle,
-                               project: showProject && prefs.projectFilter.isEmpty ? runtime.projects.project(forSession: s.id) : nil,
+                               project: showProject && prefs.project == .any && owner != .unknown ? runtime.projects.project(forSession: s.id, of: bot) : nil,
                                step: runtime.needsAttention.contains(s.id) ? nil : runtime.chatForStored(s.id)?.statusLine,
                                summary: summarizer.shown(summarizer.summary(for: s), title: s.displayTitle, preview: s.preview ?? "", renamed: ChatSession.renamedByPerson(s.id)))
-                        .task(id: "\(s.id)-\(s.lastActive ?? 0)-\(aiSummaries)") { if aiSummaries { summarizer.refresh(s, runtime: runtime, profile: prefs.allBots ? s.profile : nil) } }
+                        .task(id: "\(s.id)-\(s.lastActive ?? 0)-\(aiSummaries)") { if aiSummaries, owner != .unknown { summarizer.refresh(s, runtime: runtime, profile: bot) } }
                 }
                 .listRowInsets(EdgeInsets(top: 10, leading: ChatRowStyle.rowInset, bottom: 10, trailing: 8))
                 #if os(iOS)
@@ -1811,7 +1877,7 @@ struct ChatListView: View {
                 // A firm press on the trackpad peeks the conversation, as the long press does on the phone.
                 .onForceClick { peeking = s }
                 .popover(isPresented: Binding(get: { peeking?.id == s.id }, set: { if !$0 { peeking = nil } })) {
-                    SessionPreview(session: s, runtime: runtime, profile: prefs.allBots ? s.profile : nil).withAppModel()
+                    SessionPreview(session: s, runtime: runtime, owner: owner).withAppModel()
                 }
                 #endif
                 // In Select mode a long press or a swipe does nothing: the row's menu and swipes are
@@ -1821,33 +1887,37 @@ struct ChatListView: View {
                     if !selecting {
                     Button { open(route) } label: { Label("Open", systemImage: "bubble.left") }
                     if pinsKept {
-                        Button { Task { await patch(s, ["pinned": .bool(!(s.pinned ?? false))], afterClose: true) } } label: { Label(s.pinned == true ? "Unpin" : "Pin", systemImage: s.pinned == true ? "pin.slash" : "pin") }
+                        Button { send { await patch(s, readFor: readFor, ["pinned": .bool(!(s.pinned ?? false))], afterClose: true) } } label: { Label(s.pinned == true ? "Unpin" : "Pin", systemImage: s.pinned == true ? "pin.slash" : "pin") }
                     }
-                    Button { Task { await patch(s, ["archived": .bool(!(s.archived ?? false))], afterClose: true) } } label: { Label(s.archived == true ? "Unarchive" : "Archive", systemImage: "archivebox") }
-                    if runtime.projects.available == true, runtime.projects.canMove {
+                    if !botChat || s.archived == true {
+                        Button { send { await patch(s, readFor: readFor, ["archived": .bool(!(s.archived ?? false))], afterClose: true) } } label: { Label(s.archived == true ? "Unarchive" : "Archive", systemImage: "archivebox") }
+                    }
+                    if !botChat {
+                    if rowsAreTheirs, runtime.projects.available == true, runtime.projects.canMove {
                         Menu {
-                            ProjectMoveMenu(sessions: [s], runtime: runtime) { errorText = $0 }
+                            ProjectMoveMenu(sessions: [s], runtime: runtime, readFor: readFor) { errorText = $0 }
                         } label: { Label("Move to Project", systemImage: "folder") }
                     }
                     Button { withAnimation(selectMotion) { selecting = true; selection = [s.id] } } label: { Label("Select", systemImage: "checkmark.circle") }
                     Divider()
-                    Button(role: .destructive) { pendingDelete = s } label: { Label("Delete", systemImage: "trash") }
+                    Button(role: .destructive) { if rowsAreTheirs { pendingDelete = ChosenChats(s, readFor: readFor) } } label: { Label("Delete", systemImage: "trash") }
+                    }
                     }
                 } preview: {
-                    SessionPreview(session: s, runtime: runtime, profile: prefs.allBots ? s.profile : nil).withAppModel()
+                    SessionPreview(session: s, runtime: runtime, owner: owner).withAppModel()
                 }
                 // Delete alone on the trailing edge; Archive lives with Pin on the leading edge so
                 // the two are never a thumb-width apart.
                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                    if !selecting { Button(role: .destructive) { pendingDelete = s } label: { Label("Delete", systemImage: "trash") } }
+                    if !selecting, !botChat { Button(role: .destructive) { if rowsAreTheirs { pendingDelete = ChosenChats(s, readFor: readFor) } } label: { Label("Delete", systemImage: "trash") } }
                 }
                 .swipeActions(edge: .leading, allowsFullSwipe: false) {
                     // No Pin where the gateway does not keep pins: it went back as soon as it was made (#406).
                     if !selecting, pinsKept {
-                        Button { Task { await patch(s, ["pinned": .bool(!(s.pinned ?? false))], afterClose: true) } } label: { Label(s.pinned == true ? "Unpin" : "Pin", systemImage: s.pinned == true ? "pin.slash" : "pin") }.tint(.yellow)
+                        Button { send { await patch(s, readFor: readFor, ["pinned": .bool(!(s.pinned ?? false))], afterClose: true) } } label: { Label(s.pinned == true ? "Unpin" : "Pin", systemImage: s.pinned == true ? "pin.slash" : "pin") }.tint(.yellow)
                     }
-                    if !selecting {
-                    Button { Task { await patch(s, ["archived": .bool(!(s.archived ?? false))], afterClose: true) } } label: { Label(s.archived == true ? "Unarchive" : "Archive", systemImage: "archivebox") }.tint(.orange)
+                    if !selecting, !botChat || s.archived == true {
+                    Button { send { await patch(s, readFor: readFor, ["archived": .bool(!(s.archived ?? false))], afterClose: true) } } label: { Label(s.archived == true ? "Unarchive" : "Archive", systemImage: "archivebox") }.tint(.orange)
                     }
                 }
     }
@@ -1894,13 +1964,13 @@ struct ChatListView: View {
                     Button { open(RoomRoute(room: room, initialText: nil)) } label: { Label("Open", systemImage: "bubble.left") }
                     Button { setArchived(room, !archived) } label: { Label(archived ? "Unarchive" : "Archive", systemImage: "archivebox") }
                     Divider()
-                    Button(role: .destructive) { pendingRoomDelete = room } label: { Label("Delete", systemImage: "trash") }
+                    Button(role: .destructive) { if roomsAreTheirs { pendingRoomDelete = room } } label: { Label("Delete", systemImage: "trash") }
                     }
                 } preview: {
                     RoomPreview(room: room, runtime: runtime).withAppModel()
                 }
                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                    if !selecting { Button(role: .destructive) { pendingRoomDelete = room } label: { Label("Delete", systemImage: "trash") } }
+                    if !selecting { Button(role: .destructive) { if roomsAreTheirs { pendingRoomDelete = room } } label: { Label("Delete", systemImage: "trash") } }
                 }
                 .swipeActions(edge: .leading, allowsFullSwipe: false) {
                     if !selecting { Button { setArchived(room, !archived) } label: { Label(archived ? "Unarchive" : "Archive", systemImage: "archivebox") }.tint(.orange) }
@@ -1941,79 +2011,105 @@ struct ChatListView: View {
         } catch { errorText = "Could not delete the group chat: \(error.localizedDescription)" }
     }
 
-    private func delete(_ s: StoredSession) async {
-        guard let runtime else { return }
-        dropped.insert(s.id, on: runtime.connection.id)
-        if let chat = runtime.chatForStored(s.id) { runtime.closeChat(chat) }
-        sessions.removeAll { $0.id == s.id }
-        searchResults.removeAll { $0.id == s.id }
-        // The chat's own bot, not the selected one: with All bots on, rows come from every profile. A refusal is said
-        // and the chat comes back at once, not silently with the next list (#467).
-        do { try await SessionMutation.deleteAndForget(runtime.api, id: s.id, profile: s.profile ?? runtime.selectedProfile, connection: runtime.connection.id) }
+    /// `one`: the chat of a row, as its question was asked.
+    private func delete(_ one: ChosenChats) async {
+        guard let runtime, let (s, owner) = one.owned(now: listedBots).first else { return }
+        // The chat's own bot, and neither the list's nor the selected one in its place. Not known, nothing is sent and the row
+        // stays where it is.
+        let tap = runtime.chatTap()
+        let taken = TakenRows(owner == .unknown ? [] : [s.id], from: &sessions, &searchResults, &dropped, on: runtime.connection.id, search: searchKey)
+        // A refusal is said and the chat comes back at once, not silently with the next list (#467), nor only once there's a
+        // connection (#1004).
+        do { try await runtime.deleteChat(s.id, title: s.title, profile: owner.name(), tap: tap) }
         catch {
-            dropped.remove(s.id, on: runtime.connection.id)
-            actionFailure = ActionFailure(title: "Could not delete \u{201C}\(s.displayTitle)\u{201D}", message: PinSupport.reason(error))
-            // The chat isn't among the results any more: the search has to be asked again, now or when the words are back.
+            await putBack(s.id, of: taken)
+            actionFailure = ActionFailure(title: "Could not delete \(Self.named(s, on: runtime))", message: PinSupport.reason(error))
+            // Read again all the same: only the row the results had was put back.
             searchAnswered = nil
             if !searchText.isEmpty { await search(searchText) }
         }
         await loadNow()
     }
 
+    /// A chat as an alert names it, which can come up on another page by then: a Bot Chat with its bot, since each bot's is
+    /// called that.
+    static func named(_ s: StoredSession, on runtime: GatewayRuntime) -> String {
+        let title = "\u{201C}\(s.displayTitle)\u{201D}"
+        guard s.title == BotChats.title, let bot = runtime.botChats.bot(of: s.id) ?? s.profile, !bot.isEmpty else { return title }
+        return "\(runtime.profiles.first { $0.name == bot }?.label ?? bot)\u{2019}s \(title)"
+    }
+
+    /// The alert of a row's refused Archive. A chat without a title isn't called by its first words.
+    static func notArchived(_ s: StoredSession, on runtime: GatewayRuntime) -> String {
+        (s.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Could not archive the chat" : "Could not archive \(named(s, on: runtime))"
+    }
+
+    /// A row's own change, by what it says of the chat.
+    private static func send(_ s: StoredSession, pinned: Bool?, archived: Bool?, of owner: RowOwner, on runtime: GatewayRuntime, tap: ChatTap) async throws {
+        let bot = try owner.name()
+        switch archived {
+        case true?: try await runtime.archiveChat(s.id, title: s.title, profile: bot, unpin: s.pinned == true, tap: tap)
+        case false?: try await runtime.unarchiveChat(s.id, profile: bot)
+        case nil: if let pinned { try await runtime.setPinned(pinned, chat: s.id, profile: bot) }
+        }
+    }
+
     /// `afterClose`: from a row's swipe action or its menu, which close as the button is tapped.
     /// The gateway is told at once; the row moves (a pin, an unpin) or goes (an archive) once the
-    /// swipe or the menu's preview has closed, in one animated step (`closeBeforeMove`).
-    private func patch(_ s: StoredSession, _ fields: [String: JSONValue], afterClose: Bool = false) async {
+    /// swipe or the menu's preview has closed, in one animated step (`closeBeforeMove`). `readFor`: the list the row was read for.
+    private func patch(_ s: StoredSession, readFor: ListedBots?, _ fields: [String: JSONValue], afterClose: Bool = false) async {
         guard let runtime else { return }
-        var body = fields
-        // Archiving a pinned chat unpins it too: the gateway lists every pinned chat, archived
-        // or not, so an archived pin would stay at the top as if nothing happened.
-        if case .bool(true)? = body["archived"], s.pinned == true { body["pinned"] = .bool(false) }
+        let tap = runtime.chatTap(), change = UUID()
         let was = (pinned: s.pinned, archived: s.archived)
-        var pinned: Bool?, archived: Bool?
-        if case .bool(let v)? = body["pinned"] { pinned = v }
-        if case .bool(let v)? = body["archived"] { archived = v }
-        if afterClose { heldRows[s.id] = was }
+        let archived = fields["archived"]?.boolValue
+        // Archiving a pinned chat unpins it too (`GatewayRuntime.archiveChat`).
+        let pinned: Bool? = archived == true && s.pinned == true ? false : fields["pinned"]?.boolValue
+        heldRows.begin(s.id, pinned: was.pinned, archived: was.archived, by: change, on: runtime.connection.id)
         // Fenced on a newer Hermes (#467): the chat's revision with the edit.
-        let targetProfile = s.profile ?? runtime.selectedProfile
-        let api = runtime.api
-        async let sent: Void = SessionMutation.patch(api, id: s.id, profile: targetProfile, fields: body)
+        let owner = RowOwner(s.profile, readFor: readFor, now: listedBots)
+        async let sent: Void = Self.send(s, pinned: pinned, archived: archived, of: owner, on: runtime, tap: tap)
         if afterClose { try? await Task.sleep(for: Self.closeBeforeMove) }
         // Shown now, by the row's id (a reload in the wait may have reordered the list); the
-        // gateway's answer decides whether it stays that way.
-        heldRows[s.id] = nil
-        movingUntil = Date().addingTimeInterval(Self.moveLength)
-        withAnimation(.snappy) {
-            if let i = sessions.firstIndex(where: { $0.id == s.id }) {
-                if let pinned { sessions[i].pinned = pinned }
-                if let archived { sessions[i].archived = archived }
+        // gateway's answer decides whether it stays that way, and until then no reload changes it. Not once another tap has
+        // changed the row in the wait: it shows that one's.
+        if heldRows.move(s.id, pinned: pinned ?? was.pinned, archived: archived ?? was.archived, by: change) {
+            movingUntil = Date().addingTimeInterval(Self.moveLength)
+            withAnimation(.snappy) {
+                if let i = sessions.firstIndex(where: { $0.id == s.id }) {
+                    if let pinned { sessions[i].pinned = pinned }
+                    if let archived { sessions[i].archived = archived }
+                }
             }
-        }
-        // A pin moves the chat to a new row: VoiceOver goes with it once it has arrived, instead of
-        // wherever the system puts focus when the row it was on leaves (nothing without VoiceOver).
-        if pinned != nil, archived == nil {
-            Task { try? await Task.sleep(for: .seconds(Self.moveLength)); spokenRow = s.id }
+            // A pin moves the chat to a new row: VoiceOver goes with it once it has arrived, instead of
+            // wherever the system puts focus when the row it was on leaves (nothing without VoiceOver).
+            if pinned != nil, archived == nil {
+                Task { try? await Task.sleep(for: .seconds(Self.moveLength)); spokenRow = s.id }
+            }
         }
         do {
             _ = try await sent
+            heldRows.end(s.id, by: change)
         } catch HermesAPIError.http(let status, _) where status == 404 {
+            heldRows.end(s.id, by: change)
             // The gateway no longer has this id (compressed onto a new one, deleted elsewhere):
             // the row was stale, and the gateway's list is the truth.
             withAnimation(.snappy) { sessions.removeAll { $0.id == s.id }; searchResults.removeAll { $0.id == s.id } }
             dropped.insert(s.id, on: runtime.connection.id)
         } catch {
+            // As it was, unless another tap touched the row since: then the list is read again (below).
+            let alone = heldRows.end(s.id, by: change)
             withAnimation(.snappy) {
-                if let i = sessions.firstIndex(where: { $0.id == s.id }) { sessions[i].pinned = was.pinned; sessions[i].archived = was.archived }
+                if alone, let i = sessions.firstIndex(where: { $0.id == s.id }) { sessions[i].pinned = was.pinned; sessions[i].archived = was.archived }
             }
             if pinned != nil, archived == nil, PinSupport.isOldGatewayRefusal(error) {
                 PinSupport.noteRefused(runtime.connection.id)
                 pinsKept = false
                 actionFailure = ActionFailure(title: "Pinning is not available", message: PinSupport.tooOld)
             } else {
-                let title = archived != nil ? "Could not archive the chat" : pinned == false ? "Could not unpin the chat" : pinned != nil ? "Could not pin the chat" : "Could not update the chat"
+                let title = archived == true ? Self.notArchived(s, on: runtime) : archived != nil ? "Could not unarchive the chat" : pinned == false ? "Could not unpin the chat" : pinned != nil ? "Could not pin the chat" : "Could not update the chat"
                 actionFailure = ActionFailure(title: title, message: PinSupport.reason(error))
             }
-            return
+            if alone { return }
         }
         await loadNow()
     }
@@ -2155,14 +2251,16 @@ struct SessionRow: View {
 struct SessionPreview: View {
     var session: StoredSession
     var runtime: GatewayRuntime?
-    var profile: String?
+    /// Whose chat it is. Not known, it has no face, and nobody is asked for its messages.
+    var owner: RowOwner
+    private var bot: String? { owner.bot }
     @State private var messages: [TranscriptMessage] = []
     @State private var loaded = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                BotAvatar(profile: session.profile ?? profile ?? runtime?.selectedProfile ?? "?", size: 24)
+                if let bot { BotAvatar(profile: bot, size: 24) }
                 Text(session.displayTitle).font(.headline).lineLimit(1)
                 Spacer(minLength: 0)
             }
@@ -2199,9 +2297,9 @@ struct SessionPreview: View {
             if let cached = runtime.flatMap({ TranscriptCache.load(connection: $0.connection.id, storedID: session.id) }), !cached.isEmpty {
                 messages = Array(cached.filter { ($0.role == "user" || $0.role == "assistant") && !($0.text ?? "").isEmpty }.suffix(6)); return
             }
-            guard let runtime, let r: JSONValue = try? await runtime.api.get("/api/sessions/\(session.id)/messages",
+            guard owner != .unknown, let runtime, let r: JSONValue = try? await runtime.api.get("/api/sessions/\(session.id)/messages",
                                                                              query: [URLQueryItem(name: "order", value: "latest"), URLQueryItem(name: "limit", value: "12")],
-                                                                             profile: profile ?? session.profile ?? runtime.selectedProfile) else { return }
+                                                                             profile: bot) else { return }
             let all = TranscriptItem.withPromotedAnswers((r["messages"]?.arrayValue ?? []).compactMap { try? $0.decode(TranscriptMessage.self) })
             messages = Array(all.filter { ($0.role == "user" || $0.role == "assistant") && !($0.text ?? "").isEmpty }.suffix(6))
         }
@@ -2282,6 +2380,95 @@ struct DroppedChats: Equatable {
     }
 }
 
+/// Rows whose pin or archive was changed here, held as the list shows them until the gateway answered: an archive can wait for
+/// its word that this is no Bot Chat, and a read in that wait has the row as it was. Held with their gateway, as `DroppedChats`.
+struct HeldRows: Equatable {
+    private struct Row: Equatable { var pinned: Bool?, archived: Bool?, change: UUID }
+    private(set) var connection: UUID?
+    private var rows: [String: Row] = [:]
+    /// The changes on their way, by chat, and whether another one touched the row beside each: what the row was before it isn't
+    /// to go by then.
+    private var out: [String: [UUID: Bool]] = [:]
+
+    /// The list now shows `connection`: what's held for another gateway is let go.
+    mutating func follow(_ connection: UUID) {
+        guard connection != self.connection else { return }
+        self.connection = connection
+        rows = [:]; out = [:]
+    }
+
+    /// `change` was tapped. The row stays as it is until `move`, while its swipe action or menu closes.
+    mutating func begin(_ id: String, pinned: Bool?, archived: Bool?, by change: UUID, on connection: UUID) {
+        follow(connection)
+        let others = out[id] ?? [:]
+        out[id] = others.mapValues { _ in true }.merging([change: !others.isEmpty]) { $1 }
+        rows[id] = Row(pinned: pinned, archived: archived, change: change)
+    }
+
+    /// The row gets its new pin and archive. False when it isn't `change`'s any more: another tap has it, or another gateway's
+    /// list is shown.
+    mutating func move(_ id: String, pinned: Bool?, archived: Bool?, by change: UUID) -> Bool {
+        guard rows[id]?.change == change else { return false }
+        rows[id] = Row(pinned: pinned, archived: archived, change: change)
+        return true
+    }
+
+    /// The gateway answered `change`. True when no other one touched the row meanwhile: a refused one can put it back as it was.
+    @discardableResult
+    mutating func end(_ id: String, by change: UUID) -> Bool {
+        if rows[id]?.change == change { rows[id] = nil }
+        let beside = out[id]?.removeValue(forKey: change)
+        if out[id]?.isEmpty == true { out[id] = nil }
+        return beside == false
+    }
+
+    /// `all` as the list shows them; another gateway's as they are.
+    func applied(to all: [StoredSession], on connection: UUID) -> [StoredSession] {
+        guard connection == self.connection, !rows.isEmpty else { return all }
+        return all.map { s in
+            guard let h = rows[s.id] else { return s }
+            var t = s; t.pinned = h.pinned; t.archived = h.archived; return t
+        }
+    }
+}
+
+/// The rows a delete took out of the list, and of what a search found. One the gateway refuses, or can't be asked about, is put
+/// back at once: the next read of the list doesn't come without a connection (#1004).
+struct TakenRows {
+    private let listed: [StoredSession], found: [StoredSession]
+    private let connection: UUID, search: String
+
+    init(_ ids: Set<String>, from sessions: inout [StoredSession], _ results: inout [StoredSession], _ dropped: inout DroppedChats,
+         on connection: UUID, search: String) {
+        listed = sessions.filter { ids.contains($0.id) }
+        found = results.filter { ids.contains($0.id) }
+        self.connection = connection
+        self.search = search
+        for id in ids { dropped.insert(id, on: connection) }
+        sessions.removeAll { ids.contains($0.id) }
+        results.removeAll { ids.contains($0.id) }
+    }
+
+    /// The chat stays. Its row goes back where it was taken from, if that's still what is shown: the same gateway's list with
+    /// the chat in it, by the rule for every row (`ListedBots.shows`), and the same search's results. It has the bot it was taken
+    /// with: one without a bot, or with an empty name for one, isn't the chat of the bot the list shows by now, and it's left out
+    /// there. Never twice: a read can have brought it back (#858).
+    func putBack(_ id: String, to sessions: inout [StoredSession], _ results: inout [StoredSession], _ dropped: inout DroppedChats,
+                 listOf shown: UUID?, bots: ListedBots, needsYou: Bool, resultsOf searched: UUID?, search: String) {
+        dropped.remove(id, on: connection)
+        if shown == connection, !sessions.contains(where: { $0.id == id }) {
+            sessions += listed.filter { row in
+                guard row.id == id else { return false }
+                guard let bot = row.profile, !bot.isEmpty else { return bots.bot == nil }
+                return bots.shows(chatOf: bot, needsYou: needsYou)
+            }
+        }
+        if searched == connection, search == self.search, !results.contains(where: { $0.id == id }) {
+            results += found.filter { $0.id == id }
+        }
+    }
+}
+
 /// The group chats in the list, held with their gateway: another gateway's are let go when the list shows that one, and an
 /// answer of theirs that comes after that isn't taken (#908). A gateway without group chats never answers for any, so the
 /// last one's stayed in its list.
@@ -2310,11 +2497,17 @@ struct ListedRooms: Equatable {
     static let shared = ChatListProbe()
     static let isOn = ProcessInfo.processInfo.arguments.contains("-vory-list-probe")
     private(set) var applied = 0
+    /// How often the page was drawn, and how often its list was filtered and sorted. Not watched: they change while it's drawn.
+    @ObservationIgnored private var draws = 0
+    @ObservationIgnored private var filterings = 0
 
     func noteApplied() {
         guard Self.isOn else { return }
         applied += 1
     }
+    func noteDraw() { if Self.isOn { draws += 1 } }
+    func noteFiltered() { if Self.isOn { filterings += 1 } }
+    var work: String { "draws \(draws) | filterings \(filterings)" }
 }
 #endif
 
@@ -2333,9 +2526,25 @@ private struct AskedFor: Equatable {
 /// Release it is an empty view.
 private struct ChatListReadout: View {
     let sessions: [StoredSession]
+    /// How often the page was drawn and its list filtered, as `debug.chatlist.work`: read as this is made, once a draw.
+    private let work: String
+
+    init(sessions: [StoredSession]) {
+        self.sessions = sessions
+        #if DEBUG
+        work = ChatListProbe.isOn ? ChatListProbe.shared.work : ""
+        #else
+        work = ""
+        #endif
+    }
+
     var body: some View {
         #if DEBUG
         if ChatListProbe.isOn {
+            Text(work)
+                .frame(width: 1, height: 1)
+                .allowsHitTesting(false)
+                .accessibilityIdentifier("debug.chatlist.work")
             Text("applied \(ChatListProbe.shared.applied) | rows \(sessions.count) | ids \(sessions.map(\.id).joined(separator: ","))")
                 .frame(width: 1, height: 1)
                 .allowsHitTesting(false)
@@ -2411,11 +2620,11 @@ struct ChatListSortItems: View {
     private var prefs: ChatListPrefs { ChatListPrefs.shared }
     private var runtime: GatewayRuntime? { model.runtime }
     @ViewBuilder var body: some View {
-        Picker("Sort by", selection: Bindable(prefs).sortKey) {
-            MenuLabel("Recent", systemImage: "clock").tag("recent")
-            MenuLabel("Title", systemImage: "textformat").tag("title")
-            MenuLabel("Bot", systemImage: "person").tag("bot")
-            MenuLabel("Model", systemImage: "cpu").tag("model")
+        Picker("Sort by", selection: Bindable(prefs).choices.sort) {
+            MenuLabel("Recent", systemImage: "clock").tag(ListSort.recent)
+            MenuLabel("Title", systemImage: "textformat").tag(ListSort.name)
+            MenuLabel("Bot", systemImage: "person").tag(ListSort.bot)
+            MenuLabel("Model", systemImage: "cpu").tag(ListSort.model)
         }
         }
 }
@@ -2425,30 +2634,47 @@ struct ChatListFilterItems: View {
     @Environment(AppModel.self) private var model
     private var prefs: ChatListPrefs { ChatListPrefs.shared }
     private var runtime: GatewayRuntime? { model.runtime }
-    private var filtering: Bool { prefs.pinnedOnly || prefs.needsYouOnly || prefs.liveOnly || prefs.groupsOnly || !prefs.showArchived || !prefs.showKanban || !prefs.projectFilter.isEmpty }
+    /// Pinned, Needs you and Working now are one choice: turning one on turns the last one off.
+    private func only(_ show: ListShow) -> Binding<Bool> {
+        Binding { prefs.choices.show == show } set: { prefs.choices.show = $0 ? show : .all }
+    }
+    private var byProject: Binding<Bool> {
+        Binding { prefs.choices.layout == .byProject } set: { prefs.choices.layout = $0 ? .byProject : .chats }
+    }
+    /// The open projects of each bot the list shows, with the bot's name beside them where there are several.
+    private func projects(_ runtime: GatewayRuntime) -> [ProjectRow] {
+        let listed = prefs.listed(runtime)
+        return listed.asked.flatMap { bot in
+            let label = runtime.profiles.first { $0.name == bot }?.label ?? bot
+            return (runtime.projects.open(for: bot) ?? []).map { p in
+                ProjectRow(id: .project(id: p.id, bot: bot), name: listed.several ? "\(p.name) · \(label)" : p.name)
+            }
+        }
+    }
+    private struct ProjectRow: Identifiable { let id: ProjectChoice; let name: String }
     @ViewBuilder var body: some View {
             Section("Show") {
-                Toggle(isOn: Bindable(prefs).pinnedOnly) { MenuLabel("Pinned only", systemImage: "pin") }
-                Toggle(isOn: Bindable(prefs).needsYouOnly) { MenuLabel("Needs you", systemImage: "exclamationmark.bubble") }
-                Toggle(isOn: Bindable(prefs).liveOnly) { MenuLabel("Working now", systemImage: "bolt") }
-                Toggle(isOn: Bindable(prefs).showArchived) { MenuLabel("Archived", systemImage: "archivebox") }
-                Toggle(isOn: Bindable(prefs).groupsOnly) { MenuLabel("Group chats", systemImage: "person.3") }
-                Toggle(isOn: Bindable(prefs).showKanban) { MenuLabel("Kanban chats", systemImage: "rectangle.split.3x1") }
+                Toggle(isOn: only(.pinned)) { MenuLabel("Pinned only", systemImage: "pin") }
+                Toggle(isOn: only(.needsYou)) { MenuLabel("Needs you", systemImage: "exclamationmark.bubble") }
+                Toggle(isOn: only(.working)) { MenuLabel("Working now", systemImage: "bolt") }
+                Toggle(isOn: Bindable(prefs).choices.archived) { MenuLabel("Archived", systemImage: "archivebox") }
+                Toggle(isOn: Bindable(prefs).choices.groupChats) { MenuLabel("Group chats", systemImage: "person.3") }
+                Toggle(isOn: Bindable(prefs).choices.kanban) { MenuLabel("Kanban chats", systemImage: "rectangle.split.3x1") }
             }
             if let runtime, runtime.projects.available == true {
                 Section("Project") {
-                    Picker("Project", selection: Bindable(prefs).projectFilter) {
-                        MenuLabel("All projects", systemImage: "folder").tag("")
-                        ForEach(runtime.projects.open) { p in Label(p.name, systemImage: "folder.fill").tag(p.id) }
-                        Label("No project", systemImage: "folder.badge.questionmark").tag("__none__")
+                    Picker("Project", selection: Bindable(prefs).project) {
+                        MenuLabel("All projects", systemImage: "folder").tag(ProjectChoice.any)
+                        ForEach(projects(runtime)) { p in Label(p.name, systemImage: "folder.fill").tag(p.id) }
+                        Label("No project", systemImage: "folder.badge.questionmark").tag(ProjectChoice.none)
                     }
-                    Toggle(isOn: Bindable(prefs).byProject) { Label("Group by project", systemImage: "rectangle.grid.1x2") }
+                    Toggle(isOn: byProject) { Label("Group by project", systemImage: "rectangle.grid.1x2") }
                     Button { model.chatListRequest = .init(.manageProjects) } label: { Label("Manage projects…", systemImage: "folder.badge.gearshape") }
                 }
             }
             Button { model.chatListRequest = .init(.selectChats) } label: { Label("Select Chats", systemImage: "checkmark.circle") }
-            if filtering {
-                Button { prefs.pinnedOnly = false; prefs.needsYouOnly = false; prefs.liveOnly = false; prefs.groupsOnly = false; prefs.showArchived = true; prefs.showKanban = true; prefs.projectFilter = "" } label: { Label("Clear filters", systemImage: "xmark.circle") }
+            if prefs.filtering {
+                Button { prefs.clearFilters() } label: { Label("Clear filters", systemImage: "xmark.circle") }
             }
         }
 }
@@ -2474,12 +2700,15 @@ struct ChatListProfileItems: View {
                             .accessibilityIdentifier("chats.leaveDemo")
                     }
                 }
-                Picker("Profile", selection: Binding(get: { runtime.selectedProfile ?? "" }, set: { runtime.selectedProfile = $0 })) {
+                // Picked by hand, the bot is the app's and the list's. The one ticked is the one whose face the button shows.
+                Picker("Profile", selection: Binding(get: { model.listChipProfile ?? "" }, set: { runtime.selectedProfile = $0; prefs.choose(.one($0)) })) {
                     ForEach(runtime.profiles) { p in
                         Label { Text(p.label) } icon: { Image(uiImage: BotAvatarImage.cached(profile: p.name, scheme: colorScheme)).renderingMode(.original) }.tag(p.name)
                     }
                 }
-                Toggle(isOn: Bindable(prefs).allBots) { Label("All bots", systemImage: "person.2") }
+                Toggle(isOn: Binding(get: { prefs.bot == .all }, set: { all in
+                    if let one = ListBot.takenOver(allBots: all, selected: runtime.selectedProfile) { prefs.choose(one) }
+                })) { Label("All bots", systemImage: "person.2") }
                 #if os(macOS)
                 if !model.isInDemo { Button { model.chatListRequest = .init(.newBot) } label: { Label("New Bot…", systemImage: "plus") } }
                 #endif

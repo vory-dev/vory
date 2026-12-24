@@ -220,6 +220,9 @@ struct TalkButton: View {
     var dictation: DictationController
     var engine: VoiceEngine?
     var onHold: (() -> Void)? = nil
+    /// Asked before a tap starts listening: true when the tap comes too soon after Send (`SecondTapRule`). A hold with
+    /// `onHold` never asks, nor does the tap that ends listening.
+    var holdsBackTap: () -> Bool = { false }
     var onTranscript: (String) -> Void
     /// The press became a hold: its release is not a tap.
     @State private var held = false
@@ -251,7 +254,7 @@ struct TalkButton: View {
                 if !t.isEmpty { onTranscript(t) }
             }
         } else {
-            dictation.start()
+            if !holdsBackTap() { dictation.start() }
         }
     }
 

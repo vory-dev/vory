@@ -299,7 +299,7 @@ struct CloudSyncTests {
         #expect(CloudSync.backupDue(lastBackupAt: now - 3 * 86_400, now: now))
     }
 
-    /// #573, ruling (b1): a look kept by name alone, as 1.5.1 (42) and (43) still write it, is read into the looks from
+    /// #573: a look kept by name alone, as 1.5.1 (42) and (43) still write it, is read into the looks from
     /// before, and never written: a change here stays a gateway's own, and the old entry is left as the old device wrote it.
     @Test func aLookFromBeforeIsReadAndNeverWritten() {
         let cloud = MemoryCloudStore(), clock = Clock()

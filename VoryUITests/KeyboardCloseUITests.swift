@@ -51,7 +51,7 @@ final class KeyboardCloseUITests: XCTestCase {
         XCTAssertTrue(newChat.waitForExistence(timeout: 40), "no New Chat")
         wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: newChat)], timeout: 60)
         newChat.tap()
-        XCTAssertTrue(field.waitForExistence(timeout: 30), "no message bar")
+        XCTAssertTrue(app.focusComposer(timeout: 30).waitForExistence(timeout: 5), "no message bar")
         field.tap(); field.typeText(prompt)
         send()
         if !app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", done)).firstMatch.waitForExistence(timeout: 90) {
@@ -61,14 +61,20 @@ final class KeyboardCloseUITests: XCTestCase {
             XCTFail("the turn did not finish")
         }
         pause(1.5)
-        if app.keyboards.count == 0 { field.tap() }
+        if app.keyboards.count == 0 { app.focusComposer(timeout: 5).tap() }
         XCTAssertTrue(keyboard(up: true), "no keyboard for the message bar")
         pause(0.8)
     }
 
+    /// How long Send has to stand still before the tap. On the iPad typed text sends the on-screen keyboard away, and it
+    /// comes back by itself: Send rests low, then rides up with it. Measured there, it had left the low place 1.83 s after
+    /// the first letter at the latest, so a shorter rest proves nothing.
+    private static let sendRests: TimeInterval = 2.5
+
     /// Sends what the field holds, with one tap on the visible Send: on screen, enabled and inside the window (the iPad
-    /// keeps other chats' composers in its stacks, and the first match was one of theirs). No second tap: a Send that
-    /// needs two would be the app's to answer. Every Send in the tree is printed, for which of them are exposed.
+    /// keeps other chats' composers in its stacks, and the first match was one of theirs), once it has kept one frame for
+    /// `sendRests`. No second tap: a Send that needs two would be the app's to answer. Every Send in the tree is printed,
+    /// for which of them are exposed, and so are the wait and where Send was at first, for the tap and after it.
     private func send(file: StaticString = #filePath, line: UInt = #line) {
         let all = app.buttons.matching(identifier: "composer.send").allElementsBoundByIndex
         let window = app.windows.firstMatch.frame
@@ -76,12 +82,30 @@ final class KeyboardCloseUITests: XCTestCase {
         guard let button = all.first(where: { $0.isHittable && $0.isEnabled && window.contains($0.frame) }) else {
             shot("send-not-found"); XCTFail("no visible, enabled Send", file: file, line: line); return
         }
-        print("KEYBOARD-CLOSE send tapped at \(button.frame)")
+        let start = Date(), first = button.frame
+        var at = first, since = Date()
+        while Date().timeIntervalSince(since) < Self.sendRests {
+            guard Date().timeIntervalSince(start) < 15 else {
+                shot("send-not-still")
+                XCTFail("NOT TESTED: Send never stood still for \(Self.sendRests) s in 15 s; first at \(first), last at \(at)", file: file, line: line)
+                return
+            }
+            pause(0.1)
+            let now = button.exists ? button.frame : .null
+            if now != at { at = now; since = Date() }
+        }
+        print("KEYBOARD-CLOSE send first at \(first), still at \(at) for \(Self.sendRests) s, waited \(String(format: "%.1f", Date().timeIntervalSince(start))) s, keyboards \(app.keyboards.count)")
+        guard !at.isNull, window.contains(at), button.isHittable, button.isEnabled else {
+            shot("send-not-found"); XCTFail("NOT TESTED: no visible, enabled Send once it stood still; first at \(first), then at \(at)", file: file, line: line); return
+        }
         button.tap()
         let sent = NSPredicate(format: "NOT (value CONTAINS[c] 'steps') AND NOT (value CONTAINS[c] 'hello') AND NOT (value CONTAINS[c] 'huge') AND NOT (value CONTAINS[c] 'link')")
-        if XCTWaiter().wait(for: [expectation(for: sent, evaluatedWith: field)], timeout: 4) != .completed {
+        let went = XCTWaiter().wait(for: [expectation(for: sent, evaluatedWith: field)], timeout: 4) == .completed
+        let after = button.exists ? "at \(button.frame)" : "gone"
+        print("KEYBOARD-CLOSE send tapped once at \(at); after the tap Send is \(after)")
+        if !went {
             shot("send-sent-nothing")
-            XCTFail("one tap on Send sent nothing; the field holds '\(field.value as? String ?? "")'", file: file, line: line)
+            XCTFail("the app dropped a tap: Send had stood still at \(at) for \(Self.sendRests) s, one tap on it sent nothing, and Send is \(after) now; the field holds '\(field.value as? String ?? "")'", file: file, line: line)
         }
     }
 
@@ -262,7 +286,7 @@ final class KeyboardCloseUITests: XCTestCase {
         XCTAssertTrue(newChat.waitForExistence(timeout: 40), "no New Chat")
         wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: newChat)], timeout: 60)
         newChat.tap()
-        XCTAssertTrue(field.waitForExistence(timeout: 30), "no message bar")
+        XCTAssertTrue(app.focusComposer(timeout: 30).waitForExistence(timeout: 5), "no message bar")
         field.tap()
         XCTAssertTrue(keyboard(up: true), "no keyboard for the message bar")
         field.typeText("hello")
@@ -317,7 +341,7 @@ final class KeyboardCloseUITests: XCTestCase {
             let chat = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", chatTitle)).firstMatch
             XCTAssertTrue(chat.waitForExistence(timeout: 30), "no demo chat '\(chatTitle)'")
             chat.tap(); pause(1.5)
-            XCTAssertTrue(field.waitForExistence(timeout: 20), "no message bar in '\(chatTitle)'")
+            XCTAssertTrue(app.focusComposer(timeout: 20).waitForExistence(timeout: 5), "no message bar in '\(chatTitle)'")
             field.tap()
             XCTAssertTrue(keyboard(up: true), "no keyboard in '\(chatTitle)'")
             pause(0.8)

@@ -54,29 +54,11 @@ final class NotificationService: UNNotificationServiceExtension {
             case .decrypted(let payload):
                 NSELog.line("nse decrypt \(NSELog.ms(since: read.at)) ms ok 1")
                 NotificationService.breadcrumb("decrypted OK")
-                let profile = NotificationService.fill(mutable, from: payload)
+                let profile = PushIntake.fill(mutable, from: payload)
                 once.filled(mutable)
                 NotificationService.deliverAsMessage(mutable, profile: profile, handler: { once.call($0, via: "decrypted") })
             }
         })
-    }
-
-    /// The decrypted fields onto the content; the bot's profile, for the message look.
-    private static func fill(_ mutable: UNMutableNotificationContent, from payload: [String: JSONValue]) -> String {
-        if let t = payload["title"]?.stringValue { mutable.title = t }
-        if let s = payload["subtitle"]?.stringValue { mutable.subtitle = s }
-        if let b = payload["body"]?.stringValue { mutable.body = b }
-        if let c = payload["category"]?.stringValue { mutable.categoryIdentifier = c }
-        if let th = payload["thread_id"]?.stringValue, !th.isEmpty { mutable.threadIdentifier = th }
-        if payload["interruption"]?.stringValue == "time-sensitive" { mutable.interruptionLevel = .timeSensitive }
-        var profile = ""
-        if let hermes = payload["hermes"]?.objectValue {
-            var info = mutable.userInfo
-            info["hermes"] = hermes.mapValues { $0.foundationValue }
-            mutable.userInfo = info
-            profile = hermes["profile"]?.stringValue ?? ""
-        }
-        return profile
     }
 
     /// Turn/approval/question notifications come from a bot, so they are presented as a message

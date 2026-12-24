@@ -127,17 +127,18 @@ struct VoryMacApp: App {
             // File › Import from iPhone or iPad: Continuity Camera into the composer.
             ImportFromDevicesCommands()
             CommandMenu("Chat") {
-                // ⌘N is New Task while the Board is in front (the Board menu has it there). On a bot's page it's a chat with it.
+                // ⌘N is New Task while the Board is in front (the Board menu has it there). With a bot's page or a chat in
+                // front it's a chat with that bot (`newChatBot`, which goes by the page in front now).
                 Button("New Chat") {
                     menus.ask {
-                        let bot = model.botInFront
+                        let bot = model.newChatBot
                         model.selectedTab = .chats
                         model.newChatRequest = .init(profile: bot)
                     }
                 }
                     .keyboardShortcut("n", modifiers: .command)
                     .disabled(menus.runtime == nil || menus.boardInFront)
-                Button("New Chat With…") { menus.ask { model.selectedTab = .chats; model.newChatSheetRequest = UUID() } }
+                Button("New Chat With…") { menus.ask { model.askForNewChatSheet() } }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
                     .disabled(menus.runtime == nil)
                 Divider()

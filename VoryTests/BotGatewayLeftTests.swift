@@ -115,6 +115,9 @@ import Testing
         #expect(try await !BotDetailView.delete(chat, of: "default", runtime: opened, inUse: now))
         #expect(try await !BotDetailView.delete(chat, of: "default", runtime: opened, inUse: nil))
         #expect(Refusing.asked.isEmpty)
+        // On its own gateway it's sent once the gateway said that it's no Bot Chat. Nothing is connected here, so that's made up.
+        let list = BotChatGateway()
+        opened.botChats.gateway = list.gateway
         await #expect(throws: (any Error).self) { try await BotDetailView.delete(chat, of: "default", runtime: opened, inUse: opened) }
         #expect(!Refusing.asked.isEmpty && Refusing.asked.allSatisfy { $0.contains("/api/sessions/left-behind") }, "\(Refusing.asked)")
     }

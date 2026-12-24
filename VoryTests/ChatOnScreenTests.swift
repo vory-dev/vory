@@ -58,6 +58,21 @@ import Testing
         #expect(m.visibleChat == nil && m.visibleChatID == nil)
     }
 
+    /// #986: the gateway can give a chat another id while its page is up (one it compacted, attached again). The chat on screen
+    /// goes by the id it has now, and Back clears it: by the id noted as its page came up, a chat was still on screen over the
+    /// list, and the app kept that one to reopen.
+    @Test func aChatWithANewIDIsTheOneOnScreenAndGoesWithItsPage() async throws {
+        let c = try chat("s1")
+        let m = AppModel()
+        let p = UUID()
+        m.chatAppeared(c, page: p)
+        await c.apply(snapshot: ["session_id": "rt1", "stored_session_id": "s1-next", "messages": []])
+        try #require(c.storedID == "s1-next", "the chat kept its id")
+        #expect(m.visibleChat === c && m.visibleChatID == "s1-next", "the chat on screen goes by its old id")
+        #expect(!m.chatGone(c, page: p))
+        #expect(m.visibleChat == nil && m.visibleChatID == nil, "a chat is on screen without a page")
+    }
+
     /// #945, the order seen as one column turns to two with a chat over another: the one in front comes up, then the one
     /// underneath, which goes again. The old page of the one in front goes before all that, or last but one.
     @Test(arguments: [true, false]) func aPageUnderneathComingAndGoingLeavesTheOneInFront(oldPageGoesFirst: Bool) throws {

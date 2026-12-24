@@ -188,6 +188,27 @@ import UIKit
         #expect(m.takeNewChatRequest(on: .bots)?.profile == "work")
     }
 
+    /// The button on a bot's page names its bot: the chat is with that one, over the page, when the app has noted no page in
+    /// front or another bot's, and is on a gateway with another bot selected.
+    @Test(arguments: [nil, "other"] as [String?]) func aBotsPageButtonNamesItsBot(noted: String?) throws {
+        let m = AppModel()
+        m.useForTests(try gateway("first", bot: "home"))
+        m.selectedTab = .bots
+        m.composeProfile = noted
+        m.nonDuoStartNewChat("work")
+        #expect(m.selectedTab == .bots && m.composeReturnTab == nil)
+        #expect(m.takeNewChatRequest(on: .bots)?.profile == "work")
+
+        let was = DuoState.shared.composeSheet
+        defer { DuoState.shared.composeSheet = was }
+        let asks: [(AppModel) -> Void] = [{ $0.duoStartNewChat("work") }, { $0.duoStartNewChatSheet("work") }, { $0.duoStartVoiceChat("work") }]
+        for ask in asks {
+            DuoState.shared.composeSheet = nil
+            ask(m)
+            #expect(DuoState.shared.composeSheet?.initialProfile == "work" && m.selectedTab == .bots)
+        }
+    }
+
     #if os(iOS)
     @MainActor private final class OpenedRoutes {
         var routes: [ChatRoute] = []
@@ -324,13 +345,18 @@ import UIKit
             window.isHidden = true
         }
         window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
-        window.rootViewController = UIHostingController(rootView: NavigationStack { ConversationView(route: ChatRoute(storedID: "typed in")) }.environment(m))
+        let page = UIHostingController(rootView: AnyView(NavigationStack { ConversationView(route: ChatRoute(storedID: "typed in")) }.environment(m)))
+        window.rootViewController = page
         window.isHidden = false
         for _ in 0..<100 where m.visibleChat == nil { try await Task.sleep(for: .milliseconds(50)) }
         try #require(m.visibleChat === chat, "the chat's page didn't come up")
         _ = await chat.send("/new")
         #expect(m.newChatRequest?.profile == "work", "the page didn't name its chat's bot")
         #expect(m.composeProfile == nil, "the bot was left for the next chat")
+        // Back on the list, the chat's page is gone. Still up, it would be the chat in front, whose bot the next one is with.
+        page.rootView = AnyView(EmptyView())
+        for _ in 0..<100 where m.chatInFront != nil { try await Task.sleep(for: .milliseconds(50)) }
+        try #require(m.chatInFront == nil, "NOT TESTED: the chat's page is still up, with \(m.chatInFront?.profileName ?? "no bot")")
         try opensThatOneOnlyWithWork(m)
     }
 

@@ -6,9 +6,10 @@ import Testing
 /// another page was picked).
 struct ChatListLoadTests {
     @Test func allBotsWaitsForTheGatewaysAnswerAboutItsBots() {
-        #expect(!ChatListView.canList(allBots: true, botsLoaded: false), "not answered yet: nothing to ask for, the cached list stays")
-        #expect(ChatListView.canList(allBots: true, botsLoaded: true), "answered (with bots, or with none): ask")
-        #expect(ChatListView.canList(allBots: false, botsLoaded: false), "one bot's list does not wait for the others")
-        #expect(ChatListView.canList(allBots: false, botsLoaded: true))
+        #expect(ListedBots(.all, bots: nil) == .waiting, "not answered yet: nothing to ask for, the cached list stays")
+        #expect(ListedBots(.all, bots: ["ada", "bob"]) != .waiting, "answered: ask")
+        #expect(ListedBots(.all, bots: []) != .waiting, "answered, with none: ask")
+        #expect(ListedBots(.one("ada"), bots: nil) != .waiting, "one bot's list does not wait for the others")
+        #expect(ListedBots(.one("ada"), bots: ["ada", "bob"]) != .waiting)
     }
 }

@@ -26,9 +26,13 @@ public enum ReattachSchedule {
     /// From this long into the trouble, the banner with Try again.
     public static let bannerAfter: Double = 60
 
+    /// The same for a chat still opening with messages on screen (#985): its answer is only slow, and a message sent
+    /// meanwhile waits and goes later.
+    public static let openingLineAfter: Double = 8
+
     /// What shows `elapsed` seconds into the trouble. A chat the gateway no longer has shows no re-attach line: it has
     /// its own banner, and isn't tried again.
-    public static func show(after elapsed: Double, gone: Bool = false) -> ReattachShow {
+    public static func show(after elapsed: Double, lineAfter: Double = ReattachSchedule.lineAfter, gone: Bool = false) -> ReattachShow {
         if gone || elapsed < lineAfter { return .none }
         return elapsed < bannerAfter ? .reconnecting : .failed
     }

@@ -646,7 +646,8 @@ struct BotDetailView: View {
                     NavigationLink(value: ChatRoute(storedID: s.id, title: s.displayTitle, profile: profile.name)) {
                         SessionRow(session: s, needsYou: runtime?.needsAttention.contains(s.id) ?? false, live: runtime?.chatForStored(s.id)?.isRunning ?? false)
                     }
-                    .contextMenu { Button(role: .destructive) { pendingDelete = s } label: { Label("Delete", systemImage: "trash") } } preview: { SessionPreview(session: s).withAppModel() }
+                    // A Bot Chat isn't deleted from here. Delete is all the menu has, so it has none.
+                    .modifier(BotRowMenu(on: runtime?.isKnownBotChat(s.id) != true, session: s, bot: profile.name) { pendingDelete = s })
                 }
             } header: { Text("Chats") }
         }
@@ -654,7 +655,9 @@ struct BotDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         // Landed from a card's tap: the bot's face here plays the reaction the push covered.
         .background(ArrivalProbe(profile: profile.name))
-        // New Chat while this page is in front is a chat with this bot, on top of the page (`TabChatPushes`).
+        .botPageToolbar(bot: profile.name)
+        // New Chat while this page is in front is a chat with this bot, on top of the page (`TabChatPushes`). The page's own
+        // button names the bot itself; this is for the rest (Command-N, the old bars' circle).
         .onAppear { model.composeProfile = profile.name }
         .onDisappear { if model.composeProfile == profile.name { model.composeProfile = nil } }
         .reloadable { await load() }
@@ -690,8 +693,7 @@ struct BotDetailView: View {
     /// this is false.
     static func delete(_ s: StoredSession, of bot: String, runtime: GatewayRuntime, inUse: GatewayRuntime?) async throws -> Bool {
         guard inUse === runtime else { return false }
-        if let chat = runtime.chatForStored(s.id) { runtime.closeChat(chat) }
-        try await SessionMutation.deleteAndForget(runtime.api, id: s.id, profile: bot, connection: runtime.connection.id)
+        try await runtime.deleteChat(s.id, title: s.title, profile: bot, tap: runtime.chatTap())
         return true
     }
 }
@@ -700,6 +702,9 @@ struct RoomView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(AppModel.self) private var model
     @Environment(\.wideLayout) private var wide
+    #if os(iOS)
+    @Environment(\.chatsSplit) private var chatsSplit
+    #endif
     var room: Room
     /// The first message, when the chat was started from the compose sheet.
     var initialText: String? = nil
@@ -842,7 +847,7 @@ struct RoomView: View {
             #if os(iOS)
             .background {
                 if model.isDuo || StockBars.enabled {
-                    DuoTabBarHider(active: (model.isDuo && !wide && !inDetailColumn) || StockBars.pageHidesTabBar(isDuo: model.isDuo, wide: wide, alsoWide: false))
+                    DuoTabBarHider(active: (model.isDuo && !wide && !inDetailColumn && !StockBars.staysInChat(isDuo: model.isDuo, split: chatsSplit, wide: wide)) || StockBars.pageHidesTabBar(isDuo: model.isDuo, wide: wide, alsoWide: false))
                 }
             }
             #endif

@@ -38,7 +38,7 @@ struct StandardTabView<Content: View>: View {
     }
 
     private func badgeCount(for tab: AppModel.AppTab) -> Int {
-        tab.badgeCount(chatsWaiting: model.runtime?.needsAttention.count ?? 0, settingsReasons: SettingsAttention.reasons(for: model))
+        tab.badgeCount(chatsWaiting: model.runtime?.chatsWaiting.count ?? 0, settingsReasons: SettingsAttention.reasons(for: model))
     }
 }
 #endif

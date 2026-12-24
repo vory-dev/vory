@@ -277,6 +277,236 @@ import Testing
         #expect(WatchFeedProblem.from("Your iPhone is not reachable.", phoneAway: true).kind == .phoneAway)
     }
 
+    // MARK: An answer to a card (#917)
+
+    private let approval = PendingCard(id: "card-1", method: "approval", params: ["session_id": "s1", "request_id": "req-1", "command": "rm -rf build"])
+    private let question = PendingCard(id: "ask-1", method: "clarify", params: ["question": "Which branch?"])
+
+    /// Only an answer the gateway took says nothing. Each other end has words of its own, for an approval and a question.
+    @Test func onlyAnAnswerTheGatewayTookSaysNothing() {
+        #expect(WatchFeedRules.answerWords(.taken, approval: true) == nil && WatchFeedRules.answerWords(.taken, approval: false) == nil)
+        #expect(WatchFeedRules.answerWords(.over, approval: true) == "That approval isn't waiting anymore.")
+        #expect(WatchFeedRules.answerWords(.over, approval: false) == "That question isn't waiting anymore.")
+        #expect(WatchFeedRules.answerWords(.notTaken, approval: true) == "Your answer didn't go through. The approval is still waiting.")
+        #expect(WatchFeedRules.answerWords(.notTaken, approval: false) == "Your answer didn't go through. The question is still waiting.")
+        for approval in [true, false] {
+            #expect(WatchFeedRules.answerWords(.unknown, approval: approval) == "The gateway hasn't answered. Your answer may not have gone through.")
+        }
+    }
+
+    /// What the iPhone replies is the line the Watch would show for the same end on its own socket.
+    @Test func theIPhonesReplyIsTheLineTheWatchsOwnSocketGives() {
+        for card in [approval, question] {
+            for end in [ChatSession.AnswerOutcome.taken, .over, .notTaken, .unknown] {
+                let reply = WatchFeedRules.answerReply(end, approval: card.method == "approval")
+                #expect(reply["ok"] as? Bool == (end == .taken))
+                #expect(WatchFeedRules.answerProblem(reply: reply, to: card) == WatchFeedRules.answerProblem(end, to: card), "\(card.method), \(end)")
+            }
+        }
+    }
+
+    /// An iPhone from before this says "ok", or its own words for a card it doesn't have. The demo's end is no failure.
+    @Test func anOlderIPhonesReplyIsRead() {
+        #expect(WatchFeedRules.answerProblem(reply: ["ok": true], to: approval) == nil)
+        #expect(WatchFeedRules.answerProblem(reply: ["ok": false, "error": "no such card"], to: approval)
+                == WatchFeedProblem(kind: .answerFailed, text: "The approval was not found. It may have been answered already.", card: "req-1",
+                                      earlier: "Your answer to an earlier approval may not have gone through."))
+        #expect(WatchFeedRules.answerProblem(reply: ["ok": false, "error": "no such card"], to: question)?.text
+                == "The question was not found. It may have been answered already.")
+        #expect(WatchFeedRules.answerProblem(reply: ["ok": false], to: approval)?.text == "The iPhone could not answer it.")
+        #expect(WatchFeedRules.answerProblem(reply: ["ok": false, "error": "The demo ended on your iPhone.", "demoEnded": true], to: approval) == nil)
+        #expect(WatchFeedRules.answerProblem(noReply: "Your iPhone is not reachable.", to: approval).text
+                == "Your iPhone is not reachable. Your answer may not have gone through.")
+    }
+
+    /// One line at most. An answer clears an earlier answer's failure as it goes out, and leaves any other line.
+    @Test func anAnswerGoingOutClearsOnlyAnAnswersFailure() {
+        let failed = WatchFeedRules.answerProblem(.notTaken, to: approval)
+        let away = WatchFeedProblem(kind: .phoneAway, text: "Your iPhone is not reachable.")
+        #expect(WatchFeedRules.problemAtAnswer(failed) == nil)
+        #expect(WatchFeedRules.problemAtAnswer(away) == away)
+        #expect(WatchFeedRules.problemAfterAnswer(away, failure: failed) == failed)
+    }
+
+    /// Two answers out at once: the first is slow, the second is refused, then the first is taken. The second's line stays,
+    /// since that card still waits.
+    @Test func anAnswerTakenLateLeavesTheOtherCardsLine() {
+        let other = PendingCard(id: "card-2", method: "approval", params: ["session_id": "s1", "request_id": "req-2", "command": "git push"])
+        var line = WatchFeedRules.problemAtAnswer(nil)
+        line = WatchFeedRules.problemAtAnswer(line)
+        line = WatchFeedRules.problemAfterAnswer(line, failure: WatchFeedRules.answerProblem(.notTaken, to: other))
+        #expect(line?.card == "req-2")
+        let afterTheFirst = WatchFeedRules.problemAfterAnswer(line, failure: WatchFeedRules.answerProblem(.taken, to: approval))
+        #expect(afterTheFirst == line, "the refused answer's line went with another card's: \(afterTheFirst?.text ?? "no line")")
+    }
+
+    /// An answer that wasn't taken, whose card has gone by the time it's back: the card was answered on another device, so
+    /// nothing says that it still waits. Either card of one approval counts as up, and another approval's doesn't.
+    @Test func anAnswerNotTakenIsOverOnceItsCardIsGone() {
+        let queued = PendingCard(id: "queue-req-1", method: "approval", params: ["session_id": "s1", "request_id": "req-1", "command": "rm -rf build"], viaApprovalRPC: true)
+        let other = PendingCard(id: "card-2", method: "approval", params: ["session_id": "s1", "request_id": "req-2", "command": "git push"])
+        for up in [[approval], [queued], [other, queued]] {
+            #expect(WatchFeedRules.endNow(.notTaken, of: approval, in: up) == .notTaken, "\(up.map(\.id))")
+        }
+        #expect(WatchFeedRules.endNow(.notTaken, of: queued, in: [approval]) == .notTaken)
+        for up in [[], [other], [question]] {
+            #expect(WatchFeedRules.endNow(.notTaken, of: approval, in: up) == .over, "\(up.map(\.id))")
+        }
+        #expect(WatchFeedRules.endNow(.notTaken, of: question, in: [question]) == .notTaken)
+        #expect(WatchFeedRules.endNow(.notTaken, of: question, in: [approval]) == .over)
+        // What the others say doesn't depend on the card.
+        for end in [ChatSession.AnswerOutcome.taken, .over, .unknown] {
+            #expect(WatchFeedRules.endNow(end, of: approval, in: []) == end && WatchFeedRules.endNow(end, of: approval, in: [approval]) == end, "\(end)")
+        }
+    }
+
+    /// The Watch hears of a card that came back a moment after its answer's end. If the card goes before that, no read has it
+    /// go, and "still waiting" stayed for good. So it's put back with the line, and the next read takes both away.
+    @Test func aCardThatStillWaitsIsBackWithItsLine() {
+        let other = PendingCard(id: "card-2", method: "approval", params: ["session_id": "s1", "request_id": "req-2", "command": "git push"])
+        let queued = PendingCard(id: "queue-req-1", method: "approval", params: ["session_id": "s1", "request_id": "req-1", "command": "rm -rf build"], viaApprovalRPC: true)
+        let failed = WatchFeedRules.answerProblem(.notTaken, to: approval)
+        let back = WatchFeedRules.cardsAfterAnswer([other], to: approval, failure: failed)
+        #expect(back.map(\.id) == ["card-2", "card-1"])
+        #expect(WatchFeedRules.problemAfterCards(failed, was: back, now: [other]) == nil, "the line stays though its card is gone")
+        // Never twice, by either card of the approval.
+        #expect(WatchFeedRules.cardsAfterAnswer([approval], to: approval, failure: failed).map(\.id) == ["card-1"])
+        #expect(WatchFeedRules.cardsAfterAnswer([queued], to: approval, failure: failed).map(\.id) == ["queue-req-1"])
+        // Taken, it goes. Over, or with no reply, the cards are what the next read says.
+        #expect(WatchFeedRules.cardsAfterAnswer([approval, other], to: approval, failure: nil).map(\.id) == ["card-2"])
+        for end in [ChatSession.AnswerOutcome.over, .unknown] {
+            let line = WatchFeedRules.answerProblem(end, to: approval)
+            #expect(WatchFeedRules.cardsAfterAnswer([other], to: approval, failure: line).map(\.id) == ["card-2"], "\(end)")
+        }
+    }
+
+    /// "Still waiting" goes when its card does, by the approval's own card or the queue's. It stays when the card comes
+    /// back after the answer failed, and when another card goes. The other ends' lines stay when their card goes.
+    @Test func stillWaitingGoesWithItsCard() {
+        let queued = PendingCard(id: "queue-req-1", method: "approval", params: ["session_id": "s1", "request_id": "req-1", "command": "rm -rf build"], viaApprovalRPC: true)
+        let failed = WatchFeedRules.answerProblem(.notTaken, to: approval)
+        #expect(failed?.card == "req-1" && WatchFeedRules.answerProblem(.notTaken, to: question)?.card == "ask-1")
+        #expect(WatchFeedRules.problemAfterCards(failed, was: [], now: [approval]) == failed)
+        #expect(WatchFeedRules.problemAfterCards(failed, was: [approval], now: [queued]) == failed)
+        #expect(WatchFeedRules.problemAfterCards(failed, was: [approval, question], now: [approval]) == failed)
+        #expect(WatchFeedRules.problemAfterCards(failed, was: [queued], now: []) == nil)
+        for end in [ChatSession.AnswerOutcome.over, .unknown] {
+            let line = WatchFeedRules.answerProblem(end, to: approval)
+            #expect(line?.waits == false && WatchFeedRules.problemAfterCards(line, was: [approval], now: []) == line, "\(end)")
+        }
+    }
+
+    /// The line stands under the card in front only when it's about that card, by the approval's own card or the queue's. Under
+    /// another card "The gateway hasn't answered" reads as that one's, and Approve tapped again allows something else.
+    @Test func theLineStandsUnderItsOwnCardOnly() throws {
+        let queued = PendingCard(id: "queue-req-1", method: "approval", params: ["session_id": "s1", "request_id": "req-1", "command": "rm -rf build"], viaApprovalRPC: true)
+        let other = PendingCard(id: "card-2", method: "approval", params: ["session_id": "s1", "request_id": "req-2", "command": "git push"])
+        let lines = [ChatSession.AnswerOutcome.over, .notTaken, .unknown].map { WatchFeedRules.answerProblem($0, to: approval) }
+            + [WatchFeedRules.answerProblem(reply: WatchFeedRules.notFoundReply(approval: true), to: approval),
+               WatchFeedRules.answerProblem(noReply: "Your iPhone is not reachable.", to: approval)]
+        for line in lines {
+            let line = try #require(line)
+            #expect(WatchFeedRules.stands(line, under: approval) && WatchFeedRules.stands(line, under: queued), "\(line.text)")
+            #expect(!WatchFeedRules.stands(line, under: other) && !WatchFeedRules.stands(line, under: question), "\(line.text)")
+            #expect(!WatchFeedRules.stands(line, under: nil), "\(line.text)")
+        }
+        // A line about no card stands above whichever is in front, as before.
+        #expect(!WatchFeedRules.stands(WatchFeedProblem(kind: .stopRefused, text: "The reply goes on."), under: approval))
+    }
+
+    /// Above another card the line says that it means an earlier one: "The approval is still waiting" would be read as the one
+    /// in front, and Approve tapped again allows something else.
+    @Test func theLineAboveAnotherCardSaysWhichOneItMeans() throws {
+        let other = PendingCard(id: "card-2", method: "approval", params: ["session_id": "s1", "request_id": "req-2", "command": "git push"])
+        for (card, what) in [(approval, "approval"), (question, "question")] {
+            let refused = try #require(WatchFeedRules.answerProblem(.notTaken, to: card))
+            #expect(WatchFeedRules.words(of: refused, front: other) == "Your answer to an earlier \(what) didn't go through. It's still waiting.")
+            let unsure = [WatchFeedRules.answerProblem(.unknown, to: card), WatchFeedRules.answerProblem(noReply: "Your iPhone is not reachable.", to: card)]
+            for line in unsure {
+                let line = try #require(line)
+                #expect(WatchFeedRules.words(of: line, front: other) == "Your answer to an earlier \(what) may not have gone through.")
+            }
+            // Under its own card, or with none up, it needs no name.
+            for line in [refused] + unsure.compactMap(\.self) {
+                #expect(WatchFeedRules.words(of: line, front: card) == line.text && WatchFeedRules.words(of: line, front: nil) == line.text)
+            }
+        }
+        // A line about no card is what it was.
+        let stop = WatchFeedProblem(kind: .stopRefused, text: "The reply goes on.")
+        #expect(WatchFeedRules.words(of: stop, front: other) == stop.text)
+    }
+
+    /// The live chat is read again with every change of it. A banner that stood there before an answer failed took the answer's
+    /// line away with the next read.
+    @Test func aBannerThatWasThereLeavesAnAnswersLine() {
+        let failed = WatchFeedRules.answerProblem(.notTaken, to: approval)
+        let banner = WatchFeedProblem(kind: .sendFailed, text: "The model changed.")
+        #expect(WatchFeedRules.problemAfterBanner(failed, banner: banner, isNew: false) == failed)
+        #expect(WatchFeedRules.problemAfterBanner(failed, banner: banner, isNew: true) == banner)
+        // Any other line gives way to it, as before.
+        for line in [nil, WatchFeedProblem(kind: .phoneAway, text: "Your iPhone is not reachable.")] {
+            #expect(WatchFeedRules.problemAfterBanner(line, banner: banner, isNew: false) == banner)
+        }
+    }
+
+    /// The queue's card can give way to the approval's own while the answer is out. Taken, neither is left.
+    @Test func aTakenAnswerTakesEitherCardOfItsApproval() {
+        let queued = PendingCard(id: "queue-req-1", method: "approval", params: ["session_id": "s1", "request_id": "req-1", "command": "rm -rf build"], viaApprovalRPC: true)
+        let other = PendingCard(id: "card-2", method: "approval", params: ["session_id": "s1", "request_id": "req-2", "command": "git push"])
+        #expect(WatchFeedRules.cardsAfterAnswer([approval, other], to: queued, failure: nil).map(\.id) == ["card-2"])
+        #expect(WatchFeedRules.cardsAfterAnswer([other, queued], to: approval, failure: nil).map(\.id) == ["card-2"])
+        #expect(WatchFeedRules.cardsAfterAnswer([question, approval], to: question, failure: nil).map(\.id) == ["card-1"])
+    }
+
+    @Test func anApprovalThatIsNotFoundIsNamedForWhatItIs() {
+        let several = "Several approvals are waiting. Open the chat to answer the one you mean."
+        let gone = "The approval was not found. It may have been answered already."
+        #expect(WatchFeedRules.notFoundWords(named: false, waiting: 2) == several)
+        #expect(WatchFeedRules.notFoundWords(named: true, waiting: 2) == gone)
+        #expect(WatchFeedRules.notFoundWords(named: false, waiting: 0) == gone)
+        #expect(WatchFeedRules.notFoundWords(named: true, waiting: 0, approval: false) == "The question was not found. It may have been answered already.")
+    }
+
+    /// An answer nobody replies to is given up on after the limit, and one that comes in time is what it was.
+    @MainActor @Test func anAnswerWithNoReplyIsGivenUpOn() async {
+        let slow = await ChatSession.AnswerOutcome.within(.milliseconds(50)) {
+            try? await Task.sleep(for: .seconds(5))
+            return .taken
+        }
+        let inTime = await ChatSession.AnswerOutcome.within(.seconds(30)) { .over }
+        #expect(slow == .unknown && inTime == .over)
+    }
+
+    /// While the connection is down an answer waits for it, in the time it has anyway. One that hasn't gone by then never goes,
+    /// also when the connection comes after that.
+    @MainActor @Test func anAnswerWaitsForItsConnectionInItsOwnTime() async throws {
+        let rt = GatewayRuntime(connection: .demo, store: ConnectionStore(), transport: .demo(DemoGateway(pace: .quick)))
+        var went = 0
+        let answer: @MainActor () async -> ChatSession.AnswerOutcome = { went += 1; return .taken }
+        #expect(!rt.socketState.isOpen)
+        let never = await ChatSession.AnswerOutcome.within(.milliseconds(300), on: rt, of: answer)
+        #expect(never == .notTaken && went == 0, "\(never), went \(went)")
+        rt.socketState = .open
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(went == 0, "went after it was said not to have gone")
+        let atOnce = await ChatSession.AnswerOutcome.within(.seconds(30), on: rt, of: answer)
+        #expect(atOnce == .taken && went == 1, "\(atOnce), went \(went)")
+        rt.socketState = .connecting
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(300))
+            #expect(went == 1, "went without a connection")
+            rt.socketState = .open
+        }
+        let later = await ChatSession.AnswerOutcome.within(.seconds(30), on: rt, of: answer)
+        #expect(later == .taken && went == 2, "\(later), went \(went)")
+        // On its way with no reply in time: that isn't "not taken".
+        let slow = await ChatSession.AnswerOutcome.within(.milliseconds(300), on: rt) {
+            try? await Task.sleep(for: .seconds(5))
+            return .taken
+        }
+        #expect(slow == .unknown)
+    }
+
     @Test func anApprovalCrossesToTheWatchWhole() throws {
         let params: JSONValue = ["request_id": "req-1", "session_id": "s1", "command": "rm -rf build", "description": "Delete the build folder",
                                  "choices": ["once", "deny"], "pattern_key": "rm -rf", "tool_name": "terminal"]

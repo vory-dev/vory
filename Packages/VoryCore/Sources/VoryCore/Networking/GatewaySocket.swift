@@ -55,6 +55,16 @@ public enum SocketError: LocalizedError, Sendable {
         case .insecureRedirect: return "Your gateway redirected to an unencrypted (http) address, so Vory stopped to keep your sign-in private."
         }
     }
+
+    /// Whether a call ended because its caller gave up on it (its task was cancelled), rather than by what the gateway or the
+    /// connection did. The socket says that in the words of its timeout.
+    static func isCancellation(_ error: Error) -> Bool {
+        switch error as? SocketError {
+        case .cancelled?: return true
+        case .timeout(let what)?: return what.hasSuffix("(cancelled)")
+        default: return error is CancellationError
+        }
+    }
 }
 
 /// What a failed attempt says about the HTTP connection to the gateway, for the runtime to make it afresh (#423).
@@ -688,7 +698,7 @@ public actor GatewaySocket {
             // this app cannot place (a session it has not opened, a method it does not draw) is
             // left open instead: it waits in the gateway's open_requests, replays on the next
             // resume, and another client can still answer it.
-            log.warning("server request \(req.method, privacy: .public) for \(req.sessionID, privacy: .public) left unanswered")
+            log.notice("nothing sent here for server request \(req.method, privacy: .public) for \(req.sessionID, privacy: .public): its chat has answered it, or it stays open")
         }
     }
 
@@ -730,14 +740,16 @@ public actor GatewaySocket {
         }
     }
 
-    /// Answers a server request that was surfaced outside the inline handler (e.g. replayed `open_requests`).
-    public func respond(to id: String, result: JSONValue) async {
-        await sendText(RPCFrames.response(id: id, result: result))
+    /// Answers a request of the gateway's. That gets no reply, so whether it left is all there is to know. Without an open
+    /// connection it doesn't go, and it isn't kept for later (#997).
+    @discardableResult public func respond(to id: String, result: JSONValue) async -> Bool {
+        guard state == .open else { return false }
+        return await sendText(RPCFrames.response(id: id, result: result))
     }
 
-    private func sendText(_ text: String) async {
-        guard let task else { return }
-        try? await task.send(text)
+    @discardableResult private func sendText(_ text: String) async -> Bool {
+        guard let task else { return false }
+        do { try await task.send(text); return true } catch { return false }
     }
 }
 

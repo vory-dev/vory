@@ -320,6 +320,8 @@ struct EnvView: View {
     @State private var vars: [String: EnvVarInfo] = [:]
     @State private var error: String?
     @State private var editing: String?
+    /// The key a row's Clear asks about.
+    @State private var pendingClear: String?
     @State private var newValue = ""
     @State private var search = ""
     @State private var showAdd = false
@@ -359,7 +361,7 @@ struct EnvView: View {
                         .tint(.primary)
                         .disabled(model.isInDemo)
                         .rowActions {
-                            if vars[k]?.hasValue == true, !model.isInDemo { Button(role: .destructive) { Task { await clear(k) } } label: { Label("Clear", systemImage: "trash") } }
+                            if vars[k]?.hasValue == true, !model.isInDemo { Button(role: .destructive) { pendingClear = k } label: { Label("Clear", systemImage: "trash") } }
                         }
                     }
                 }
@@ -380,6 +382,10 @@ struct EnvView: View {
             if vars[editing ?? ""]?.hasValue == true { Button("Clear", role: .destructive) { if let k = editing { Task { await clear(k) } } } }
             Button("Cancel", role: .cancel) {}
         } message: { Text("The value is sent to your gateway's .env and never shown again.") }
+        .alert(Text(verbatim: "Clear \(pendingClear ?? "")?"), isPresented: Binding(get: { pendingClear != nil }, set: { if !$0 { pendingClear = nil } })) {
+            Button("Clear", role: .destructive) { if let k = pendingClear { Task { await clear(k) } } }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("This removes the key from the gateway. Vory can't bring it back.") }
         .alert("Add variable", isPresented: $showAdd) {
             TextField("NAME", text: $newKey).textInputAutocapitalization(.characters)
             SecureField("Value", text: $newValue)
@@ -725,17 +731,15 @@ struct CronView: View {
         .contentMargins(.top, 14, for: .scrollContent)
         // Add scheduled task at the top as on every page that can make something (#428): pushed from Settings the bar draws
         // it beside its Back (`morphPageActions`); as its own tab the bar draws it as the tab's + (`tabChrome`, asked
-        // through `pageRequest`); elsewhere (a wide window, the Mac) the page's own toolbar has it. None where the gateway
-        // can't make a task.
+        // through `pageRequest`), and with Apple's bars the tab has it beside Compose (`DuoRootToolbar`, asked the same way);
+        // elsewhere (pushed from More, the Mac) the page's own toolbar has it. None where the gateway can't make a task.
         .pageToolbar {
-            if !MorphTopBar.active(model), canCreate {
+            if !MorphTopBar.active(model), canCreate, !(barTab == .cron && StockBars.usesMore(isDuo: model.isDuo)) {
+                // On the Duo it goes in the side strip, like Gateways' and API Keys'.
                 ToolbarItem(placement: .primaryAction) {
                     Button { showCreate = true } label: { Label("Add scheduled task", systemImage: "plus") }
                         .accessibilityIdentifier("cron.add")
                 }
-                // Keep the Tasks tab root's + in the horizontal bar so the side strip stays at three buttons;
-                // pushed from More, Scheduled Tasks places its + in the side strip like Gateways and API Keys.
-                .duoAxisHorizontalOnly(model.isDuo && barTab == .cron)
             }
         }
         .morphPageActions([MorphPageAction(id: "cron.add", symbol: "plus", label: "Add scheduled task") { showCreate = true }],
@@ -1078,6 +1082,7 @@ struct SessionsView: View {
     @State private var error: String?
     @State private var stats: JSONValue?
     @State private var showAdvanced = false
+    @State private var pendingDelete: StoredSession?
     @State private var loads = LatestLoad()
     let bot: PageBot?
     /// The Sessions tab's root under the phone's morph bar, which draws Options.
@@ -1096,7 +1101,7 @@ struct SessionsView: View {
                         VStack(alignment: .leading) { Text(s.displayTitle).lineLimit(1); Text("\(s.messageCount ?? 0) messages · \(s.model ?? "")").font(.caption).foregroundStyle(.secondary) }
                     }
                     .tint(.primary)
-                    .rowActions { Button(role: .destructive) { Task { await delete(s) } } label: { Label("Delete", systemImage: "trash") } }
+                    .rowActions { Button(role: .destructive) { pendingDelete = s } label: { Label("Delete", systemImage: "trash") } }
                 }
             }
         }
@@ -1124,6 +1129,10 @@ struct SessionsView: View {
                                            menu: [.init(label: "Advanced", symbol: "internaldrive") { showAdvanced = true }])],
                           on: pushedUnderBar)
         .sheet(isPresented: $showAdvanced) { SessionStoreSheet(stats: stats).sheetFrame().withAppModel() }
+        .alert("Delete chat?", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } })) {
+            Button("Delete", role: .destructive) { if let s = pendingDelete { Task { await delete(s) } } }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("This removes the session and its transcript from the gateway.") }
     }
 
     private func load() async {

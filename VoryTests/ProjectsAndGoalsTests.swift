@@ -280,7 +280,7 @@ extension GatewayIntegrationTests {
         let project = try #require(rt.projects.open.first)
         let list: SessionListResponse = try await rt.api.get("/api/sessions", query: [URLQueryItem(name: "limit", value: "5")], profile: rt.selectedProfile)
         let chat = try #require(list.sessions.first { rt.projects.membership[$0.id] != project.id })
-        let was = rt.projects.project(forSession: chat.id)
+        let was = rt.projects.project(forSession: chat.id, of: rt.selectedProfile)
 
         try await rt.projects.move([chat.id], to: project)
         #expect(rt.projects.membership[chat.id] == project.id)

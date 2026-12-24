@@ -51,6 +51,8 @@ actor SnapshotBuildGate {
     private func openChat(_ rt: GatewayRuntime, gate: SnapshotBuildGate? = nil) -> ChatSession {
         let c = ChatSession(runtime: rt, storedID: "stored-1", title: nil)
         rt.registry.add(c)
+        // The connection counts as open: an answer doesn't go without one (#997).
+        c.readyStandIn = {}
         c.beforeSnapshotRows = gate?.step
         return c
     }

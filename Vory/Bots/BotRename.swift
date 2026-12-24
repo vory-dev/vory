@@ -89,6 +89,8 @@ enum BotRename {
         let final = r["name"]?.stringValue ?? n
         // Vory can be on another gateway by now, with a bot of the old name.
         moveLocalState(from: old, to: final, gateway: rt.connection.id)
+        // The chat list goes along, before the gateway names its bots again: it would take this one for gone.
+        ChatListPrefs.shared.renamed(old, to: final, on: rt.connection.id)
         if rt.selectedProfile == old { rt.selectedProfile = final }
         // Its open chats were under the old name; they come back from the reloaded list.
         rt.forgetChats(of: old)

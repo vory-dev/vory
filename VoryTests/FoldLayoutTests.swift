@@ -181,6 +181,33 @@ import VoryCore
         #expect(FoldAvoidance.offset(for: CGRect(x: 500, y: 10, width: 200, height: 40), fold: left, in: 951) == CGFloat(600 - 700))
     }
 
+    @Test func aPieceBesideTheFoldFitsTheRoomierSide() {
+        #expect(FoldAvoidance.room(beside: nil, in: 951, margin: 16) == nil)
+        // To the right of the fold there is 951 - 420, to the left of the other one 600, each less the margin.
+        let right = CGRect(x: 400, y: 0, width: 20, height: 669), left = CGRect(x: 600, y: 0, width: 20, height: 669)
+        #expect(FoldAvoidance.room(beside: right, in: 951, margin: 16) == CGFloat(515))
+        #expect(FoldAvoidance.room(beside: left, in: 951, margin: 16) == CGFloat(584))
+        // A piece that wide, centered in the bar, steps off the fold and still ends the margin short of the edge.
+        let piece = CGRect(x: (951 - 515) / 2, y: 10, width: 515, height: 40)
+        let moved = piece.offsetBy(dx: FoldAvoidance.offset(for: piece, fold: right, in: 951), dy: 0)
+        #expect(moved.minX == CGFloat(420) && moved.maxX == CGFloat(951 - 16))
+    }
+
+    // MARK: The title pill's words
+
+    @Test func aBlankNameOrStatusIsNoLineInThePill() {
+        #expect(ConversationView.pillLine(nil) == nil)
+        #expect(ConversationView.pillLine("") == nil)
+        #expect(ConversationView.pillLine(" \n\t ") == nil)
+        #expect(ConversationView.pillLine("\u{A0}\u{2028}") == nil)
+    }
+
+    @Test func aNameOverSeveralLinesIsOneLineInThePill() {
+        #expect(ConversationView.pillLine("Packing list\nfor the lake") == "Packing list for the lake")
+        #expect(ConversationView.pillLine("  Reading\r\n\r\n the  notes \n") == "Reading the notes")
+        #expect(ConversationView.pillLine("Packing list") == "Packing list")
+    }
+
     // MARK: Home's tiles
 
     @Test func homesTilesGoTwoToARowOnAWindowThatFoldsUpItsMiddle() {

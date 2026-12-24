@@ -45,6 +45,15 @@ struct ComposerView: View {
     @Environment(\.composerFocusesAfterSend) private var focusesAfterSend
     /// The tour's bar takes no typing (#490); it keeps the card.
     @Environment(\.composerReadOnly) private var readOnlyBar
+    /// When Send was last tapped (`systemUptime`), for the quick second tap (`SecondTapRule`). A Return doesn't set it.
+    @State private var sendTappedAt: TimeInterval?
+    /// When Stop last took Send's place by itself (`SecondTapRule.stopCame`): a tap on Stop waits from then on too.
+    @State private var stopCameAt: TimeInterval?
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverOn
+    #if DEBUG
+    /// How many taps were held back, for the UI tests.
+    @State private var heldTaps = 0
+    #endif
     /// 59: the pill's controls and the card's, matched as one becomes the other.
     @Namespace private var barSpace
     @AppStorage(VoiceSettings.holdMicKey) private var holdMicRaw = VoiceSettings.HoldMicAction.dictate.rawValue
@@ -192,7 +201,7 @@ struct ComposerView: View {
         ReplyBarRules.collapses(.init(chatsOwn: newMessage == nil && !readOnlyBar,
                                       focused: ReplyBarKeyboardMotion.effectiveFocused(isDuo: duoReplyBar, focused: focused, keyboardExpanded: keyboardExpanded),
                                       textEmpty: text.isEmpty,
-                                      staged: !chat.staged.isEmpty, quoted: !quote.isEmpty, editing: chat.editingID != nil,
+                                      staged: !chat.barFiles.isEmpty, quoted: !quote.isEmpty, editing: chat.editingID != nil,
                                       listOpen: !menuItems.isEmpty || menuLoading || !mentionSuggestions.isEmpty || showContextSheet,
                                       longTextOffer: longTextOffer, holdNote: holdNote != nil,
                                       dictating: dictation.isListening || dictation.isTranscribing))
@@ -305,7 +314,7 @@ struct ComposerView: View {
         // With a reply quoted, files staged or a message being edited the text goes out as a message, not a command
         // (ChatSession.send, `resend`), so the command waits in the field instead.
         let outcome = SlashMenu.outcome(of: item, in: text, wholeText: menuContext?.wholeText == true,
-                                        completing: completing, canRun: quote.isEmpty && chat.staged.isEmpty && chat.editingID == nil)
+                                        completing: completing, canRun: quote.isEmpty && chat.stagedForNext.isEmpty && chat.editingID == nil)
         switch outcome {
         case .run(let command):
             text = command
@@ -327,7 +336,7 @@ struct ComposerView: View {
     /// SlashMenu.returnAction). With a reply quoted, files staged or a message being edited that text would go to the bot
     /// as a message, so it stays in the field instead. True when Return was used here.
     private func takeOnReturn() -> Bool {
-        let canRun = quote.isEmpty && chat.staged.isEmpty && chat.editingID == nil
+        let canRun = quote.isEmpty && chat.stagedForNext.isEmpty && chat.editingID == nil
         switch SlashMenu.returnAction(menuItems, context: openMenuContext, marked: markedIndex, canRun: canRun) {
         case .take(let item): pick(item); return true
         case .send: Task { await send() }; return true
@@ -527,21 +536,34 @@ struct ComposerView: View {
                 HStack {
                     Text("Agent is working. Send queues the message.").font(.caption2).foregroundStyle(.secondary)
                     Spacer()
-                    Button { steerNow() } label: {
-                        Text("Steer now").font(.caption2)
-                            #if os(iOS)
-                            // A 44 pt high target, the audit's smallest, the words their usual size (as the banner's
-                            // close button): at caption size alone it was 13.5 pt high and a tap could miss it.
-                            .frame(minHeight: 44).contentShape(.rect)
-                            #endif
+                    // By the rule hardware Return has (#981): with a file, a quote or an edit it would send only the words.
+                    if canSteer {
+                        Button { steerNow() } label: {
+                            Text("Steer now").font(.caption2)
+                                #if os(iOS)
+                                // A 44 pt high target, the audit's smallest, the words their usual size (as the banner's
+                                // close button): at caption size alone it was 13.5 pt high and a tap could miss it.
+                                .frame(minHeight: 44).contentShape(.rect)
+                                #endif
+                        }
                     }
                 }
+                #if os(iOS)
+                // As high without the button, so the bar stays where it is when a file or a "/" takes it away.
+                .frame(minHeight: 44)
+                #endif
                 .padding(.horizontal, 8)
             }
         }
         #if os(iOS)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { stackWidth = $0 }
         #if DEBUG
+        .overlay(alignment: .topLeading) {
+            if SecondTapRule.counts {
+                Color.clear.frame(width: 1, height: 1).accessibilityElement()
+                    .accessibilityIdentifier("debug.heldTaps").accessibilityValue("\(heldTaps)")
+            }
+        }
         // 59's UI tests: how many times the fake dictation started (`-vory-fake-dictation`), on a 1 pt element.
         .overlay(alignment: .topLeading) {
             if DictationController.fakeWords != nil {
@@ -560,6 +582,9 @@ struct ComposerView: View {
             if open { attachRowsShown = true } else { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { if !showAttach { attachRowsShown = false } } }
         }
         #endif
+        .onChange(of: slot) { was, now in
+            if SecondTapRule.stopCame(from: was, to: now) { stopCameAt = ProcessInfo.processInfo.systemUptime }
+        }
         .animation(.snappy(duration: 0.25), value: menuItems.map(\.id))
         .animation(.snappy(duration: 0.25), value: mentionSuggestions.map(\.name))
         .animation(.snappy(duration: 0.2), value: dictation.isListening)
@@ -583,11 +608,11 @@ struct ComposerView: View {
                 let pdf = p.hasItemConformingToTypeIdentifier(UTType.pdf.identifier)
                 let type = pdf ? UTType.pdf : UTType.image
                 // Counted from here, while the phone's picture comes over: a send meanwhile waits for it.
-                chat.stagingBegan()
+                let staging = chat.stagingBegan()
                 _ = p.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
-                    guard let data else { Task { @MainActor in chat.stagingEnded() }; return }
+                    guard let data else { Task { @MainActor in chat.stagingEnded(staging) }; return }
                     let name = (p.suggestedName ?? (pdf ? "Scan" : "Photo")) + (pdf ? ".pdf" : ".jpg")
-                    Task { @MainActor in chat.stageAttachment(data: data, name: name, kind: pdf ? .pdf : .image); chat.stagingEnded() }
+                    Task { @MainActor in chat.stageAttachment(data: data, name: name, kind: pdf ? .pdf : .image, within: staging); chat.stagingEnded(staging) }
                 }
             }
             return !providers.isEmpty
@@ -711,7 +736,10 @@ struct ComposerView: View {
         #endif
         .photosPicker(isPresented: $showPhotos, selection: $photoItems, maxSelectionCount: 6, matching: .any(of: [.images, .videos]))
         // Counted while the photos load: a send meanwhile waits for them.
-        .onChange(of: photoItems) { _, items in chat.stagingBegan(); Task { await importPhotos(items); chat.stagingEnded() } }
+        .onChange(of: photoItems) { _, items in
+            let staging = chat.stagingBegan()
+            Task { await importPhotos(items, within: staging); chat.stagingEnded(staging) }
+        }
         #if os(iOS)
         #if os(iOS)
         .fullScreenCover(isPresented: $showCamera) { CameraPicker { data, name in chat.stageAttachment(data: data, name: name, kind: .image) }.ignoresSafeArea().withAppModel().modelConfirmationCover() }
@@ -737,10 +765,7 @@ struct ComposerView: View {
                          onReturn: { takeOnReturn() },
                          // Hardware Return steers while a turn runs (#816), plain words only (see
                          // ComposerSteerRule).
-                         canSteer: {
-                             ComposerSteerRule.canSteer(running: chat.isRunning, newMessage: newMessage != nil, text: text, quote: quote,
-                                                        staged: !chat.staged.isEmpty, editing: chat.editingID != nil)
-                         },
+                         canSteer: { canSteer },
                          onSteer: { steerNow() },
                          returnSends: returnSends,
                          menuOpen: !menuItems.isEmpty || menuLoading,
@@ -802,7 +827,7 @@ struct ComposerView: View {
     /// hover.
     private var card: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if !chat.staged.isEmpty { thumbnails }
+            if !chat.barFiles.isEmpty { thumbnails }
             if chat.editingID != nil { editStrip }
             if !quote.isEmpty { quoteStrip }
             #if os(macOS)
@@ -897,7 +922,7 @@ struct ComposerView: View {
         let showTextField = !isPill && !dictation.isListening
         return VStack(alignment: .leading, spacing: isPill ? 0 : 6) {
             if !isPill {
-                if !chat.staged.isEmpty { thumbnails }
+                if !chat.barFiles.isEmpty { thumbnails }
                 if chat.editingID != nil { editStrip }
                 if !quote.isEmpty { quoteStrip }
                 if let holdNote {
@@ -1153,7 +1178,7 @@ struct ComposerView: View {
     /// The mic in a 36 pt well, as + has: the same `TalkButton` and closure as the card's idle mic.
     private var micWell: some View {
         TalkButton(dictation: dictation, engine: chat.runtime.voice,
-                   onHold: holdStartsVoiceMode ? { HandsFreeSession.shared.start(chat: chat) } : nil) { transcript in
+                   onHold: holdStartsVoiceMode ? { HandsFreeSession.shared.start(chat: chat) } : nil, holdsBackTap: { heldBack() }) { transcript in
             text = transcript; focused = true; if VoiceSettings.sendAfterDictation { Task { await send() } }
         }
         .frame(width: 36, height: 36)
@@ -1183,25 +1208,45 @@ struct ComposerView: View {
     }
     #endif
 
+    /// A tap in the place Send has just left, too soon after the tap on Send to be meant for what stands there now, or too soon
+    /// after `other`.
+    private func heldBack(orSince other: TimeInterval? = nil) -> Bool {
+        let last = [sendTappedAt, other].compactMap { $0 }.max()
+        let since = last.map { ProcessInfo.processInfo.systemUptime - $0 }
+        let held = SecondTapRule.holdsBack(sinceSend: since, moment: SecondTapRule.moment, voiceOver: voiceOverOn)
+        #if DEBUG
+        if held { heldTaps += 1 }
+        #endif
+        return held
+    }
+
+    /// How far past its 28 pt circle a button of the trailing slot takes a touch, on each side: 44 pt in all. The same
+    /// padding is taken back outside the button, so the circle keeps its place.
+    private static let slotTouch: CGFloat = 8
+
     /// The reply's stop, shared by the card's trailing slot and the pill (59): today's button, moved here unchanged.
     private var stopButton: some View {
-        Button { Task { await chat.stop() } } label: {
+        Button { if !heldBack(orSince: stopCameAt) { Task { await chat.stop() } } } label: {
             Image(systemName: "stop.fill").font(.caption.weight(.bold)).foregroundStyle(.white)
                 .frame(width: 28, height: 28).background(.red, in: .circle)
+                .padding(Self.slotTouch).contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Stop")
         .accessibilityShowsLargeContentViewer { Label("Stop", systemImage: "stop.fill") }
+        .padding(-Self.slotTouch)
     }
 
-    /// The staged files, along the top of the card: a real preview of each, × on the corner.
+    /// The staged files, along the top of the card: a real preview of each, × on the corner. One on its way has no × (#981),
+    /// and a queued message's stand with it in the Queued strip.
     private var thumbnails: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        let next = Set(chat.stagedForNext.map(\.id))
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
-                ForEach(chat.staged) { a in
+                ForEach(chat.barFiles) { a in
                     // In a group's first message the files stay behind (the sheet says so): dimmed.
                     StagedCard(attachment: a, notSent: group, onOpen: { stagedPreview = a.localURL },
-                               onRemove: { withAnimation(.snappy) { chat.removeStaged(a.id) } })
+                               onRemove: next.contains(a.id) ? { withAnimation(.snappy) { chat.removeStaged(a.id) } } : nil)
                         .transition(.scale(scale: 0.9).combined(with: .opacity))
                 }
             }
@@ -1387,6 +1432,19 @@ struct ComposerView: View {
         return "\(k(used))/\(k(maximum))K"
     }
 
+    /// What stands after the words, for the second tap: the conditions of the branches below, in their order. The two have to be
+    /// kept together.
+    private var slot: SecondTapRule.Slot {
+        #if os(iOS)
+        if holding { return .other }
+        #endif
+        if newMessage != nil || dictation.isListening || dictation.isTranscribing { return .other }
+        if chat.isRunning, text.isEmpty { return .stop }
+        if collapsed || (text.isEmpty && chat.barFiles.isEmpty && !HandsFreeSession.shared.isActive) { return .other }
+        // An edit's words stay in the field until its answer is there, but they have been sent.
+        return .send(words: !text.isEmpty && !chat.resending)
+    }
+
     @ViewBuilder private var trailingControl: some View {
         if let newMessage {
             newMessageControl(newMessage)
@@ -1399,25 +1457,27 @@ struct ComposerView: View {
             ProgressView().controlSize(.small).frame(width: 28, height: 28).accessibilityLabel("Transcribing")
         } else if chat.isRunning, text.isEmpty {
             stopButton.modifier(BarMatch(id: "stop", space: barSpace, on: !reduceMotion))
-        } else if text.isEmpty && chat.staged.isEmpty && !HandsFreeSession.shared.isActive {
+        } else if text.isEmpty && chat.barFiles.isEmpty && !HandsFreeSession.shared.isActive {
             // Dictation steps aside while voice mode has the microphone (its recorder reset the
             // audio session under the engine).
             // Held, the mic does what Settings › Voice › Hold the mic to says: dictation, or
             // the whole conversation by voice on this chat (the Mac's mic is a click; it keeps it).
-            TalkButton(dictation: dictation, engine: chat.runtime.voice, onHold: holdStartsVoiceMode ? { HandsFreeSession.shared.start(chat: chat) } : nil) { transcript in text = transcript; focused = true; if VoiceSettings.sendAfterDictation { Task { await send() } } }
+            TalkButton(dictation: dictation, engine: chat.runtime.voice, onHold: holdStartsVoiceMode ? { HandsFreeSession.shared.start(chat: chat) } : nil, holdsBackTap: { heldBack() }) { transcript in text = transcript; focused = true; if VoiceSettings.sendAfterDictation { Task { await send() } } }
                 .modifier(BarMatch(id: "mic", space: barSpace, on: !reduceMotion))
         } else {
-            // An edit on its way is sent once (#556).
-            let disabled = (text.trimmingCharacters(in: .whitespaces).isEmpty && chat.staged.isEmpty) || chat.resending
-            Button { Task { await send() } } label: {
+            // An edit on its way is sent once (#556), and so are files that upload (#981).
+            let disabled = (text.trimmingCharacters(in: .whitespaces).isEmpty && chat.stagedForNext.isEmpty) || chat.resending
+            Button { sendTappedAt = ProcessInfo.processInfo.systemUptime; Task { await send() } } label: {
                 Image(systemName: "arrow.up").font(.body.weight(.bold)).foregroundStyle(.white)
                     .frame(width: 28, height: 28).background(disabled ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Color.vory), in: .circle)
+                    .padding(Self.slotTouch).contentShape(.rect)
             }
             .buttonStyle(.plain)
             .disabled(disabled)
             .accessibilityLabel(chat.editingID != nil ? "Send edited message" : chat.isRunning ? "Queue message" : "Send")
             .accessibilityShowsLargeContentViewer { Label(chat.editingID != nil ? "Send edited message" : chat.isRunning ? "Queue message" : "Send", systemImage: "arrow.up") }
             .accessibilityIdentifier("composer.send")
+            .padding(-Self.slotTouch)
         }
     }
 
@@ -1502,26 +1562,31 @@ struct ComposerView: View {
     /// The New Message sheet's slot: the mic while nothing is written (voice mode with the bot
     /// chosen, after whatever is attached), the send arrow once there are words or files.
     @ViewBuilder private func newMessageControl(_ n: ComposerRole.NewMessage) -> some View {
+        // A group's first message has no + in its row: the wider area would reach into the words.
+        let touch = n.group ? 0 : Self.slotTouch
         // A group starts with words only: its files do not count toward sending.
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, n.group || chat.staged.isEmpty {
             Button { n.voice() } label: {
                 Image(systemName: "mic.fill").font(.body.weight(.semibold))
                     .foregroundStyle(n.enabled && !n.group ? Color.primary : Color.secondary)
-                    .frame(width: 28, height: 28).contentShape(.circle)
+                    .frame(width: 28, height: 28).padding(touch).contentShape(.rect)
             }
             .buttonStyle(.plain)
             .disabled(!n.enabled || n.group)
             .accessibilityLabel("Voice mode")
             .accessibilityIdentifier("newchat.voice")
+            .padding(-touch)
         } else {
             Button { Task { await send() } } label: {
                 Image(systemName: "arrow.up").font(.body.weight(.bold)).foregroundStyle(.white)
                     .frame(width: 28, height: 28).background(n.enabled ? AnyShapeStyle(Color.vory) : AnyShapeStyle(.tertiary), in: .circle)
+                    .padding(touch).contentShape(.rect)
             }
             .buttonStyle(.plain)
             .disabled(!n.enabled)
             .accessibilityLabel("Send")
             .accessibilityIdentifier("newchat.send")
+            .padding(-touch)
         }
     }
 
@@ -1554,6 +1619,12 @@ struct ComposerView: View {
         focused = ComposerFocusRule.afterSend(placeKeepsFocus: focusesAfterSend, closeAfterSending: putsKeyboardAway)
         historyCursor = nil
         NotificationCenter.default.post(name: .hermesMessageSent, object: chat)
+    }
+
+    /// Whether the field's words may go into the running turn, for the Steer now button and a hardware Return.
+    private var canSteer: Bool {
+        ComposerSteerRule.canSteer(running: chat.isRunning, newMessage: newMessage != nil, text: text, quote: quote,
+                                   staged: !chat.stagedForNext.isEmpty, editing: chat.editingID != nil)
     }
 
     /// Steer now, from the pill or a hardware Return (#816): the field's words into the running
@@ -1593,20 +1664,20 @@ struct ComposerView: View {
         return true
     }
 
-    private func importPhotos(_ items: [PhotosPickerItem]) async {
+    private func importPhotos(_ items: [PhotosPickerItem], within staging: ChatSession.Staging) async {
         for item in items {
             let isVideo = item.supportedContentTypes.contains { $0.conforms(to: .movie) }
             guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
             let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? (isVideo ? "mov" : "jpg")
-            await chat.stageAttachmentAsync(data: data, name: "\(isVideo ? "video" : "photo")-\(Int(Date().timeIntervalSince1970)).\(ext)", kind: isVideo ? .video : .image)
+            await chat.stageAttachmentAsync(data: data, name: "\(isVideo ? "video" : "photo")-\(Int(Date().timeIntervalSince1970)).\(ext)", kind: isVideo ? .video : .image, within: staging)
         }
         photoItems = []
     }
 
-    /// A picked or dropped file, read off the main thread and staged. Counted from the pick (or, with `counted`, by the
+    /// A picked or dropped file, read off the main thread and staged. Counted from the pick (or, with `begun`, by the
     /// drop that brought it): a send made while it is read waits for it.
-    private func importFile(_ url: URL, kind: AttachmentPreview.Kind? = nil, counted: Bool = false) {
-        if !counted { chat.stagingBegan() }
+    private func importFile(_ url: URL, kind: AttachmentPreview.Kind? = nil, begun: ChatSession.Staging? = nil) {
+        let staging = begun ?? chat.stagingBegan()
         let scoped = url.startAccessingSecurityScopedResource()
         enum Read: Sendable { case file(Data, AttachmentPreview.Kind), problem(String) }
         Task.detached(priority: .userInitiated) {
@@ -1622,10 +1693,10 @@ struct ComposerView: View {
                 return .file(data, k)
             }()
             switch read {
-            case .file(let data, let k): await chat.stageAttachmentAsync(data: data, name: url.lastPathComponent, kind: k)
+            case .file(let data, let k): await chat.stageAttachmentAsync(data: data, name: url.lastPathComponent, kind: k, within: staging)
             case .problem(let message): await MainActor.run { chat.banner = message }
             }
-            await MainActor.run { chat.stagingEnded() }
+            await MainActor.run { chat.stagingEnded(staging) }
         }
     }
 
@@ -1653,11 +1724,11 @@ struct ComposerView: View {
             if p.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
                 took = true
                 // Counted from the drop, while the file comes over and is read: a send meanwhile waits for it.
-                chat.stagingBegan()
+                let staging = chat.stagingBegan()
                 p.loadItem(forTypeIdentifier: UTType.fileURL.identifier) { item, _ in
                     let url = (item as? URL) ?? (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
-                    guard let url else { Task { @MainActor in chat.stagingEnded() }; return }
-                    Task { @MainActor in importFile(url, counted: true) }
+                    guard let url else { Task { @MainActor in chat.stagingEnded(staging) }; return }
+                    Task { @MainActor in importFile(url, begun: staging) }
                 }
             } else if let type = p.registeredTypeIdentifiers.compactMap({ UTType($0) }).first(where: { $0.conforms(to: .content) }) {
                 // A card dragged out of a chat (any file: a PDF, a CSV, a log), or a picture, PDF
@@ -1668,17 +1739,17 @@ struct ComposerView: View {
                 let family = [UTType.image, .pdf, .movie, .audio].first { type.conforms(to: $0) }
                 guard family != nil || p.hasRepresentationConforming(toTypeIdentifier: type.identifier, fileOptions: []) else { continue }
                 took = true
-                chat.stagingBegan()
+                let staging = chat.stagingBegan()
                 let fallback = (p.suggestedName.map { ($0 as NSString).deletingPathExtension } ?? "Dropped") + "." + (type.preferredFilenameExtension ?? family?.preferredFilenameExtension ?? "bin")
                 _ = p.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
-                    guard let url, let data = try? Data(contentsOf: url) else { Task { @MainActor in chat.stagingEnded() }; return }
+                    guard let url, let data = try? Data(contentsOf: url) else { Task { @MainActor in chat.stagingEnded(staging) }; return }
                     // The representation's file is named after the item and typed again by the
                     // provider ("report.pdf.pdf"): one extension, the type's.
                     let ext = type.preferredFilenameExtension ?? family?.preferredFilenameExtension ?? url.pathExtension
                     var base = url.deletingPathExtension().lastPathComponent
                     if !ext.isEmpty, base.lowercased().hasSuffix("." + ext.lowercased()) { base = String(base.dropLast(ext.count + 1)) }
                     let name = url.pathExtension.isEmpty ? fallback : (ext.isEmpty ? base : base + "." + ext)
-                    Task { @MainActor in stagePasted(data, name: name, type: type); chat.stagingEnded() }
+                    Task { @MainActor in stagePasted(data, name: name, type: type, within: staging); chat.stagingEnded(staging) }
                 }
             }
         }
@@ -1689,9 +1760,9 @@ struct ComposerView: View {
     /// Something other than text pasted into the field (the edit menu, or the keyboard's
     /// "Paste from Screenshots"): staged like a picked file. A large one stages off the main thread and is counted at
     /// once (`stageAttachment`), so a send right after it waits for it.
-    private func stagePasted(_ data: Data, name: String, type: UTType) {
+    private func stagePasted(_ data: Data, name: String, type: UTType, within staging: ChatSession.Staging? = nil) {
         let kind: AttachmentPreview.Kind = type.conforms(to: .image) ? .image : type.conforms(to: .movie) ? .video : type.conforms(to: .pdf) ? .pdf : type.conforms(to: .audio) ? .audio : .file
-        withAnimation(.snappy) { chat.stageAttachment(data: data, name: name, kind: kind) }
+        withAnimation(.snappy) { chat.stageAttachment(data: data, name: name, kind: kind, within: staging) }
     }
 }
 

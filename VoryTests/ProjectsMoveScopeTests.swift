@@ -72,11 +72,33 @@ import Testing
         await s.refresh()
         #expect(ids(s, "b") == ["b1"])
         #expect(ids(s, nil) == ["b1"])
-        #expect(ids(s, "a") == nil)
+        #expect(ids(s, "a") == ["a1", "a2"])    // and still known by its name
     }
 
     /// The call waits for the socket, and another bot is selected meanwhile: the answer is still the first bot's.
     @Test func aBotSelectedWhileTheCallWaitsDoesNotTakeItsAnswer() async {
+        let fake = Fake(), s = store(fake)
+        fake.trees["a"] = ["projects": [["id": "a1", "sessionIds": ["c1"]]]]
+        fake.trees["b"] = ["projects": [["id": "b1", "sessionIds": ["d1"]]]]
+        s.gateway = ProjectsStore.Gateway(
+            call: { method, params, profile in
+                if method == "projects.tree" { fake.selected = "b" }
+                return try await fake.call(method, params, profile)
+            },
+            selectedProfile: { fake.selected })
+        await s.refresh()
+        #expect(fake.calls.map(\.method) == ["projects.list", "projects.tree"])
+        #expect(fake.calls.map(\.profile) == ["a", "a"])
+        #expect(ids(s, "a") == ["a1", "a2"])
+        #expect(s.projectID(forSession: "c1", of: "a") == "a1")
+        #expect(ids(s, "b") == nil)
+        await s.refresh()
+        #expect(ids(s, "b") == ["b1"])
+        #expect(s.projectID(forSession: "d1", of: "b") == "b1")
+    }
+
+    /// The same while its projects are asked for: they're a's too, and its grouping is left for when it's next asked for.
+    @Test func aBotSelectedWhileTheProjectsAreAskedForDoesNotTakeThem() async {
         let fake = Fake(), s = store(fake)
         s.gateway = ProjectsStore.Gateway(
             call: { method, params, profile in
@@ -85,8 +107,9 @@ import Testing
             },
             selectedProfile: { fake.selected })
         await s.refresh()
+        #expect(fake.calls.map(\.method) == ["projects.list"])
         #expect(fake.calls.first?.profile == "a")
-        #expect(ids(s, "a") == ["a1", "a2"])
+        #expect(ids(s, "a") == nil)
         #expect(ids(s, "b") == nil)
         await s.refresh()
         #expect(ids(s, "b") == ["b1"])
@@ -136,10 +159,10 @@ import Testing
         fake.release()
         await older.value
         #expect(ids(s, "b") == nil)
-        #expect(s.projectID(forSession: "d1") == nil)
+        #expect(s.projectID(forSession: "d1", of: "b") == nil)
         await s.refreshAfterMove(["d1"], to: nil, profile: "b")
         #expect(ids(s, "b") == ["b1"])
-        #expect(s.projectID(forSession: "d1") == nil)
+        #expect(s.projectID(forSession: "d1", of: "b") == nil)
     }
 
     @Test func aGatewayWithoutProjectsKnowsNone() async {

@@ -35,11 +35,20 @@ public enum WatchFeedEventKind: Sendable, Equatable {
 
 /// What went wrong, as a short line under the thread instead of a reply.
 public struct WatchFeedProblem: Sendable, Equatable {
-    /// `stopRefused`: the gateway didn't take a Stop, and the reply runs on (#684).
-    public enum Kind: Sendable, Equatable { case notProcessed, interrupted, phoneAway, sendFailed, stopRefused }
+    /// `stopRefused`: the gateway didn't take a Stop, and the reply runs on (#684). `answerFailed`: it didn't take an
+    /// answer to a card, or didn't say (#917).
+    public enum Kind: Sendable, Equatable { case notProcessed, interrupted, phoneAway, sendFailed, stopRefused, answerFailed }
     public var kind: Kind
     public var text: String
-    public init(kind: Kind, text: String) { self.kind = kind; self.text = text }
+    /// The card an answer was for, by its approval's request or its own id (`PendingCard.isNamed(by:)`).
+    public var card: String?
+    /// The words while another card is in front (`WatchFeedRules.words`).
+    public var earlier: String?
+    /// That card still waits for an answer: the line goes with it.
+    public var waits: Bool
+    public init(kind: Kind, text: String, card: String? = nil, earlier: String? = nil, waits: Bool = false) {
+        self.kind = kind; self.text = text; self.card = card; self.earlier = earlier; self.waits = waits
+    }
 
     /// How a refused Stop's words begin, as ChatSession's banner says them (#683).
     static let stopRefusedLead = "The reply couldn't be stopped"
@@ -101,6 +110,137 @@ public enum WatchFeedRules {
     /// The line once the turn has ended: a refusal to stop it is out of date (#684).
     public static func problemAfterTurn(_ current: WatchFeedProblem?) -> WatchFeedProblem? {
         current?.kind == .stopRefused ? nil : current
+    }
+
+    /// How long the Watch waits for an answer to a card (#917). The iPhone gets about half a minute in the background for a
+    /// request of the Watch's, opening the chat included, and the Watch no more for a notification. A call may take two.
+    /// Looking for an approval that isn't up yet is part of it.
+    public static let answerLimit: Duration = .seconds(12)
+
+    /// What came of an answer to an approval, or to a question, in words (#917). Nil when the gateway took it: nothing else
+    /// may look as if it did.
+    public static func answerWords(_ end: ChatSession.AnswerOutcome, approval: Bool) -> String? {
+        let what = approval ? "approval" : "question"
+        switch end {
+        case .taken: return nil
+        case .over: return "That \(what) isn't waiting anymore."
+        case .notTaken: return "Your answer didn't go through. The \(what) is still waiting."
+        case .unknown: return "The gateway hasn't answered. Your answer may not have gone through."
+        }
+    }
+
+    /// The iPhone's reply to an answer from the Watch (#917): "ok" when the gateway took it, and otherwise the words, with
+    /// whether the card still waits. It was "ok" whatever happened, so a Deny the gateway never took looked like one it did.
+    /// A Watch from before this shows the words in the card.
+    public static func answerReply(_ end: ChatSession.AnswerOutcome, approval: Bool) -> [String: Any] {
+        guard let words = answerWords(end, approval: approval) else { return ["ok": true] }
+        return ["ok": false, "error": words, "waiting": end == .notTaken]
+    }
+
+    /// The iPhone's reply to an answer for a card it doesn't have, asked for once more (#917). Only the gateway can say that a
+    /// question is over (`over`): it may have been answered, or be on its way to the iPhone.
+    public static func notFoundReply(approval: Bool) -> [String: Any] {
+        ["ok": false, "error": notFoundWords(named: true, waiting: 0, approval: approval), "waiting": false]
+    }
+
+    /// Why the iPhone didn't get an answer through, by its reply. One from before #917 says "no such card".
+    public static func failureWords(reply: [String: Any], approval: Bool) -> String {
+        switch reply["error"] as? String {
+        case nil, "": return "The iPhone could not answer it."
+        case "no such card": return notFoundWords(named: true, waiting: 0, approval: approval)
+        case let words?: return words
+        }
+    }
+
+    /// An answer on the Watch's own socket as the line for it: nil when the gateway took it.
+    public static func answerProblem(_ end: ChatSession.AnswerOutcome, to card: PendingCard) -> WatchFeedProblem? {
+        answerWords(end, approval: card.method == "approval").map { failed(card, $0, waits: end == .notTaken) }
+    }
+
+    /// An answer through the iPhone as the line for it: nil when the iPhone says "ok", as one from before #917 does whatever
+    /// happened. Nil too when its demo has ended, as for a Stop (`stopProblem`).
+    public static func answerProblem(reply: [String: Any], to card: PendingCard) -> WatchFeedProblem? {
+        guard reply["ok"] as? Bool != true, reply["demoEnded"] as? Bool != true else { return nil }
+        return failed(card, failureWords(reply: reply, approval: card.method == "approval"), waits: reply["waiting"] as? Bool == true)
+    }
+
+    /// The iPhone couldn't be asked, or didn't reply. It may have had the answer all the same.
+    public static func answerProblem(noReply why: String, to card: PendingCard) -> WatchFeedProblem {
+        failed(card, why + " Your answer may not have gone through.")
+    }
+
+    private static func failed(_ card: PendingCard, _ words: String, waits: Bool = false) -> WatchFeedProblem {
+        let to = "Your answer to an earlier \(card.method == "approval" ? "approval" : "question")"
+        return WatchFeedProblem(kind: .answerFailed, text: words, card: name(of: card),
+                                earlier: to + (waits ? " didn't go through. It's still waiting." : " may not have gone through."), waits: waits)
+    }
+
+    /// The line's words. Above another card they name the earlier one: "still waiting" would be read as that card's, and
+    /// whoever then taps Approve again allows something else.
+    public static func words(of problem: WatchFeedProblem, front: PendingCard?) -> String {
+        front == nil || stands(problem, under: front) ? problem.text : problem.earlier ?? problem.text
+    }
+
+    /// Whether the line stands under the card in front: only the one about an answer to that very card. Under another card it
+    /// reads as being about that one, and whoever then taps Approve again allows something else. Every other line stands
+    /// above the card, where the thread ends.
+    public static func stands(_ problem: WatchFeedProblem, under front: PendingCard?) -> Bool {
+        guard problem.kind == .answerFailed, let card = problem.card, let front else { return false }
+        return front.isNamed(by: card)
+    }
+
+    /// The line as an answer goes out: an earlier answer's failure goes, any other line stays.
+    public static func problemAtAnswer(_ current: WatchFeedProblem?) -> WatchFeedProblem? {
+        current?.kind == .answerFailed ? nil : current
+    }
+
+    /// The line once an answer is back, one at most: its failure in place of what's there. One the gateway took leaves the line
+    /// alone: it can be another card's by then, refused while this answer was out. The answer's own went at its start.
+    public static func problemAfterAnswer(_ current: WatchFeedProblem?, failure: WatchFeedProblem?) -> WatchFeedProblem? {
+        failure ?? current
+    }
+
+    /// The line as the live chat is read, by its banner. One that stood there already leaves an answer's line, or nobody would see
+    /// that line for as long as the banner stands. A new one takes its place.
+    public static func problemAfterBanner(_ current: WatchFeedProblem?, banner: WatchFeedProblem, isNew: Bool) -> WatchFeedProblem? {
+        !isNew && current?.kind == .answerFailed ? current : banner
+    }
+
+    /// An answer's end, looked at once more when it's back. "Not taken" put the card up again. If it's gone by then, answered on
+    /// another device, nothing may say that it still waits. `cards`: the chat's own, since a copy of them can be older.
+    public static func endNow(_ end: ChatSession.AnswerOutcome, of card: PendingCard, in cards: [PendingCard]) -> ChatSession.AnswerOutcome {
+        end == .notTaken && !isUp(card, in: cards) ? .over : end
+    }
+
+    /// The Watch's cards after an answer: without either card of the approval that was taken, and with one that's said to still
+    /// waits. A read made while the answer was out didn't have it. The next read takes it off again if it's gone, and the line
+    /// with it (`problemAfterCards`).
+    public static func cardsAfterAnswer(_ cards: [PendingCard], to card: PendingCard, failure: WatchFeedProblem?) -> [PendingCard] {
+        guard let failure else { return cards.filter { !$0.isNamed(by: name(of: card)) } }
+        return failure.waits && !isUp(card, in: cards) ? cards + [card] : cards
+    }
+
+    /// Whether the card is up, itself or the other one of its approval.
+    private static func isUp(_ card: PendingCard, in cards: [PendingCard]) -> Bool {
+        cards.contains { $0.isNamed(by: name(of: card)) }
+    }
+
+    /// The line once the cards have changed: "still waiting" goes when its card does. A card that was down while its answer
+    /// was out and comes back leaves the line.
+    public static func problemAfterCards(_ current: WatchFeedProblem?, was: [PendingCard], now: [PendingCard]) -> WatchFeedProblem? {
+        guard let current, current.waits, let card = current.card, was.contains(where: { $0.isNamed(by: card) }), !now.contains(where: { $0.isNamed(by: card) }) else { return current }
+        return nil
+    }
+
+    /// Either card of one approval by its request; anything else by its own id.
+    private static func name(of card: PendingCard) -> String {
+        (card.approval?.requestId).flatMap { $0.isEmpty ? nil : $0 } ?? card.id
+    }
+
+    /// An answer that found nothing to answer. `named`: a notification's says which approval it's for, a card's always does.
+    public static func notFoundWords(named: Bool, waiting: Int, approval: Bool = true) -> String {
+        !named && waiting > 1 ? "Several approvals are waiting. Open the chat to answer the one you mean."
+            : "The \(approval ? "approval" : "question") was not found. It may have been answered already."
     }
 
     /// Seconds to the next read, or nil for none: only the phone path polls, and only while a turn runs. The live path

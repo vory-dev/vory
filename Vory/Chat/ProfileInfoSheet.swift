@@ -246,17 +246,22 @@ struct ProfileCardView: View {
     @ViewBuilder private var thisChatSections: some View {
         if let chat {
             Section {
-                Button { renaming = true } label: {
-                    LabeledContent("Name") {
-                        HStack(spacing: 6) {
-                            Text(chat.title.isEmpty ? "Untitled" : chat.title).foregroundStyle(.secondary)
-                            Image(systemName: "pencil").foregroundStyle(.tint)
+                if chat.isKnownBotChat {
+                    // It keeps its name.
+                    LabeledContent("Name", value: chat.title.isEmpty ? "Untitled" : chat.title)
+                } else {
+                    Button { renaming = true } label: {
+                        LabeledContent("Name") {
+                            HStack(spacing: 6) {
+                                Text(chat.title.isEmpty ? "Untitled" : chat.title).foregroundStyle(.secondary)
+                                Image(systemName: "pencil").foregroundStyle(.tint)
+                            }
                         }
                     }
+                    .tint(.primary)
+                    .accessibilityHint("Renames this chat")
+                    .accessibilityIdentifier("profile.rename")
                 }
-                .tint(.primary)
-                .accessibilityHint("Renames this chat")
-                .accessibilityIdentifier("profile.rename")
                 Menu { ModelMenuContent(chat: chat) } label: {
                     LabeledContent("Model", value: chat.modelName.isEmpty ? "Choose…" : (chat.modelName.split(separator: "/").last.map(String.init) ?? chat.modelName))
                 }
@@ -369,7 +374,8 @@ struct ProfileCardView: View {
                 .accessibilityLabel("Close")
                 .accessibilityIdentifier("profile.close")
             Spacer()
-            if let chat {
+            // Rename is all it has, and a Bot Chat keeps its name.
+            if let chat, !chat.isKnownBotChat {
                 Menu {
                     Button { renaming = true } label: { Label("Rename chat", systemImage: "pencil") }
                 } label: { circle("ellipsis") }

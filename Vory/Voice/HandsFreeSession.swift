@@ -612,7 +612,7 @@ final class HandsFreeSession {
         let voice = VoiceTurn(context: joined, interrupted: interruptedLast)
         exchange.said(request)
         interruptedLast = false
-        let problem = await chat.send(request, voice: voice)?.said
+        let problem = await chat.send(request, voice: voice, takingFiles: true)?.said
         clock.mark("sent")
         if let problem {
             liveToolsPending = max(0, liveToolsPending - 1)
@@ -930,7 +930,7 @@ final class HandsFreeSession {
             transcript.write(UUID(), isPerson: true, text: text, final: true)
             clock.mark("words")
             Task { [weak self] in
-                let problem = await chat.send(text, voice: voice)?.said
+                let problem = await chat.send(text, voice: voice, takingFiles: true)?.said
                 self?.clock.mark("sent")
                 if let problem { self?.run(self?.state.handle(.sendFailed(problem)) ?? []) }
                 else { self?.run(self?.state.handle(.sent) ?? []) }

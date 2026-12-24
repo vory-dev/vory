@@ -45,5 +45,9 @@ import Testing
         #expect(!seen)
         #expect(MorphState.followEnd(seen: seen, heading: 0, depth: 1) == 0)
     }
+
+    @Test func morphSlotsExcludeRemovedColumnControls() {
+        #expect(MorphSlot.allCases == [.lead, .mid, .trail])
+    }
 }
 #endif

@@ -789,7 +789,10 @@ struct MorphTopBar: View {
                     pill.accessibilityShowsLargeContentViewer { Label(chat.title, systemImage: "person.text.rectangle") }
                 } else {
                     pill.contextMenu {
-                        Button { model.chatRequest = .init(.rename) } label: { Label("Rename chat", systemImage: "pencil") }
+                        // A Bot Chat keeps its name.
+                        if !chat.isKnownBotChat {
+                            Button { model.chatRequest = .init(.rename) } label: { Label("Rename chat", systemImage: "pencil") }
+                        }
                         Button { model.chatRequest = .init(.profile) } label: { Label("Bot info", systemImage: "person.text.rectangle") }
                     }
                 }
@@ -1120,7 +1123,7 @@ struct MorphTopBar: View {
     /// The pill's words: the bot's name and the chat's title (or step), as `ChatHeader` shows them.
     private func pillText(_ chat: ChatSession) -> some View {
         let label = chat.runtime.profiles.first { $0.name == chat.profileName }?.label ?? chat.profileName
-        let status = chat.isRunning ? (chat.statusLine ?? "Thinking…") : (chat.showsSyncing ? "Syncing…" : chat.title)
+        let status = chat.checkingLine ?? (chat.isRunning ? (chat.statusLine ?? "Thinking…") : (chat.showsSyncing ? "Syncing…" : chat.title))
         return VStack(spacing: 1) {
             HStack(spacing: 3) {
                 Text(label.count > 26 ? String(label.prefix(25)) + "…" : label).font(.caption.weight(.semibold)).lineLimit(1)

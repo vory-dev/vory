@@ -8,11 +8,11 @@ import XCTest
 /// - Up and Down in a field holding a message typed, not recalled, that wraps onto several lines: the caret moves a line
 ///   (a letter typed after Up lands before the end, one typed after Down lands after it) and history does not replace the
 ///   words. An empty field still recalls the last message sent, and Down past it empties the field.
-/// - A hardware Return while a turn runs steers the words into it. The runner has not been seen to deliver a hardware
-///   Return to the app in the simulator (the arrows and Tab arrive), so when the field never reads empty, keeps the words
-///   and shows no banner, the test is skipped by name, never passed; a banner (a failed steer) fails it. Steer now, which
-///   shares the steer with the Return, is checked in its own test. Both note what the field and the banner showed when
-///   the words stayed.
+/// - A hardware Return while a turn runs steers the words into it. XCUITest's return key changes nothing in the
+///   simulator (the arrows and Tab arrive), so when the field never reads empty, keeps the words and shows no banner, the
+///   Return goes once more as a line feed, which the app takes as the hardware key. If that changes nothing either, the
+///   test is skipped by name, never passed; a banner (a failed steer) fails it. Steer now, which shares the steer with the
+///   Return, is checked in its own test. Both note what the field and the banner showed when the words stayed.
 /// - Cmd-N opens a fresh chat. Cmd-Shift-P pins the open chat and a second press unpins it (the row's swipe says which).
 /// - The accessibility audit on the root (the list, no chat open) and on the composer (words in it, then a turn running
 ///   with Steer now showing). A finding on what #818 touched fails: the field, Send, Steer now, and the root's hidden
@@ -58,8 +58,8 @@ final class IPadHardwareKeysUITests: XCTestCase {
         return rows.allElementsBoundByIndex.first { $0.exists && $0.isHittable } ?? rows.firstMatch
     }
 
-    /// Opens the chat from the list and returns its field, focused. The list must still be on screen beside the chat:
-    /// the default iPad window is wide, and every key below is pressed with both columns showing.
+    /// Opens the chat from the list and returns its field, focused and empty (`DraftCheck`). The list must still be on screen
+    /// beside the chat: the default iPad window is wide, and every key below is pressed with both columns showing.
     @discardableResult private func openChat() -> XCUIElement {
         row(Self.chat).tap()
         let field = app.focusComposer(timeout: 20)
@@ -68,16 +68,17 @@ final class IPadHardwareKeysUITests: XCTestCase {
                       "the list isn't beside the open chat: the window isn't wide (\(app.windows.firstMatch.frame))")
         field.tap()
         pause(0.5)
+        DraftCheck.opened(field, in: app)
+        // Runs after the teardown that stops a turn and empties the field: the last one added runs first.
+        addTeardownBlock { @MainActor [weak self] in
+            guard let self else { return }
+            DraftCheck.ended(self.app, in: self)
+        }
         return field
     }
 
     private func clear(_ field: XCUIElement) {
-        for _ in 0..<6 {
-            let n = value(field).count
-            if n == 0 { return }
-            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: n))
-        }
-        XCTAssertEqual(value(field), "", "the field did not empty")
+        XCTAssertTrue(app.emptyComposer(field), "the field did not empty: '\(value(field))'")
     }
 
     /// Types `words`, taps Send, and waits for the field to empty. Returns the words as the field held them. The button
@@ -219,7 +220,11 @@ final class IPadHardwareKeysUITests: XCTestCase {
         Self.note("ARROWS Q at \(q), Z at \(z) of \(afterDown.count)")
         XCTAssertGreaterThan(z, q + 1, "Down didn't move the caret down a line")
 
-        // An empty field still recalls, and Down past the newest entry empties it.
+        // An empty field still recalls, and Down past the newest entry empties it. Up first, so that the field is emptied with
+        // the caret in the middle of the words on any iPad (EMPTYFIELD in the log).
+        field.typeKey(XCUIKeyboardKey.upArrow.rawValue, modifierFlags: [])
+        pause(0.5)
+        XCTAssertEqual(value(field), afterDown, "Up replaced the typed message")
         clear(field)
         field.typeKey(XCUIKeyboardKey.upArrow.rawValue, modifierFlags: [])
         XCTAssertTrue(waitUntil(3) { self.value(field) == sent }, "Up in an empty field didn't recall '\(sent)': '\(value(field))'")
@@ -239,15 +244,19 @@ final class IPadHardwareKeysUITests: XCTestCase {
         field.typeText(words)
         let held = value(field)
         XCTAssertTrue(app.buttons["Steer now"].waitForExistence(timeout: 5), "no Steer now: the turn isn't running")
-        field.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
-        let seen = watchField(field)
-        // Only a field that never read empty, still holds the words and shows no banner is skipped: a steer that failed
+        var seen = (emptied: false, now: held, banner: "")
+        // Only a field that never read empty, still holds the words and shows no banner is untouched: a steer that failed
         // says so in the banner, and that is a failure, not a skip.
-        if !seen.emptied, seen.now == held, seen.banner.isEmpty {
-            Self.note("STEER the hardware Return: \(Self.said(seen)): not covered by this run")
+        var untouched: Bool { !seen.emptied && seen.now == held && seen.banner.isEmpty }
+        for (spelling, key) in [("return", XCUIKeyboardKey.return.rawValue), ("line feed", "\n")] where untouched {
+            field.typeKey(key, modifierFlags: [])
+            seen = watchField(field)
+            Self.note("STEER the hardware Return (\(spelling)): \(Self.said(seen))")
+        }
+        if untouched {
+            Self.note("STEER the hardware Return changed nothing: not covered by this run")
             throw XCTSkip("after the hardware Return \(Self.said(seen)): the Return may not have reached the app")
         }
-        if !seen.now.isEmpty { Self.note("STEER the hardware Return left words: \(Self.said(seen))") }
         XCTAssertEqual(seen.now, "", "a hardware Return during a turn didn't steer: \(Self.said(seen))")
         assertSteered(held, field: field)
     }

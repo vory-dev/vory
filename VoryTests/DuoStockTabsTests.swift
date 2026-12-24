@@ -736,6 +736,7 @@ import UIKit
         #expect(report.contains("contentPop=exists:"))
         #expect(report.contains("hasFullScreenPan=false"))
         #expect(report.contains("sameNav=true"))
+        #expect(report.hasPrefix("swipesBegan=0 swipeFarthest=0.00 "))
         #endif
 
         // On non-Duo iPhones (not in a UITabBarController): FullScreenPop still installs as before.
@@ -867,7 +868,8 @@ import UIKit
             #expect(model.composeReturnTab == nil)
             let optReq = try #require(DuoState.shared.composeSheet)
             #expect(optReq.mode == .options)
-            #expect(optReq.initialProfile == nil)
+            // Addressed to the bot whose page is in front on Bots, to nobody on any other tab.
+            #expect(optReq.initialProfile == (tab == .bots ? "gizmo" : nil))
             #expect(optReq.sourceTab == tab)
 
             DuoState.shared.composeSheet = nil

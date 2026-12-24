@@ -12,6 +12,9 @@ final class ReplyBar59UITests: XCTestCase {
     private let env = ProcessInfo.processInfo.environment
     private var base57: Bool { env["REPLYBAR_BASE"] == "57" }
 
+    override func setUp() async throws { DuoTestHelpers.declineNotificationsAtATouch(in: self) }
+    override func tearDown() async throws { DuoTestHelpers.declineNotificationsIfAsked("after the test") }
+
     // MARK: Helpers
 
     private func say(_ s: String) { print("R59 \(s) t=\(String(format: "%.3f", Date().timeIntervalSince1970))") }
@@ -324,6 +327,66 @@ final class ReplyBar59UITests: XCTestCase {
         XCTAssertTrue(el("composer.pill").exists, "the pill again")
         XCTAssertFalse(el("composer.holdBar").exists, "the hold ended (the release was seen)")
         XCTAssertFalse(keyboardUp, "no keyboard: the button's tap didn't also fire")
+    }
+
+    // MARK: Soon after Send: a tap on the mic, and a hold
+
+    private struct NotTested: Error {}
+
+    /// How many taps the app held back; nil in a build that doesn't count them.
+    private var heldTaps: String? { el("debug.heldTaps").exists ? el("debug.heldTaps").value as? String : nil }
+    private var dictationStarts: String { el("debug.dictationStarts").value as? String ?? "-" }
+
+    /// Sends in the demo with the app's half second made a minute, then taps the mic on the bar at rest. Returns a time
+    /// before the tap on Send, so whatever ends within a minute of it is inside that moment.
+    private func sendThenTapTheMic(_ extra: [String] = []) throws -> Date {
+        try launch(["-vory-second-tap-moment", "60"] + extra); try openChat()
+        let before = Date()
+        sendDemoMessage()
+        guard el("composer.pill").exists else { XCTFail("NOT TESTED: no bar at rest after the send"); throw NotTested() }
+        XCTAssertEqual(dictationStarts, "0", "dictation started before the mic was tapped")
+        app.buttons["Dictate"].firstMatch.tap(); pause(1)
+        return before
+    }
+
+    /// The hold tests count only while taps are held back: the tap before the hold was, and the hold ended in the minute.
+    private func requireMoment(_ before: Date, _ what: String) throws {
+        let took = Date().timeIntervalSince(before)
+        say("SOON \(what) held=\(heldTaps ?? "-") after=\(String(format: "%.1f", took))s")
+        guard heldTaps == "1", took < 60 else {
+            XCTFail("NOT TESTED: \(what): \(heldTaps ?? "no") taps held back, not 1, or it came after the minute (\(took) s)")
+            throw NotTested()
+        }
+    }
+
+    func testTheMicIgnoresATapSoonAfterSend() throws {
+        let before = try sendThenTapTheMic()
+        XCTAssertEqual(dictationStarts, "0", "the tap on the mic started dictation")
+        XCTAssertFalse(el("composer.dictationBar").exists, "the dictation bar is up")
+        try requireMoment(before, "the tap on the mic")
+    }
+
+    /// Holding to talk is never held back: a hold on the bar's words, soon after Send, still dictates.
+    func testAHoldSoonAfterSendTalks() throws {
+        let before = try sendThenTapTheMic()
+        try requireMoment(before, "the tap before the hold")
+        el("composer.pill").press(forDuration: 1.2)
+        XCTAssertTrue(el("composer.text").waitForExistence(timeout: 5), "the hold did not talk: no words in the field")
+        pause(1)
+        XCTAssertEqual(dictationStarts, "1", "the hold did not start dictation once")
+        XCTAssertEqual(el("composer.text").value as? String, fakeWords, "the words in the field")
+        try requireMoment(before, "the hold")
+    }
+
+    /// The same for the mic held, with Hold the mic to: Start voice mode.
+    func testAHoldOnTheMicSoonAfterSendStartsVoiceMode() throws {
+        let before = try sendThenTapTheMic(["-voice.holdMic", "voiceMode"])
+        try requireMoment(before, "the tap before the hold")
+        app.buttons["Dictate"].firstMatch.press(forDuration: 1.0)
+        XCTAssertTrue(app.buttons["Hide voice mode"].firstMatch.waitForExistence(timeout: 10), "the hold did not start voice mode")
+        XCTAssertEqual(dictationStarts, "0", "the hold dictated")
+        app.buttons["End voice mode"].firstMatch.tap(); pause(1)
+        try requireMoment(before, "the hold on the mic")
     }
 
     // MARK: 6. No hold with the keyboard up
@@ -1038,6 +1101,8 @@ final class ReplyBar59UITests: XCTestCase {
                 }
             }
             say("PROBE \(id) result sent=\(sent) (the test's read; the runner's is the slash line)")
+            // No touch follows the send here.
+            DuoTestHelpers.declineNotificationsIfAsked("after probe \(id)")
             XCTAssertTrue(sent, "PROBE \(id): typed message did not send")
         }
         say("PROBE MARK end")

@@ -165,7 +165,7 @@ struct AnswerApprovalIntent: AppIntent {
         let question = SiriWords.approvalQuestion(bot: found.bot, request: found.request, answer: answer)
         try await requestConfirmation(result: .result(dialog: IntentDialog(stringLiteral: question)))
         let choice: JSONValue = .string(answer == .approve ? "once" : "deny")
-        let outcome = await SiriAsk.outcome { await found.chat.respond(card: found.card, result: ["choice": choice]) }
+        let outcome = await SiriAsk.outcome(on: found.chat.runtime) { await found.chat.respond(card: found.card, result: ["choice": choice]) }
         return .result(dialog: IntentDialog(stringLiteral: SiriWords.answered(answer, outcome)))
     }
 }
@@ -282,32 +282,26 @@ enum SiriAsk {
     }
 
     /// What came of an approval's answer, or `unknown` once it has taken longer than `limit`. The answer goes on by itself
-    /// then, and the chat shows what came of it.
-    static func outcome(within limit: Duration = SiriAsk.approvalLimit,
+    /// then, and the chat shows what came of it. While the connection of `runtime` is down it waits for that first, in the same time.
+    static func outcome(within limit: Duration = SiriAsk.approvalLimit, on runtime: GatewayRuntime? = nil,
                         of answer: @escaping @MainActor () async -> ChatSession.AnswerOutcome) async -> ChatSession.AnswerOutcome {
-        let (ends, end) = AsyncStream.makeStream(of: ChatSession.AnswerOutcome.self)
-        Task {
+        let timed: @MainActor () async -> ChatSession.AnswerOutcome = {
             #if os(iOS)
             let time = BackgroundTime("vory.siri.approval")
             defer { time.end() }
             #endif
-            end.yield(await answer())
+            return await answer()
         }
-        let timer = Task {
-            try? await Task.sleep(for: limit)
-            end.yield(.unknown)
-        }
-        defer { timer.cancel() }
-        // The first of the two.
-        for await outcome in ends { return outcome }
-        return .unknown
+        guard let runtime else { return await ChatSession.AnswerOutcome.within(limit, of: timed) }
+        return await ChatSession.AnswerOutcome.within(limit, on: runtime, of: timed)
     }
 
     static func ask(_ question: String, bot: BotEntity? = nil) async -> String {
         let q = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return "I didn't catch a question." }
+        let sending = SendTime()
         #if os(iOS)
-        let time = BackgroundTime("vory.siri.ask")
+        let time = BackgroundTime("vory.siri.ask", sending: sending)
         defer { time.end() }
         #endif
         let rt: GatewayRuntime
@@ -320,13 +314,24 @@ enum SiriAsk {
         await chat.beginQuickAnswers()
         defer { Task { await chat.endQuickAnswers() } }
         let waiter = ReplyWaiter(storedID: chat.storedID)
-        if let left = await chat.send(q, voice: VoiceTurn()) { waiter.stop(); return left.said }
+        if let why = await put(q, in: chat, within: sending) { waiter.stop(); return why }
         if let reply = await waiter.wait(seconds: waitLimit, chat: chat) {
             let spoken = SpokenText.forSpeech(reply)
             if spoken.isEmpty { return "The bot answered; the answer is in the chat." }
             return spoken.count > answerLimit ? String(spoken.prefix(answerLimit - 1)) + "…" : spoken
         }
         return "I'm on it. I'll let you know when it's done; the answer will be in the Siri chat."
+    }
+
+    /// Sends the question. When it didn't go, what Siri says. Once Siri's time is up nobody hears that, so the question waits in
+    /// the chat's reply bar then (#988).
+    static func put(_ question: String, in chat: ChatSession, within time: SendTime?) async -> String? {
+        let left = await chat.send(question, voice: VoiceTurn(), within: time)
+        if case .notSent(let why)? = left, time?.isUp == true {
+            chat.putBack(UnsentWords(question))
+            chat.banner = ChatSession.notSentLine(why)
+        }
+        return left?.said
     }
 
     /// The one chat Siri talks in with a bot, reopened each time; a new one when it is gone.

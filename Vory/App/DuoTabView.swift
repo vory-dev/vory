@@ -60,6 +60,7 @@ enum DuoStripItemID {
     nonisolated static let context = "duo.strip.context"
     nonisolated static let trailing = "duo.strip.trailing"
     nonisolated static let chatsFilter = "duo.chats.filter"
+    nonisolated static let addTask = "duo.tasks.add"
 }
 
 /// Pure presentation model for the Duo's stock Compose toolbar button and its Tap Default setting.
@@ -134,17 +135,21 @@ struct DuoComposeSheetRequest: Identifiable, Equatable, Sendable {
     let id: UUID
     let mode: Mode
     let initialProfile: String?
+    /// The bot whose projects the sheet offers until one is picked in it (`AppModel.newChatBot`).
+    let listBot: String?
     let sourceTab: AppModel.AppTab
 
     nonisolated init(
         id: UUID = UUID(),
         mode: Mode,
         initialProfile: String? = nil,
+        listBot: String? = nil,
         sourceTab: AppModel.AppTab = .chats
     ) {
         self.id = id
         self.mode = mode
         self.initialProfile = initialProfile
+        self.listBot = listBot
         self.sourceTab = sourceTab
     }
 }
@@ -323,7 +328,7 @@ extension AppModel {
     var isDuo: Bool { DuoState.shared.isDuo }
 
     private var activeComposeBot: String? {
-        let candidate = botInFront ?? runtime?.selectedProfile ?? listChipProfile
+        let candidate = newChatBot ?? listChipProfile
         guard let candidate, !candidate.isEmpty else { return nil }
         return candidate
     }
@@ -334,19 +339,31 @@ extension AppModel {
         DuoState.shared.composeSheet = DuoComposeSheetRequest(
             mode: mode,
             initialProfile: initialProfile,
+            listBot: newChatBot,
             sourceTab: selectedTab
         )
     }
 
-    /// Opens the stock New Message sheet pre-addressed to the active bot over the current tab (never switches tabs).
-    func duoStartNewChat() {
-        presentComposeSheet(mode: .quick, initialProfile: activeComposeBot)
+    /// Opens the stock New Message sheet pre-addressed to `profile`, else to the active bot, over the current tab (never
+    /// switches tabs).
+    func duoStartNewChat(_ profile: String? = nil) {
+        presentComposeSheet(mode: .quick, initialProfile: profile ?? activeComposeBot)
     }
 
-    /// Opens the full New Message compose sheet (bots, project, first message, files) over the current tab.
-    func duoStartNewChatSheet() {
-        presentComposeSheet(mode: .options, initialProfile: nil)
+    /// Opens the full New Message compose sheet (bots, project, first message, files) over the current tab, addressed to
+    /// `profile`, else to the bot whose page is in front, if any.
+    func duoStartNewChatSheet(_ profile: String? = nil) {
+        presentComposeSheet(mode: .options, initialProfile: profile ?? botInFront)
     }
+
+    #if os(iOS)
+    /// The same from a button on `page`, a pushed page off the Duo: the chat goes over that page, whichever one the tab noted
+    /// last.
+    func duoStartNewChatSheet(_ profile: String?, over page: DuoState.SheetChatPageToken?) {
+        if let page { DuoState.shared.sheetChatPageAppeared(page, on: selectedTab) }
+        duoStartNewChatSheet(profile)
+    }
+    #endif
 
     /// Opens the stock New Message sheet in voice mode over the current tab (never switches tabs).
     func duoStartVoiceChat(_ profile: String? = nil) {
@@ -355,17 +372,19 @@ extension AppModel {
     }
 
     /// Non-Duo `VoryTabBar` quick-compose action: keeps non-Duo iPhones' quick-chat circle behavior unchanged.
-    func nonDuoStartNewChat() {
-        let front = botInFront
-        if front == nil { duoLeaveForChats() }
-        newChatRequest = NewChatRequest(profile: front)
+    /// `profile`: the bot whose page asked, so the chat goes over that page.
+    func nonDuoStartNewChat(_ profile: String? = nil) {
+        // Before the tab changes: from Home it's the bot Home shows, not the chat list's.
+        let bot = profile ?? newChatBot
+        if (profile ?? botInFront) == nil { duoLeaveForChats() }
+        newChatRequest = NewChatRequest(profile: bot)
     }
 
     /// Non-Duo `VoryTabBar` standalone mic-circle action: keeps non-Duo iPhones' voice circle behavior unchanged.
     func nonDuoStartVoiceChat(_ profile: String? = nil) {
-        let front = botInFront
+        let bot = profile ?? newChatBot
         duoLeaveForChats()
-        voiceChatRequest = VoiceChatRequest(profile: profile ?? front)
+        voiceChatRequest = VoiceChatRequest(profile: bot)
     }
 
     /// Stages the chat or group chat started from the New Message sheet so it pushes onto `tab`'s
@@ -582,6 +601,40 @@ extension ToolbarContent {
     }
 }
 
+/// New Chat on the page of `bot`, the one pushed page that has it: the tabs' own button (`DuoRootToolbar`), where they have
+/// it. The page names its bot, so the button never depends on which page the app has noted as in front. Nothing on macOS, nor
+/// with Vory's own bars, whose New Chat stands over every page. Outside the iOS part of this file: the Mac has the page too.
+private struct BotPageToolbar: ViewModifier {
+    @Environment(AppModel.self) private var model
+    #if os(iOS)
+    @Environment(\.sheetChatPage) private var page
+    #endif
+    let bot: String
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        content.toolbar {
+            if model.isDuo {
+                ToolbarItem(id: DuoStripItemID.trailing, placement: .topBarTrailing) {
+                    DuoComposeToolbarButton(pageBot: bot)
+                }
+                .duoAxisVerticalPreferred(model.tabBarVertical)
+            } else if StockBars.enabled {
+                ToolbarItem(placement: .topBarTrailing) {
+                    DuoComposeToolbarButton(nonDuo: true, pageBot: bot, page: page)
+                }
+            }
+        }
+        #else
+        content
+        #endif
+    }
+}
+
+extension View {
+    func botPageToolbar(bot: String) -> some View { modifier(BotPageToolbar(bot: bot)) }
+}
+
 #if os(iOS)
 /// Persists Duo device recognition and the last settled window geometry so cold launches on an open
 /// Duo upright start in stock `TabView` from the first frame before reserved regions settle.
@@ -776,7 +829,7 @@ struct DuoTabView<Content: View>: View {
     }
 
     private func badgeCount(for tab: AppModel.AppTab) -> Int {
-        tab.badgeCount(chatsWaiting: model.runtime?.needsAttention.count ?? 0, settingsReasons: SettingsAttention.reasons(for: model))
+        tab.badgeCount(chatsWaiting: model.runtime?.chatsWaiting.count ?? 0, settingsReasons: SettingsAttention.reasons(for: model))
     }
 }
 
@@ -885,39 +938,37 @@ struct DuoComposeToolbarButton: View {
     var tint: Color = DuoStripStyle.actionTint
     /// True on non-Duo iPhones and iPads with `StockBars.enabled`, where tap starts a blank chat or voice mode directly.
     var nonDuo: Bool = false
+    /// On a bot's page (`BotPageToolbar`): that page's bot, whichever the app has in front or selected.
+    var pageBot: String? = nil
+    /// Off the Duo, that page itself: a chat from the New Message sheet goes over it.
+    var page: DuoState.SheetChatPageToken? = nil
     @Environment(AppModel.self) private var model
     @AppStorage(ComposeAction.tapKey) private var tapRaw = ComposeAction.tapDefault.rawValue
     @AppStorage(ComposeAction.duoSkipMenuKey) private var skipMenu = false
 
     private var botLabel: String {
         guard let rt = model.runtime else { return "bot" }
-        let name = model.botInFront ?? rt.selectedProfile ?? ""
+        let name = pageBot ?? model.newChatBot ?? ""
         return rt.profiles.first { $0.name == name }?.label ?? (name.isEmpty ? "bot" : name)
     }
 
     private func startQuickChat() {
         if nonDuo {
-            model.nonDuoStartNewChat()
+            model.nonDuoStartNewChat(pageBot)
         } else {
-            model.duoStartNewChat()
+            model.duoStartNewChat(pageBot)
         }
     }
 
     private func startVoiceChat(_ profile: String? = nil) {
         if nonDuo {
-            model.nonDuoStartVoiceChat(profile)
+            model.nonDuoStartVoiceChat(profile ?? pageBot)
         } else {
-            model.duoStartVoiceChat()
+            model.duoStartVoiceChat(profile ?? pageBot)
         }
     }
 
-    private func startOptionsSheet() {
-        if nonDuo {
-            model.presentComposeSheet(mode: .options, initialProfile: nil)
-        } else {
-            model.duoStartNewChatSheet()
-        }
-    }
+    private func startOptionsSheet() { model.duoStartNewChatSheet(pageBot, over: page) }
 
     private func run(_ action: ComposeAction) {
         switch action {
@@ -1010,6 +1061,15 @@ struct DuoComposeToolbarButton: View {
     }
 }
 
+/// The Tasks tab's Add scheduled task, asked of its page (`CronView`) through `pageRequest`.
+private struct AddTaskToolbarButton: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        Button { model.pageRequest = .init(.cronNew) } label: { Label("Add scheduled task", systemImage: "plus") }
+            .accessibilityIdentifier("cron.add")
+    }
+}
+
 /// Attaches the Duo's stock strip items to any root tab (Home, Bots, Settings, etc. and empty split detail):
 /// - Vertical strip poses (`model.tabBarVertical`): Search (`.topBarPinnedTrailing`), Bot (`.topBarLeading`),
 ///   Compose (`.topBarTrailing`, `.verticalPreferred`), sitting top-to-bottom above Apple's stock `TabView`.
@@ -1057,6 +1117,11 @@ struct DuoRootToolbar: ViewModifier {
                 .duoAxisVerticalPreferred(true)
             }
             if includeCompose {
+                // Tasks' + in the page's own bar, as Chats' filter is, so the side strip stays at three buttons.
+                if addsTask {
+                    ToolbarItem(id: DuoStripItemID.addTask, placement: .topBarTrailing) { AddTaskToolbarButton() }
+                        .duoAxisHorizontalOnly(true)
+                }
                 ToolbarItem(id: DuoStripItemID.trailing, placement: .topBarTrailing) {
                     DuoComposeToolbarButton()
                 }
@@ -1065,11 +1130,22 @@ struct DuoRootToolbar: ViewModifier {
         } else if StockBars.enabled, tab != .chats, includeCompose {
             // Non-Duo root tabs carry one top-right New Chat menu (with Voice mode) when Apple's bars are on.
             // Chats emits its own in ChatListView so wide iPad never duplicates chats.new on NoChatPlaceholder.
-            ToolbarItem(placement: .topBarTrailing) {
-                DuoComposeToolbarButton(nonDuo: true)
+            if tab == .cron {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if addsTask { AddTaskToolbarButton() }
+                    DuoComposeToolbarButton(nonDuo: true)
+                }
+            } else {
+                ToolbarItem(placement: .topBarTrailing) {
+                    DuoComposeToolbarButton(nonDuo: true)
+                }
             }
         }
     }
+
+    /// Tasks' + stands here beside Compose and not in `CronView`'s own toolbar, inside this one: declared together, Compose
+    /// is last, also when the + comes later, with the jobs list.
+    private var addsTask: Bool { tab == .cron && CronCreateSupport.shared.onActiveGateway }
 
     @ViewBuilder func body(content: Content) -> some View {
         if tab == .chats {
@@ -1110,6 +1186,11 @@ extension View {
 }
 
 #if os(iOS)
+extension EnvironmentValues {
+    /// The pushed page this view is on, as `SheetChatDestination` notes it. Nil on a tab's first page and on the Duo.
+    @Entry var sheetChatPage: DuoState.SheetChatPageToken? = nil
+}
+
 /// Hosts the `.navigationDestination(item:)` slot for chats started from the New Message sheet on iOS off the Duo,
 /// registering the page in `DuoState` while visible so the frontmost page opens the chat.
 private struct SheetChatDestination: ViewModifier {
@@ -1131,6 +1212,7 @@ private struct SheetChatDestination: ViewModifier {
         if let tab = tab ?? pageTab, tab != .chats, !model.isDuo {
             let _ = answers(tab) ? DuoState.shared.composedPushByTab[tab] : nil
             content
+                .environment(\.sheetChatPage, first ? nil : token)
                 .onAppear { DuoState.shared.sheetChatPageAppeared(token, on: tab, first: first) }
                 .onDisappear { DuoState.shared.sheetChatPageDisappeared(token, on: tab) }
                 .navigationDestination(item: Binding<DuoState.ComposedDestination?>(
@@ -1187,7 +1269,7 @@ struct DuoChatPrincipalHeader: View {
     private var statusLine: String {
         let goal = chat.isRunning ? ChatGoals.shared.goal(for: chat.storedID) : nil
         let idle = headerShowsTitle ? chat.subtitle : (chat.title.count > 30 ? String(chat.title.prefix(29)) + "…" : chat.title)
-        return chat.isRunning ? (goal ?? chat.statusLine ?? "Thinking…") : (chat.showsSyncing ? "Syncing…" : idle)
+        return chat.checkingLine ?? (chat.isRunning ? (goal ?? chat.statusLine ?? "Thinking…") : (chat.showsSyncing ? "Syncing…" : idle))
     }
 
     var body: some View {
@@ -1196,6 +1278,8 @@ struct DuoChatPrincipalHeader: View {
             BotAmbient.shared.markArrival(profile: chat.profileName)
             onProfile()
         }
+        // A Bot Chat keeps its name.
+        let renames = !chat.isKnownBotChat
         let pill = Button(action: open) {
             HStack(spacing: 8) {
                 BotAvatar(
@@ -1227,15 +1311,17 @@ struct DuoChatPrincipalHeader: View {
         .buttonStyle(.plain)
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .contextMenu {
-            Button(action: onRename) { Label("Rename chat", systemImage: "pencil") }
+            if renames { Button(action: onRename) { Label("Rename chat", systemImage: "pencil") } }
             Button(action: onProfile) { Label("Bot info", systemImage: "person.text.rectangle") }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Chat info: \(chat.title), \(chat.subtitle)")
         .accessibilityAddTraits([.isButton, .isHeader])
         .accessibilityAction { open() }
-        .accessibilityAction(named: "Rename chat", onRename)
-        .accessibilityAction(named: "Bot info", onProfile)
+        .accessibilityActions {
+            if renames { Button("Rename chat", action: onRename) }
+            Button("Bot info", action: onProfile)
+        }
         if showsLargeContentViewer {
             pill
                 .accessibilityShowsLargeContentViewer { Label(chat.title, systemImage: "person.text.rectangle") }
@@ -1259,8 +1345,7 @@ struct DuoComposeSheetHost: View {
 
     private var initialProjectID: String? {
         guard let runtime = model.runtime else { return nil }
-        let filter = ChatListPrefs.shared.projectFilter
-        return filter.isEmpty || filter == "__none__" ? runtime.projects.activeID : filter
+        return ChatListView.sheetProject(for: request.initialProfile ?? request.listBot, filter: ChatListPrefs.shared.project, projects: runtime.projects)
     }
 
     var body: some View {
@@ -1270,6 +1355,7 @@ struct DuoComposeSheetHost: View {
                     runtime: runtime,
                     initialProjectID: initialProjectID,
                     initialProfile: request.initialProfile,
+                    listBot: request.listBot,
                     initialVoice: request.mode == .voice
                 ) { start in
                     model.stageComposedStart(start, on: request.sourceTab)
@@ -1461,7 +1547,7 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
         isDuo: Bool = DuoState.shared.isDuo,
         selectedTab: AppModel.AppTab = AppModel.shared.selectedTab,
         chatHasChatsAlone: Bool = AppModel.shared.chatHasChatsAlone,
-        chatsListOverlays: Bool = AppModel.shared.chatsListOverlays,
+        chatsListOverlays: Bool = AppModel.shared.chatsListOverlays && !AppModel.shared.barStaysInChat,
         hasPendingChatRoute: Bool = AppModel.shared.pendingRoute != nil && AppModel.shared.runtime != nil && !AppModel.shared.routeWaits
     ) -> Bool {
         guard isDuo, selectedTab == .chats else { return false }
@@ -1605,6 +1691,9 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
                     restoreTabBarImmediately()
                 }
             }
+            // A chat opened with the tab bar under it, and the Duo folded closed since: `hidesBottomBarWhenPushed` does nothing
+            // for a page that already stands.
+            if !wasActive, active, stands, !didCoordinateHide, DuoState.shared.isDuo { hideATurnLater() }
         }
 
         func updateSettlementHandlers(
@@ -2939,7 +3028,7 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
         }
 
         private func handlesCurrentPush() -> Bool {
-            guard active else { return false }
+            guard active, !AppModel.shared.barStaysInChat else { return false }
             if let appTab {
                 return DuoState.shared.composedPushByTab[appTab] != nil
             }
