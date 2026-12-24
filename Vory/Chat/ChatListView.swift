@@ -158,7 +158,9 @@ struct ChatListView: View {
     /// Picking several chats to move, archive or delete together.
     @State private var selecting = false
     @State private var selection: Set<String> = []
-    @State private var movingSelection = false
+    /// The chosen chats as they were when the Move sheet, or Delete's question, opened: the list can change under either.
+    @State private var moving: ChosenChats?
+    @State private var asked: ChosenChats?
     @State private var pendingDeleteMany = false
     /// Rooms have no archive on the gateway; archived ones are remembered here.
     @State private var pendingRoomDelete: Room?
@@ -232,15 +234,15 @@ struct ChatListView: View {
         }
     }
 
-    private var listWithChrome: some View {
+    private func listWithChrome(_ held: [StoredSession], chosen: ChosenChats) -> some View {
             Group {
                 if let runtime {
-                    list(runtime)
+                    list(runtime, held: held)
                 } else {
                     ContentUnavailableView("No gateway selected", systemImage: "antenna.radiowaves.left.and.right.slash", description: Text(model.activationError ?? "Choose a gateway in \(StockBars.usesMore(isDuo: model.isDuo) ? "More" : "Settings")."))
                 }
             }
-            .navigationTitle(windowTitle)
+            .navigationTitle(windowTitle(chosen))
             .navigationBarTitleDisplayMode(.inline)
             #if os(iOS)
             // The search field is tucked under the title and revealed by a pull, as on the Bots
@@ -273,7 +275,7 @@ struct ChatListView: View {
             // In two columns as well: the list column is narrow, and the system's centred
             // inline title had 30 pt between the bot circle and the trailing group ("Ch…" on
             // the open Duo, 2026-10-12). The morph bar draws the title itself on one column.
-            .pageHeading(selecting ? (selection.isEmpty ? "Select Chats" : "\(selection.count) Selected") : "Chats", on: !MorphTopBar.active(model),
+            .pageHeading(selecting ? chosen.title : "Chats", on: !MorphTopBar.active(model),
                          narrow: detailPath != nil && model.chatsListOverlays)
             #endif
             #if os(iOS)
@@ -299,13 +301,13 @@ struct ChatListView: View {
             }
             // A tap on the Chats tab while it is selected also brings the list back to the top.
             .onChange(of: model.tabReselected[.chats]) { _, _ in scrollToTop += 1 }
-            .toolbar { chatsToolbar() }
+            .toolbar { chatsToolbar(chosen) }
     }
 
     /// The list's compose/action handlers and sheets, split out of `content` so Swift's type
     /// checker evaluates each modifier chain independently on both iOS and macOS.
-    private var listWithSheets: some View {
-        listWithChrome
+    private func listWithSheets(_ held: [StoredSession], chosen: ChosenChats) -> some View {
+        listWithChrome(held, chosen: chosen)
             // Compose: one tap is a fresh chat with the current bot, straight in (a tester:
             // "I shouldn't have to name it or choose appearance"); a long press is the
             // Messages-style sheet (To: bots, project, first message, files).
@@ -323,9 +325,9 @@ struct ChatListView: View {
                 case .selectChats: withAnimation(selectMotion) { selecting = true }
                 // Select's controls in the morph bar (#408).
                 case .selectDone: endSelecting()
-                case .selectMove: movingSelection = true
-                case .selectArchive: let list = picked; endSelecting(); Task { await archive(list) }
-                case .selectDelete: pendingDeleteMany = true
+                case .selectMove: moveSelected()
+                case .selectArchive: archiveSelected()
+                case .selectDelete: askToDelete()
                 }
             }
             .onChange(of: model.newChatSheetRequest, initial: true) { _, _ in
@@ -338,9 +340,9 @@ struct ChatListView: View {
             .onChange(of: model.voiceChatRequest?.id, initial: true) { _, _ in if let r = model.takeVoiceChatRequest() { openVoiceChat(r) } }
             .sheet(isPresented: $showNewBot) { if let runtime { NewBotSheet(runtime: runtime).sheetFrame().withAppModel() } }
             .sheet(isPresented: $showProjects) { NavigationStack { GatewayPage { ProjectsView(rt: $0, inSheet: true) }.toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { showProjects = false } } } }.sheetFrame().withAppModel() }
-            .sheet(isPresented: $movingSelection) {
+            .sheet(item: $moving) { moving in
                 if let runtime {
-                    MoveToProjectSheet(sessions: picked, runtime: runtime) { endSelecting() }.sheetFrame(.compact).withAppModel()
+                    MoveToProjectSheet(sessions: moving.chats, runtime: runtime) { endSelecting() }.sheetFrame(.compact).withAppModel()
                 }
             }
             // Cancelled from another tab's compose circle: straight back to that tab.
@@ -366,8 +368,19 @@ struct ChatListView: View {
             .task(id: searchKey) { if searchAnswered != searchKey { await search(searchText) } }
     }
 
+    /// The page. What the list holds is worked out here, once each time the page is drawn, and handed on: while chats were
+    /// chosen the title, the bar and the rows each filtered and sorted the whole list for themselves.
     private var content: some View {
-        listWithSheets
+        #if DEBUG
+        ChatListProbe.shared.noteDraw()
+        #endif
+        let held = listed
+        return page(held, chosen: chosen(in: held))
+            .onChange(of: source) { was, now in if was.isLeft(for: now) { leaveChats() } }
+    }
+
+    private func page(_ held: [StoredSession], chosen: ChosenChats) -> some View {
+        listWithSheets(held, chosen: chosen)
             #if os(macOS)
             .refreshable { await refresh() }
             // Chat > Refresh Chats (Cmd-R). A held key repeats: `refreshFromKey()` keeps it to one load per window.
@@ -424,19 +437,19 @@ struct ChatListView: View {
                 if let ask = model.takeNewChat(gatewayUp: asked.gatewayUp) { openFreshChat(with: ask.profile) }
             }
             .alert("Delete group chat?", isPresented: Binding(get: { pendingRoomDelete != nil }, set: { if !$0 { pendingRoomDelete = nil } })) {
-                Button("Delete", role: .destructive) { if let r = pendingRoomDelete { Task { await deleteRoom(r) } } }
+                Button("Delete", role: .destructive) { if let r = pendingRoomDelete, roomsAreTheirs { Task { await deleteRoom(r) } } }
                 Button("Cancel", role: .cancel) {}
             } message: { Text("This disbands the group on the gateway. Its messages stay in the gateway's log.") }
-            .alert(selection.count == 1 ? "Delete 1 chat?" : "Delete \(selection.count) chats?", isPresented: $pendingDeleteMany) {
+            .alert(asked?.deleteQuestion ?? "", isPresented: $pendingDeleteMany) {
                 Button("Delete", role: .destructive) { deleteSelected() }
                 Button("Cancel", role: .cancel) {}
             } message: { Text("This removes the sessions and their transcripts from the gateway.") }
             // A modifier of its own: one more alert inline put this chain past the type checker.
             .modifier(ActionFailureAlert(failure: $actionFailure))
             // Select mode's state for the morph bar (#408), a modifier of its own for the same reason.
-            .modifier(ChatsSelectPublisher(state: selectBarState))
+            .modifier(ChatsSelectPublisher(state: selectBarState(chosen)))
             .alert("Delete chat?", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } })) {
-                Button("Delete", role: .destructive) { if let s = pendingDelete { Task { await delete(s) } } }
+                Button("Delete", role: .destructive) { if let s = pendingDelete { send { await delete(s) } } }
                 Button("Cancel", role: .cancel) {}
             } message: { Text("This removes the session and its transcript from the gateway.") }
     }
@@ -444,7 +457,7 @@ struct ChatListView: View {
     /// The list's navigation bar items, kept in their own builder so `ChatListView.content` stays
     /// well within Swift's type-checker budget on both iOS and macOS.
     @MainActor @ToolbarContentBuilder
-    private func chatsToolbar() -> some ToolbarContent {
+    private func chatsToolbar(_ chosen: ChosenChats) -> some ToolbarContent {
         if selecting {
             // Select mode outlives a page switch now that the Mac keeps this page mounted;
             // its Done and actions stand in the bar only while the page is on show. Under
@@ -453,14 +466,14 @@ struct ChatListView: View {
             #if os(iOS)
             if pageShown, !MorphTopBar.active(model) {
                 ToolbarItem(placement: .topBarLeading) { Button("Done") { endSelecting() }.accessibilityIdentifier("chats.select.done") }
-                ToolbarItemGroup(placement: .topBarTrailing) { selectionActions }
+                ToolbarItemGroup(placement: .topBarTrailing) { selectionActions(chosen) }
             } else if MorphTopBar.active(model) {
                 ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 44).accessibilityHidden(true) }
             }
             #else
             if pageShown, !MorphTopBar.active(model) {
                 ToolbarItem(placement: .topBarLeading) { Button("Done") { endSelecting() }.accessibilityIdentifier("chats.select.done") }
-                ToolbarItemGroup(placement: .topBarTrailing) { selectionActions }
+                ToolbarItemGroup(placement: .topBarTrailing) { selectionActions(chosen) }
             }
             #endif
         } else {
@@ -632,9 +645,9 @@ struct ChatListView: View {
 
     /// The list's title; while the Mac keeps this page mounted behind another page, that page's
     /// (the deepest title wins the window's, and this one read "Chats" over Settings).
-    private var windowTitle: String {
+    private func windowTitle(_ chosen: ChosenChats) -> String {
         if !pageShown { return model.selectedTab.title }
-        if selecting { return selection.isEmpty ? "Select Chats" : "\(selection.count) Selected" }
+        if selecting { return chosen.title }
         return "Chats"
     }
 
@@ -761,6 +774,9 @@ struct ChatListView: View {
 
     /// The filters and the sort applied to the loaded (or searched) sessions.
     private func filtered(_ list: [StoredSession], runtime: GatewayRuntime) -> [StoredSession] {
+        #if DEBUG
+        ChatListProbe.shared.noteFiltered()
+        #endif
         // A scheduled task's run with no messages is never listed, nor found (#673).
         var out = list.filter(ScheduledChats.isListed)
         if prefs.pinnedOnly { out = out.filter { $0.pinned == true } }
@@ -837,8 +853,8 @@ struct ChatListView: View {
     }
     #endif
 
-    @ViewBuilder private func list(_ runtime: GatewayRuntime) -> some View {
-        let drawn = parts(filtered(searchText.isEmpty ? sessions : searchResults, runtime: runtime))
+    @ViewBuilder private func list(_ runtime: GatewayRuntime, held: [StoredSession]) -> some View {
+        let drawn = parts(held)
         let rows = drawn.chats
         let scheduled = drawn.scheduled
         #if DEBUG
@@ -1155,18 +1171,71 @@ struct ChatListView: View {
 
     // MARK: Selecting several chats
 
-    /// The chosen chats, in the list's order.
-    private var picked: [StoredSession] { (searchText.isEmpty ? sessions : searchResults).filter { selection.contains($0.id) } }
+    /// What the list holds with its filters on, in its order.
+    private var listed: [StoredSession] { runtime.map { filtered(searchText.isEmpty ? sessions : searchResults, runtime: $0) } ?? [] }
+
+    /// The chosen chats: what the title and the question count, and what the actions act on. Out of what the list holds with
+    /// its filters on, not of all that is loaded: with "Needs you" on, a chosen chat leaves the list once it's answered on
+    /// another device, and it was still counted, and deleted with the others (#1001). A folded project's chats are held too.
+    private func chosen(in held: @autoclosure () -> [StoredSession]) -> ChosenChats {
+        ChosenChats(selection, in: rowsAreTheirs ? held() : []) { runtime?.isKnownBotChat($0) == true }
+    }
+    /// The same at a tap.
+    private var chosenNow: ChosenChats { chosen(in: listed) }
+
+    /// Whether the rows came from the gateway in use. Right after a switch they're still the last one's, until the list is read.
+    private var rowsAreTheirs: Bool { runtime.map { (searchText.isEmpty ? sessionsFrom : searchedOn) == $0.connection.id } ?? false }
+
+    private var roomsAreTheirs: Bool { runtime.map { listedRooms.connection == $0.connection.id } ?? false }
+
+    /// A tap's change to chats of the list, sent to the gateway they're on or to none.
+    private func send(_ change: @escaping @MainActor () async -> Void) {
+        guard rowsAreTheirs, let gateway = runtime?.connection.id else { return }
+        Task { if runtime?.connection.id == gateway { await change() } }
+    }
+
+    /// Whose chats the list shows.
+    private var source: ListSource { ListSource(gateway: runtime?.connection.id, bot: runtime?.selectedProfile, allBots: prefs.allBots) }
+
+    /// Another gateway, or another bot: what was asked about the last one's chats goes, and so does the choice (#1006). A Delete
+    /// went to the new gateway with the old one's chats.
+    private func leaveChats() {
+        pendingDelete = nil
+        pendingRoomDelete = nil
+        pendingDeleteMany = false
+        moving = nil
+        if selecting { endSelecting() }
+    }
 
     private func endSelecting() { withAnimation(selectMotion) { selecting = false; selection = [] } }
 
-    /// Delete in select mode: the chosen rows go in the same update that ends select mode, before the gateway is asked,
+    private func moveSelected() {
+        let now = chosenNow
+        if !now.isEmpty { moving = now }
+    }
+
+    private func archiveSelected() {
+        let now = chosenNow
+        guard !now.isEmpty else { return }
+        endSelecting()
+        send { await archive(now.chats) }
+    }
+
+    private func askToDelete() {
+        let now = chosenNow
+        guard !now.isEmpty else { return }
+        asked = now
+        pendingDeleteMany = true
+    }
+
+    /// Delete in select mode, its question answered: of the chats it asked about, those still in the list. The chosen rows
+    /// go in the same update that ends select mode, before the gateway is asked,
     /// as a single chat's row goes at once (`delete(_ s:)`). Left until every delete had answered, they went in an update
     /// of their own after select mode had ended, and the list could keep showing them, with other rows twice, until it
     /// was scrolled (#858). A refusal brings its chat's row back at once (`delete(_ list:)`).
     private func deleteSelected() {
-        let list = picked
-        guard let runtime else { endSelecting(); return }
+        let list = asked?.still(in: chosenNow) ?? []
+        guard let runtime, !list.isEmpty else { endSelecting(); return }
         let ids = Set(list.map(\.id))
         // Animated where select mode is (a wide window, the Mac): a list read that lands in it waits it out, as one in a
         // row's move does (`movingUntil`). The phone's is not animated, so nothing waits there.
@@ -1175,7 +1244,7 @@ struct ChatListView: View {
             selecting = false; selection = []
             return TakenRows(ids, from: &sessions, &searchResults, &dropped, on: runtime.connection.id, search: searchKey)
         }
-        Task { await delete(list, taken) }
+        send { await delete(list, taken) }
     }
 
     /// Select mode on and off. Not animated where the pages had the cut (#372): a row is a
@@ -1188,22 +1257,23 @@ struct ChatListView: View {
 
     /// What the morph bar shows while selecting (#408): nil when not selecting, the page is not on
     /// show, or the bar is not over the list (a wide window, the Mac: the toolbar has them).
-    private var selectBarState: AppModel.ChatsSelect? {
+    private func selectBarState(_ chosen: ChosenChats) -> AppModel.ChatsSelect? {
         guard selecting, pageShown, MorphTopBar.active(model) else { return nil }
-        return AppModel.ChatsSelect(title: selection.isEmpty ? "Select Chats" : "\(selection.count) Selected",
-                                    canAct: !selection.isEmpty,
+        return AppModel.ChatsSelect(title: chosen.title,
+                                    canAct: !chosen.isEmpty,
                                     canMove: runtime?.projects.available == true && runtime?.projects.canMove == true)
     }
 
-    @ViewBuilder private var selectionActions: some View {
+    @ViewBuilder private func selectionActions(_ chosen: ChosenChats) -> some View {
+        let none = chosen.isEmpty
         if let runtime, runtime.projects.available == true, runtime.projects.canMove {
-            Button { movingSelection = true } label: { Label("Move to Project", systemImage: "folder") }
-                .disabled(selection.isEmpty).help("Move to Project").accessibilityIdentifier("chats.select.move")
+            Button { moveSelected() } label: { Label("Move to Project", systemImage: "folder") }
+                .disabled(none).help("Move to Project").accessibilityIdentifier("chats.select.move")
         }
-        Button { let list = picked; endSelecting(); Task { await archive(list) } } label: { Label("Archive", systemImage: "archivebox") }
-            .disabled(selection.isEmpty).help("Archive").accessibilityIdentifier("chats.select.archive")
-        Button(role: .destructive) { pendingDeleteMany = true } label: { Label("Delete", systemImage: "trash") }
-            .disabled(selection.isEmpty).help("Delete").accessibilityIdentifier("chats.select.delete")
+        Button { archiveSelected() } label: { Label("Archive", systemImage: "archivebox") }
+            .disabled(none).help("Archive").accessibilityIdentifier("chats.select.archive")
+        Button(role: .destructive) { askToDelete() } label: { Label("Delete", systemImage: "trash") }
+            .disabled(none).help("Delete").accessibilityIdentifier("chats.select.delete")
     }
 
     private func archive(_ list: [StoredSession]) async {
@@ -1795,7 +1865,10 @@ struct ChatListView: View {
 
     @ViewBuilder private func sessionRow(_ s: StoredSession, runtime: GatewayRuntime, showProject: Bool = true) -> some View {
         let route = ChatRoute(storedID: s.id, title: s.displayTitle, profile: s.profile)
-                rowLink(route, selected: selectedID == s.id, pick: s.id, face: rowsShowBot ? RowFace(profile: s.profile ?? runtime.selectedProfile ?? "", session: s.id) : nil) {
+        // A Bot Chat is opened and pinned here, and an archived one brought back. All that Select does isn't for it either:
+        // it can't be chosen, like a group chat.
+        let botChat = runtime.isKnownBotChat(s.id)
+                rowLink(route, selected: selectedID == s.id, pick: botChat ? nil : s.id, face: rowsShowBot ? RowFace(profile: s.profile ?? runtime.selectedProfile ?? "", session: s.id) : nil) {
                     SessionRow(session: s, needsYou: runtime.needsAttention.contains(s.id), live: runtime.chatForStored(s.id)?.isRunning ?? false, showBot: rowsShowBot,
                                botProfile: s.profile ?? runtime.selectedProfile,
                                thinking: runtime.chatForStored(s.id).map { $0.isRunning && ($0.statusLine ?? "Thinking…") == "Thinking…" } ?? false,
@@ -1826,17 +1899,21 @@ struct ChatListView: View {
                     if !selecting {
                     Button { open(route) } label: { Label("Open", systemImage: "bubble.left") }
                     if pinsKept {
-                        Button { Task { await patch(s, ["pinned": .bool(!(s.pinned ?? false))], afterClose: true) } } label: { Label(s.pinned == true ? "Unpin" : "Pin", systemImage: s.pinned == true ? "pin.slash" : "pin") }
+                        Button { send { await patch(s, ["pinned": .bool(!(s.pinned ?? false))], afterClose: true) } } label: { Label(s.pinned == true ? "Unpin" : "Pin", systemImage: s.pinned == true ? "pin.slash" : "pin") }
                     }
-                    Button { Task { await patch(s, ["archived": .bool(!(s.archived ?? false))], afterClose: true) } } label: { Label(s.archived == true ? "Unarchive" : "Archive", systemImage: "archivebox") }
-                    if runtime.projects.available == true, runtime.projects.canMove {
+                    if !botChat || s.archived == true {
+                        Button { send { await patch(s, ["archived": .bool(!(s.archived ?? false))], afterClose: true) } } label: { Label(s.archived == true ? "Unarchive" : "Archive", systemImage: "archivebox") }
+                    }
+                    if !botChat {
+                    if rowsAreTheirs, runtime.projects.available == true, runtime.projects.canMove {
                         Menu {
                             ProjectMoveMenu(sessions: [s], runtime: runtime) { errorText = $0 }
                         } label: { Label("Move to Project", systemImage: "folder") }
                     }
                     Button { withAnimation(selectMotion) { selecting = true; selection = [s.id] } } label: { Label("Select", systemImage: "checkmark.circle") }
                     Divider()
-                    Button(role: .destructive) { pendingDelete = s } label: { Label("Delete", systemImage: "trash") }
+                    Button(role: .destructive) { if rowsAreTheirs { pendingDelete = s } } label: { Label("Delete", systemImage: "trash") }
+                    }
                     }
                 } preview: {
                     SessionPreview(session: s, runtime: runtime, profile: prefs.allBots ? s.profile : nil).withAppModel()
@@ -1844,15 +1921,15 @@ struct ChatListView: View {
                 // Delete alone on the trailing edge; Archive lives with Pin on the leading edge so
                 // the two are never a thumb-width apart.
                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                    if !selecting { Button(role: .destructive) { pendingDelete = s } label: { Label("Delete", systemImage: "trash") } }
+                    if !selecting, !botChat { Button(role: .destructive) { if rowsAreTheirs { pendingDelete = s } } label: { Label("Delete", systemImage: "trash") } }
                 }
                 .swipeActions(edge: .leading, allowsFullSwipe: false) {
                     // No Pin where the gateway does not keep pins: it went back as soon as it was made (#406).
                     if !selecting, pinsKept {
-                        Button { Task { await patch(s, ["pinned": .bool(!(s.pinned ?? false))], afterClose: true) } } label: { Label(s.pinned == true ? "Unpin" : "Pin", systemImage: s.pinned == true ? "pin.slash" : "pin") }.tint(.yellow)
+                        Button { send { await patch(s, ["pinned": .bool(!(s.pinned ?? false))], afterClose: true) } } label: { Label(s.pinned == true ? "Unpin" : "Pin", systemImage: s.pinned == true ? "pin.slash" : "pin") }.tint(.yellow)
                     }
-                    if !selecting {
-                    Button { Task { await patch(s, ["archived": .bool(!(s.archived ?? false))], afterClose: true) } } label: { Label(s.archived == true ? "Unarchive" : "Archive", systemImage: "archivebox") }.tint(.orange)
+                    if !selecting, !botChat || s.archived == true {
+                    Button { send { await patch(s, ["archived": .bool(!(s.archived ?? false))], afterClose: true) } } label: { Label(s.archived == true ? "Unarchive" : "Archive", systemImage: "archivebox") }.tint(.orange)
                     }
                 }
     }
@@ -1899,13 +1976,13 @@ struct ChatListView: View {
                     Button { open(RoomRoute(room: room, initialText: nil)) } label: { Label("Open", systemImage: "bubble.left") }
                     Button { setArchived(room, !archived) } label: { Label(archived ? "Unarchive" : "Archive", systemImage: "archivebox") }
                     Divider()
-                    Button(role: .destructive) { pendingRoomDelete = room } label: { Label("Delete", systemImage: "trash") }
+                    Button(role: .destructive) { if roomsAreTheirs { pendingRoomDelete = room } } label: { Label("Delete", systemImage: "trash") }
                     }
                 } preview: {
                     RoomPreview(room: room, runtime: runtime).withAppModel()
                 }
                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                    if !selecting { Button(role: .destructive) { pendingRoomDelete = room } label: { Label("Delete", systemImage: "trash") } }
+                    if !selecting { Button(role: .destructive) { if roomsAreTheirs { pendingRoomDelete = room } } label: { Label("Delete", systemImage: "trash") } }
                 }
                 .swipeActions(edge: .leading, allowsFullSwipe: false) {
                     if !selecting { Button { setArchived(room, !archived) } label: { Label(archived ? "Unarchive" : "Archive", systemImage: "archivebox") }.tint(.orange) }
@@ -2420,11 +2497,17 @@ struct ListedRooms: Equatable {
     static let shared = ChatListProbe()
     static let isOn = ProcessInfo.processInfo.arguments.contains("-vory-list-probe")
     private(set) var applied = 0
+    /// How often the page was drawn, and how often its list was filtered and sorted. Not watched: they change while it's drawn.
+    @ObservationIgnored private var draws = 0
+    @ObservationIgnored private var filterings = 0
 
     func noteApplied() {
         guard Self.isOn else { return }
         applied += 1
     }
+    func noteDraw() { if Self.isOn { draws += 1 } }
+    func noteFiltered() { if Self.isOn { filterings += 1 } }
+    var work: String { "draws \(draws) | filterings \(filterings)" }
 }
 #endif
 
@@ -2443,9 +2526,25 @@ private struct AskedFor: Equatable {
 /// Release it is an empty view.
 private struct ChatListReadout: View {
     let sessions: [StoredSession]
+    /// How often the page was drawn and its list filtered, as `debug.chatlist.work`: read as this is made, once a draw.
+    private let work: String
+
+    init(sessions: [StoredSession]) {
+        self.sessions = sessions
+        #if DEBUG
+        work = ChatListProbe.isOn ? ChatListProbe.shared.work : ""
+        #else
+        work = ""
+        #endif
+    }
+
     var body: some View {
         #if DEBUG
         if ChatListProbe.isOn {
+            Text(work)
+                .frame(width: 1, height: 1)
+                .allowsHitTesting(false)
+                .accessibilityIdentifier("debug.chatlist.work")
             Text("applied \(ChatListProbe.shared.applied) | rows \(sessions.count) | ids \(sessions.map(\.id).joined(separator: ","))")
                 .frame(width: 1, height: 1)
                 .allowsHitTesting(false)

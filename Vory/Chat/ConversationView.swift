@@ -747,7 +747,9 @@ struct ConversationView: View {
             stockTopBar ? 0 : headerBottom
         )
         #endif
-        return TranscriptView(chat: chat, onEditMessage: editMessage, onOpenBot: { openBot($0, from: chat) }, onReply: reply,
+        // A notice in a Bot Chat opens no further one (#347). One opened read-only came from such a notice.
+        return TranscriptView(chat: chat, onEditMessage: editMessage, onOpenBot: { openBot($0, from: chat) },
+                       noticesOpen: !route.readOnly && !chat.isKnownBotChat, onReply: reply,
                        dockTop: dockTopArg, fallbackInset: fallback, topInset: top, keepsTopSafeArea: stockTopBar, headerBottom: hdrBottom, bandFade: fade)
             #if os(iOS)
             // The thread's margins (header above, dock and keyboard below) add up to a minimum
@@ -1479,13 +1481,13 @@ struct ChatHeader: View {
         // The long press: Rename chat and Bot info; at the accessibility sizes the Large Content Viewer, which takes the
         // long press there. One view either way: a branch around it gave VoiceOver an element the whole header's size once
         // its focus came to Chat info (the gate's frames, #542).
-        .modifier(PillMenu(on: showsActions && !typeSize.isAccessibilitySize, onRename: onRename, onProfile: onProfile))
+        .modifier(PillMenu(on: showsActions && !typeSize.isAccessibilitySize, renames: !chat.isKnownBotChat, onRename: onRename, onProfile: onProfile))
         .accessibilityShowsLargeContentViewer { Label(chat.title, systemImage: "person.text.rectangle") }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Chat info: \(chat.title), \(chat.subtitle)")
         .accessibilityAddTraits([.isButton, .isHeader])
         .accessibilityAction { open() }
-        .modifier(ChatInfoActions(on: showsActions, onRename: onRename, onProfile: onProfile))
+        .modifier(ChatInfoActions(on: showsActions, renames: !chat.isKnownBotChat, onRename: onRename, onProfile: onProfile))
         .accessibilitySortPriority(2)
         .accessibilityIdentifier("chat.titlePill")
         .accessibilityFocused($infoFocused)
@@ -1568,7 +1570,7 @@ struct ChatHeader: View {
             .layoutPriority(1)
             .onAppear { withAnimation(.easeOut(duration: 0.25).delay(0.05)) { popped = true } }
             // A long press on the pill offers the rename; a tap opens the card as before.
-            .modifier(PillMenu(on: showsActions, onRename: onRename, onProfile: onProfile))
+            .modifier(PillMenu(on: showsActions, renames: !chat.isKnownBotChat, onRename: onRename, onProfile: onProfile))
             .accessibilityLabel("Chat info: \(chat.title), \(chat.subtitle)")
             // The chat's title, as a navigation bar's is: the rotor's Headings reach the header
             // from anywhere in the thread.
@@ -1639,13 +1641,15 @@ struct ChatHeader: View {
 /// The header pill's long-press menu, where the header has its actions (`ChatHeader.showsActions`).
 private struct PillMenu: ViewModifier {
     var on: Bool
+    /// Not in a Bot Chat, which keeps its name.
+    var renames: Bool
     var onRename: () -> Void
     var onProfile: () -> Void
 
     func body(content: Content) -> some View {
         if on {
             content.contextMenu {
-                Button(action: onRename) { Label("Rename chat", systemImage: "pencil") }
+                if renames { Button(action: onRename) { Label("Rename chat", systemImage: "pencil") } }
                 Button(action: onProfile) { Label("Bot info", systemImage: "person.text.rectangle") }
             }
         } else {
@@ -1814,13 +1818,13 @@ private struct DuoStripTitlePill: View {
             Spacer(minLength: 0)
             Button(action: open) { label }
                 .buttonStyle(.plain)
-                .modifier(PillMenu(on: !typeSize.isAccessibilitySize, onRename: onRename, onProfile: onProfile))
+                .modifier(PillMenu(on: !typeSize.isAccessibilitySize, renames: !chat.isKnownBotChat, onRename: onRename, onProfile: onProfile))
                 .accessibilityShowsLargeContentViewer { Label(names.joined(separator: ", "), systemImage: "person.text.rectangle") }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(spoken)
                 .accessibilityAddTraits([.isButton, .isHeader])
                 .accessibilityAction { open() }
-                .modifier(ChatInfoActions(on: true, onRename: onRename, onProfile: onProfile))
+                .modifier(ChatInfoActions(on: true, renames: !chat.isKnownBotChat, onRename: onRename, onProfile: onProfile))
                 .accessibilitySortPriority(2)
                 .accessibilityIdentifier("chat.titlePill")
                 .accessibilityFocused($infoFocused)
@@ -1906,12 +1910,18 @@ private struct DuoStripTitlePill: View {
 /// Rename chat and Bot info as VoiceOver actions, where the header has its actions (`ChatHeader.showsActions`).
 private struct ChatInfoActions: ViewModifier {
     var on: Bool
+    /// Not in a Bot Chat, which keeps its name.
+    var renames: Bool
     var onRename: () -> Void
     var onProfile: () -> Void
 
     func body(content: Content) -> some View {
         if on {
-            content.accessibilityAction(named: "Rename chat", onRename).accessibilityAction(named: "Bot info", onProfile)
+            // One view whether it renames or not: that can become known while VoiceOver is on it.
+            content.accessibilityActions {
+                if renames { Button("Rename chat", action: onRename) }
+                Button("Bot info", action: onProfile)
+            }
         } else {
             content
         }
@@ -1930,13 +1940,15 @@ struct ChatMenuItems: View {
 
     var body: some View {
         let _ = Perf.tick("chat-menu-items")
+        // A Bot Chat keeps its name, isn't filed or closed, and New Chat would put another chat in its place unsaid.
+        let botChat = chat.isKnownBotChat
         Menu {
             ModelMenuContent(chat: chat)
         } label: { MenuLabel("Model: \(chat.modelName.isEmpty ? "none" : (chat.modelName.split(separator: "/").last.map(String.init) ?? chat.modelName))", systemImage: "cpu") }
         ReasoningEffortMenu(chat: chat)
         Button(action: onContext) { MenuLabel("Context usage\(chat.contextFill.percent.map { " · \($0)%" } ?? "")", systemImage: "gauge.with.dots.needle.33percent") }
         Button(action: onProfile) { MenuLabel("Bot info", systemImage: "person.text.rectangle") }
-        Button(action: onRename) { MenuLabel("Rename chat", systemImage: "pencil") }
+        if !botChat { Button(action: onRename) { MenuLabel("Rename chat", systemImage: "pencil") } }
         Button { HandsFreeSession.shared.start(chat: chat) } label: { MenuLabel("Voice mode", systemImage: "waveform.badge.mic") }
         #if os(iOS)
         // The newest finished reply read aloud, as the Mac's Chat menu has it; again stops it.
@@ -1947,12 +1959,14 @@ struct ChatMenuItems: View {
             .disabled(HandsFreeSession.shared.isActive)
         }
         #endif
-        ChatProjectMenu(chat: chat)
+        if !botChat { ChatProjectMenu(chat: chat) }
         Divider()
-        Button(action: onNewChat) { MenuLabel("New Chat", systemImage: "square.and.pencil") }
+        if !botChat { Button(action: onNewChat) { MenuLabel("New Chat", systemImage: "square.and.pencil") } }
         Button { Task { await chat.refreshUsageAndContext() } } label: { MenuLabel("Refresh usage", systemImage: "arrow.clockwise") }
-        Divider()
-        Button(role: .destructive, action: onClose) { MenuLabel("Close session", systemImage: "xmark.circle") }
+        if !botChat {
+            Divider()
+            Button(role: .destructive, action: onClose) { MenuLabel("Close session", systemImage: "xmark.circle") }
+        }
     }
 }
 

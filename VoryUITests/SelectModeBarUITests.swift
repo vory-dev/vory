@@ -155,7 +155,29 @@ final class SelectModeBarUITests: XCTestCase {
         shot("select-bar-after-done")
     }
 
-    private func launchOnChats() throws {
+    /// While chats are chosen, the list is filtered and sorted once each time the page is drawn: the title, the bar and the rows
+    /// share it. Read from the list's own count (`-vory-list-probe`), before and after a few taps that choose.
+    func testTheListIsFilteredOnceADraw() throws {
+        continueAfterFailure = true
+        try launchOnChats(["-vory-list-probe"])
+        func work() -> (draws: Int, filterings: Int)? {
+            let numbers = app.staticTexts["debug.chatlist.work"].firstMatch.label.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
+            return numbers.count == 2 ? (numbers[0], numbers[1]) : nil
+        }
+        guard app.staticTexts["debug.chatlist.work"].firstMatch.waitForExistence(timeout: 5) else { throw notTested("the list gives no count of its work") }
+        select(from: "Rewrite the nightly export job")
+        guard let before = work() else { throw notTested("the count can't be read") }
+        for _ in 0..<2 { reveal("Disk cleanup on the log host").tap(); pause(1) }
+        reveal("Disk cleanup on the log host").tap(); pause(1)
+        guard barTitle() == "2 Selected", let after = work() else { throw notTested("two chats weren't chosen, or the count can't be read") }
+        let draws = after.draws - before.draws, filterings = after.filterings - before.filterings
+        print("SELECT-WORK \(draws) draws, \(filterings) filterings")
+        app.buttons["chats.select.done"].firstMatch.tap(); pause(1)
+        guard draws >= 3 else { throw notTested("three taps drew the page \(draws) times") }
+        XCTAssertEqual(filterings, draws, "the list was filtered \(filterings) times in \(draws) draws")
+    }
+
+    private func launchOnChats(_ more: [String] = []) throws {
         let e = ProcessInfo.processInfo.environment
         guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         if let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty {
@@ -165,6 +187,7 @@ final class SelectModeBarUITests: XCTestCase {
             app = XCUIApplication()
             app.launchArguments = ["-launchTab", "chats", "-colorSchemePreference", "dark"]
         }
+        app.launchArguments += more
         app.launch()
         try app.requireMorphBar(allowStock: true)
         XCTAssertTrue(row("Rewrite the nightly export job").waitForExistence(timeout: 40), "no chat rows")
@@ -306,5 +329,187 @@ final class SelectModeBarUITests: XCTestCase {
         if refusal.buttons["OK"].exists { refusal.buttons["OK"].tap() }
         pause(2)
         XCTAssertTrue(reveal("Standup notes").exists, "the refused chat left the list")
+    }
+
+    // MARK: A filter that takes a chosen chat away
+
+    private func say(_ what: String) { print("SELECT-FILTER \(what)") }
+    private func notTested(_ why: String) -> XCTSkip { shot("select-filter-not-tested"); return XCTSkip("NOT TESTED: \(why)") }
+
+    /// The mock's answer to a GET, or nil: refused, or none in time.
+    private func ask(_ path: String) -> String? {
+        let e = ProcessInfo.processInfo.environment
+        guard let base = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], let url = URL(string: base + path) else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 5
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let done = expectation(description: path), answer = Heard()
+        URLSession.shared.dataTask(with: request) { data, response, _ in
+            if (response as? HTTPURLResponse)?.statusCode == 200, let data { answer.set(String(decoding: data, as: UTF8.self)) }
+            done.fulfill()
+        }.resume()
+        wait(for: [done], timeout: 8)
+        return answer.get()
+    }
+
+    /// Opens a chat, has its bot ask for an approval in it, and goes back to the list.
+    private func leaveAsking(_ title: String, _ id: String) throws {
+        let chat = reveal(title)
+        guard chat.exists, chat.isHittable else { throw notTested("\(title) isn't on the list") }
+        chat.tap()
+        var asked = false
+        // The mock starts a turn only in a chat the app has open.
+        for _ in 0..<15 where !asked { pause(1); asked = ask("/mock/start-turn?session=\(id)&prompt=morph") != nil }
+        guard asked else { throw notTested("no turn could be started in \(title)") }
+        pause(3)
+        DuoTestHelpers.declineNotificationsIfAsked(title)
+        // Only the list's bar has the filter, so it tells whether the chat covers the list. The chat's title has the row's words.
+        // On an iPad the list stands beside the chat, with no way back to press.
+        func onTheList() -> Bool { app.chatsFilterButton(timeout: 1)?.isHittable == true }
+        if !onTheList() {
+            guard let back = app.appBack(timeout: 5) else { throw notTested("no way back from \(title)") }
+            back.tap(); pause(1.5)
+        }
+        guard onTheList() else { throw notTested("\(title) wasn't left") }
+    }
+
+    /// Turns "Needs you" on or off, in the Filter menu of the list's bar. False when the menu didn't show it.
+    @discardableResult private func toggleNeedsYou() -> Bool {
+        guard let view = app.chatsFilterButton(timeout: 5), view.isHittable else { return false }
+        let direct = view.identifier == "chats.filters"
+        view.tap(); pause(1)
+        if !direct {
+            let filter = app.buttons.matching(identifier: "chats.filters").firstMatch
+            guard filter.waitForExistence(timeout: 5) else { return false }
+            filter.tap(); pause(1)
+        }
+        let item = app.buttons.matching(NSPredicate(format: "label == 'Needs you'")).firstMatch
+        guard item.waitForExistence(timeout: 5) else { return false }
+        item.tap(); pause(1.5)
+        return true
+    }
+
+    /// With "Needs you" on, a chosen chat leaves the list by itself once it's answered on another device. It was still
+    /// counted, in the title and in Delete's question, and Delete took it with the others (#1001). Everything is read first
+    /// and checked at the end; nothing is deleted when the question counts wrong.
+    func testWithNeedsYouOnAnAnsweredChatIsNeitherCountedNorDeleted() throws {
+        // A failure that ends the test on the spot runs no `defer`, and the filter would stay on in the app.
+        continueAfterFailure = true
+        DuoTestHelpers.declineNotificationsAtATouch(in: self)
+        try launchOnChats()
+        let answered = (title: "Rewrite the nightly export job", id: "20260921_093355_d4e5f6")
+        let waiting = (title: "Disk cleanup on the log host", id: "20260921_154212_a1b2c3")
+        try leaveAsking(answered.title, answered.id)
+        try leaveAsking(waiting.title, waiting.id)
+
+        // The filter is remembered by the app, so it's put back however this ends.
+        var filtered = false
+        defer {
+            if app.alerts.firstMatch.exists { app.alerts.firstMatch.buttons["Cancel"].firstMatch.tap(); pause(1) }
+            let done = app.buttons["chats.select.done"].firstMatch
+            if done.exists { done.tap(); pause(1.5) }
+            if filtered { say("the filter put back: \(toggleNeedsYou())") }
+        }
+        filtered = toggleNeedsYou()
+        guard filtered else { throw notTested("\"Needs you\" can't be reached in the Filter menu") }
+        let other = row("Weekly dependency audit").exists || row("Bot Chat").exists
+        guard row(answered.title).waitForExistence(timeout: 10), row(waiting.title).exists, !other else {
+            throw notTested("the filter doesn't show the two chats that need an answer, and only those")
+        }
+        select(from: answered.title)
+        let second = reveal(waiting.title)
+        guard second.exists, second.isHittable else { throw notTested("\(waiting.title) can't be tapped while choosing") }
+        second.tap(); pause(1)
+        let before = barTitle()
+        guard before == "2 Selected" else { throw notTested("two chats can't be chosen: the title says '\(before)'") }
+        shot("select-filter-two-chosen")
+
+        // Answered by another client of the gateway.
+        let e = ProcessInfo.processInfo.environment
+        guard let device = OtherDevice(e["HERMES_E2E_URL"] ?? "", token: e["HERMES_E2E_TOKEN"] ?? "") else { throw notTested("no address for a second client") }
+        defer { device.close() }
+        let open = device.call("approval.pending", ["session_id": answered.id])?["approvals"] as? [[String: Any]]
+        guard let request = open?.first?["request_id"] as? String,
+              device.call("approval.respond", ["session_id": answered.id, "request_id": request, "choice": "once"])?["resolved"] as? Int == 1 else {
+            throw notTested("the second client could not answer the approval")
+        }
+        var left = false
+        for _ in 0..<30 where !left { pause(1); left = !row(answered.title).exists }
+        guard left, row(waiting.title).exists else { throw notTested("the answered chat did not leave the list, or the waiting one did") }
+        pause(1)
+
+        let title = barTitle()
+        shot("select-filter-one-left")
+        guard let delete = selectionAction("chats.select.delete", "Delete").item else { throw notTested("Delete is neither in the select bar nor in its overflow") }
+        delete.tap()
+        let question = app.alerts.firstMatch
+        guard question.waitForExistence(timeout: 5) else { throw notTested("Delete did not ask first") }
+        shot("select-filter-question")
+        let asks = question.label
+        say("title '\(title)', question '\(asks)'")
+        guard title == "1 Selected", asks == "Delete 1 chat?" else {
+            return XCTFail("a chat that left the list is still counted: the title says '\(title)', the question '\(asks)'")
+        }
+        question.buttons["Delete"].tap(); pause(3)
+        shot("select-filter-after-delete")
+        let chats = try XCTUnwrap(ask("/api/sessions?limit=100"), "the mock didn't list its chats")
+        let gone = !chats.contains(waiting.id), kept = chats.contains(answered.id)
+        say("the waiting chat is gone \(gone), the answered one is kept \(kept)")
+        XCTAssertTrue(gone && kept, "Delete took the wrong chats: the waiting one gone \(gone), the answered one kept \(kept)")
+    }
+}
+
+/// One text, handed from URLSession's queue to the test.
+private final class Heard: @unchecked Sendable {
+    private let lock = NSLock()
+    private var text: String?
+    func set(_ new: String) { lock.lock(); text = new; lock.unlock() }
+    func get() -> String? { lock.lock(); defer { lock.unlock() }; return text }
+}
+
+/// Another client of the same gateway, as a second device is: one call at a time, each waited for.
+private final class OtherDevice: @unchecked Sendable {
+    private let socket: URLSessionWebSocketTask
+    private let lock = NSLock()
+    private var answers: [Int: [String: Any]] = [:]
+    private var calls = 0
+
+    init?(_ address: String, token: String) {
+        guard address.hasPrefix("http"), let url = URL(string: "ws" + address.dropFirst(4) + "/api/ws?token=\(token)") else { return nil }
+        socket = URLSession.shared.webSocketTask(with: url)
+        socket.resume()
+        listen()
+    }
+
+    func close() { socket.cancel(with: .normalClosure, reason: nil) }
+
+    /// The call's result, or nil: refused, or none within 8 seconds.
+    func call(_ method: String, _ params: [String: Any]) -> [String: Any]? {
+        calls += 1
+        let id = calls
+        guard let data = try? JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": id, "method": method, "params": params]) else { return nil }
+        socket.send(.string(String(decoding: data, as: UTF8.self))) { _ in }
+        let end = Date().addingTimeInterval(8)
+        while Date() < end {
+            if let answer = answer(id) { return answer }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        return nil
+    }
+
+    private func answer(_ id: Int) -> [String: Any]? { lock.lock(); defer { lock.unlock() }; return answers[id] }
+
+    private func listen() {
+        socket.receive { [weak self] result in
+            guard let self, case .success(let message) = result else { return }
+            if case .string(let text) = message { self.take(text) }
+            self.listen()
+        }
+    }
+
+    private func take(_ text: String) {
+        guard let frame = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+              let id = frame["id"] as? Int, let result = frame["result"] as? [String: Any] else { return }
+        lock.lock(); answers[id] = result; lock.unlock()
     }
 }

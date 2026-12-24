@@ -1222,6 +1222,8 @@ struct DuoChatPrincipalHeader: View {
             BotAmbient.shared.markArrival(profile: chat.profileName)
             onProfile()
         }
+        // A Bot Chat keeps its name.
+        let renames = !chat.isKnownBotChat
         let pill = Button(action: open) {
             HStack(spacing: 8) {
                 BotAvatar(
@@ -1253,15 +1255,17 @@ struct DuoChatPrincipalHeader: View {
         .buttonStyle(.plain)
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .contextMenu {
-            Button(action: onRename) { Label("Rename chat", systemImage: "pencil") }
+            if renames { Button(action: onRename) { Label("Rename chat", systemImage: "pencil") } }
             Button(action: onProfile) { Label("Bot info", systemImage: "person.text.rectangle") }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Chat info: \(chat.title), \(chat.subtitle)")
         .accessibilityAddTraits([.isButton, .isHeader])
         .accessibilityAction { open() }
-        .accessibilityAction(named: "Rename chat", onRename)
-        .accessibilityAction(named: "Bot info", onProfile)
+        .accessibilityActions {
+            if renames { Button("Rename chat", action: onRename) }
+            Button("Bot info", action: onProfile)
+        }
         if showsLargeContentViewer {
             pill
                 .accessibilityShowsLargeContentViewer { Label(chat.title, systemImage: "person.text.rectangle") }

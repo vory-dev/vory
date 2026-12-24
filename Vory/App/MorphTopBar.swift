@@ -789,7 +789,10 @@ struct MorphTopBar: View {
                     pill.accessibilityShowsLargeContentViewer { Label(chat.title, systemImage: "person.text.rectangle") }
                 } else {
                     pill.contextMenu {
-                        Button { model.chatRequest = .init(.rename) } label: { Label("Rename chat", systemImage: "pencil") }
+                        // A Bot Chat keeps its name.
+                        if !chat.isKnownBotChat {
+                            Button { model.chatRequest = .init(.rename) } label: { Label("Rename chat", systemImage: "pencil") }
+                        }
                         Button { model.chatRequest = .init(.profile) } label: { Label("Bot info", systemImage: "person.text.rectangle") }
                     }
                 }

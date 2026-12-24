@@ -646,7 +646,8 @@ struct BotDetailView: View {
                     NavigationLink(value: ChatRoute(storedID: s.id, title: s.displayTitle, profile: profile.name)) {
                         SessionRow(session: s, needsYou: runtime?.needsAttention.contains(s.id) ?? false, live: runtime?.chatForStored(s.id)?.isRunning ?? false)
                     }
-                    .contextMenu { Button(role: .destructive) { pendingDelete = s } label: { Label("Delete", systemImage: "trash") } } preview: { SessionPreview(session: s).withAppModel() }
+                    // A Bot Chat isn't deleted from here. Delete is all the menu has, so it has none.
+                    .modifier(BotRowMenu(on: runtime?.isKnownBotChat(s.id) != true, session: s) { pendingDelete = s })
                 }
             } header: { Text("Chats") }
         }
