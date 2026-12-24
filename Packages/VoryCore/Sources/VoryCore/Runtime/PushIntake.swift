@@ -1,4 +1,5 @@
 import Foundation
+import UserNotifications
 
 /// A relay push's work in the notification service extensions (#455): the shared Keychain read of this install's
 /// relay credentials and the decrypt of the payload the gateway sealed (#497), handed back once as an outcome. The
@@ -28,5 +29,31 @@ public enum PushIntake {
         guard let creds = credentials() else { return .noCredentials }
         do { return .decrypted(try PushRelay.decrypt(enc, keyBase64: creds.payloadKey)) }
         catch { return .failed(error.localizedDescription) }
+    }
+
+    /// The decrypted fields onto the notification the relay brought; the bot's profile, for the message look. Here and not in the
+    /// extensions, so that a test can ask it.
+    public static func fill(_ content: UNMutableNotificationContent, from payload: [String: JSONValue]) -> String {
+        if let t = payload["title"]?.stringValue { content.title = t }
+        if let s = payload["subtitle"]?.stringValue { content.subtitle = s }
+        if let b = payload["body"]?.stringValue { content.body = b }
+        if let c = payload["category"]?.stringValue { content.categoryIdentifier = c }
+        if let th = payload["thread_id"]?.stringValue, !th.isEmpty { content.threadIdentifier = th }
+        switch payload["interruption"]?.stringValue {
+        case "time-sensitive": content.interruptionLevel = .timeSensitive
+        case "passive":
+            // The relay can't read this, and gives each one a sound (#1017).
+            content.interruptionLevel = .passive
+            content.sound = nil
+        default: break
+        }
+        var profile = ""
+        if let hermes = payload["hermes"]?.objectValue {
+            var info = content.userInfo
+            info["hermes"] = hermes.mapValues { $0.foundationValue }
+            content.userInfo = info
+            profile = hermes["profile"]?.stringValue ?? ""
+        }
+        return profile
     }
 }
