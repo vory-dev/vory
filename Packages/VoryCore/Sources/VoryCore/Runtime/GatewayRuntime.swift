@@ -648,6 +648,8 @@ public final class GatewayRuntime {
                 let active: ActiveProfileResponse? = try? await api.get("/api/profiles/active")
                 selectedProfile = active?.current ?? profiles.first(where: { $0.isDefault == true })?.name ?? profiles.first?.name
             }
+            // Once the bot in use is settled: the projects of a bot that's gone go with it.
+            projects.keepOnly(profiles.map(\.name))
         } catch {
             if !quietly { lastError = error.localizedDescription }
         }
@@ -666,7 +668,8 @@ public final class GatewayRuntime {
             if let cfg = try? await socket.call("config.get", params: profileParams(["key": "profile"])) {
                 profileHome = cfg["home"]?.stringValue
             }
-            await projects.refresh()
+            // Not waited for: what follows doesn't need them, and a read already running would hold it up.
+            projects.requestRefresh()
             await kanban.probe()
             await pushRegistrar?.syncRegistration(runtime: self)
             await probeCodeSkew()
@@ -1011,7 +1014,7 @@ public final class GatewayRuntime {
             // A project made, renamed or removed can change the grouping too: as for `sessions.changed`, a tree read
             // begins after this broadcast, and the refresh's load shares that read, not an older one.
             projects.requestTree()
-            Task { await projects.refresh() }
+            projects.requestRefresh()
         case "cron.changed":
             NotificationCenter.default.post(name: .hermesCronChanged, object: nil)
         default:

@@ -36,8 +36,14 @@ struct ProjectsView: View {
                 } else {
                     if let error { Section { Text(error).foregroundStyle(.red).font(.footnote) } }
                     Section {
-                        if store.open.isEmpty {
-                            Text(store.available == nil ? "Loading…" : "No projects yet. \(DeviceWords.Tap) + to make one.").foregroundStyle(.secondary)
+                        if !store.isRead(nil), let why = store.lastError {
+                            // This bot's first read failed: why, and a way to ask again. It said "Loading" for good.
+                            Text(why).foregroundStyle(.red).font(.footnote)
+                            Button("Try Again") { store.requestRefresh() }
+                                .accessibilityIdentifier("projects.retry")
+                        } else if store.open.isEmpty {
+                            // Not read yet isn't the same as having none: a bot just selected is still loading.
+                            Text(store.isRead(nil) ? "No projects yet. \(DeviceWords.Tap) + to make one." : "Loading…").foregroundStyle(.secondary)
                         }
                         ForEach(store.open.filter { searchText.isEmpty || $0.name.localizedCaseInsensitiveContains(searchText) }) { p in row(p, store: store) }
                     } header: { Text("Projects") } footer: {
@@ -88,7 +94,9 @@ struct ProjectsView: View {
             }
             Button("Cancel", role: .cancel) { pendingDelete = nil }
         } message: { Text("The folders and the chats stay on the gateway. Only the grouping goes.") }
-        .task { await rt?.projects.refresh() }
+        // Asked by the page itself, also when another bot is selected under it: the runtime's own read then comes only once
+        // its socket is up, and one that never comes would leave "Loading" here with nothing said.
+        .task(id: rt?.selectedProfile) { await rt?.projects.refresh() }
         .reloadable { await rt?.projects.refresh() }
         .onChange(of: model.pageRequest) { _, r in
             guard barDrawsPlus, let r, r.kind == .projectsNew else { return }

@@ -1055,8 +1055,10 @@ struct ChatListView: View {
         // Which project the list is narrowed to, since the rows' own chips are hidden then.
         if !prefs.projectFilter.isEmpty {
             HStack(spacing: 8) {
-                if let p = runtime.projects.project(id: prefs.projectFilter) { ProjectIcon(project: p, size: 22); Text(p.name).font(.subheadline.weight(.medium)) }
-                else { Image(systemName: "folder.badge.questionmark").foregroundStyle(.secondary); Text("Chats in no project").font(.subheadline.weight(.medium)) }
+                let line = ChatProjectGroups.filterLine(prefs.projectFilter, projects: runtime.projects)
+                if let p = line.project { ProjectIcon(project: p, size: 22) }
+                else { Image(systemName: prefs.projectFilter == ChatProjectGroups.noneID ? "folder.badge.questionmark" : "folder").foregroundStyle(.secondary) }
+                Text(line.words).font(.subheadline.weight(.medium))
                 Spacer()
                 Button("Show all") { withAnimation { prefs.projectFilter = "" } }.font(.subheadline).buttonStyle(.borderless)
             }
@@ -1090,7 +1092,7 @@ struct ChatListView: View {
     /// Projects on top, each opening to its chats: when the switch is on, the gateway has
     /// projects, and the list is not already narrowed to one or showing search results.
     private func grouped(_ runtime: GatewayRuntime) -> Bool {
-        prefs.byProject && runtime.projects.available == true && prefs.projectFilter.isEmpty && searchText.isEmpty
+        ChatProjectGroups.isGrouped(byProject: prefs.byProject, filter: prefs.projectFilter, search: searchText, projects: runtime.projects)
     }
 
     private func groups(_ rows: [StoredSession], runtime: GatewayRuntime) -> [ChatProjectGroup] {
@@ -1542,9 +1544,9 @@ struct ChatListView: View {
         // loads once the bots arrive (the `profiles` trigger above).
         guard Self.canList(allBots: prefs.allBots, botsLoaded: runtime.profilesLoaded) else { return }
         loading = sessions.isEmpty; defer { loading = false }
-        // The projects with the rows, as part of this load: read beside them and awaited at the end, so a load that
-        // is canceled (another bot, the list gone) stops asking too. The store's own reads are shared and
-        // coalesced; this only asks for them.
+        // The projects with the rows, as part of this load: read beside them and awaited at the end. A load that is
+        // canceled (another bot, the list gone) stops waiting, and asks for no more of the other bots. The store's own
+        // reads are shared and coalesced, and go on without it; this only asks for them.
         let allBots = prefs.allBots
         async let projectsRead: Void = Self.readProjects(runtime, allBots: allBots)
         do {
@@ -1677,7 +1679,7 @@ struct ChatListView: View {
 
     /// The selected bot's projects, and with All bots every other bot's too (projects are per bot).
     @MainActor private static func readProjects(_ runtime: GatewayRuntime, allBots: Bool) async {
-        await runtime.projects.refresh()
+        await runtime.projects.refreshForList(allBots: allBots)
         if allBots { await runtime.projects.refreshOthers(runtime.profiles.map(\.name)) }
     }
 
@@ -1825,7 +1827,7 @@ struct ChatListView: View {
                                botProfile: s.profile ?? runtime.selectedProfile,
                                thinking: runtime.chatForStored(s.id).map { $0.isRunning && ($0.statusLine ?? "Thinking…") == "Thinking…" } ?? false,
                                state: runtime.chatForStored(s.id)?.botState ?? .idle,
-                               project: showProject && prefs.projectFilter.isEmpty ? runtime.projects.project(forSession: s.id) : nil,
+                               project: showProject && prefs.projectFilter.isEmpty ? runtime.projects.project(forSession: s.id, of: s.profile) : nil,
                                step: runtime.needsAttention.contains(s.id) ? nil : runtime.chatForStored(s.id)?.statusLine,
                                summary: summarizer.shown(summarizer.summary(for: s), title: s.displayTitle, preview: s.preview ?? "", renamed: ChatSession.renamedByPerson(s.id)))
                         .task(id: "\(s.id)-\(s.lastActive ?? 0)-\(aiSummaries)") { if aiSummaries { summarizer.refresh(s, runtime: runtime, profile: prefs.allBots ? s.profile : nil) } }

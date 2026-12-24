@@ -72,7 +72,8 @@ import Testing
                 let bot = profile ?? selected ?? ""
                 return lists[bot] ?? (bot == selected ? lists[""] : nil) ?? ["projects": [], "active_id": nil]
             }
-            let answer = (limit == ProjectsStore.treeSessionLimit ? trees[key] : wideTrees[key]) ?? ["projects": []]
+            let set = limit == ProjectsStore.treeSessionLimit ? trees : wideTrees
+            let answer = set[key] ?? (key == selected ? set[""] : key.isEmpty ? selected.flatMap { set[$0] } : nil) ?? ["projects": []]
             if holdNext > 0 {
                 holdNext -= 1
                 await withCheckedContinuation { held.append($0) }
@@ -167,8 +168,8 @@ import Testing
         await s.refreshOthers(["a", "b", "c"])         // another set: at once
         #expect(fake.calls.count > before)
         #expect(s.others["c"]?.membership["c-chat"] == "c1")
-        await s.refreshOthers(["a", "c"])              // b no longer asked for: gone at once
-        #expect(s.others["b"] == nil)
+        await s.refreshOthers(["a", "c"])              // b no longer asked for: what was read of it stays
+        #expect(s.others["b"]?.membership["b-chat"] == "b1")
     }
 
     /// A wide read that fails counts as the window's try: the gateway isn't asked for it again on each tree read.

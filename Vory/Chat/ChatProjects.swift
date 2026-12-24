@@ -41,6 +41,21 @@ enum ChatProjectGroups {
         return out
     }
 
+    /// Whether the list stands under projects: the switch is on, the gateway has projects, and the list isn't narrowed to
+    /// one of them or showing search results. Not whether the selected bot's are known: with every bot listed, the others'
+    /// projects went each time a bot was selected that hadn't been read.
+    @MainActor static func isGrouped(byProject: Bool, filter: String, search: String, projects: ProjectsStore) -> Bool {
+        byProject && projects.available == true && filter.isEmpty && search.isEmpty
+    }
+
+    /// The line over a list narrowed by `filter`: the project's name, or what can be said without it. A project that isn't
+    /// known (its bot isn't read yet, or isn't the selected one) is still one, not "no project".
+    @MainActor static func filterLine(_ filter: String, projects: ProjectsStore) -> (project: Project?, words: String) {
+        if filter == noneID { return (nil, "Chats in no project") }
+        let project = projects.project(id: filter)
+        return (project, project?.name ?? "Chats in one project")
+    }
+
     /// The collapsed projects, remembered as their ids joined by commas.
     static func collapsed(_ raw: String) -> Set<String> { Set(raw.split(separator: ",").map(String.init)) }
     static func toggled(_ raw: String, _ id: String) -> String {
@@ -158,7 +173,7 @@ struct ProjectMoveMenu: View {
     var body: some View {
         let store = runtime.projects
         let bots = ProjectMover.bots(sessions, runtime: runtime)
-        let current = Set(sessions.map { store.projectID(forSession: $0.id) ?? "" })
+        let current = Set(sessions.map { store.projectID(forSession: $0.id, of: $0.profile) ?? "" })
         let projects = bots.count == 1 ? store.open(for: bots.first) : []
         if bots.count == 1, let projects {
             ForEach(projects) { p in
@@ -197,7 +212,7 @@ struct MoveToProjectSheet: View {
     var body: some View {
         let store = runtime.projects
         let bots = ProjectMover.bots(sessions, runtime: runtime)
-        let current = Set(sessions.map { store.projectID(forSession: $0.id) ?? "" })
+        let current = Set(sessions.map { store.projectID(forSession: $0.id, of: $0.profile) ?? "" })
         let projects = bots.count == 1 ? store.open(for: bots.first) : []
         NavigationStack {
             Form {
@@ -271,11 +286,13 @@ struct ChatProjectMenu: View {
     var body: some View {
         let store = chat.runtime.projects
         if store.available == true, store.canMove, !chat.storedID.isEmpty {
-            let row = StoredSession(id: chat.storedID, title: chat.title, profile: chat.profileName)
+            let bot = chat.profileName
+            let row = StoredSession(id: chat.storedID, title: chat.title, profile: bot)
             Menu {
                 ProjectMoveMenu(sessions: [row], runtime: chat.runtime) { chat.banner = $0 }
             } label: {
-                MenuLabel("Project: \(store.project(forSession: chat.storedID)?.name ?? "none")", systemImage: "folder")
+                // "none" only once it's known: until then the menu itself says that the projects haven't loaded.
+                MenuLabel(store.isRead(bot) ? "Project: \(store.project(forSession: chat.storedID, of: bot)?.name ?? "none")" : "Project", systemImage: "folder")
             }
         }
     }
