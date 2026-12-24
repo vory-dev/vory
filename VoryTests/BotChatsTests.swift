@@ -661,6 +661,12 @@ import Testing
         #expect(ProjectMover.words(stayed: ["Bot Chat"], of: 1) == "A Bot Chat can't be moved to a project.")
         #expect(ProjectMover.words(stayed: ["Bot Chat"], of: 3) == "\u{201C}Bot Chat\u{201D} stayed where it is. A Bot Chat can't be moved to a project.")
         #expect(ProjectMover.words(stayed: ["Bot Chat", "Bot Chat"], of: 3) == "2 chats stayed where they are. A Bot Chat can't be moved to a project.")
+        for how in [Refusal.unchecked, .notSaid] {
+            #expect(ProjectMover.why(how, of: 1, went: false) == how.errorDescription)
+            #expect(ProjectMover.why(how, of: 2, went: false) == "Vory couldn't check whether one of these is a Bot Chat, so they weren't moved.")
+            #expect(ProjectMover.why(how, of: 2, went: true) == "Vory couldn't check whether one of these is a Bot Chat, so not all of them were moved.")
+        }
+        #expect(ProjectMover.why(ProjectsStore.MoveError.busy("Logs"), of: 2, went: true) == "Logs is running. Move it when the reply ends.")
     }
 
     // MARK: The Watch
@@ -749,6 +755,8 @@ private enum OwnMove { @TaskLocal static var isUnderWay = false }
         let conn = GatewayConnection(name: "unit", gateway: try GatewayURL.normalize("https://\(host)"), authMode: .sessionToken)
         let rt = GatewayRuntime(connection: conn, store: ConnectionStore(defaults: try #require(UserDefaults(suiteName: suite)), connections: []), transport: transport)
         rt.selectedProfile = "ada"
+        // What starting it would do, so that a move finds its way.
+        rt.projects.attach(rt)
         let store = BotChatGateway()
         rt.botChats.gateway = store.gateway
         return Page(rt: rt, store: store, http: http)
@@ -1202,6 +1210,132 @@ private enum OwnMove { @TaskLocal static var isUnderWay = false }
         await rt.stop()
     }
 
+    /// The chats that went to a project, by the ids in the calls.
+    @MainActor private final class Sent { var ids: [String] = [] }
+
+    /// Takes the calls of the page's moves. `folder` is waited for before the bot's own folder is given.
+    private func takeMoves(_ p: Page, _ sent: Sent, folder: Second? = nil) {
+        p.rt.projects.gateway?.call = { method, params, _ in
+            if method == "config.get" { await folder?.over() }
+            if method == "session.workspace.move" { sent.ids.append(params["session_key"]?.stringValue ?? "-") }
+            return ["cwd": "/srv"]
+        }
+    }
+
+    /// The first yes is old by the time the chat goes, since the bot's folder is asked for in between. The open chat gets another id
+    /// meanwhile, or turns out to be the Bot Chat. One read of the store's is enough for the whole tap.
+    @Test(arguments: [("new", "Logs"), ("bc", "Bot Chat")]) func aMoveIsOfTheChatAsItIsWhenItGoes(id: String, title: String) async throws {
+        let p = try page(), c = open("old", "Logs", in: p), folder = Second(), sent = Sent()
+        takeMoves(p, sent, folder: folder)
+        let move = Task { try await p.rt.projects.move(["old"], to: nil) }
+        await until("\(p.soFar); \(folder.waiting.count) waiting for the folder, moved \(sent.ids)") { folder.waiting.count == 1 }
+        await attach(c, as: id, title)
+        folder.end()
+        let done = try await move.value
+        #expect(sent.ids == (id == "bc" ? [] : ["new"]))
+        #expect(done.moved == (id == "bc" ? [] : ["old"]) && done.stayed == (id == "bc" ? ["old"] : []))
+        #expect(p.store.reads == 1)
+    }
+
+    /// With Hermes's session authority a move is refused first, where the chat's revision isn't known here, and sent once more. It
+    /// became the Bot Chat in between, or it didn't.
+    @Test(arguments: [true, false]) func aRefusedMoveAsksBeforeItsSentAgain(becomes: Bool) async throws {
+        let p = try page(), c = open("old", "Logs", in: p), sent = Sent()
+        p.rt.sessionAuthority = true
+        p.rt.projects.gateway?.call = { method, params, _ in
+            guard method == "session.mutate" else { return ["cwd": "/srv"] }
+            sent.ids.append(params["session_id"]?.stringValue ?? "-")
+            guard sent.ids.count == 1 else { return .object([:]) }
+            if becomes { await self.attach(c, as: "bc", "Bot Chat") }
+            throw RPCError(code: 4001, message: "revision_conflict", data: ["revision": 3, "execution_generation": 1])
+        }
+        let done = try await p.rt.projects.move(["old"], to: nil)
+        #expect(sent.ids == (becomes ? ["old"] : ["old", "old"]))
+        #expect(done.moved == (becomes ? [] : ["old"]) && done.stayed == (becomes ? ["old"] : []))
+    }
+
+    /// Between the refusal and the second send another connection came up, without the session authority. It doesn't know the call,
+    /// which said that this gateway can't move chats at all.
+    @Test func aRefusedMoveIsNotSentAgainWithoutTheAuthority() async throws {
+        let p = try page(), sent = Sent()
+        p.rt.sessionAuthority = true
+        p.rt.projects.gateway?.call = { method, params, _ in
+            guard method == "session.mutate" else { return ["cwd": "/srv"] }
+            sent.ids.append(params["session_id"]?.stringValue ?? "-")
+            guard sent.ids.count == 1 else { throw RPCError(code: RPCError.methodNotFound, message: "unknown method: session.mutate") }
+            p.rt.sessionAuthority = false
+            throw RPCError(code: 4001, message: "revision_conflict", data: ["revision": 3, "execution_generation": 1])
+        }
+        var said: (any Error)?
+        do { _ = try await p.rt.projects.move(["c2"], to: nil, profile: "gizmo") } catch { said = error }
+        #expect(sent.ids == ["c2"], "sent again over a connection that doesn't know the call")
+        #expect(said as? BotChats.Refusal == .unchecked, "\(said.map { "\($0)" } ?? "nothing")")
+        #expect(p.rt.projects.canMove, "Move to Project is gone")
+    }
+
+    /// The first of two went, and for the second the gateway has no such call. What went is read again all the same.
+    @Test func whatWentIsReadAgainWhenTheNextCannotBeMoved() async throws {
+        let p = try page(), sent = Sent()
+        p.rt.projects.gateway?.call = { method, params, _ in
+            if method.hasPrefix("projects.") { sent.ids.append(method) }
+            guard method == "session.workspace.move" else { return ["cwd": "/srv"] }
+            sent.ids.append(params["session_key"]?.stringValue ?? "-")
+            guard sent.ids.count == 1 else { throw RPCError(code: RPCError.methodNotFound, message: "unknown method: session.workspace.move") }
+            return .object([:])
+        }
+        var said: (any Error)?
+        // Not the picked bot's, whose projects would have to be known here first.
+        do { _ = try await p.rt.projects.move(["c2", "c3"], to: nil, profile: "gizmo") } catch { said = error }
+        #expect(sent.ids == ["c2", "c3", "projects.list"], "\(sent.ids)")
+        #expect((said as? ProjectsStore.MoveError)?.errorDescription == ProjectsStore.MoveError.unsupported.errorDescription, "\(said.map { "\($0)" } ?? "nothing")")
+    }
+
+    /// The gateway has the session authority by the time the second yes is there, since that one waits for the chat's own row: the
+    /// chat goes the way that holds then.
+    @Test func aMoveGoesTheWayTheGatewayTakesByThen() async throws {
+        let p = try page(), row = StoredSession(id: "c1", title: "Bot Chat", profile: "ada"), folder = Second(), sent = Sent()
+        p.store.ada = .null
+        // A person archived it, so it may go.
+        p.store.paths["/api/sessions/c1"] = .json(["id": "c1", "archived": 1, "auto_archived": 0, "end_reason": .null])
+        p.rt.projects.gateway?.call = { method, _, _ in
+            if method == "config.get" { await folder.over() }
+            if ["session.mutate", "session.workspace.move"].contains(method) { sent.ids.append(method); return .object([:]) }
+            return ["cwd": "/srv"]
+        }
+        let tap = p.rt.chatTap(about: [row]), move = Task { try await p.rt.projects.move(["c1"], to: nil, profile: "ada", tap: tap) }
+        await until("\(p.soFar); \(folder.waiting.count) waiting for the folder, moved by \(sent.ids)") { folder.waiting.count == 1 }
+        let asked = p.store.asked.count
+        p.store.holdsLookups = true
+        folder.end()
+        await until("\(p.soFar); moved by \(sent.ids)") { p.store.asked.count > asked }
+        p.rt.sessionAuthority = true
+        p.store.releaseLookups()
+        #expect(try await move.value.moved == ["c1"])
+        #expect(sent.ids == ["session.mutate"])
+    }
+
+    /// "This" would name none of several.
+    @Test func aMoveOfSeveralSaysThatOneIsNotChecked() async throws {
+        let p = try page(), sent = Sent(), chats = ["c1", "c2"].map { StoredSession(id: $0, title: "Logs", profile: "ada") }
+        takeMoves(p, sent)
+        p.store.list = .error(SocketError.notConnected)
+        #expect(await ProjectMover.move(chats, to: nil, runtime: p.rt) == "Vory couldn't check whether one of these is a Bot Chat, so they weren't moved.")
+        #expect(await ProjectMover.move([chats[0]], to: nil, runtime: p.rt) == BotChats.Refusal.unchecked.errorDescription)
+        #expect(sent.ids.isEmpty)
+    }
+
+    /// Two bots' chats, and one bot's can't be checked. Whether the other bot's have gone by then depends on whose turn came
+    /// first; either way that's what is said.
+    @Test func aMoveForTwoBotsSaysWhetherSomeWent() async throws {
+        let p = try page(), sent = Sent()
+        takeMoves(p, sent)
+        p.store.ada = .null
+        let chats = [StoredSession(id: "c1", title: "Bot Chat", profile: "ada"), StoredSession(id: "c2", title: "NAS", profile: "gizmo")]
+        let said = await ProjectMover.move(chats, to: nil, runtime: p.rt)
+        #expect(sent.ids.isEmpty || sent.ids == ["c2"])
+        #expect(said == "Vory couldn't check whether one of these is a Bot Chat, so \(sent.ids.isEmpty ? "they weren't" : "not all of them were") moved.")
+    }
+
     // MARK: A bot the gateway names no Bot Chat for
 
     /// Each change of a chat called "Bot Chat", by the title each one has: the row's for a delete, an archive and a move, the
@@ -1226,7 +1360,7 @@ private enum OwnMove { @TaskLocal static var isUnderWay = false }
             await until(p.soFar) { !c.isAskedToClose }
             said = c.banner
         }
-        #expect(said == BotChats.Refusal.unchecked.errorDescription)
+        #expect(said == (way == .move ? "Vory couldn't check whether one of these is a Bot Chat, so they weren't moved." : BotChats.Refusal.unchecked.errorDescription))
         #expect(p.changes.isEmpty && closed.n == 0 && p.rt.chats.count == (way == .rename || way == .close ? 1 : 0))
         // A person archived it, it goes.
         guard way != .rename, way != .move else { return }

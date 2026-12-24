@@ -17,7 +17,7 @@ import Testing
         await s.refresh()
         await s.refreshOthers(["a", "b", "c"])
         await clock.advance(3)
-        s.gateway?.allowMove = { _, _, _ in }
+        s.gateway?.allowMove = { id, _, _ in id }
         return s
     }
 
@@ -133,7 +133,7 @@ import Testing
     /// own is selected meanwhile: that bot's project says nothing about the move.
     @Test func aMoveOutIsCheckedInThePlaceItBeganWith() async throws {
         let clock = TestClock(), fake = Fake(), gate = PerBot.Gate(), s = PerBot.store(fake, clock, gate)
-        s.gateway?.allowMove = { _, _, _ in }
+        s.gateway?.allowMove = { id, _, _ in id }
         fake.selected = nil
         // The bot's own folder comes with every answer; only `config.get` reads it.
         fake.lists[""] = ["projects": [["id": "n1", "name": "No name", "primary_path": "/srv/n1"]], "active_id": nil, "cwd": "/srv"]
@@ -157,11 +157,26 @@ import Testing
     @MainActor final class Asked {
         private(set) var chats: [String] = []
         private(set) var bots: [String?] = []
+        /// What was asked and sent, in order.
+        private(set) var log: [String] = []
         var answer: (_ id: String) throws -> Void = { _ in }
-        func allow(_ id: String, _ bot: String?) throws {
+        /// The id a chat goes under now, where that isn't the tapped one.
+        var ids: [String: String] = [:]
+        func allow(_ id: String, _ bot: String?) throws -> String {
             chats.append(id)
             bots.append(bot)
+            log.append("ask \(id)")
             try answer(id)
+            return ids[id] ?? id
+        }
+        /// Has what a move sends in `log`, too.
+        func follow(_ s: ProjectsStore) {
+            guard let call = s.gateway?.call else { return }
+            s.gateway?.call = { method, params, bot in
+                if method == "config.get" { self.log.append("folder") }
+                if method == "session.workspace.move" { self.log.append("move \(params["session_key"]?.stringValue ?? "-")") }
+                return try await call(method, params, bot)
+            }
         }
     }
 
@@ -178,8 +193,8 @@ import Testing
         let done = try await s.move(["c2", "c1", "c3"], to: one)
         #expect(done.moved == ["c2", "c3"])
         #expect(done.stayed == ["c1"])
-        #expect(asked.chats == ["c2", "c1", "c3"])
-        #expect(asked.bots == ["a", "a", "a"])
+        #expect(asked.chats == ["c2", "c1", "c3", "c2", "c3"])
+        #expect(asked.bots.allSatisfy { $0 == "a" })
         #expect(fake.calls.filter { $0.method == "session.workspace.move" }.count == 2)
         #expect(s.projectID(forSession: "c3", of: "a") == "p1")
     }
@@ -208,6 +223,99 @@ import Testing
         #expect(s.projectID(forSession: "c1", of: "a") == "p1")
     }
 
+    /// The folder's answer and the other chats' moves take their time, so each is asked about again right before it goes.
+    @Test func eachIsAskedAboutAgainRightBeforeItGoes() async throws {
+        let fake = Fake(), s = await readStore(fake, TestClock()), asked = Asked()
+        s.gateway?.allowMove = { id, bot, _ in try asked.allow(id, bot) }
+        asked.follow(s)
+        // The bot's own folder comes with every answer; only `config.get` reads it.
+        fake.lists["a"] = ["projects": [["id": "p1", "name": "A one", "primary_path": "/srv/p1"]], "active_id": nil, "cwd": "/srv"]
+        fake.trees["a"] = PerBot.tree(["p1": []])
+        #expect(try await s.move(["c1", "c2"], to: nil).moved == ["c1", "c2"])
+        #expect(asked.log == ["ask c1", "ask c2", "folder", "ask c1", "move c1", "ask c2", "move c2"])
+        #expect(asked.bots.allSatisfy { $0 == "a" })
+    }
+
+    /// A chat has another id by now, and goes under that one. A list from before still has it under the tapped one, so it shows
+    /// under both until the bot is read again.
+    @Test func aMoveGoesUnderTheIDTheChatHasNow() async throws {
+        let clock = TestClock(), fake = Fake(), gate = PerBot.Gate(), s = await readStore(fake, clock, gate), asked = Asked()
+        s.gateway?.allowMove = { id, bot, _ in try asked.allow(id, bot) }
+        asked.follow(s)
+        fake.lists["a"] = PerBot.list([("p1", "A one"), ("p2", "A two")])
+        await s.refresh()
+        await clock.advance(3)
+        let two = try #require(s.project(id: "p2", of: "a"))
+        asked.ids = ["c1": "c9"]
+        fake.trees["a"] = PerBot.tree(["p2": ["c9"]])
+        gate.arm("projects.tree", for: "a")
+        let move = Task { try await s.move(["c1"], to: two) }
+        await clock.settle()
+        #expect(gate.waiting == 1)
+        #expect(asked.log == ["ask c1", "ask c1", "move c9"])
+        #expect(s.projectID(forSession: "c1", of: "a") == "p2" && s.projectID(forSession: "c9", of: "a") == "p2")
+        gate.open()
+        #expect(try await move.value.moved == ["c1"])
+        #expect(s.projectID(forSession: "c1", of: "a") == nil && s.projectID(forSession: "c9", of: "a") == "p2")
+    }
+
+    /// The project's chats are more than one read brings, and the chat is among those kept from the wide read: under the tapped id
+    /// it isn't put back into the project it left.
+    @Test func aChatWithANewIDIsNotKeptWhereItWas() async throws {
+        let clock = TestClock(), fake = Fake(), s = await readStore(fake, clock), asked = Asked()
+        s.gateway?.allowMove = { id, bot, _ in try asked.allow(id, bot) }
+        fake.lists["a"] = ["projects": [["id": "p1", "name": "A one", "primary_path": "/srv/p1"]], "active_id": nil, "cwd": "/srv"]
+        fake.trees["a"] = ["projects": [["id": "p1", "sessionIds": ["c2"], "sessionCount": 3]]]
+        fake.wideTrees["a"] = ["projects": [["id": "p1", "sessionIds": ["c1", "c2", "c3"], "sessionCount": 3]]]
+        await s.refresh()
+        await clock.advance(3)
+        try #require(s.projectID(forSession: "c1", of: "a") == "p1")
+        asked.ids = ["c1": "c9"]
+        fake.trees["a"] = ["projects": [["id": "p1", "sessionIds": ["c2"], "sessionCount": 2]]]
+        #expect(try await s.move(["c1"], to: nil).moved == ["c1"])
+        #expect(s.projectID(forSession: "c1", of: "a") == nil && s.projectID(forSession: "c9", of: "a") == nil)
+        #expect(s.projectID(forSession: "c3", of: "a") == "p1", "the kept ones are gone, so this shows nothing")
+    }
+
+    /// It became the Bot Chat after the first yes: it stays, and the other goes.
+    @Test func aChatThatBecameTheBotChatSinceStays() async throws {
+        let fake = Fake(), s = await readStore(fake, TestClock()), asked = Asked()
+        s.gateway?.allowMove = { id, bot, _ in try asked.allow(id, bot) }
+        asked.follow(s)
+        asked.answer = { if $0 == "c2", asked.chats.count > 2 { throw BotChats.Refusal.botChat(.move) } }
+        fake.trees["a"] = PerBot.tree(["p1": ["c1", "c3"]])
+        let one = try #require(s.project(id: "p1", of: "a"))
+        let done = try await s.move(["c2", "c3"], to: one)
+        #expect(done.moved == ["c3"] && done.stayed == ["c2"])
+        #expect(asked.log == ["ask c2", "ask c3", "ask c2", "ask c3", "move c3"])
+    }
+
+    /// The second check fails for the second of three: the first has gone and shows so, the others stay, and that's what is said.
+    @Test func aCheckThatFailsHalfwayKeepsTheRest() async throws {
+        let fake = Fake(), s = await readStore(fake, TestClock()), asked = Asked()
+        s.gateway?.allowMove = { id, bot, _ in try asked.allow(id, bot) }
+        asked.follow(s)
+        asked.answer = { if $0 == "c3", asked.chats.count > 3 { throw BotChats.Refusal.unchecked } }
+        fake.trees["a"] = PerBot.tree(["p1": ["c1", "c2"]])
+        let one = try #require(s.project(id: "p1", of: "a"))
+        var said: String?
+        do { try await s.move(["c2", "c3", "c4"], to: one) } catch { said = error.localizedDescription }
+        #expect(said == "Vory couldn't check whether one of these is a Bot Chat, so not all of them were moved.")
+        #expect(asked.log == ["ask c2", "ask c3", "ask c4", "ask c2", "move c2", "ask c3"])
+        #expect(s.projectID(forSession: "c2", of: "a") == "p1" && s.projectID(forSession: "c3", of: "a") == nil)
+    }
+
+    /// It fails for the first: nothing went, as if it had failed right away.
+    @Test func aSecondCheckThatFailsAtOnceMovesNothing() async throws {
+        let fake = Fake(), s = await readStore(fake, TestClock()), asked = Asked()
+        s.gateway?.allowMove = { id, bot, _ in try asked.allow(id, bot) }
+        asked.follow(s)
+        asked.answer = { _ in if asked.chats.count > 2 { throw BotChats.Refusal.unchecked } }
+        let one = try #require(s.project(id: "p1", of: "a"))
+        #expect(await refusal { try await s.move(["c2", "c3"], to: one) } == .unchecked)
+        #expect(asked.log == ["ask c2", "ask c3", "ask c2"])
+    }
+
     @Test func withNobodyToAskNoChatGoes() async throws {
         let fake = Fake(), s = await readStore(fake, TestClock())
         s.gateway?.allowMove = nil
@@ -222,7 +330,7 @@ import Testing
         let fake = Fake(), s = await readStore(fake, TestClock()), asked = Asked()
         s.gateway?.allowMove = { id, bot, _ in
             fake.selected = "c"
-            try asked.allow(id, bot)
+            return try asked.allow(id, bot)
         }
         let one = try #require(s.project(id: "p1", of: "a"))
         let tap = ChatTap(epoch: 0, bot: "a", sends: [:])
@@ -230,7 +338,7 @@ import Testing
         fake.trees["a"] = PerBot.tree(["p1": ["c1", "c2"]])
         let done = try await s.move(["c2"], to: one, tap: tap)
         #expect(done.moved == ["c2"])
-        #expect(asked.bots == ["a"])
+        #expect(asked.bots == ["a", "a"])
         #expect(fake.calls.filter { $0.method == "session.workspace.move" }.map(\.profile) == ["a"])
         #expect(s.projectID(forSession: "c2", of: "a") == "p1")
         #expect(s.projectID(forSession: "c2", of: "b") == nil)

@@ -34,7 +34,7 @@ import Testing
         await s.refresh()
         await s.refreshOthers(["a", "b", "c"])
         await clock.advance(20)
-        s.gateway?.allowMove = { _, _, _ in }
+        s.gateway?.allowMove = { id, _, _ in id }
         return s
     }
 
@@ -286,7 +286,7 @@ import Testing
         fake.lists[""] = PerBot.list([("n1", "No name"), ("n2", "Another")])
         fake.trees[""] = PerBot.tree(["n1": ["x1"]])
         s.gateway = fake.gateway
-        s.gateway?.allowMove = { _, _, _ in }
+        s.gateway?.allowMove = { id, _, _ in id }
         s.now = { clock.now }
         s.sleep = { try await clock.sleep($0) }
         await s.refresh()

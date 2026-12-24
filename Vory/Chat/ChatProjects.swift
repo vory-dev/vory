@@ -130,13 +130,15 @@ enum ProjectMover {
         // Projects belong to a bot, so each bot's chats are moved with that bot's name on the call.
         let byBot = Dictionary(grouping: sessions) { $0.profile ?? runtime.selectedProfile ?? "" }
         let tap = runtime.chatTap(about: sessions)
-        var stayed: Set<String> = [], failed: String?
+        var stayed: Set<String> = [], went = false, failed: String?
         do {
             for (bot, list) in byBot {
-                stayed.formUnion(try await runtime.projects.move(list.map(\.id), to: project, profile: bot.isEmpty ? nil : bot, tap: tap).stayed)
+                let done = try await runtime.projects.move(list.map(\.id), to: project, profile: bot.isEmpty ? nil : bot, tap: tap)
+                stayed.formUnion(done.stayed)
+                went = went || !done.moved.isEmpty
             }
         } catch {
-            failed = error.localizedDescription
+            failed = why(error, of: sessions.count, went: went)
             // The bot it failed for can't say which of its chats stayed for being one.
             stayed.formUnion(sessions.map(\.id).filter { runtime.botChats.isBotChat($0) == true })
         }
@@ -144,6 +146,13 @@ enum ProjectMover {
         if stayed.count < sessions.count { NotificationCenter.default.post(name: .hermesSessionsChanged, object: nil) }
         let kept = words(stayed: sessions.filter { stayed.contains($0.id) }.map(\.displayTitle), of: sessions.count)
         return failed.map { [$0, kept].compactMap { $0 }.joined(separator: " ") } ?? kept
+    }
+
+    /// Why a move of `count` chats failed. "This" names none of several, and "nothing was changed" isn't true once another
+    /// bot's chats `went`.
+    static func why(_ error: Error, of count: Int, went: Bool) -> String {
+        guard error is BotChats.Refusal, count > 1 else { return error.localizedDescription }
+        return ProjectsStore.MoveError.unchecked(some: went).localizedDescription
     }
 
     /// What's said of the Bot Chats among `count` chats, or nil with none.

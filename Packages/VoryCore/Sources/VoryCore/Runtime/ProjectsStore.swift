@@ -47,9 +47,9 @@ public final class ProjectsStore {
         /// `profile` nil sends no name: the store has settled whose call it is.
         var call: @MainActor @Sendable (_ method: String, _ params: [String: JSONValue], _ profile: String?) async throws -> JSONValue
         var selectedProfile: @MainActor @Sendable () -> String?
-        /// Returns when a chat of `bot` may be moved, and throws a `BotChats.Refusal` when it may not. With nobody to ask
+        /// The id a chat of `bot` goes under now, once it may be moved; throws a `BotChats.Refusal` when it may not. With nobody to ask
         /// (nil), no chat is moved.
-        var allowMove: (@MainActor @Sendable (_ id: String, _ bot: String?, _ tap: ChatTap) async throws -> Void)?
+        var allowMove: (@MainActor @Sendable (_ id: String, _ bot: String?, _ tap: ChatTap) async throws -> String)?
     }
     @ObservationIgnored var gateway: Gateway?
     /// The windows' clock and wait. The tests drive both.
@@ -213,7 +213,7 @@ public final class ProjectsStore {
             selectedProfile: { [weak runtime] in runtime?.selectedProfile },
             allowMove: { [weak runtime] id, bot, tap in
                 guard let runtime else { throw BotChats.Refusal.unchecked }
-                try await runtime.botChats.allow(.move, id, bot: bot, tap: tap)
+                return try await runtime.botChats.allow(.move, id, bot: bot, tap: tap)
             })
     }
 
@@ -716,9 +716,12 @@ public final class ProjectsStore {
 
     public enum MoveError: LocalizedError {
         case unsupported, noFolder(String), stillInProject(String, String), busy(String)
+        /// It couldn't be checked whether one of several chats is a Bot Chat. `some`: others had gone by then.
+        case unchecked(some: Bool)
         public var errorDescription: String? {
             switch self {
             case .unsupported: return "This gateway's Hermes cannot move a chat yet. Update Hermes on the gateway and try again."
+            case .unchecked(let some): return "Vory couldn't check whether one of these is a Bot Chat, so \(some ? "not all of them were" : "they weren't") moved."
             case .busy(let title): return "\(title) is running. Move it when the reply ends."
             case .noFolder(let name): return "\(name) has no folder on the gateway to move the chat into."
             case .stillInProject(let folder, let name): return "The bot's own folder (\(folder)) is part of \(name), so there is nowhere outside a project to put the chat."
@@ -733,7 +736,8 @@ public final class ProjectsStore {
     /// which moves it by session.mutate and refuses a running one (`busy`, #666).
     /// `profile`: the bot the chats belong to, else the one that was picked at the tap. It's settled once, here: a move
     /// takes a call per chat, and another bot can be selected meanwhile. A Bot Chat stays where it is and the others go
-    /// (#725); while that can't be checked, none does. Returns which moved, and which stayed.
+    /// (#725); while that can't be checked for one of them, none does. Each is asked about once more right before it goes, and goes
+    /// under the id it has then. Returns which moved, and which stayed, by the ids they were tapped under.
     @discardableResult
     public func move(_ sessionIDs: [String], to project: Project?, profile: String? = nil, tap: ChatTap? = nil) async throws -> (moved: [String], stayed: [String]) {
         guard let gateway else { throw HermesAPIError.transport("No gateway connected") }
@@ -744,7 +748,7 @@ public final class ProjectsStore {
         let r = reads(named: named.map { bot($0) } ?? ""), owner = r.profile
         var going: [String] = [], stayed: [String] = []
         for id in sessionIDs {
-            do { try await allowMove(id, owner, tap); going.append(id) }
+            do { _ = try await allowMove(id, owner, tap); going.append(id) }
             catch BotChats.Refusal.botChat { stayed.append(id) }
         }
         guard !going.isEmpty else { return ([], stayed) }
@@ -757,39 +761,57 @@ public final class ProjectsStore {
             guard let cwd = answer["cwd"]?.stringValue, !cwd.isEmpty else { throw MoveError.noFolder("The bot") }
             folder = cwd
         }
-        var moved: [String] = []
-        for id in going {
-            // An open chat of it: its revision and execution, and its title.
-            let open = runtime?.registry.all.first { $0.storedID == id }
-            let authority = runtime?.sessionAuthority == true
+        // The chats that went, as they were tapped, and the ids they went under.
+        var moved: [String] = [], sent: [String] = []
+        for tapped in going {
+            var title: String?, authority = false
             do {
+                // Asked again right before it's sent: the folder's answer and the other chats' moves took their time, and a chat
+                // can have become the Bot Chat since, or got another id.
+                let id = try await allowMove(tapped, owner, tap)
+                // Which way it goes, too: the connection can be a new one by now.
+                authority = runtime?.sessionAuthority == true
+                // An open chat of it: its revision and execution, and its title.
+                let open = runtime?.registry.all.first { $0.storedID == id }
+                title = open?.title
                 if authority {
-                    // Fenced by the chat's revision and execution: an open chat's, else 0 and the refusal's (#666).
+                    // Fenced by the chat's revision and execution: an open chat's, else 0 and the refusal's (#666). It's sent
+                    // again after such a refusal, so it's asked about again too.
                     _ = try await SessionMutation.send(
                         call: { method, params in try await gateway.call(method, params, owner) },
                         sessionID: id, operation: "workspace", payload: ["cwd": .string(folder)],
-                        revision: open?.revision, generation: open?.executionGeneration, needsGeneration: true)
+                        revision: open?.revision, generation: open?.executionGeneration, needsGeneration: true,
+                        beforeRetry: {
+                            guard try await allowMove(tapped, owner, tap) == id else { throw BotChats.Refusal.unchecked }
+                            // On a new connection without the authority this call isn't known, though the gateway can move a chat.
+                            guard self.runtime?.sessionAuthority == true else { throw BotChats.Refusal.unchecked }
+                        })
                 } else {
                     _ = try await gateway.call("session.workspace.move", ["session_key": .string(id), "cwd": .string(folder)], owner)
                 }
+                moved.append(tapped)
+                sent.append(id)
+                // Shown at once; the fresh read below is the truth.
+                noteMoved([id, tapped], to: project?.id, r)
+            } catch BotChats.Refusal.botChat {
+                stayed.append(tapped)
             } catch let e as RPCError where e.code == RPCError.methodNotFound {
                 canMove = false
+                // Those that went before it are read again, as below.
+                if !moved.isEmpty { await refreshAfterMove(sent, tapped: moved, to: project?.id, r) }
                 throw MoveError.unsupported
-            } catch let e as RPCError where authority && e.message == "session_busy" {
-                if !moved.isEmpty { await refreshAfterMove(moved, to: project?.id, r) }
-                throw MoveError.busy(open?.title ?? "This chat")
             } catch {
                 // Some went and one did not: the list still has to show the ones that did.
-                if !moved.isEmpty { await refreshAfterMove(moved, to: project?.id, r) }
+                if !moved.isEmpty { await refreshAfterMove(sent, tapped: moved, to: project?.id, r) }
+                if error is BotChats.Refusal, !moved.isEmpty { throw MoveError.unchecked(some: true) }
+                if authority, (error as? RPCError)?.message == "session_busy" { throw MoveError.busy(title ?? "This chat") }
                 throw error
             }
-            moved.append(id)
-            // Shown at once; the fresh read below is the truth.
-            noteMoved([id], to: project?.id, r)
         }
-        await refreshAfterMove(moved, to: project?.id, r)
+        guard !moved.isEmpty else { return ([], stayed) }
+        await refreshAfterMove(sent, tapped: moved, to: project?.id, r)
         // Asked of the place the move began with: without a name, a lookup would go to the bot selected by now.
-        if project == nil, let id = going.first, let place = scopes[r.bot], let pid = place.membership[id],
+        if project == nil, let id = sent.first, let place = scopes[r.bot], let pid = place.membership[id],
            let still = place.projects.first(where: { $0.id == pid }) { throw MoveError.stillInProject(folder, still.name) }
         return (moved, stayed)
     }
@@ -811,10 +833,10 @@ public final class ProjectsStore {
 
     /// After a move: the kept wide members follow the moved chats (never bringing one back where it was), then the
     /// chats' bot is read afresh, past every window, and this returns once that read has finished.
-    private func refreshAfterMove(_ ids: [String], to projectID: String?, _ r: Reads) async {
+    private func refreshAfterMove(_ ids: [String], tapped: [String] = [], to projectID: String?, _ r: Reads) async {
         guard gateway != nil else { return }
         if var w = r.wide {
-            for pid in Array(w.members.keys) { w.members[pid]?.subtract(ids) }
+            for pid in Array(w.members.keys) { w.members[pid]?.subtract(ids + tapped) }
             if let projectID, w.members[projectID] != nil { w.members[projectID]?.formUnion(ids) }
             r.wide = w
         }
