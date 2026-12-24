@@ -38,9 +38,9 @@ final class ReconnectFaultUITests: XCTestCase {
     private func pause(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
     private func log(_ s: String) { print(String(format: "RF %.1f %@", Date().timeIntervalSince1970, s)) }
 
-    private func launch(url: String, token: String) {
+    private func launch(url: String, token: String, extra: [String] = []) {
         base = url
-        var args = ["-companionPromptShown", "YES", "-launchTab", "chats", "-colorSchemePreference", "light"]
+        var args = ["-companionPromptShown", "YES", "-launchTab", "chats", "-colorSchemePreference", "light"] + extra
         // HERMES_E2E_TEXT_SIZE: a text size for the app alone (a UIContentSizeCategory name, the accessibility sizes
         // included), with nothing changed on the simulator (#641's AX XXXL pass).
         if let size = ProcessInfo.processInfo.environment["HERMES_E2E_TEXT_SIZE"], !size.isEmpty {
@@ -386,11 +386,11 @@ final class ReconnectFaultUITests: XCTestCase {
         _ = composerClear()
     }
 
-    private func launchConnected() throws {
+    private func launchConnected(extra: [String] = []) throws {
         guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = true
         fault("none")
-        launch(url: url, token: token)
+        launch(url: url, token: token, extra: extra)
         XCTAssertTrue(any("chats.new").waitForExistence(timeout: 40), "the app did not come up")
         XCTAssertEqual(waitForLine(seconds: 20) { $0 == "Connected" }, "Connected", "not connected at the start")
     }
@@ -598,6 +598,158 @@ final class ReconnectFaultUITests: XCTestCase {
         XCTAssertEqual(reads.last?.s, "none", "not attached again within 20 s of coming back")
         shot("641-u4-after")
         XCTAssertTrue(sendAndAnswer("Back after ten minutes away", in: "Disk cleanup"), "the chat did not work after")
+    }
+
+    // MARK: #985: a chat with messages on screen says when it isn't connected yet
+
+    private static let diskChat = "20260921_154212_a1b2c3"
+
+    final class AttachRead: @unchecked Sendable {
+        private let lock = NSLock()
+        private var v: Int?
+        func set(_ x: Int) { lock.withLock { v = x } }
+        var value: Int? { lock.withLock { v } }
+    }
+
+    /// How often the mock has attached the chat since it started (`/api/_mock/resumes`). A slow session.resume counts only
+    /// once its wait is over, and a refused one never does.
+    private func attaches() -> Int? {
+        guard let u = URL(string: base + "/api/_mock/resumes") else { return nil }
+        let read = AttachRead(), chat = Self.diskChat
+        let done = expectation(description: "attaches")
+        URLSession.shared.dataTask(with: u) { data, _, _ in
+            if let data, let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let all = o["resumes"] as? [[String: Any]] { read.set(all.filter { $0["session_id"] as? String == chat }.count) }
+            done.fulfill()
+        }.resume()
+        wait(for: [done], timeout: 10)
+        return read.value
+    }
+
+    /// Whether the chat has been attached more often than `before`, within `seconds`.
+    private func attached(beyond before: Int, within seconds: Double) -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        repeat {
+            if let n = attaches(), n > before { return true }
+            pause(0.5)
+        } while Date() < end
+        return false
+    }
+
+    /// What the dock said at each read, for a failure.
+    private func told(_ reads: [(t: Double, s: String)]) -> String {
+        reads.map { String(format: "%.0f s %@", $0.t, $0.s) }.joined(separator: ", ")
+    }
+
+    /// The chat's last reply, on screen.
+    private var lastReply: XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] '4.2 GB freed'")).firstMatch
+    }
+
+    /// From the last reply's end down to the dock's top, in points; nil without both.
+    private func gapToDock() -> Double? {
+        let words = lastReply, dock = any("chat.dock")
+        guard words.exists, dock.exists else { return nil }
+        return Double(dock.frame.minY - words.frame.maxY)
+    }
+
+    /// Taps the chat's row in the list, already on screen. Just before the tap.
+    private func tapDiskChat() -> Date? {
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Disk cleanup")).firstMatch
+        guard row.waitForExistence(timeout: 15) else { XCTFail("CASE NOT MADE: no row for the chat"); return nil }
+        let start = Date()
+        row.tap()
+        return start
+    }
+
+    /// A chat opened on a quick gateway says nothing of its attach, at any read.
+    func testAChatOpenedQuicklySaysNothing() throws {
+        try launchConnected()
+        guard let before = attaches() else { return XCTFail("CASE NOT MADE: the mock didn't say what it attached") }
+        guard let start = tapDiskChat() else { return }
+        let reads = readDock(for: 8, from: start)
+        XCTAssertTrue(attached(beyond: before, within: 1), "CASE NOT MADE: the chat wasn't attached")
+        XCTAssertTrue(lastReply.exists, "CASE NOT MADE: the chat's messages aren't on screen")
+        let said = reads.first { $0.s != "none" }
+        XCTAssertNil(said, String(format: "a quick opening said something at %.1f s", said?.t ?? 0))
+        if said == nil { print("SLOWOPEN quick: \(reads.count) reads, none with a line") }
+    }
+
+    /// Nothing kept: the chat's messages come by REST at once, and its session.resume answers after 15 s. Until then the
+    /// chat isn't connected, and says so from about 8 s. Once there the line stays, and it goes by itself with the attach.
+    func testAChatSlowToOpenSaysItIsntConnected() throws {
+        try launchConnected()
+        guard let before = attaches() else { return XCTFail("CASE NOT MADE: the mock didn't say what it attached") }
+        fault("slow-resume", count: 15)
+        defer { fault("none") }
+        guard let start = tapDiskChat() else { return }
+        let reads = readDock(for: 11 - Date().timeIntervalSince(start), from: start)
+        let shown = lastReply.exists, still = attaches(), at = Date().timeIntervalSince(start)
+        shot("985-slow-waiting")
+        guard shown, still == before else {
+            return XCTFail(String(format: "CASE NOT MADE: at %.1f s the messages are %@, attached %d times, %d before",
+                                  at, shown ? "on screen" : "not on screen", still ?? -1, before))
+        }
+        print(String(format: "SLOWOPEN slow: not attached at %.1f s, the messages on screen", at))
+        let early = reads.first { $0.s != "none" && $0.t < 7.5 }
+        XCTAssertNil(early, String(format: "the line came too soon, at %.1f s", early?.t ?? 0))
+        XCTAssertTrue(reads.contains { $0.s == "line" }, "nothing says that the chat isn't connected yet: \(told(reads))")
+        let lost = reads.drop { $0.s == "none" }.first { $0.s == "none" }
+        XCTAssertNil(lost, String(format: "the line went before the attach, at %.1f s", lost?.t ?? 0))
+        XCTAssertNil(reads.first { $0.s == "banner" }, "a banner within 11 s")
+        XCTAssertTrue(attached(beyond: before, within: 20), "CASE NOT MADE: the chat was never attached")
+        pause(2)
+        XCTAssertEqual(reattachState(), "none", "the line stayed after the chat was attached")
+        shot("985-slow-after")
+    }
+
+    /// Kept messages, from an earlier launch on the same gateway: the chat opens with them, and the gateway refuses to
+    /// attach it three times. It says so from about 2 s, tries again by itself, and says nothing more once it's attached.
+    /// The last reply keeps its place above the dock with the line and without it.
+    func testAChatRefusedAtItsOpeningSaysSoAndTriesAgain() throws {
+        let sameGateway = ["-vory-demo-gateway-id", UUID().uuidString]
+        try launchConnected(extra: sameGateway)
+        guard let first = attaches() else { return XCTFail("CASE NOT MADE: the mock didn't say what it attached") }
+        guard tapDiskChat() != nil else { return }
+        guard attached(beyond: first, within: 15), lastReply.waitForExistence(timeout: 10) else {
+            return XCTFail("CASE NOT MADE: the first launch didn't open the chat")
+        }
+        pause(2)
+        guard let back = app.appBack() else { return XCTFail("CASE NOT MADE: no Back button") }
+        back.tap()
+        pause(2)
+        app.terminate()
+
+        try launchConnected(extra: sameGateway)
+        guard let before = attaches() else { return XCTFail("CASE NOT MADE: the mock didn't say what it attached") }
+        fault("resume-refused", count: 3)
+        defer { fault("none") }
+        guard let start = tapDiskChat() else { return }
+        let reads = readDock(for: 6, from: start)
+        let withLine = gapToDock(), shown = lastReply.exists
+        shot("985-refused-waiting")
+        let left = faultState(), still = attaches(), at = Date().timeIntervalSince(start)
+        guard shown, still == before, let left, left.mode == "none" || left.count < 3 else {
+            return XCTFail(String(format: "CASE NOT MADE: at %.1f s the messages are %@, attached %d times, %d before, the fault %@",
+                                  at, shown ? "on screen" : "not on screen", still ?? -1, before, left.map { "\($0.mode) \($0.count)" } ?? "unread"))
+        }
+        print(String(format: "SLOWOPEN refused: %d refusals left at %.1f s, the messages on screen", left.count, at))
+        let early = reads.first { $0.s != "none" && $0.t < 1.5 }
+        XCTAssertNil(early, String(format: "the line came too soon, at %.1f s", early?.t ?? 0))
+        XCTAssertTrue(reads.contains { $0.s == "line" }, "nothing says that the chat isn't connected: \(told(reads))")
+        guard attached(beyond: before, within: 30) else {
+            let refusals = faultState().map { "\($0.count)" } ?? "unread"
+            return XCTFail("the chat didn't try again by itself in 30 s: attached \(attaches() ?? -1) times, \(before) before, refusals left \(refusals), the dock says \(reattachState())")
+        }
+        pause(2)
+        XCTAssertEqual(reattachState(), "none", "the line stayed after the chat was attached")
+        let without = gapToDock()
+        shot("985-refused-after")
+        guard reads.last?.s == "line", let withLine, let without else {
+            return XCTFail("CASE NOT MADE: no reading of the last reply's place with the line and without")
+        }
+        print(String(format: "SLOWOPEN place: %.1f pt above the dock with the line, %.1f without", withLine, without))
+        XCTAssertEqual(withLine, without, accuracy: 2, "the last reply didn't keep its place above the dock")
     }
 
     /// Changes a chat's preview on the mock, as another device's turn would.

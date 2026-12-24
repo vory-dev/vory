@@ -563,7 +563,7 @@ public final class GatewayRuntime {
     /// Whether the chat was seen to here (else it is attached, and a reconnect re-attaches it).
     private func attachIfFailed(_ chat: ChatSession) -> Bool {
         if chat.isResuming {
-            Task { await chat.awaitResume(); chat.retryFailedAttach() }
+            chat.retryIfThisOpeningFails()
             return true
         }
         return chat.retryFailedAttach()

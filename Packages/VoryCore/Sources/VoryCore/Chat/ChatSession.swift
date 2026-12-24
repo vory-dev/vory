@@ -308,12 +308,17 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// The gateway sends a chat's events to every device that has it open, but the events
     /// carry the reply, not the prompt. When a turn starts that this device did not ask for,
     /// the session's snapshot is fetched once: it has the prompt in flight, so the other
-    /// device's message appears here with the reply streaming under it.
+    /// device's message appears here with the reply streaming under it. That attaches a chat that wasn't, so its line goes and
+    /// its tries end (#985), and one that was said to be gone is there after all. If it fails, both go on as they were. An
+    /// opening begun meanwhile says by itself how it ends.
     private func adoptTurnStartedElsewhere() {
         adoptingTurn = true
         Task { [weak self] in
             guard let self else { return }
-            try? await resumeFromGateway()
+            if (try? await resumeFromGateway()) != nil, !isResuming {
+                attachGone = false
+                reattached()
+            }
             adoptingTurn = false
         }
     }
@@ -458,6 +463,13 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     public private(set) var reattachShow: ReattachShow = .none
     /// When this chat lost its live attach, in this stretch in front; nil while attached.
     @ObservationIgnored private var troubleSince: Date?
+    /// When the opening on its way began (#985), counted from the first one when it's begun again after a failure; nil once
+    /// it ended. Apart from `troubleSince`, which would have the triggers start a second attach beside it.
+    @ObservationIgnored private var openingSince: Date?
+    /// The opening on its way follows one that failed: its line keeps to the shorter wait.
+    @ObservationIgnored private var openingFailedBefore = false
+    /// Which opening it is: one that another took the place of says nothing.
+    @ObservationIgnored private var openingRun = 0
     /// Failed tries in a row since the trouble began: the schedule's n, and the next try's timeout.
     @ObservationIgnored private var reattachFailures = 0
     /// Bumped by every trigger and by an attach: what a try or a timer of an older one comes to is dropped, so a
@@ -824,10 +836,11 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     private var socketOpen: Bool { gatewayStandIn != nil || runtime.socketState.isOpen }
 
     /// A view of this chat came up. One that comes up while the chat isn't attached gets a try at once, and the
-    /// schedule from then.
+    /// schedule from then. One whose opening failed is opened again instead: the tap that brings it here asks for that too,
+    /// and whichever comes second finds it on its way, so the gateway gets one request (#985).
     public func cameOnScreen() {
         screens += 1
-        if screens == 1, needsReattach { reattachNow() }
+        if screens == 1, needsReattach, !retryFailedAttach() { reattachNow() }
     }
 
     /// A view of this chat went. Off screen, no more scheduled tries: the runtime's triggers try it once each.
@@ -845,11 +858,12 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         if troubleSince == nil { troubleSince = reattachClock.now(); updateShow() }
     }
 
-    /// Try again (the banner's button): the socket's wait between attempts cut short, and a try now.
+    /// Try again (the banner's button): the socket's wait between attempts cut short, and a try now. In a chat still opening
+    /// a new opening takes the slow one's place, so a message that waits for it goes on waiting.
     public func tryAgain() {
         let socket = runtime.socket
         Task { await socket?.retryNow() }
-        reattachNow()
+        if isResuming, openingSince != nil { beginResume() } else { reattachNow() }
     }
 
     /// The app went away: the tries and the clock stop, and a replay gap's re-attach with them (the runtime's own
@@ -862,8 +876,9 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     }
 
     /// The app came back: a chat still in trouble counts from now (a fresh minute of the quiet line before any banner),
-    /// and its tries start over. The runtime then tries it at once.
+    /// and its tries start over. The runtime then tries it at once. One still opening counts from now too, and is left to it.
     func cameBackForReattach() {
+        if openingSince != nil { openingSince = reattachClock.now(); updateShow() }
         guard needsReattach else { return }
         troubleSince = reattachClock.now()
         reattachFailures = 0
@@ -1013,6 +1028,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             let why = error.localizedDescription
             if Self.isGone(why) {
                 attachGone = true
+                if resumeError != nil { resumeError = why; openFailure = error is RPCError ? .noSuchChat : nil }
                 troubleSince = nil
                 showTimer?.cancel(); showTimer = nil
                 reattachShow = .none
@@ -1026,10 +1042,12 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         }
     }
 
-    /// Attached again: the trouble over, and the line, the banner and a reconnect's own banner gone.
+    /// Attached, at its opening or again: the trouble over, and the line, the banner and a reconnect's own banner gone.
     private func reattached() {
         stale = false
         troubleSince = nil
+        openingSince = nil
+        openingFailedBefore = false
         reattachFailures = 0
         waitingForSocket = false
         reattachGeneration += 1
@@ -1048,21 +1066,48 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     }
 
     /// What shows now, from how long the trouble has lasted, and a timer to the next change (the line at 2 s, the
-    /// banner at 60 s).
+    /// banner at 60 s). A chat still opening counts from its opening, and only with messages on screen: they read as a chat
+    /// that's ready (#985). Its line comes at 8 s, or at 2 s once an opening has failed. Nothing new comes while the app is
+    /// away: the way back counts afresh (`cameBackForReattach`).
     private func updateShow() {
         showTimer?.cancel(); showTimer = nil
-        guard let since = troubleSince, !attachGone else { reattachShow = .none; return }
+        let opening = items.isEmpty ? nil : openingSince
+        guard let since = troubleSince ?? opening, !attachGone else { reattachShow = .none; return }
+        guard !runtime.isAway else { return }
+        let lineAfter = troubleSince == nil && !openingFailedBefore ? ReattachSchedule.openingLineAfter : ReattachSchedule.lineAfter
         let elapsed = reattachClock.now().timeIntervalSince(since)
-        let now = ReattachSchedule.show(after: elapsed)
+        let now = ReattachSchedule.show(after: elapsed, lineAfter: lineAfter)
         if reattachShow != now { reattachShow = now }
-        let next = elapsed < ReattachSchedule.lineAfter ? ReattachSchedule.lineAfter
+        let next = elapsed < lineAfter ? lineAfter
             : elapsed < ReattachSchedule.bannerAfter ? ReattachSchedule.bannerAfter : nil
         guard let next else { return }
         let clock = reattachClock
         showTimer = Task { [weak self] in
             do { try await clock.sleep(next - elapsed) } catch { return }
-            guard let self, !Task.isCancelled, self.troubleSince == since else { return }
+            guard let self, !Task.isCancelled, (self.troubleSince ?? self.openingSince) == since else { return }
             self.updateShow()
+        }
+    }
+
+    /// The opening failed (#985). With messages on screen the chat is in trouble from the opening on, as one that lost its
+    /// attach: the line, and the tries while it's on screen. With nothing to show, its page says why. While the app is away
+    /// only the trouble is noted, and the way back shows and tries it.
+    private func openingFailed() {
+        troubleSince = attachGone || items.isEmpty ? nil : openingSince ?? reattachClock.now()
+        openingSince = nil
+        openingFailedBefore = false
+        updateShow()
+        guard troubleSince != nil, !runtime.isAway else { return }
+        reattachFailures += 1
+        reattachGeneration += 1
+        guard isOnScreen else { return }
+        guard socketOpen else { waitingForSocket = true; return }
+        let g = reattachGeneration
+        reattachTimer?.cancel()
+        reattachTimer = Task { [weak self] in
+            guard let self else { return }
+            guard await self.waitOut(generation: g) else { return }
+            await self.runTries(generation: g)
         }
     }
 
@@ -1101,11 +1146,34 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         return true
     }
 
+    /// A connection came up during an opening: that opening is left to finish, and begun again at once if it fails. Only the
+    /// one on its way now: had each of several connections waited for the next opening too, a gateway that refuses would get
+    /// one after the other without the schedule's waits (#985). While the app is away, a chat the way back tries is left to it.
+    func retryIfThisOpeningFails() {
+        guard let opening = resumeTask else { return }
+        let run = openingRun
+        Task { [weak self] in
+            await opening.value
+            guard let self, run == self.openingRun, !(self.runtime.isAway && self.needsReattach) else { return }
+            self.retryFailedAttach()
+        }
+    }
+
     // MARK: Instant open
 
     /// Shows the last transcript this device saw for the session while `resume()` runs, or a REST
     /// page of it when nothing is cached; `resume()` then replaces both with the live snapshot.
+    /// Begun again after a failure, or in a slow one's place, the wait goes on from the first opening, and an attach still on
+    /// its way ends, so there's never a second one beside it (#985).
     public func beginResume() {
+        openingFailedBefore = openingFailedBefore || troubleSince != nil
+        openingSince = troubleSince ?? openingSince ?? reattachClock.now()
+        troubleSince = nil
+        reattachGeneration += 1
+        reattachTimer?.cancel(); reattachTimer = nil
+        openingRun += 1
+        let run = openingRun
+        resumeTask?.cancel()
         if items.isEmpty, !runtime.isEphemeral, let cached = TranscriptCache.load(connection: runtime.connection.id, storedID: storedID), !cached.isEmpty {
             items = TranscriptItem.fromHistory(cached)
             fetchedRowIDs = Set(items.map(\.id))
@@ -1129,14 +1197,24 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         isResuming = true
         resumeError = nil
         openFailure = nil
+        updateShow()
         let needsPrefetch = items.isEmpty
         resumeTask = Task { [weak self] in
             guard let self else { return }
             if needsPrefetch { Task { [weak self] in await self?.prefetchFromREST() } }
             do {
-                try await resume(); resumeError = nil; attachGone = false
-                if bannerIsReconnect { banner = nil; bannerIsReconnect = false }
+                try await resumeFromGateway()
+                guard run == openingRun else { return }
+                attachGone = false
+                reattached()
+                // The opening is over here. While the usage is read the chat is an attached one: a connection lost then is a
+                // lost attach, said and tried like any other (#1000).
+                Task { [weak self] in
+                    await self?.loadUsage()
+                    self?.triggerContextBreakdown()
+                }
             } catch {
+                guard run == openingRun else { return }
                 let why = error.localizedDescription
                 resumeError = why
                 // A chat the gateway does not have opened with its cached rows: they read as the
@@ -1144,13 +1222,21 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
                 attachGone = Self.isGone(why)
                 openFailure = attachGone && error is RPCError ? .noSuchChat : OpenFailure(error)
                 if attachGone { banner = Self.goneBanner; bannerIsReconnect = true }
+                openingFailed()
             }
             isResuming = false
         }
     }
 
-    /// Waits for the live attach before anything that needs the runtime session id.
-    public func awaitResume() async { await resumeTask?.value }
+    /// Waits for the live attach before anything that needs the runtime session id; also for the opening that took the
+    /// place of the one waited for.
+    public func awaitResume() async {
+        while let opening = resumeTask {
+            let run = openingRun
+            await opening.value
+            if run == openingRun { return }
+        }
+    }
 
     private func prefetchFromREST() async {
         guard let r: JSONValue = try? await runtime.api.get("/api/sessions/\(storedID)/messages",
@@ -1160,6 +1246,8 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         let msgs = (r["messages"]?.arrayValue ?? []).compactMap { try? $0.decode(TranscriptMessage.self) }
         items = TranscriptItem.fromHistory(msgs)
         fetchedRowIDs = Set(items.map(\.id))
+        // They read as a chat that's ready: the line, if its time has come (#985).
+        updateShow()
     }
 
     private func saveTranscriptCache() {
