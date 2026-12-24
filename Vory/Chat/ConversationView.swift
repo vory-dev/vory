@@ -1109,6 +1109,8 @@ struct BottomDock: View {
     var notOpened: ChatNotOpened?
     /// Under the composer, to the dock's bottom edge.
     static let bottomPadding: CGFloat = 8
+    /// How far above the composer's bottom edge its open list (+, "/") reaches, 0 with none open.
+    @State private var listReach: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -1168,7 +1170,9 @@ struct BottomDock: View {
             // dock, where the hit test missed Send and the box (#564). The accessibility kind of content shape gives it
             // the stack's whole rect.
             .accessibilityElement(children: .contain)
-            .contentShape(.accessibility, Rectangle())
+            // Up to the top of an open list too: it's drawn above the stack (#982).
+            .contentShape(.accessibility, DockRoom(listReach: listReach))
+            .onPreferenceChange(ComposerListReach.self) { listReach = $0 }
             .accessibilityIdentifier("chat.dock")
             .padding(.horizontal, 12)
             .padding(.bottom, Self.bottomPadding)
@@ -1189,6 +1193,18 @@ struct BottomDock: View {
         var spoken = AttributedString(words)
         spoken.accessibilitySpeechAnnouncementPriority = .low
         AccessibilityNotification.Announcement(spoken).post()
+    }
+}
+
+/// The dock's rect for the accessibility hit test, and the room of the composer's open list above it: a point on the "/"
+/// list lay outside the dock and found the thread behind it (#982).
+struct DockRoom: Shape {
+    /// From the dock's bottom edge up, 0 with no list open.
+    var listReach: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let top = min(rect.minY, rect.maxY - listReach)
+        return Path(CGRect(x: rect.minX, y: top, width: rect.width, height: rect.maxY - top))
     }
 }
 

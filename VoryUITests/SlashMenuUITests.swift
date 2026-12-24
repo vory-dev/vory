@@ -195,10 +195,50 @@ final class SlashMenuUITests: XCTestCase {
         // At rest the bar is a pill: a tap on it brings the field.
         let composer = app.focusComposer(timeout: 30)
         XCTAssertTrue(composer.waitForExistence(timeout: 5), "no message bar")
+        // The window's size, which on an iPhone Duo says which way it's held.
+        let window = app.windows.firstMatch.frame
+        print("SLASHMENU POSE window \(Int(window.width.rounded()))x\(Int(window.height.rounded()))")
         // The command list comes from the gateway when the chat opens.
         sleep(2)
         composer.tap()
         return composer
+    }
+
+    /// VoiceOver's touch goes by the same hit test as `isHittable`: each row that shows is found, not the thread behind it
+    /// (#982). The + panel stands in the same place above the bar.
+    func testEachRowIsFoundWhereItShows() throws {
+        guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
+        launch(url: url, token: token)
+        let composer = openNewChat()
+
+        composer.typeText("/")
+        _ = try XCTUnwrap(waitForRow("composer.command.agents"), "the command list did not open")
+        sleep(1)
+        let list = try XCTUnwrap(listFrame("composer.command.agents"), "no list around the rows")
+        try found("list", "composer.command.", in: list)
+
+        clear(composer)
+        XCTAssertTrue(waitForNoRows("composer.command."), "the list stayed open over an empty field")
+        app.buttons["composer.attach"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["attach.files"].firstMatch.waitForExistence(timeout: 5), "the + panel did not open")
+        sleep(1)
+        try found("panel", "attach.", in: app.windows.firstMatch.frame)
+    }
+
+    /// Every button of `prefix` that shows whole in `place` is found by the hit test. The audit's issues there are printed.
+    private func found(_ what: String, _ prefix: String, in place: CGRect) throws {
+        let all = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix)).allElementsBoundByIndex
+        let shown = all.filter { $0.exists && !$0.frame.isEmpty && place.insetBy(dx: -1, dy: -1).contains($0.frame) }
+        let missed = shown.filter { !$0.isHittable }.map { $0.identifier }
+        print("SLASHHIT \(what) shown \(shown.count) missed \(missed.count) \(missed)")
+        XCTAssertGreaterThanOrEqual(shown.count, 3, "too few rows to judge: \(what)")
+        XCTAssertTrue(missed.isEmpty, "not found where they show: \(what) \(missed)")
+        shot("slash-found-\(what)")
+        try app.performAccessibilityAudit { issue in
+            if let e = issue.element, e.identifier.hasPrefix(prefix) { print("SLASHHIT \(what) AUDIT \(e.identifier) \(issue.compactDescription)") }
+            return true
+        }
+        print("SLASHHIT \(what) AUDIT done")
     }
 
     func testSlashListsCommandsAndSkillsAndModelListsModels() throws {
