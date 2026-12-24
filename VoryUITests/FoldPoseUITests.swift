@@ -20,6 +20,8 @@ final class FoldPoseUITests: XCTestCase {
         pause(2.5)
         let s = XCUIScreen.main.screenshot()
         let a = XCTAttachment(screenshot: s); a.name = name; a.lifetime = .keepAlways; add(a)
+        // The window's own picture and, on an open Duo, one of every screen, each with a line that says whether it is flat.
+        DuoTestHelpers.capturePicture(self, name: "\(name)-window", app: app)
         if let folder = ProcessInfo.processInfo.environment["HERMES_E2E_SHOTS"], !folder.isEmpty {
             let d = URL(fileURLWithPath: folder, isDirectory: true)
             try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
@@ -45,12 +47,14 @@ final class FoldPoseUITests: XCTestCase {
     /// Each element's frame against the fold: printed, and a failure when they overlap.
     /// `rows`: a list's rows, checked only where they can be hit; a capped list's rows past its scrolled edge report
     /// frames where they would be, and the composer's tap-catcher answers the hit test over the + panel. Those are
-    /// printed, not judged: the state's screenshot shows the list. The chrome is always judged.
+    /// printed, not judged, with one exception: beside a fold up the window (a book) every row is judged, since scrolling
+    /// doesn't move it sideways. The chrome is always judged.
     private func check(_ what: String, _ elements: [XCUIElement], fold: CGRect, state: String, rows: Bool = false) {
         for e in elements where e.exists {
             let f = e.frame
             guard f.width > 0, f.height > 0 else { continue }
-            if rows, !e.isHittable { print("FOLD-POSE \(state) \(what) id '\(e.identifier)' frame \(f) not hittable: not judged"); continue }
+            let book = fold.height > fold.width
+            if rows, !book, !e.isHittable { print("FOLD-POSE \(state) \(what) id '\(e.identifier)' frame \(f) not hittable: not judged"); continue }
             checked += 1
             let gap = fold.isNull ? 0 : fold.width > fold.height ? max(fold.minY - f.maxY, f.minY - fold.maxY) : max(fold.minX - f.maxX, f.minX - fold.maxX)
             print("FOLD-POSE \(state) \(what) id '\(e.identifier)' label '\(e.label)' frame \(f) gap \(Int(gap))")
@@ -60,8 +64,43 @@ final class FoldPoseUITests: XCTestCase {
 
     private func element(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
 
+    /// Those that are on screen are judged: at rest the message bar is `composer.pill`, and `composer.text` once it is tapped.
     private func chrome() -> [XCUIElement] {
-        ["BackButton", "chat.back", "chat.titlePill", "chat.more", "composer.attach", "composer.text", "composer.send", "composer.modelChip"].map(element)
+        ["BackButton", "chat.back", "chat.titlePill", "chat.more", "composer.attach", "composer.pill", "composer.text", "composer.send",
+         "composer.modelChip", "mic", "composer.voiceMode"].map(element)
+    }
+
+    /// Whether the keyboard is on the screen. One that isn't can exist all the same, with a frame below the window: on the
+    /// half-open Duo it passed for a keyboard that was up.
+    private var keyboardOnScreen: Bool {
+        let keyboard = app.keyboards.firstMatch
+        return keyboard.exists && keyboard.frame.intersection(app.windows.firstMatch.frame).height > 100
+    }
+
+    private var keyboardPlace: String {
+        let keyboard = app.keyboards.firstMatch
+        return "\(keyboard.exists ? "frame \(keyboard.frame)" : "none"), window \(app.windows.firstMatch.frame)"
+    }
+
+    /// The field in focus with the keyboard up. A first tap can leave the keyboard below the window, and a second one brings it.
+    private func keyboardUp() -> XCUIElement {
+        let field = app.focusComposer(timeout: 10)
+        for _ in 0..<4 where !keyboardOnScreen { pause(0.5) }
+        if field.exists, !keyboardOnScreen {
+            field.tap()
+            for _ in 0..<8 where !keyboardOnScreen { pause(0.5) }
+        }
+        pause(1)
+        return field
+    }
+
+    /// For a state with the keyboard up: without it nothing is judged, and the state fails as not tested, by its name.
+    private func hasKeyboard(_ state: String) -> Bool {
+        print("FOLD-POSE \(state) keyboard \(keyboardPlace)")
+        guard !keyboardOnScreen else { return true }
+        print("NOT TESTED \(state): the keyboard isn't on the screen: \(keyboardPlace)")
+        XCTFail("NOT TESTED \(state): the keyboard isn't on the screen: \(keyboardPlace)")
+        return false
     }
 
     func testNoControlOfTheChatStandsOnTheFold() throws {
@@ -101,8 +140,7 @@ final class FoldPoseUITests: XCTestCase {
         let row = rows.firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 40), "no Disk cleanup row")
         row.tap()
-        let field = element("composer.text")
-        XCTAssertTrue(field.waitForExistence(timeout: 20), "no composer")
+        XCTAssertTrue(element("composer.attach").waitForExistence(timeout: 20), "no composer")
         pause(1.5)
         shot("\(pose)-1-chat")
         check("chrome", chrome(), fold: fold, state: "\(pose) keyboard down")
@@ -115,20 +153,26 @@ final class FoldPoseUITests: XCTestCase {
         element("composer.attach").tap(); pause(1)
 
         // The keyboard up, nothing open.
-        field.tap(); pause(1.5)
-        let keyboard = app.keyboards.firstMatch
-        print("FOLD-POSE \(pose) keyboard \(keyboard.exists ? "\(keyboard.frame)" : "none (a hardware keyboard?)") readout \(hasReadout ? readout.label.replacingOccurrences(of: "\n", with: " | ") : "none")")
+        var field = keyboardUp()
+        XCTAssertTrue(field.exists, "no message field after a tap on the message pill")
+        guard field.exists else { return }
+        if hasReadout { print("FOLD-POSE \(pose) keyboard up, readout \(readout.label.replacingOccurrences(of: "\n", with: " | "))") }
         shot("\(pose)-3-keyboard")
-        check("chrome", chrome(), fold: fold, state: "\(pose) keyboard up")
+        if hasKeyboard("\(pose) keyboard up") {
+            check("chrome", chrome(), fold: fold, state: "\(pose) keyboard up")
+        }
 
         // The + panel with the keyboard up.
         element("composer.attach").tap(); pause(1.2)
         shot("\(pose)-4-plus-keyboard")
-        check("+ row", app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'attach.'")).allElementsBoundByIndex, fold: fold, state: "\(pose) + panel, keyboard up", rows: true)
-        check("chrome", chrome(), fold: fold, state: "\(pose) + panel, keyboard up")
+        if hasKeyboard("\(pose) + panel, keyboard up") {
+            check("+ row", app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'attach.'")).allElementsBoundByIndex, fold: fold, state: "\(pose) + panel, keyboard up", rows: true)
+            check("chrome", chrome(), fold: fold, state: "\(pose) + panel, keyboard up")
+        }
         element("composer.attach").tap(); pause(1)
 
         // The "/" list.
+        field = app.focusComposer(timeout: 10)
         field.tap(); field.typeText("/"); pause(1.5)
         shot("\(pose)-5-slash")
         check("/ row", app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'composer.command.'")).allElementsBoundByIndex, fold: fold, state: "\(pose) / list", rows: true)
@@ -138,7 +182,8 @@ final class FoldPoseUITests: XCTestCase {
         // The "@" list.
         field.typeText("@"); pause(1.5)
         shot("\(pose)-6-mention")
-        check("@ row", app.buttons.matching(NSPredicate(format: "label BEGINSWITH '@'")).allElementsBoundByIndex, fold: fold, state: "\(pose) @ list", rows: true)
+        // The bot's face may put words of its own before the name.
+        check("@ row", app.buttons.matching(NSPredicate(format: "label BEGINSWITH '@' OR label CONTAINS ', @'")).allElementsBoundByIndex, fold: fold, state: "\(pose) @ list", rows: true)
         check("chrome", chrome(), fold: fold, state: "\(pose) @ list")
         field.typeText(XCUIKeyboardKey.delete.rawValue); pause(1)
 
