@@ -6,9 +6,12 @@ import Testing
 /// A stand-in for the gateway: it keeps what was asked of it, holds the opening and the uploads while a test wants that, and
 /// refuses what the test names.
 @MainActor final class SendGateway {
-    enum Failure: CaseIterable, Sendable {
+    enum Failure {
         case refused, noConnection
-        var error: any Error { self == .refused ? RPCError(code: 5000, message: "refused") : SocketError.notConnected }
+        /// `refused`: the gateway says that this one is wrong itself, so the next one may go.
+        var error: any Error {
+            self == .refused ? RPCError(code: 4001, message: "refused", data: ["reason": "invalid_params"]) : SocketError.notConnected
+        }
     }
 
     private(set) var calls: [String] = []
@@ -271,11 +274,10 @@ extension ChatSession {
 
     // MARK: A message that doesn't go
 
-    @Test(arguments: SendGateway.Failure.allCases)
-    func whatWasSentBehindItGoes(_ failure: SendGateway.Failure) async throws {
+    @Test func whatWasSentBehindItGoes() async throws {
         let g = SendGateway(), c = try await g.chat()
         g.holdsUploads = true
-        g.failures = [failure]
+        g.failures = [.refused]
         c.stageSmall("a.txt")
         let first = await SendGateway.tap(c, "here it is")
         try await g.until("the upload") { !g.uploads.isEmpty }
@@ -293,11 +295,10 @@ extension ChatSession {
 
     /// Three in a row, and the first two don't go: no reply comes to send the third, so the second's failure does. What waited
     /// before the first one waits on.
-    @Test(arguments: SendGateway.Failure.allCases)
-    func theThirdGoesWhenTheTwoBeforeItDoNot(_ failure: SendGateway.Failure) async throws {
+    @Test func theThirdGoesWhenTheTwoBeforeItDoNot() async throws {
         let g = SendGateway(), c = try await g.chat()
         g.holdsUploads = true
-        g.failures = [failure, failure]
+        g.failures = [.refused, .refused]
         c.queue = [QueuedMessage(text: "older")]
         c.stageSmall("a.txt")
         let one = await SendGateway.tap(c, "one")
@@ -343,11 +344,10 @@ extension ChatSession {
 
     /// Two wait behind a reply. The first one's turn comes, a third is sent while its file uploads, and it doesn't go: the
     /// second has the turn, not the third.
-    @Test(arguments: SendGateway.Failure.allCases)
-    func aQueuedMessageThatDoesNotGoHandsItsTurnToTheNext(_ failure: SendGateway.Failure) async throws {
+    @Test func aQueuedMessageThatDoesNotGoHandsItsTurnToTheNext() async throws {
         let g = SendGateway(), c = try await g.chat()
         _ = await c.barSend("start")
-        g.failures = [failure]
+        g.failures = [.refused]
         g.holdsUploads = true
         c.stageSmall("a.txt")
         _ = await c.barSend("one")
@@ -403,11 +403,10 @@ extension ChatSession {
 
     /// The first one's turn has come, and a third is tapped whose file is still on its way into the bar. The first doesn't
     /// go: the third was sent behind it all the same, so the second has the turn, and the third waits for it.
-    @Test(arguments: SendGateway.Failure.allCases)
-    func aMessageStillWaitingForItsFileDoesNotPassTheQueue(_ failure: SendGateway.Failure) async throws {
+    @Test func aMessageStillWaitingForItsFileDoesNotPassTheQueue() async throws {
         let g = SendGateway(), c = try await g.chat()
         _ = await c.barSend("start")
-        g.failures = [failure]
+        g.failures = [.refused]
         g.holdsUploads = true
         c.stageSmall("a.txt")
         _ = await c.barSend("one")

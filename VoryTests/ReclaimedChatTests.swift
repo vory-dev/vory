@@ -22,7 +22,7 @@ import Testing
     var holdsOneBack = false
     private var heldBack: CheckedContinuation<Void, Never>?
     func answerHeldBack() { heldBack?.resume(); heldBack = nil }
-    /// How many messages it refuses, from the next one on.
+    /// How many messages it refuses, from the next one on, each as wrong itself.
     var refusesSubmits = 0
     var holdsSubmits = false
     /// The uploads that are answered only once a test takes them out, counted from 1.
@@ -59,7 +59,7 @@ import Testing
         }
         if method == "prompt.submit" {
             while holdsSubmits { try await Task.sleep(for: .milliseconds(5)) }
-            if refusesSubmits > 0 { refusesSubmits -= 1; throw RPCError(code: 5000, message: "not now") }
+            if refusesSubmits > 0 { refusesSubmits -= 1; throw RPCError(code: 4001, message: "not now", data: ["reason": "invalid_params"]) }
         }
         guard !gone, session == "rt\(live)" else { throw RPCError(code: 4006, message: "unknown session") }
         switch method {

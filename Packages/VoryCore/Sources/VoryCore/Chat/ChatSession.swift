@@ -2167,6 +2167,26 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         /// old message was taken back. Then only what was held goes.
         var attachedAgain = false
         var tookBack = false
+        /// Why what waits behind it doesn't go by itself, when it's not clear that only this one wasn't taken (`isAboutThatOne`).
+        var holdsUp: String?
+    }
+
+    /// Whether it's clear that only the message or file that failed like this wasn't taken, so that what waits behind it may go.
+    /// It is when the gateway says something about that one: it's wrong itself, or was sent before. Of a file the older gateway says
+    /// so by number: missing, damaged, too big, or of a kind it doesn't take. It's also clear for a file this device can't read.
+    /// After anything else the next one waits: it would meet the same refusal (the gateway stops, the chat isn't attached, the
+    /// queue is full), or nobody knows what became of this one (no answer, a fault inside the gateway). "Not connected" says
+    /// nothing either, also while the connection counts as open: a write that failed ends like that too.
+    private nonisolated static func isAboutThatOne(_ error: Error, file: Bool = false) -> Bool {
+        guard let answer = error as? RPCError else { return file && error is CocoaError }
+        return ["invalid_params", "admission_conflict"].contains(answer.reason) || (file && (4015...4019).contains(answer.code))
+    }
+
+    /// `why` for whoever sent a message that comes back. The newer gateway refuses with a bare code, which says nothing to a person:
+    /// then it's what the app says for that code already, or that the chat isn't connected.
+    private nonisolated static func inWords(_ why: String) -> String {
+        guard !why.contains(" ") else { return why }
+        return SessionMutation.message(for: HermesAPIError.http(status: 0, detail: why)) ?? SocketError.notConnected.localizedDescription
     }
 
     /// A tap on Send takes what stands in the bar. What is added after it is the next message's. Words that take no files
@@ -2224,6 +2244,9 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// - It came from the bar: the older ones wait on, unless a reply ended meanwhile. Then the turn is theirs.
     /// - The chat was attached again meanwhile: the older ones were due then, so they go now (#988).
     /// Nothing goes in a chat that isn't attached: what was only held for that is its sender's again.
+    /// Nor when the one before may be at the gateway, or the next one would be refused as well (`holdsUp`). Sent then, it could go out
+    /// ahead of the attach: the gateway refuses it there and the attach takes it off the screen, or takes it and shows it as
+    /// waiting, and it goes twice. So it stays in the queue, and the next reply's end sends it.
     /// Which ones are older is handed on, so when the next one doesn't go either, the one behind that does.
     private func sendNext(after out: SetOut, hadNothingLeft: Bool = false) {
         guard !letGo else {
@@ -2231,6 +2254,8 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             return
         }
         guard !closed, !isRunning, setOut == nil else { return }
+        let attached = socketOpen && troubleSince == nil && gapReattach == nil
+        if let why = out.holdsUp ?? (attached ? nil : SocketError.notConnected.localizedDescription) { return giveBackHeld(Self.inWords(why)) }
         if out.attachedAgain, !out.tookBack { return sendWhatWaited(before: out.before) }
         let behind = queue.firstIndex { !out.before.contains($0.id) && !$0.fromGateway }
         let sentBehind = behind != nil || taps.contains { !$0.isEdit }
@@ -2326,7 +2351,14 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         defer { resending = false }
         setsOut(with: [])
         if let stopped = await takeBack(id) {
-            sendNext(after: setOutEnded())
+            var out = setOutEnded()
+            switch stopped {
+            // That's about the edit alone.
+            case .notLast, .nothingRemoved, .unsupported: break
+            case .failed(let why), .reloadFailed(let why): out.holdsUp = why
+            case .busy, .sendFailed, .sent: out.holdsUp = Self.turnFailureWords["session_busy", default: "session_busy"]
+            }
+            sendNext(after: out)
             return stopped
         }
         composerHistory.append(text)
@@ -2482,7 +2514,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             return .refused
         }
         // From here on `isRunning` holds the others back.
-        let out = setOutEnded()
+        var out = setOutEnded()
         messagesSent += 1
         let number = messagesSent
         items.append(TranscriptItem(id: UUID().uuidString, kind: .user(text: text, attachments: up.previews)))
@@ -2524,6 +2556,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
                 isRunning = false
                 statusLine = nil
             }
+            if !Self.isAboutThatOne(error) { out.holdsUp = error.localizedDescription }
             sendNext(after: out)
             return .refused
         }
@@ -2590,6 +2623,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
                 }
                 up.previews.append(a)
             } catch {
+                if !Self.isAboutThatOne(error, file: true) { setOut?.holdsUp = error.localizedDescription }
                 // One the gateway refused says so here, in its own words: a PDF's file.attach on the authority as well. That
                 // PDF went as a file, so its row is a file's: the PDF tool's words are the legacy pdf.attach's.
                 notTaken(Self.attachmentFailure(name: a.name, kind: authority && a.kind == .pdf ? .file : a.kind, error: error))

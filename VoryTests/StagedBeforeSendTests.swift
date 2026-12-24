@@ -72,7 +72,7 @@ import Testing
         private(set) var submits: [String] = []
         var open = false
         var refusesUploads = false
-        /// How many messages it refuses, from the next one on.
+        /// How many messages it refuses, from the next one on, each as wrong itself.
         var refusesSubmits = 0
         struct Refused: Error {}
         weak var chat: ChatSession?
@@ -94,7 +94,7 @@ import Testing
             }
             if method == "prompt.submit" {
                 submits.append(params["text"]?.stringValue ?? "?")
-                if refusesSubmits > 0 { refusesSubmits -= 1; throw Refused() }
+                if refusesSubmits > 0 { refusesSubmits -= 1; throw RPCError(code: 4001, message: "not now", data: ["reason": "invalid_params"]) }
             }
             return .object([:])
         }
