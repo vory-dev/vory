@@ -119,7 +119,7 @@ import Testing
         #expect(told.times == 0, "the same answer again has every row drawn again")
     }
 
-    /// The gateway doesn't have the Bot Chat any more (ruling 23): the list is read once more, and says which one it is now.
+    /// The gateway doesn't have the Bot Chat any more: the list is read once more, and says which one it is now.
     @Test func oneTheGatewayDoesNotHaveHasTheListReadAgain() async throws {
         let p = try TwoBots(), attaches = Attaches()
         try await p.known()
