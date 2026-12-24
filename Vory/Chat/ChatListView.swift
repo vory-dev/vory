@@ -84,8 +84,8 @@ struct ChatListView: View {
     @State private var scrollToTop = 0
     /// Rows waiting for their swipe action or menu to close before they move (#372): their pin
     /// and archive as they were, kept by a reload that lands in the wait, so the change cannot
-    /// arrive unanimated ahead of its own move.
-    @State private var heldRows: [String: (pinned: Bool?, archived: Bool?)] = [:]
+    /// arrive unanimated ahead of its own move. Once moved, their new ones, until the gateway answered (`HeldRows`).
+    @State private var heldRows = HeldRows()
     /// Until when a row's move is playing: a reload placed in the middle of it left a blank row
     /// where the moving one was going, so it waits.
     @State private var movingUntil = Date.distantPast
@@ -1163,21 +1163,19 @@ struct ChatListView: View {
     /// Delete in select mode: the chosen rows go in the same update that ends select mode, before the gateway is asked,
     /// as a single chat's row goes at once (`delete(_ s:)`). Left until every delete had answered, they went in an update
     /// of their own after select mode had ended, and the list could keep showing them, with other rows twice, until it
-    /// was scrolled (#858). A refusal brings its chat back with the reload (`delete(_ list:)`).
+    /// was scrolled (#858). A refusal brings its chat's row back at once (`delete(_ list:)`).
     private func deleteSelected() {
         let list = picked
         guard let runtime else { endSelecting(); return }
-        for s in list { dropped.insert(s.id, on: runtime.connection.id) }
         let ids = Set(list.map(\.id))
         // Animated where select mode is (a wide window, the Mac): a list read that lands in it waits it out, as one in a
         // row's move does (`movingUntil`). The phone's is not animated, so nothing waits there.
         if selectMotion != nil { movingUntil = Date().addingTimeInterval(Self.moveLength) }
-        withAnimation(selectMotion) {
+        let taken = withAnimation(selectMotion) {
             selecting = false; selection = []
-            sessions.removeAll { ids.contains($0.id) }
-            searchResults.removeAll { ids.contains($0.id) }
+            return TakenRows(ids, from: &sessions, &searchResults, &dropped, on: runtime.connection.id, search: searchKey)
         }
-        Task { await delete(list) }
+        Task { await delete(list, taken) }
     }
 
     /// Select mode on and off. Not animated where the pages had the cut (#372): a row is a
@@ -1210,16 +1208,15 @@ struct ChatListView: View {
 
     private func archive(_ list: [StoredSession]) async {
         guard let runtime else { return }
+        let tap = runtime.chatTap()
         var failed: [(StoredSession, Error)] = []
         for s in list where s.archived != true {
-            var body: [String: JSONValue] = ["archived": .bool(true)]
-            if s.pinned == true { body["pinned"] = .bool(false) }
-            do { try await SessionMutation.patch(runtime.api, id: s.id, profile: s.profile ?? runtime.selectedProfile, fields: body) }
+            do { try await runtime.archiveChat(s.id, title: s.title, profile: s.profile, unpin: s.pinned == true, tap: tap) }
             catch { failed.append((s, error)) }
         }
         // One alert for the batch, not one per chat (and not a red line the reload below clears).
         if let (first, error) = failed.first {
-            actionFailure = ActionFailure(title: failed.count == 1 ? "Could not archive \u{201C}\(first.displayTitle)\u{201D}" : "Could not archive \(failed.count) chats",
+            actionFailure = ActionFailure(title: failed.count == 1 ? "Could not archive \(Self.named(first, on: runtime))" : "Could not archive \(failed.count) chats",
                                           message: PinSupport.reason(error))
         }
         // The chats archived marked so in the list before it's read again, as a row's own Archive does (`patch`): the
@@ -1231,26 +1228,37 @@ struct ChatListView: View {
         await loadNow()
     }
 
-    private func delete(_ list: [StoredSession]) async {
+    private func delete(_ list: [StoredSession], _ taken: TakenRows) async {
         guard let runtime else { return }
+        let tap = runtime.chatTap()
         var failed: [(StoredSession, Error)] = []
         // Their rows are gone already and their ids held (`deleteSelected()`).
         for s in list {
-            if let chat = runtime.chatForStored(s.id) { runtime.closeChat(chat) }
             // A refusal is said, and the chat stays: swallowed, it came back with the next list as if deleted and
             // undeleted by itself (#467, a newer Hermes refusing every delete without its revision).
-            do { try await SessionMutation.deleteAndForget(runtime.api, id: s.id, profile: s.profile ?? runtime.selectedProfile, connection: runtime.connection.id) }
-            catch { failed.append((s, error)); dropped.remove(s.id, on: runtime.connection.id) }
+            do { try await runtime.deleteChat(s.id, title: s.title, profile: s.profile, tap: tap) }
+            catch { failed.append((s, error)); await putBack(s.id, of: taken) }
         }
         if let (first, error) = failed.first {
-            actionFailure = ActionFailure(title: failed.count == 1 ? "Could not delete \u{201C}\(first.displayTitle)\u{201D}" : "Could not delete \(failed.count) chats",
+            actionFailure = ActionFailure(title: failed.count == 1 ? "Could not delete \(Self.named(first, on: runtime))" : "Could not delete \(failed.count) chats",
                                           message: PinSupport.reason(error))
-            // The chats that stay aren't among the results any more: the search has to be asked again, now or when its words
-            // are back.
+            // Read again all the same: only the rows the results had were put back.
             searchAnswered = nil
             if !searchText.isEmpty { await search(searchText) }
         }
         await loadNow()
+    }
+
+    /// The chat stays: the gateway refused its delete, or couldn't be asked. Its row is back at once (#1004), not animated, and
+    /// after a row's move under way (`movingUntil`).
+    private func putBack(_ id: String, of taken: TakenRows) async {
+        _ = await Self.settled(after: movingUntil.timeIntervalSinceNow, wanted: { true })
+        var still = Transaction()
+        still.disablesAnimations = true
+        withTransaction(still) {
+            taken.putBack(id, to: &sessions, &searchResults, &dropped, listOf: sessionsFrom,
+                          bot: prefs.allBots ? nil : runtime?.selectedProfile, resultsOf: searchedOn, search: searchKey)
+        }
     }
 
     /// A pull, or Refresh on the Mac. When the gateway has not answered for its bots yet (the
@@ -1460,10 +1468,11 @@ struct ChatListView: View {
         guard let runtime else { return }
         let shown = listKey
         let cacheProfile = prefs.allBots ? "*" : runtime.selectedProfile
-        // Another gateway: the chats deleted on the last one are let go, and so are its rows, its group chats and its red line.
+        // Another gateway: the chats deleted or held on the last one are let go, and so are its rows, its group chats and its red line.
         // A bot there whose request fails keeps its rows (below), and they're never another gateway's, where a bot can have
         // the same name.
         if dropped.connection != runtime.connection.id { dropped.follow(runtime.connection.id) }
+        if heldRows.connection != runtime.connection.id { heldRows.follow(runtime.connection.id) }
         if listedRooms.connection != runtime.connection.id { listedRooms.follow(runtime.connection.id) }
         if sessionsFrom != runtime.connection.id { sessions = []; errorText = nil; sessionsFrom = runtime.connection.id }
         if sessions.isEmpty {
@@ -1571,13 +1580,9 @@ struct ChatListView: View {
             // A row's move under way plays out first; a row still waiting for its swipe or menu to
             // close keeps its pin and archive as they were until it moves (#372).
             guard await Self.settled(after: movingUntil.timeIntervalSinceNow, wanted: { listKey == shown }) else { return }
-            let held = heldRows
-            if !held.isEmpty {
-                all = all.map { s in
-                    guard let h = held[s.id] else { return s }
-                    var t = s; t.pinned = h.pinned; t.archived = h.archived; return t
-                }
-            }
+            // Once more after that wait: a refused delete can have put a row back in it (#1004).
+            all += Self.kept(sessions, of: failed, besides: all)
+            all = heldRows.applied(to: all, on: runtime.connection.id)
             // Never a chat deleted here: a read that set out before the delete still listed it (#858).
             all = dropped.filter(all, on: runtime.connection.id)
             // Placed without animation: rows whose words changed cross-faded over themselves.
@@ -1943,21 +1948,41 @@ struct ChatListView: View {
 
     private func delete(_ s: StoredSession) async {
         guard let runtime else { return }
-        dropped.insert(s.id, on: runtime.connection.id)
-        if let chat = runtime.chatForStored(s.id) { runtime.closeChat(chat) }
-        sessions.removeAll { $0.id == s.id }
-        searchResults.removeAll { $0.id == s.id }
+        let tap = runtime.chatTap()
+        let taken = TakenRows([s.id], from: &sessions, &searchResults, &dropped, on: runtime.connection.id, search: searchKey)
         // The chat's own bot, not the selected one: with All bots on, rows come from every profile. A refusal is said
-        // and the chat comes back at once, not silently with the next list (#467).
-        do { try await SessionMutation.deleteAndForget(runtime.api, id: s.id, profile: s.profile ?? runtime.selectedProfile, connection: runtime.connection.id) }
+        // and the chat comes back at once, not silently with the next list (#467), nor only once there's a connection (#1004).
+        do { try await runtime.deleteChat(s.id, title: s.title, profile: s.profile, tap: tap) }
         catch {
-            dropped.remove(s.id, on: runtime.connection.id)
-            actionFailure = ActionFailure(title: "Could not delete \u{201C}\(s.displayTitle)\u{201D}", message: PinSupport.reason(error))
-            // The chat isn't among the results any more: the search has to be asked again, now or when the words are back.
+            await putBack(s.id, of: taken)
+            actionFailure = ActionFailure(title: "Could not delete \(Self.named(s, on: runtime))", message: PinSupport.reason(error))
+            // Read again all the same: only the row the results had was put back.
             searchAnswered = nil
             if !searchText.isEmpty { await search(searchText) }
         }
         await loadNow()
+    }
+
+    /// A chat as an alert names it, which can come up on another page by then: a Bot Chat with its bot, since each bot's is
+    /// called that.
+    static func named(_ s: StoredSession, on runtime: GatewayRuntime) -> String {
+        let title = "\u{201C}\(s.displayTitle)\u{201D}"
+        guard s.title == BotChats.title, let bot = runtime.botChats.bot(of: s.id) ?? s.profile, !bot.isEmpty else { return title }
+        return "\(runtime.profiles.first { $0.name == bot }?.label ?? bot)\u{2019}s \(title)"
+    }
+
+    /// The alert of a row's refused Archive. A chat without a title isn't called by its first words.
+    static func notArchived(_ s: StoredSession, on runtime: GatewayRuntime) -> String {
+        (s.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Could not archive the chat" : "Could not archive \(named(s, on: runtime))"
+    }
+
+    /// A row's own change, by what it says of the chat.
+    private static func send(_ s: StoredSession, pinned: Bool?, archived: Bool?, of bot: String?, on runtime: GatewayRuntime, tap: ChatTap) async throws {
+        switch archived {
+        case true?: try await runtime.archiveChat(s.id, title: s.title, profile: bot, unpin: s.pinned == true, tap: tap)
+        case false?: try await runtime.unarchiveChat(s.id, profile: bot)
+        case nil: if let pinned { try await runtime.setPinned(pinned, chat: s.id, profile: bot) }
+        }
     }
 
     /// `afterClose`: from a row's swipe action or its menu, which close as the button is tapped.
@@ -1965,55 +1990,57 @@ struct ChatListView: View {
     /// swipe or the menu's preview has closed, in one animated step (`closeBeforeMove`).
     private func patch(_ s: StoredSession, _ fields: [String: JSONValue], afterClose: Bool = false) async {
         guard let runtime else { return }
-        var body = fields
-        // Archiving a pinned chat unpins it too: the gateway lists every pinned chat, archived
-        // or not, so an archived pin would stay at the top as if nothing happened.
-        if case .bool(true)? = body["archived"], s.pinned == true { body["pinned"] = .bool(false) }
+        let tap = runtime.chatTap(), change = UUID()
         let was = (pinned: s.pinned, archived: s.archived)
-        var pinned: Bool?, archived: Bool?
-        if case .bool(let v)? = body["pinned"] { pinned = v }
-        if case .bool(let v)? = body["archived"] { archived = v }
-        if afterClose { heldRows[s.id] = was }
+        let archived = fields["archived"]?.boolValue
+        // Archiving a pinned chat unpins it too (`GatewayRuntime.archiveChat`).
+        let pinned: Bool? = archived == true && s.pinned == true ? false : fields["pinned"]?.boolValue
+        heldRows.begin(s.id, pinned: was.pinned, archived: was.archived, by: change, on: runtime.connection.id)
         // Fenced on a newer Hermes (#467): the chat's revision with the edit.
         let targetProfile = s.profile ?? runtime.selectedProfile
-        let api = runtime.api
-        async let sent: Void = SessionMutation.patch(api, id: s.id, profile: targetProfile, fields: body)
+        async let sent: Void = Self.send(s, pinned: pinned, archived: archived, of: targetProfile, on: runtime, tap: tap)
         if afterClose { try? await Task.sleep(for: Self.closeBeforeMove) }
         // Shown now, by the row's id (a reload in the wait may have reordered the list); the
-        // gateway's answer decides whether it stays that way.
-        heldRows[s.id] = nil
-        movingUntil = Date().addingTimeInterval(Self.moveLength)
-        withAnimation(.snappy) {
-            if let i = sessions.firstIndex(where: { $0.id == s.id }) {
-                if let pinned { sessions[i].pinned = pinned }
-                if let archived { sessions[i].archived = archived }
+        // gateway's answer decides whether it stays that way, and until then no reload changes it. Not once another tap has
+        // changed the row in the wait: it shows that one's.
+        if heldRows.move(s.id, pinned: pinned ?? was.pinned, archived: archived ?? was.archived, by: change) {
+            movingUntil = Date().addingTimeInterval(Self.moveLength)
+            withAnimation(.snappy) {
+                if let i = sessions.firstIndex(where: { $0.id == s.id }) {
+                    if let pinned { sessions[i].pinned = pinned }
+                    if let archived { sessions[i].archived = archived }
+                }
             }
-        }
-        // A pin moves the chat to a new row: VoiceOver goes with it once it has arrived, instead of
-        // wherever the system puts focus when the row it was on leaves (nothing without VoiceOver).
-        if pinned != nil, archived == nil {
-            Task { try? await Task.sleep(for: .seconds(Self.moveLength)); spokenRow = s.id }
+            // A pin moves the chat to a new row: VoiceOver goes with it once it has arrived, instead of
+            // wherever the system puts focus when the row it was on leaves (nothing without VoiceOver).
+            if pinned != nil, archived == nil {
+                Task { try? await Task.sleep(for: .seconds(Self.moveLength)); spokenRow = s.id }
+            }
         }
         do {
             _ = try await sent
+            heldRows.end(s.id, by: change)
         } catch HermesAPIError.http(let status, _) where status == 404 {
+            heldRows.end(s.id, by: change)
             // The gateway no longer has this id (compressed onto a new one, deleted elsewhere):
             // the row was stale, and the gateway's list is the truth.
             withAnimation(.snappy) { sessions.removeAll { $0.id == s.id }; searchResults.removeAll { $0.id == s.id } }
             dropped.insert(s.id, on: runtime.connection.id)
         } catch {
+            // As it was, unless another tap touched the row since: then the list is read again (below).
+            let alone = heldRows.end(s.id, by: change)
             withAnimation(.snappy) {
-                if let i = sessions.firstIndex(where: { $0.id == s.id }) { sessions[i].pinned = was.pinned; sessions[i].archived = was.archived }
+                if alone, let i = sessions.firstIndex(where: { $0.id == s.id }) { sessions[i].pinned = was.pinned; sessions[i].archived = was.archived }
             }
             if pinned != nil, archived == nil, PinSupport.isOldGatewayRefusal(error) {
                 PinSupport.noteRefused(runtime.connection.id)
                 pinsKept = false
                 actionFailure = ActionFailure(title: "Pinning is not available", message: PinSupport.tooOld)
             } else {
-                let title = archived != nil ? "Could not archive the chat" : pinned == false ? "Could not unpin the chat" : pinned != nil ? "Could not pin the chat" : "Could not update the chat"
+                let title = archived == true ? Self.notArchived(s, on: runtime) : archived != nil ? "Could not unarchive the chat" : pinned == false ? "Could not unpin the chat" : pinned != nil ? "Could not pin the chat" : "Could not update the chat"
                 actionFailure = ActionFailure(title: title, message: PinSupport.reason(error))
             }
-            return
+            if alone { return }
         }
         await loadNow()
     }
@@ -2279,6 +2306,89 @@ struct DroppedChats: Equatable {
     func filter(_ rows: [StoredSession], on connection: UUID) -> [StoredSession] {
         guard connection == self.connection, !ids.isEmpty else { return rows }
         return rows.filter { !ids.contains($0.id) }
+    }
+}
+
+/// Rows whose pin or archive was changed here, held as the list shows them until the gateway answered: an archive can wait for
+/// its word that this is no Bot Chat, and a read in that wait has the row as it was. Held with their gateway, as `DroppedChats`.
+struct HeldRows: Equatable {
+    private struct Row: Equatable { var pinned: Bool?, archived: Bool?, change: UUID }
+    private(set) var connection: UUID?
+    private var rows: [String: Row] = [:]
+    /// The changes on their way, by chat, and whether another one touched the row beside each: what the row was before it isn't
+    /// to go by then.
+    private var out: [String: [UUID: Bool]] = [:]
+
+    /// The list now shows `connection`: what's held for another gateway is let go.
+    mutating func follow(_ connection: UUID) {
+        guard connection != self.connection else { return }
+        self.connection = connection
+        rows = [:]; out = [:]
+    }
+
+    /// `change` was tapped. The row stays as it is until `move`, while its swipe action or menu closes.
+    mutating func begin(_ id: String, pinned: Bool?, archived: Bool?, by change: UUID, on connection: UUID) {
+        follow(connection)
+        let others = out[id] ?? [:]
+        out[id] = others.mapValues { _ in true }.merging([change: !others.isEmpty]) { $1 }
+        rows[id] = Row(pinned: pinned, archived: archived, change: change)
+    }
+
+    /// The row gets its new pin and archive. False when it isn't `change`'s any more: another tap has it, or another gateway's
+    /// list is shown.
+    mutating func move(_ id: String, pinned: Bool?, archived: Bool?, by change: UUID) -> Bool {
+        guard rows[id]?.change == change else { return false }
+        rows[id] = Row(pinned: pinned, archived: archived, change: change)
+        return true
+    }
+
+    /// The gateway answered `change`. True when no other one touched the row meanwhile: a refused one can put it back as it was.
+    @discardableResult
+    mutating func end(_ id: String, by change: UUID) -> Bool {
+        if rows[id]?.change == change { rows[id] = nil }
+        let beside = out[id]?.removeValue(forKey: change)
+        if out[id]?.isEmpty == true { out[id] = nil }
+        return beside == false
+    }
+
+    /// `all` as the list shows them; another gateway's as they are.
+    func applied(to all: [StoredSession], on connection: UUID) -> [StoredSession] {
+        guard connection == self.connection, !rows.isEmpty else { return all }
+        return all.map { s in
+            guard let h = rows[s.id] else { return s }
+            var t = s; t.pinned = h.pinned; t.archived = h.archived; return t
+        }
+    }
+}
+
+/// The rows a delete took out of the list, and of what a search found. One the gateway refuses, or can't be asked about, is put
+/// back at once: the next read of the list doesn't come without a connection (#1004).
+struct TakenRows {
+    private let listed: [StoredSession], found: [StoredSession]
+    private let connection: UUID, search: String
+
+    init(_ ids: Set<String>, from sessions: inout [StoredSession], _ results: inout [StoredSession], _ dropped: inout DroppedChats,
+         on connection: UUID, search: String) {
+        listed = sessions.filter { ids.contains($0.id) }
+        found = results.filter { ids.contains($0.id) }
+        self.connection = connection
+        self.search = search
+        for id in ids { dropped.insert(id, on: connection) }
+        sessions.removeAll { ids.contains($0.id) }
+        results.removeAll { ids.contains($0.id) }
+    }
+
+    /// The chat stays. Its row goes back where it was taken from, if that's still what is shown: the same gateway's list with
+    /// the chat's bot in it (`bot`, nil for all), the same search's results. Never twice: a read can have brought it back (#858).
+    func putBack(_ id: String, to sessions: inout [StoredSession], _ results: inout [StoredSession], _ dropped: inout DroppedChats,
+                 listOf shown: UUID?, bot: String?, resultsOf searched: UUID?, search: String) {
+        dropped.remove(id, on: connection)
+        if shown == connection, !sessions.contains(where: { $0.id == id }) {
+            sessions += listed.filter { $0.id == id && (bot == nil || ($0.profile ?? bot) == bot) }
+        }
+        if searched == connection, search == self.search, !results.contains(where: { $0.id == id }) {
+            results += found.filter { $0.id == id }
+        }
     }
 }
 

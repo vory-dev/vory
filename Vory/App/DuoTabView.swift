@@ -1213,7 +1213,7 @@ struct DuoChatPrincipalHeader: View {
     private var statusLine: String {
         let goal = chat.isRunning ? ChatGoals.shared.goal(for: chat.storedID) : nil
         let idle = headerShowsTitle ? chat.subtitle : (chat.title.count > 30 ? String(chat.title.prefix(29)) + "…" : chat.title)
-        return chat.isRunning ? (goal ?? chat.statusLine ?? "Thinking…") : (chat.showsSyncing ? "Syncing…" : idle)
+        return chat.checkingLine ?? (chat.isRunning ? (goal ?? chat.statusLine ?? "Thinking…") : (chat.showsSyncing ? "Syncing…" : idle))
     }
 
     var body: some View {

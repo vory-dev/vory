@@ -366,7 +366,7 @@ struct ConversationView: View {
                         case .rename: renaming = true
                         case .context: showContext = true
                         case .newChat: Task { await newChat() }
-                        case .close: model.runtime?.closeChat(chat); dismiss()
+                        case .close: chat.runtime.closeChat(chat) { dismiss() }
                         }
                     }
                     // Whatever was typed survives leaving the chat: saved per session as it changes,
@@ -445,7 +445,7 @@ struct ConversationView: View {
                         if let activeChat = resolvedChat {
                             ChatMenuItems(chat: activeChat, onProfile: { showProfile = true }, onRename: { renaming = true },
                                           onContext: { showContext = true }, onNewChat: { Task { await newChat() } },
-                                          onClose: { model.runtime?.closeChat(activeChat); dismiss() })
+                                          onClose: { activeChat.runtime.closeChat(activeChat) { dismiss() } })
                         } else {
                             Text("Opening chat…")
                         }
@@ -529,7 +529,7 @@ struct ConversationView: View {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         ChatMenuItems(chat: chat, onProfile: { showProfile = true }, onRename: { renaming = true }, onContext: { showContext = true },
-                                      onNewChat: { Task { await newChat() } }, onClose: { model.runtime?.closeChat(chat); dismiss() })
+                                      onNewChat: { Task { await newChat() } }, onClose: { chat.runtime.closeChat(chat) { dismiss() } })
                     } label: { Label("Chat options", systemImage: "ellipsis") }
                     .menuIndicator(.hidden)
                     .help("Chat options")
@@ -859,7 +859,7 @@ struct ConversationView: View {
             // Back stays on a wide window too (2026-10-10): it clears the column.
             ChatHeader(chat: chat, fold: fold, showBack: true,
                        onBack: { backFromHeader(chat) }, onProfile: { showProfile = true }, onRename: { renaming = true }, onContext: { showContext = true },
-                       onNewChat: { Task { await newChat() } }, onClose: { model.runtime?.closeChat(chat); dismiss() })
+                       onNewChat: { Task { await newChat() } }, onClose: { chat.runtime.closeChat(chat) { dismiss() } })
                 // The header's own size and bottom edge (the reader around it is thread-sized):
                 // its height, and its bottom in window space for the thread's top margin.
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if $0 < 200 { headerHeight = $0 } }
@@ -969,7 +969,7 @@ struct ConversationView: View {
         var parts = [bot]
         if !model.isEmpty { parts.append(model) }
         // What it is working on, when the on-device model has written it; else the step it is on.
-        if chat.isRunning { parts.append(ChatGoals.shared.goal(for: chat.storedID) ?? chat.statusLine ?? "Thinking…") } else if chat.showsSyncing { parts.append("Syncing…") }
+        if let line = chat.checkingLine { parts.append(line) } else if chat.isRunning { parts.append(ChatGoals.shared.goal(for: chat.storedID) ?? chat.statusLine ?? "Thinking…") } else if chat.showsSyncing { parts.append("Syncing…") }
         return parts.joined(separator: " · ")
     }
     #endif
@@ -1381,7 +1381,7 @@ struct ChatHeader: View {
     /// The pill's second line: while it works, the goal the on-device model wrote, else the step it is on.
     private var statusLine: String {
         let goal = chat.isRunning ? ChatGoals.shared.goal(for: chat.storedID) : nil
-        return chat.isRunning ? (goal ?? chat.statusLine ?? "Thinking…") : (chat.showsSyncing ? "Syncing…" : idleLine)
+        return chat.checkingLine ?? (chat.isRunning ? (goal ?? chat.statusLine ?? "Thinking…") : (chat.showsSyncing ? "Syncing…" : idleLine))
     }
 
     #if os(iOS)
@@ -1541,7 +1541,7 @@ struct ChatHeader: View {
                         // sentence, and the pill would stretch to the edges for it.
                         // While it works: the goal the on-device model wrote, else the step it is on.
                         let goal = chat.isRunning ? ChatGoals.shared.goal(for: chat.storedID) : nil
-                        let status = chat.isRunning ? (goal ?? chat.statusLine ?? "Thinking…") : (chat.showsSyncing ? "Syncing…" : idleLine)
+                        let status = chat.checkingLine ?? (chat.isRunning ? (goal ?? chat.statusLine ?? "Thinking…") : (chat.showsSyncing ? "Syncing…" : idleLine))
                         Text(status.count > 42 ? String(status.prefix(41)).trimmingCharacters(in: .whitespaces) + "…" : status)
                             .font(.caption2).lineLimit(1)
                             .foregroundStyle(.secondary)
@@ -1782,6 +1782,7 @@ private struct DuoStripTitlePill: View {
     /// on-device model wrote, else the step it is on.
     private var status: String? {
         guard showsChatName else { return nil }
+        if let line = chat.checkingLine { return line }
         if !chat.cards.isEmpty { return "Waiting for you" }
         if chat.isRunning {
             return ConversationView.pillLine(ChatGoals.shared.goal(for: chat.storedID)) ?? ConversationView.pillLine(chat.statusLine) ?? "Thinking…"

@@ -98,6 +98,7 @@ public final class GatewayRuntime {
             }
             awaySince = nil
             // Suspension can miss sessions.changed even without a socket-state change.
+            botChats.noteChange()
             owedListRefresh = true
             // The chats' views catch up once, when the app says (`scheduleCatchUp`); they stay
             // held until then, so a live change meanwhile does not have them catch up early.
@@ -202,6 +203,8 @@ public final class GatewayRuntime {
     public let projects = ProjectsStore()
     /// The gateway's kanban board (its bundled plugin), when it has one.
     public let kanban = KanbanStore()
+    /// Which chats are a bot's Bot Chat, and what isn't done to one.
+    public let botChats = BotChats()
     /// Speech in and out, by the Speech setting: the gateway's providers or this device's engines.
     public let voice = VoiceEngine()
 
@@ -238,6 +241,8 @@ public final class GatewayRuntime {
                 let wasOpen = self.socketState.isOpen
                 self.socketState = s
                 if !wasOpen, s.isOpen { self.rememberAddress() }
+                // What changes from here on isn't heard, and what this connection said is over.
+                if wasOpen, !s.isOpen { self.botChats.noteDropped() }
                 // The chats lost their live attach with it: each waits for the socket (#641).
                 if wasOpen, !s.isOpen { for chat in self.registry.all { chat.socketWent() } }
                 // The status widget shows whether the gateway is reachable: tell it on every flip.
@@ -256,6 +261,14 @@ public final class GatewayRuntime {
             onFirstConnected: { [weak self] in await self?.didConnectFirst() },
             ticketed: connection.authMode.usesBearer,
             makePipe: { [transport] in transport.makeFramePipe($0, nil) })
+        botChats.gateway = BotChats.Gateway(
+            list: { [weak self] timeout in
+                guard let socket = self?.socket else { throw SocketError.cancelled }
+                try await socket.waitUntilReady(timeout: timeout)
+                return try await socket.call("profiles.list", params: [:], timeout: timeout)
+            },
+            get: { [api] path, bot in try await api.get(path, profile: bot) },
+            isOpen: { [weak self] in self?.socketState.isOpen == true })
         // An attempt that got no answer from the ticket's REST call twice in a row, or a network change while
         // waiting: the REST session's connections are made afresh, as quitting the app did (#423).
         Task { [socket, api] in await socket?.setTroubleHandler { _ in await api.resetSession() } }
@@ -494,6 +507,7 @@ public final class GatewayRuntime {
     }
 
     private func didReconnect() async {
+        noteConnectedForBotChats()
         await advertiseCapabilities()
         // The bots, if the first load went out before the route was up (#305).
         if profiles.isEmpty { lastError = nil; await loadProfiles() }
@@ -551,12 +565,20 @@ public final class GatewayRuntime {
         }
     }
 
+    /// The bots' Bot Chats are read with each connection, so that a menu knows them. Not by the Watch, which changes no chat.
+    private func noteConnectedForBotChats() {
+        #if !os(watchOS)
+        botChats.noteConnected()
+        #endif
+    }
+
     /// The socket's first open: there is nothing to re-attach, except a chat opened before it
     /// whose attach failed waiting for it (#422: a cold launch restores the chat that was open,
     /// and a gateway unreachable then, whose refused connects fail a waiting attach at once, or
     /// slower than the attach's 20 s wait, left it showing its cached rows with no live attach,
     /// every send refused, until it was closed and opened again).
     private func didConnectFirst() async {
+        noteConnectedForBotChats()
         for chat in registry.all { _ = attachIfFailed(chat) }
     }
 
@@ -615,8 +637,11 @@ public final class GatewayRuntime {
         do {
             let r: ProfilesResponse = try await api.get("/api/profiles")
             let first = !profilesLoaded
+            let before = profiles.map(\.name)
             profiles = r.profiles
             profilesLoaded = true
+            // A bot made, renamed or deleted: its Bot Chat with it. The first list comes with the connection's own read.
+            if !first, profiles.map(\.name) != before { botChats.noteChange(); botChats.refresh() }
             let there = profiles.contains { $0.name == selectedProfile }
             if first || !there, let d = defaultProfile { if selectedProfile != d { selectedProfile = d } }
             else if !there {
@@ -853,10 +878,96 @@ public final class GatewayRuntime {
         for c in registry.all where c.profileName == profile { registry.remove(c) }
     }
 
+    /// Closes a chat without asking whether it's a Bot Chat: after its delete, and with its bot (`closeChats(ofDeletedBot:)`).
+    /// Settings, Sessions still does it from the app (#987); everything else there asks with `closeChat(_:closed:)`.
     public func closeChat(_ chat: ChatSession) {
         registry.remove(chat)
         // A detach on Hermes's session authority, session.close on the old wire (#666).
         Task { await chat.close() }
+    }
+
+    /// The gateway took a bot's delete: its chats close with it, its Bot Chat too.
+    public func closeChats(ofDeletedBot name: String) {
+        for chat in registry.all where chat.profileName == name { closeChat(chat) }
+    }
+
+    // MARK: What isn't done to a Bot Chat (#725)
+    //
+    // Each asks first (`BotChats.allow`), and sends, closes and forgets nothing before the yes. What a Bot Chat does take has
+    // no question here: a pin, and Unarchive.
+
+    /// One tap of the person's, for as many chats as it's about: taken before anything is waited for.
+    /// `sessions`: their rows, where the change itself isn't told what they're called.
+    public func chatTap(about sessions: [StoredSession] = []) -> ChatTap {
+        // Away, no word comes that the chats changed.
+        if isAway { botChats.noteChange() }
+        let open = Dictionary(registry.all.map { ($0.storedID, $0) }) { first, _ in first }
+        return ChatTap(epoch: botChats.epoch, bot: selectedProfile, sends: Dictionary(registry.all.map { ($0.storedID, $0.sendsBegun) }) { max($0, $1) },
+                       titled: Set(sessions.filter { $0.title == BotChats.title }.map(\.id)),
+                       chat: { [weak self] id in open[id] ?? self?.registry.byStored(id) })
+    }
+
+    /// Deletes a chat: closed here, deleted on the gateway, then the copy this device keeps. `title`: what it's called where
+    /// it was tapped. `profile`: its bot, else the one that was picked at the tap. An open chat that got another id while the
+    /// gateway was asked is deleted under that one.
+    public func deleteChat(_ id: String, title: String?, profile: String?, tap: ChatTap) async throws {
+        let bot = profile ?? tap.bot
+        let now = try await botChats.allow(.delete, id, titles: [title], bot: bot, tap: tap)
+        // It can stand open beside the list: what was written in it meanwhile would go with it.
+        let open = registry.all.filter { $0 === tap.chat(id) || $0.storedID == id || $0.storedID == now }
+        guard open.allSatisfy({ $0.sendsBegun <= tap.sends[$0.storedID] ?? tap.sends[id] ?? 0 }) else { throw BotChats.Refusal.writtenIn }
+        for chat in open { closeChat(chat) }
+        try await SessionMutation.deleteAndForget(api, id: now, profile: bot, connection: connection.id)
+        if now != id { TranscriptCache.remove(connection: connection.id, storedID: id) }
+    }
+
+    /// Archives a chat, and takes its pin off with it (`unpin`): the gateway lists every pinned chat, archived or not.
+    public func archiveChat(_ id: String, title: String?, profile: String?, unpin: Bool, tap: ChatTap) async throws {
+        let bot = profile ?? tap.bot
+        let now = try await botChats.allow(.archive, id, titles: [title], bot: bot, tap: tap)
+        var fields: [String: JSONValue] = ["archived": .bool(true)]
+        if unpin { fields["pinned"] = .bool(false) }
+        try await SessionMutation.patch(api, id: now, profile: bot, fields: fields)
+    }
+
+    public func unarchiveChat(_ id: String, profile: String?) async throws {
+        try await SessionMutation.patch(api, id: id, profile: profile ?? selectedProfile, fields: ["archived": .bool(false)])
+    }
+
+    public func setPinned(_ pinned: Bool, chat id: String, profile: String?) async throws {
+        try await SessionMutation.patch(api, id: id, profile: profile ?? selectedProfile, fields: ["pinned": .bool(pinned)])
+    }
+
+    /// Closes a chat for the person, and `closed` runs once it is: at once, unless only the gateway can tell that it's no Bot
+    /// Chat (`BotChats.closing`). The chat says so then, and says why when it stays. One written in or opened again during
+    /// that wait stays open, and a page that was left isn't told.
+    public func closeChat(_ chat: ChatSession, closed: @escaping @MainActor () -> Void) {
+        let id = chat.storedID, title = chat.title, bot = chat.profileName
+        switch botChats.closing(id, title: title, bot: bot) {
+        case .goes:
+            closeChat(chat)
+            closed()
+        case .stays:
+            chat.banner = BotChats.Refusal.botChat(.close).errorDescription
+        case .asks:
+            // A second tap asks nothing new.
+            guard !chat.isAskedToClose else { return }
+            chat.isAskedToClose = true
+            chat.changesAsked += 1
+            let tap = chatTap(), shown = chat.isOnScreen, sends = chat.sendsBegun, visits = chat.visits
+            Task {
+                let why = await botChats.whyNotClose(id, title: title, bot: bot, tap: tap)
+                chat.isAskedToClose = false
+                chat.changesAsked -= 1
+                // Closed meanwhile some other way, with its bot or by its delete.
+                guard registry.all.contains(where: { $0 === chat }) else { return }
+                if let why { chat.banner = why.errorDescription; return }
+                // Something was sent in it since the tap, or it was opened again: it stays open, and there's nothing to say.
+                guard chat.sendsBegun == sends, chat.visits == visits else { return }
+                closeChat(chat)
+                if chat.isOnScreen == shown { closed() }
+            }
+        }
     }
 
     // MARK: Events
@@ -885,6 +996,7 @@ public final class GatewayRuntime {
         case "session.reclaimed":
             if let sid = event.payload["session_id"]?.stringValue, let chat = registry.byRuntime(sid) { chat.handle(event: event) }
         case "sessions.changed":
+            botChats.noteChange()
             publishSnapshot(refreshSessions: true)
             // Away, the lists are read again once on the way back (see `owedListRefresh`).
             guard !isAway else { owedListRefresh = true; break }

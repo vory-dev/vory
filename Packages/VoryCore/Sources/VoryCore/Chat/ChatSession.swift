@@ -372,7 +372,11 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     @ObservationIgnored private var _banner: String?
     public var banner: String? {
         get { access(keyPath: \.banner); return _banner }
-        set { setTracked(\.banner, \._banner, newValue) }
+        set {
+            setTracked(\.banner, \._banner, newValue)
+            // Whatever is said there now isn't the attach's to take away.
+            if bannerIsReconnect { bannerIsReconnect = false }
+        }
         _modify {
             access(keyPath: \.banner)
             let told = willModify(\.banner)
@@ -458,6 +462,30 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// the attach runs silently behind the title (2026-10-12: "a Syncing… status, speed
     /// that up").
     public var showsSyncing: Bool { isResuming && items.isEmpty }
+    /// How often something was sent in this chat, or began to be: a delete that waited for the gateway sees by it that the
+    /// chat was written in meanwhile (`GatewayRuntime.deleteChat`).
+    @ObservationIgnored private(set) var sendsBegun = 0
+    /// Its Close waits for the gateway's word that this is no Bot Chat (`GatewayRuntime.closeChat(_:closed:)`).
+    @ObservationIgnored var isAskedToClose = false
+    /// How many changes wait for that word (a Close, a new name).
+    @ObservationIgnored var changesAsked = 0 {
+        didSet {
+            guard changesAsked == 0 || oldValue == 0 else { return }
+            checkingTimer?.cancel(); checkingTimer = nil
+            if checkingLine != nil { checkingLine = nil }
+            guard changesAsked > 0 else { return }
+            let clock = reattachClock
+            checkingTimer = Task { [weak self] in
+                do { try await clock.sleep(1) } catch { return }
+                // The answer can come as the second ends: the wait is over then, and there's no throw to say so.
+                guard let self, !Task.isCancelled, self.changesAsked > 0 else { return }
+                self.checkingLine = "Checking this chat…"
+            }
+        }
+    }
+    @ObservationIgnored private var checkingTimer: Task<Void, Never>?
+    /// Stands in the chat's status line once that wait is a second old, so that the tap doesn't look lost.
+    public private(set) var checkingLine: String?
     @ObservationIgnored private var _resumeError: String?
     public var resumeError: String? {
         get { access(keyPath: \.resumeError); return _resumeError }
@@ -506,7 +534,9 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     @ObservationIgnored private var waitingForSocket = false
     /// How many of this chat's views are up (an iPad split or two Mac windows on one chat both hold it). A chat on
     /// screen gets the schedule and the line; one off screen re-attaches once per trigger, through the runtime.
-    @ObservationIgnored private var screens = 0
+    @ObservationIgnored private var screens = 0 { didSet { if screens > oldValue { visits += 1 } } }
+    /// How often a view of this chat came up: whether it was opened again while something waited.
+    @ObservationIgnored private(set) var visits = 0
     /// The re-attach's clock; a test's manual one.
     @ObservationIgnored var reattachClock = ReattachClock.live
     public var id: String { storedID }
@@ -741,6 +771,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         createIdempotencyKey = nil
         runtimeID = r["session_id"]?.stringValue ?? ""
         storedID = r["stored_session_id"]?.stringValue ?? runtimeID
+        runtime.botChats.noteStarted(storedID)
         noteAttach(r)
         info = try? r["info"]?.decode(SessionLiveInfo.self)
         title = info?.title?.isEmpty == false ? info!.title! : "New chat"
@@ -2011,6 +2042,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// message they were staged for (#1008). `time`: how long those may still set out. Returns nil unless it leaves something.
     @discardableResult
     public func send(_ rawText: String, voice: VoiceTurn? = nil, takingFiles: Bool = false, within time: SendTime? = nil) async -> SendLeft? {
+        sendsBegun += 1
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         // The files in the bar are this message's from the tap on, and so is one still staging (#981): waited for before
         // anything is decided, so a message of only that file is not taken for an empty one.
@@ -2225,6 +2257,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// words go as a new turn. Anything that stops it before the gateway took the turn back keeps the edit; once it did,
     /// the edit ends whatever follows, so a second Send never takes back the turn before it.
     public func resend(_ rawText: String) async -> ResendOutcome {
+        sendsBegun += 1
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let id = editingID, !text.isEmpty else { return .failed("nothing to send") }
         // The files in the bar go along, as with a new message.
@@ -2775,6 +2808,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// couldn't go (said in the banner too).
     @discardableResult
     public func steer(_ text: String) async -> String? {
+        sendsBegun += 1
         do {
             guard try await steerSending(text) == "rejected" else { return nil }
             return await sendRefusedSteer(text)
@@ -3012,9 +3046,11 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// and the whole path on a gateway too old to have `slash.exec`.
     private func dispatchSlash(_ text: String, depth: Int = 0) async -> String? {
         let body = String(text.dropFirst())
-        let parts = body.split(separator: " ", maxSplits: 1)
+        // A tab or a line break ends a command's name as well: past here the gateway would take "/title" with one after it.
+        let named = ["title", "rename"].contains(body.split(maxSplits: 1, whereSeparator: \.isWhitespace).first?.lowercased() ?? "")
+        let parts = named ? body.split(maxSplits: 1, whereSeparator: \.isWhitespace) : body.split(separator: " ", maxSplits: 1)
         let name = parts.first.map { String($0).lowercased() } ?? ""
-        let arg = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespaces) : nil
+        let arg = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: named ? .whitespacesAndNewlines : .whitespaces) : nil
         switch name {
         case "approve":
             if let card = cards.first(where: { $0.method == "approval" }) { await respond(card: card, result: ["choice": "once"]) }
@@ -3026,7 +3062,12 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         case "stop":
             await stop(); return nil
         case "title", "rename":
-            if let arg, !arg.isEmpty { await rename(arg); systemLine("Renamed to \(arg)", symbol: "pencil"); return nil }
+            if let arg, !arg.isEmpty {
+                if await rename(arg) { systemLine("Renamed to \(arg)", symbol: "pencil") }
+                return nil
+            }
+            // A bare one has the gateway find a name.
+            guard await mayRename() else { return nil }
         case "model":
             if let arg, !arg.isEmpty { await switchModel(provider: nil, model: arg); return nil }
         case "reasoning", "effort":
@@ -3319,24 +3360,40 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         if let fast = before?["fast"] { try? await setFast(fast == "on") }
     }
 
-    public func rename(_ newTitle: String) async {
-        if runtime.sessionAuthority {
-            // Hermes's session authority renames by session.mutate (#666); a refusal is said, without its code.
-            do {
-                let r = try await mutate("rename", ["title": .string(newTitle)])
-                if let t = r["title"]?.stringValue { title = t }
-            } catch {
-                items.append(TranscriptItem(id: UUID().uuidString, kind: .system(text: Self.renameFailedLine, symbol: "exclamationmark.circle")))
-                return
-            }
-        } else if let r = try? await rpc("session.title", ["session_id": .string(runtimeID), "title": .string(newTitle)]), let t = r["title"]?.stringValue {
-            title = t
+    /// Whether it goes by the new name now. When it doesn't, the banner says why: a row in the chat isn't seen with "Show
+    /// system notes" off.
+    @discardableResult
+    public func rename(_ newTitle: String) async -> Bool {
+        guard await mayRename() else { return false }
+        do {
+            // Hermes's session authority renames by session.mutate (#666). A refusal is said, without its code.
+            let r = try await runtime.sessionAuthority
+                ? mutate("rename", ["title": .string(newTitle)])
+                : rpc("session.title", ["session_id": .string(runtimeID), "title": .string(newTitle)])
+            if let t = r["title"]?.stringValue { title = t }
+        } catch {
+            banner = Self.renameFailedLine
+            return false
         }
         if !runtime.isEphemeral { Self.markRenamedByPerson(storedID) }
         // The chat list draws the gateway's stored rows, read again on this notice: without it
         // the row kept the old name until the next open or close (seen at once on the Mac,
         // where the list sits beside the chat).
         NotificationCenter.default.post(name: .hermesSessionsChanged, object: nil)
+        return true
+    }
+
+    /// A Bot Chat keeps its name (#725).
+    private func mayRename() async -> Bool {
+        changesAsked += 1
+        defer { changesAsked -= 1 }
+        do {
+            try await runtime.botChats.allow(.rename, storedID, bot: profile, tap: runtime.chatTap())
+            return true
+        } catch {
+            banner = error.localizedDescription
+            return false
+        }
     }
 
     /// Chats the person named themselves (by stored id): a name given by the person always

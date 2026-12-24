@@ -109,19 +109,33 @@ struct ProjectSectionHeader: View {
 /// folder, so a move changes the folder the bot works in from then on; nothing on disk moves.
 @MainActor
 enum ProjectMover {
-    /// Returns what went wrong in words, or nil.
+    /// Returns what went wrong in words, or nil. A Bot Chat among them stays where it is, and that's said too (#725), also when
+    /// one bot's move fails after it.
     static func move(_ sessions: [StoredSession], to project: Project?, runtime: GatewayRuntime) async -> String? {
         // Projects belong to a bot, so each bot's chats are moved with that bot's name on the call.
         let byBot = Dictionary(grouping: sessions) { $0.profile ?? runtime.selectedProfile ?? "" }
+        let tap = runtime.chatTap(about: sessions)
+        var stayed: Set<String> = [], failed: String?
         do {
             for (bot, list) in byBot {
-                try await runtime.projects.move(list.map(\.id), to: project, profile: bot.isEmpty ? nil : bot)
+                stayed.formUnion(try await runtime.projects.move(list.map(\.id), to: project, profile: bot.isEmpty ? nil : bot, tap: tap).stayed)
             }
-            NotificationCenter.default.post(name: .hermesSessionsChanged, object: nil)
-            return nil
         } catch {
-            return error.localizedDescription
+            failed = error.localizedDescription
+            // The bot it failed for can't say which of its chats stayed for being one.
+            stayed.formUnion(sessions.map(\.id).filter { runtime.botChats.isBotChat($0) == true })
         }
+        // After a failure as well: the bots before it have moved theirs.
+        if stayed.count < sessions.count { NotificationCenter.default.post(name: .hermesSessionsChanged, object: nil) }
+        let kept = words(stayed: sessions.filter { stayed.contains($0.id) }.map(\.displayTitle), of: sessions.count)
+        return failed.map { [$0, kept].compactMap { $0 }.joined(separator: " ") } ?? kept
+    }
+
+    /// What's said of the Bot Chats among `count` chats, or nil with none.
+    static func words(stayed: [String], of count: Int) -> String? {
+        guard let first = stayed.first, let why = BotChats.Refusal.botChat(.move).errorDescription else { return nil }
+        if count == 1 { return why }
+        return (stayed.count == 1 ? "\u{201C}\(first)\u{201D} stayed where it is. " : "\(stayed.count) chats stayed where they are. ") + why
     }
 
     /// The bots the chats belong to. More than one means there is no project they can all go to.

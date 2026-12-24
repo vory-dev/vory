@@ -246,6 +246,7 @@ final class WatchSync: NSObject, WCSessionDelegate {
             assembled = d
         }
         guard let request = RelayWire.request(from: m, assembled: assembled) else { return RelayWire.unavailable("The iPhone could not read the request.") }
+        if RelayWire.changesAChat(request) { return RelayParts.reply(RelayWire.chatStays) }
         guard let api = api(for: m["gateway"] as? String, model: model) else {
             let wanted = (m["gateway"] as? String).flatMap(UUID.init(uuidString:)) ?? model.store.activeConnectionID
             let unreadable = model.store.isUnreadable || (wanted.map { model.store.secretsIfReadable(for: $0) == nil } ?? false)

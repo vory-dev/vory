@@ -104,7 +104,7 @@ public enum SessionMutation {
     /// Deletes the chat. A chat the gateway no longer has counts as deleted: a fenced gateway answers `already_absent`,
     /// or its snapshot says the chat does not exist; a Hermes before the fence answers 404 (deleted from another device
     /// first, say). A fenced gateway's 404 stays an error: it is a chat it has but cannot reach, not deleted.
-    public static func delete(_ api: HermesAPI, id: String, profile: String?) async throws {
+    static func delete(_ api: HermesAPI, id: String, profile: String?) async throws {
         try await fenced(api, id: id, profile: profile) { identity in
             do {
                 let _: JSONValue? = try await api.send("DELETE", "/api/sessions/\(id)", query: identity?.queryItems ?? [], profile: profile, body: EmptyBody())
@@ -123,7 +123,7 @@ public enum SessionMutation {
     }
 
     /// A PATCH of the chat's flags (`pinned`, `archived`, …). `profile` goes in the body, where the gateway reads it.
-    public static func patch(_ api: HermesAPI, id: String, profile: String?, fields: [String: JSONValue]) async throws {
+    static func patch(_ api: HermesAPI, id: String, profile: String?, fields: [String: JSONValue]) async throws {
         var body = fields
         if let profile, !profile.isEmpty { body["profile"] = .string(profile) }
         let base = body

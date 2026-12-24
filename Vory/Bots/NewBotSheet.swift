@@ -293,7 +293,7 @@ enum BotDelete {
                 throw error
             }
         }
-        for chat in runtime.chats where chat.profileName == name { runtime.closeChat(chat) }
+        runtime.closeChats(ofDeletedBot: name)
         // Before the app goes to the next bot: a chat that doesn't know its bot goes by the current one.
         NotificationCenter.default.post(name: .hermesBotDeleted, object: runtime, userInfo: ["name": name, "connectionID": connectionID])
         BotDeletes.shared.wentThrough(name, on: connectionID)

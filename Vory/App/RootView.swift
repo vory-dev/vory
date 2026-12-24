@@ -391,7 +391,7 @@ private struct HardwareKeys: View {
             return
         }
         do {
-            try await SessionMutation.patch(runtime.api, id: chat.storedID, profile: profile, fields: ["pinned": .bool(!pinned)])
+            try await runtime.setPinned(!pinned, chat: chat.storedID, profile: profile)
             NotificationCenter.default.post(name: .refreshChats, object: nil)
         } catch {
             if PinSupport.isOldGatewayRefusal(error) {

@@ -690,8 +690,7 @@ struct BotDetailView: View {
     /// this is false.
     static func delete(_ s: StoredSession, of bot: String, runtime: GatewayRuntime, inUse: GatewayRuntime?) async throws -> Bool {
         guard inUse === runtime else { return false }
-        if let chat = runtime.chatForStored(s.id) { runtime.closeChat(chat) }
-        try await SessionMutation.deleteAndForget(runtime.api, id: s.id, profile: bot, connection: runtime.connection.id)
+        try await runtime.deleteChat(s.id, title: s.title, profile: bot, tap: runtime.chatTap())
         return true
     }
 }

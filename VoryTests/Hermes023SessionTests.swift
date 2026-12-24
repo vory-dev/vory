@@ -211,7 +211,7 @@ import Testing
         await c.rename("Disk cleanup")
         #expect(calls.all("session.mutate").count == 1)
         #expect(c.title == "Logs")
-        #expect(line(c, "The chat couldn't be renamed."))
+        #expect(c.banner == "The chat couldn't be renamed.")
     }
 
     // MARK: Edit & resend

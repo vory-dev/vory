@@ -517,51 +517,59 @@ public final class ProjectsStore {
     /// folder (`session.workspace.move`): to the project's primary folder, or to the bot's own
     /// default folder for "no project". A chat that is running follows at once, except on Hermes's session authority,
     /// which moves it by session.mutate and refuses a running one (`busy`, #666).
-    /// `profile`: the bot the chats belong to. Returns how many moved.
+    /// `profile`: the bot the chats belong to, else the one that was picked at the tap. A Bot Chat stays where it is and the
+    /// others go (#725); while that can't be checked, none does. Returns which moved, and which stayed.
     @discardableResult
-    public func move(_ sessionIDs: [String], to project: Project?, profile: String? = nil) async throws -> Int {
+    public func move(_ sessionIDs: [String], to project: Project?, profile: String? = nil, tap: ChatTap? = nil) async throws -> (moved: [String], stayed: [String]) {
         let runtime = try rt()
+        let tap = tap ?? runtime.chatTap()
+        let bot = profile ?? tap.bot
+        var going: [String] = [], stayed: [String] = []
+        for id in sessionIDs {
+            do { try await runtime.botChats.allow(.move, id, bot: bot, tap: tap); going.append(id) }
+            catch BotChats.Refusal.botChat { stayed.append(id) }
+        }
+        guard !going.isEmpty else { return ([], stayed) }
         let folder: String
         if let project {
             guard let path = project.startPath, !path.isEmpty else { throw MoveError.noFolder(project.name) }
             folder = path
         } else {
-            let r = try await runtime.rpc("config.get", ["key": "project"], profile: profile)
+            let r = try await runtime.rpc("config.get", ["key": "project"], owner: bot)
             guard let cwd = r["cwd"]?.stringValue, !cwd.isEmpty else { throw MoveError.noFolder("The bot") }
             folder = cwd
         }
         var moved: [String] = []
-        let own = profile == nil || profile == runtime.selectedProfile
-        for id in sessionIDs {
+        for id in going {
             do {
                 if runtime.sessionAuthority {
                     // Fenced by the chat's revision and execution: an open chat's, else 0 and the refusal's (#666).
                     let open = runtime.registry.all.first { $0.storedID == id }
                     _ = try await SessionMutation.send(
-                        call: { method, params in try await runtime.rpc(method, params, profile: profile) },
+                        call: { method, params in try await runtime.rpc(method, params, owner: bot) },
                         sessionID: id, operation: "workspace", payload: ["cwd": .string(folder)],
                         revision: open?.revision, generation: open?.executionGeneration, needsGeneration: true)
                 } else {
-                    _ = try await runtime.rpc("session.workspace.move", ["session_key": .string(id), "cwd": .string(folder)], profile: profile)
+                    _ = try await runtime.rpc("session.workspace.move", ["session_key": .string(id), "cwd": .string(folder)], owner: bot)
                 }
             } catch let e as RPCError where e.code == RPCError.methodNotFound {
                 canMove = false
                 throw MoveError.unsupported
             } catch let e as RPCError where runtime.sessionAuthority && e.message == "session_busy" {
-                if !moved.isEmpty { await refreshAfterMove(moved, to: project?.id, profile: profile) }
+                if !moved.isEmpty { await refreshAfterMove(moved, to: project?.id, profile: bot) }
                 throw MoveError.busy(runtime.registry.all.first { $0.storedID == id }?.title ?? "This chat")
             } catch {
                 // Some went and one did not: the list still has to show the ones that did.
-                if !moved.isEmpty { await refreshAfterMove(moved, to: project?.id, profile: profile) }
+                if !moved.isEmpty { await refreshAfterMove(moved, to: project?.id, profile: bot) }
                 throw error
             }
             moved.append(id)
             // Shown at once; the fresh read below is the truth.
-            noteMoved([id], to: project?.id, profile: own ? nil : profile)
+            noteMoved([id], to: project?.id, profile: bot == nil || bot == runtime.selectedProfile ? nil : bot)
         }
-        await refreshAfterMove(moved, to: project?.id, profile: profile)
-        if project == nil, let id = sessionIDs.first, let still = self.project(forSession: id) { throw MoveError.stillInProject(folder, still.name) }
-        return moved.count
+        await refreshAfterMove(moved, to: project?.id, profile: bot)
+        if project == nil, let id = going.first, let still = self.project(forSession: id) { throw MoveError.stillInProject(folder, still.name) }
+        return (moved, stayed)
     }
 
     /// A move's rows, shown at once before the gateway's word (`profile` nil: the selected bot's). No read begun before
