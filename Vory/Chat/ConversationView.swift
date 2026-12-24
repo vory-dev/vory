@@ -294,10 +294,11 @@ struct ConversationView: View {
                     .sheet(isPresented: $choosingModel) { ModelChooserSheet(chat: chat).sheetFrame().withAppModel() }
                     // Approve/Deny from the Live Activity or a notification, with "Confirm
                     // approvals" on: asked once more here, on the card it concerns.
-                    .alert(confirmTitle, isPresented: confirmShown) { confirmButtons(chat: chat) } message: { confirmMessage(chat: chat) }
+                    .alert(confirmTitle, isPresented: confirmShown, presenting: confirming) { confirmButtons($0, chat: chat) } message: { confirmMessage($0, chat: chat) }
                     // By the page in the Chats path, where the chat opens for it: the same chat may be open on Home's stack
                     // or a bot's too, and would ask a second time.
-                    .onChange(of: model.approvalConfirm, initial: true) { _, c in if inChats, let c, c.storedID == chat.storedID { confirming = c } }
+                    // One question at a time: while the one asked about has its card, another request isn't taken, and its own card waits in the chat.
+                    .onChange(of: model.approvalConfirm, initial: true) { _, c in if inChats, let c, c.storedID == chat.storedID, confirming.flatMap({ chat.approvalCard(named: [$0.cardID]) }) == nil { confirming = c } }
                     .onAppear {
                         pageLifecycle.isOnScreen = true
                         // On screen while one of its views is up: its re-attach gets the schedule and the line (#641).
@@ -906,18 +907,18 @@ struct ConversationView: View {
     private var confirmShown: Binding<Bool> {
         Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil; model.approvalConfirm = nil } })
     }
-    @ViewBuilder private func confirmButtons(chat: ChatSession) -> some View {
-        let deny = confirming?.choice == "deny"
+    @ViewBuilder private func confirmButtons(_ asked: ApprovalConfirm, chat: ChatSession) -> some View {
+        let deny = asked.choice == "deny"
         Button(deny ? "Deny" : "Allow once", role: deny ? .destructive : nil) {
-            if let c = confirming, let card = chat.approvalCard(named: [c.cardID]) {
-                Task { await chat.respond(card: card, result: ["choice": .string(c.choice)]) }
+            if let card = chat.approvalCard(named: [asked.cardID]) {
+                Task { await chat.respond(card: card, result: ["choice": .string(asked.choice)]) }
             }
             confirming = nil; model.approvalConfirm = nil
         }
         Button("Cancel", role: .cancel) { confirming = nil; model.approvalConfirm = nil }
     }
-    @ViewBuilder private func confirmMessage(chat: ChatSession) -> some View {
-        if let c = confirming, let card = chat.approvalCard(named: [c.cardID]), let a = card.approval {
+    @ViewBuilder private func confirmMessage(_ asked: ApprovalConfirm, chat: ChatSession) -> some View {
+        if let card = chat.approvalCard(named: [asked.cardID]), let a = card.approval {
             Text([a.description, a.command].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n"))
         } else {
             Text("The request is no longer waiting.")
