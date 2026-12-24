@@ -247,11 +247,11 @@ public final class BotChats {
             throw Refusal.unchecked
         }
         // A chat made from here gets its name at once (Siri's own).
-        if change == .rename, started.contains(id), isBotChat(id) != true, !called(tap.now(id)) { return id }
+        if change == .rename, started.contains(id), isBotChat(id) != true, !called(tap.now(id, of: whose)) { return id }
         var became: (id: String, on: Int, work: Task<Latest, Error>)?
         defer { became?.work.cancel() }
         while true {
-            let now = tap.now(id), on = connection
+            let now = tap.now(id, of: whose), on = connection
             let looks = (change == .delete || change == .archive) && called(now)
                 && !unsupported && !tipUnsupported && !(answeredAt >= tap.epoch && (rows.isEmpty || isBotChat(now.id) == true))
             // Beside the store's question, not after it.
@@ -261,14 +261,14 @@ public final class BotChats {
             }
             try await ask(tap)
             let owner = self.bot(of: id) ?? self.bot(of: now.id)
-            if owner != nil || called(tap.now(id)), silence(of: owner ?? whose) != nil {
+            if owner != nil || called(tap.now(id, of: whose)), silence(of: owner ?? whose) != nil {
                 if await isLetGo(now.id, bot: owner ?? whose, of: tap) {
                     // The list can have come in meanwhile, and name this very chat.
                     let ownerNow = self.bot(of: id) ?? self.bot(of: now.id) ?? whose
-                    if tap.now(id).id == now.id, connection == on, silence(of: ownerNow) != nil { return now.id }
+                    if tap.now(id, of: whose).id == now.id, connection == on, silence(of: ownerNow) != nil { return now.id }
                     continue
                 }
-                try look(tap.now(id))
+                try look(tap.now(id, of: whose))
             }
             if looks, !rows.isEmpty, isBotChat(id) != true, isBotChat(now.id) != true {
                 guard let became, became.id == now.id, became.on == on else { throw Refusal.unchecked }
@@ -279,7 +279,7 @@ public final class BotChats {
                 }
             }
             // Nothing is waited for from here on.
-            let last = tap.now(id)
+            let last = tap.now(id, of: whose)
             try look(last)
             if last == now, connection == on { return now.id }
         }
@@ -339,8 +339,8 @@ public final class BotChats {
     func whyNotClose(_ id: String, title: String, bot: String? = nil, tap: ChatTap) async -> Refusal? {
         func without() -> Refusal? {
             // What's known of it still holds, also when the answer is old.
-            if isBotChat(id) == true || isBotChat(tap.now(id).id) == true { return .botChat(.close) }
-            return title == Self.title || tap.now(id).title == Self.title ? .unchecked : nil
+            if isBotChat(id) == true || isBotChat(tap.now(id, of: bot).id) == true { return .botChat(.close) }
+            return title == Self.title || tap.now(id, of: bot).title == Self.title ? .unchecked : nil
         }
         guard gateway?.isOpen() == true else { return without() }
         do { try await allow(.close, id, titles: [title], bot: bot, tap: tap) } catch {
@@ -422,26 +422,28 @@ public final class ChatTap {
     let epoch: Int
     /// The bot of a chat whose row names none.
     let bot: String?
-    /// For each open chat, how often something had been sent in it.
-    let sends: [String: Int]
+    /// For each chat open then, how often something had been sent in it.
+    let sends: [ObjectIdentifier: Int]
     /// Which chats are called "Bot Chat" in the rows it was made on.
     let titled: Set<String>
     /// Whether the store answered for this tap; nil until it was asked.
     var answered: Bool?
     /// How long it has waited for the gateway so far, for all its chats together.
     var waited: Duration = .zero
-    /// The chat that stood open under an id at the tap, whatever id it has by now; else one opened under it since.
-    let chat: @MainActor (_ id: String) -> ChatSession?
+    /// The bot's chat that stood open under an id at the tap, whatever id it has by now; else one opened under it since. Two bots can
+    /// have a chat under one id.
+    let chat: @MainActor (_ id: String, _ bot: String?) -> ChatSession?
 
-    init(epoch: Int, bot: String?, sends: [String: Int], titled: Set<String> = [], chat: @escaping @MainActor (_ id: String) -> ChatSession? = { _ in nil }) {
+    init(epoch: Int, bot: String?, sends: [ObjectIdentifier: Int], titled: Set<String> = [],
+         chat: @escaping @MainActor (_ id: String, _ bot: String?) -> ChatSession? = { _, _ in nil }) {
         self.epoch = epoch; self.bot = bot; self.sends = sends; self.titled = titled; self.chat = chat
     }
 
     struct Now: Equatable { var id: String, title: String? }
 
-    /// What the chat tapped as `id` goes under now, and its page's title. A chat that isn't open has the id it had.
-    func now(_ id: String) -> Now {
-        guard let open = chat(id) else { return Now(id: id, title: nil) }
+    /// What the bot's chat tapped as `id` goes under now, and its page's title. A chat that isn't open has the id it had.
+    func now(_ id: String, of bot: String?) -> Now {
+        guard let open = chat(id, bot) else { return Now(id: id, title: nil) }
         return Now(id: open.storedID.isEmpty ? id : open.storedID, title: open.title)
     }
 }

@@ -783,8 +783,8 @@ private enum OwnMove { @TaskLocal static var isUnderWay = false }
     }
 
     /// Open here, as if it had been opened from the list.
-    private func open(_ id: String, _ title: String, in p: Page) -> ChatSession {
-        let c = ChatSession(runtime: p.rt, storedID: id, title: title, profile: "ada")
+    private func open(_ id: String, _ title: String, of bot: String = "ada", in p: Page) -> ChatSession {
+        let c = ChatSession(runtime: p.rt, storedID: id, title: title, profile: bot)
         c.gatewayStandIn = { _, _ in .object([:]) }
         p.rt.registry.add(c)
         return c
@@ -843,7 +843,7 @@ private enum OwnMove { @TaskLocal static var isUnderWay = false }
     /// The title on the open chat's page counts, too.
     @Test func theOpenChatsTitleIsLookedAt() async throws {
         let p = try page()
-        _ = open("old", "Bot Chat", in: p)
+        _ = open("old", "Bot Chat", of: "gizmo", in: p)
         p.store.paths["/api/sessions/old/latest-descendant"] = .json(["session_id": "bc"])
         #expect(await refusal { try await p.rt.deleteChat("old", title: nil, profile: "gizmo", tap: p.rt.chatTap()) } == .botChat(.delete))
         #expect(p.changes.isEmpty)
@@ -974,7 +974,7 @@ private enum OwnMove { @TaskLocal static var isUnderWay = false }
 
     /// Only its title comes, under an id the store doesn't know: before a delete or an archive that one is looked up as well.
     @Test func aChatThatGetsTheTitleMeanwhileIsLookedUp() async throws {
-        let p = try page(), c = open("old", "Logs", in: p), tap = p.rt.chatTap()
+        let p = try page(), c = open("old", "Logs", of: "gizmo", in: p), tap = p.rt.chatTap()
         p.store.paths["/api/sessions/older/latest-descendant"] = .json(["session_id": "bc"])
         p.store.holds = true
         let delete = Task { await refusal { try await p.rt.deleteChat("old", title: "Logs", profile: "gizmo", tap: tap) } }
@@ -1005,6 +1005,74 @@ private enum OwnMove { @TaskLocal static var isUnderWay = false }
             if archive { p.rt.closeChat(c) }
         }
         #expect(p.changes == ["PATCH /api/sessions/new0 ada", "DELETE /api/sessions/new1 ada"])
+    }
+
+    // MARK: Two bots with a chat under one id
+
+    /// The other bot's chat stands open under the same id, and first: its attach brought that id only now. This one's can stand
+    /// open too, or only in the list.
+    private func openTwice(own isOpen: Bool, in p: Page) async throws -> (theirs: ChatSession, own: ChatSession?) {
+        let theirs = open("before", "Theirs", of: "gizmo", in: p), own = isOpen ? open("shared", "Logs", in: p) : nil
+        await attach(theirs, as: "shared", "Theirs")
+        try #require(p.rt.chats.map(\.profileName) == (isOpen ? ["gizmo", "ada"] : ["gizmo"]) && p.rt.chats.allSatisfy { $0.storedID == "shared" })
+        return (theirs, own)
+    }
+
+    @Test(arguments: [true, false]) func aDeleteLeavesTheOtherBotsChatOpen(ownIsOpen: Bool) async throws {
+        let p = try page(), (theirs, _) = try await openTwice(own: ownIsOpen, in: p)
+        try await p.rt.deleteChat("shared", title: "Logs", profile: "ada", tap: p.rt.chatTap())
+        #expect(p.rt.chats.map(\.profileName) == ["gizmo"] && p.rt.chats.first === theirs, "\(p.soFar)")
+        #expect(p.changes == ["DELETE /api/sessions/shared ada"])
+    }
+
+    /// Something was sent in the other bot's chat since the tap: that says nothing about this one.
+    @Test func whatIsSentInTheOtherBotsChatHoldsNoDeleteUp() async throws {
+        let p = try page(), (theirs, own) = try await openTwice(own: true, in: p), tap = p.rt.chatTap()
+        _ = await theirs.send("hello")
+        try #require(theirs.sendsBegun == 1 && own?.sendsBegun == 0)
+        #expect(await refusal { try await p.rt.deleteChat("shared", title: "Logs", profile: "ada", tap: tap) } == nil, "\(p.soFar)")
+        #expect(p.rt.chats.map(\.profileName) == ["gizmo"] && p.changes == ["DELETE /api/sessions/shared ada"], "\(p.soFar)")
+    }
+
+    /// The other bot's chat gets a new id while the gateway is asked. This one's is still the one it had.
+    @Test(arguments: [false, true]) func theOtherBotsNewIDIsNotThisChats(archive: Bool) async throws {
+        let p = try page(), (theirs, _) = try await openTwice(own: false, in: p), tap = p.rt.chatTap()
+        p.store.holds = true
+        let change = Task {
+            if archive { try await p.rt.archiveChat("shared", title: "Logs", profile: "ada", unpin: false, tap: tap) }
+            else { try await p.rt.deleteChat("shared", title: "Logs", profile: "ada", tap: tap) }
+        }
+        await until(p.soFar) { p.store.reads == 1 }
+        await attach(theirs, as: "later", "Theirs")
+        p.store.release()
+        try await change.value
+        #expect(p.changes == ["\(archive ? "PATCH" : "DELETE") /api/sessions/shared ada"], "\(p.soFar)")
+        #expect(p.rt.chats.first === theirs, "\(p.soFar)")
+    }
+
+    /// Nor is its title.
+    @Test func theOtherBotsTitleIsNotThisChats() async throws {
+        let p = try page(), (theirs, _) = try await openTwice(own: false, in: p)
+        await attach(theirs, as: "shared", "Bot Chat")
+        p.store.ada = .null
+        #expect(await refusal { try await p.rt.deleteChat("shared", title: "Logs", profile: "ada", tap: p.rt.chatTap()) } == nil, "\(p.soFar)")
+        #expect(p.changes == ["DELETE /api/sessions/shared ada"])
+    }
+
+    /// A gateway without named bots sends "" for the bot. Then the id alone says which chats close: also one that's open under the
+    /// id this one got meanwhile.
+    @Test func withoutABotsNameTheIDSaysWhichChatsClose() async throws {
+        let p = try page(), c = open("old", "Logs", in: p)
+        _ = open("new", "Logs", in: p)
+        p.store.holds = true
+        let tap = p.rt.chatTap(), delete = Task { try await p.rt.deleteChat("old", title: "Logs", profile: "", tap: tap) }
+        await until(p.soFar) { p.store.reads == 1 }
+        await attach(c, as: "new", "Logs")
+        try #require(p.rt.chats.map(\.storedID) == ["new", "new"], "NOT TESTED: \(p.soFar)")
+        p.store.release()
+        try await delete.value
+        #expect(p.rt.chats.isEmpty, "\(p.soFar)")
+        #expect(p.http.changes.map { "\($0.method) \($0.path)" } == ["DELETE /api/sessions/new"])
     }
 
     // MARK: Archive, and what isn't asked about

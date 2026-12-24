@@ -909,10 +909,15 @@ public final class GatewayRuntime {
     public func chatTap(about sessions: [StoredSession] = []) -> ChatTap {
         // Away, no word comes that the chats changed.
         if isAway { botChats.noteChange() }
-        let open = Dictionary(registry.all.map { ($0.storedID, $0) }) { first, _ in first }
-        return ChatTap(epoch: botChats.epoch, bot: selectedProfile, sends: Dictionary(registry.all.map { ($0.storedID, $0.sendsBegun) }) { max($0, $1) },
+        // By bot too: two bots can have a chat under one id, once an attach has brought it.
+        let open = registry.all.map { (id: $0.storedID, chat: $0) }
+        return ChatTap(epoch: botChats.epoch, bot: selectedProfile,
+                       sends: Dictionary(uniqueKeysWithValues: open.map { (ObjectIdentifier($0.chat), $0.chat.sendsBegun) }),
                        titled: Set(sessions.filter { $0.title == BotChats.title }.map(\.id)),
-                       chat: { [weak self] id in open[id] ?? self?.registry.byStored(id) })
+                       chat: { [weak self] id, bot in
+                           let bot = bot?.isEmpty == true ? nil : bot
+                           return open.first { $0.id == id && (bot == nil || $0.chat.profileName == bot) }?.chat ?? self?.chatForStored(id, of: bot)
+                       })
     }
 
     /// Deletes a chat: closed here, deleted on the gateway, then the copy this device keeps. `title`: what it's called where
@@ -921,9 +926,11 @@ public final class GatewayRuntime {
     public func deleteChat(_ id: String, title: String?, profile: String?, tap: ChatTap) async throws {
         let bot = profile ?? tap.bot
         let now = try await botChats.allow(.delete, id, titles: [title], bot: bot, tap: tap)
-        // It can stand open beside the list: what was written in it meanwhile would go with it.
-        let open = registry.all.filter { $0 === tap.chat(id) || $0.storedID == id || $0.storedID == now }
-        guard open.allSatisfy({ $0.sendsBegun <= tap.sends[$0.storedID] ?? tap.sends[id] ?? 0 }) else { throw BotChats.Refusal.writtenIn }
+        // It can stand open beside the list: what was written in it meanwhile would go with it. Another bot's chat under that id
+        // stays open. Without a name, as from a gateway that has none (""), the id alone says.
+        let named = bot.flatMap { $0.isEmpty ? nil : $0 }
+        let open = registry.all.filter { $0 === tap.chat(id, bot) || [id, now].contains($0.storedID) && (named == nil || $0.profileName == named) }
+        guard open.allSatisfy({ $0.sendsBegun <= tap.sends[ObjectIdentifier($0)] ?? 0 }) else { throw BotChats.Refusal.writtenIn }
         for chat in open { closeChat(chat) }
         try await SessionMutation.deleteAndForget(api, id: now, profile: bot, connection: connection.id)
         if now != id { TranscriptCache.remove(connection: connection.id, storedID: id) }
