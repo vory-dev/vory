@@ -189,4 +189,184 @@ final class FoldPoseUITests: XCTestCase {
 
         XCTAssertGreaterThan(checked, 10, "too few frames checked (\(checked)): the identifiers may have moved")
     }
+
+    // MARK: A chat over both sides of the fold
+
+    /// The reply bar's Dictate, by its symbol's name. Not by its label: the keyboard's own key has the same one.
+    private var dictate: XCUIElement { app.buttons.matching(NSPredicate(format: "identifier == 'mic'")).firstMatch }
+    private var stopReply: XCUIElement { app.buttons.matching(NSPredicate(format: "label == 'Stop'")).firstMatch }
+
+    /// Frames that may cross the fold in a chat over both sides, since a tap on either side of it works: printed with
+    /// their distance, not judged. A gap below zero crosses the fold.
+    private func read(_ what: String, _ elements: [XCUIElement], fold: CGRect, state: String) {
+        var crossing = 0, seen = 0
+        for e in elements where e.exists {
+            let f = e.frame
+            guard f.width > 0, f.height > 0 else { continue }
+            seen += 1
+            if f.intersects(fold) { crossing += 1 }
+            print("FOLD-POSE \(state) \(what) id '\(e.identifier)' label '\(e.label)' frame \(f) gap \(Int(max(fold.minX - f.maxX, f.minX - fold.maxX))), read only")
+        }
+        if seen > 0 { print("FOLD-POSE \(state) \(what) in all: \(crossing) of \(seen) cross the fold") }
+    }
+
+    /// One state of a chat over both sides: its pictures, then its buttons against the fold. `needs` are the controls that
+    /// show the state is there: with one missing, or the keyboard not as the state says, it is NOT TESTED by name.
+    private func bothSides(_ state: String, picture: String, keyboard: Bool, needs: [(name: String, element: XCUIElement)], fold: CGRect) {
+        shot(picture)
+        var missing = needs.filter { !$0.element.exists || $0.element.frame.isEmpty }.map { $0.name }
+        if keyboardOnScreen != keyboard { missing.append("\(keyboard ? "the keyboard" : "a bar without the keyboard") (keyboard \(keyboardPlace))") }
+        guard missing.isEmpty else {
+            print("NOT TESTED \(state): missing \(missing.joined(separator: ", "))")
+            XCTFail("NOT TESTED \(state): missing \(missing.joined(separator: ", "))")
+            return
+        }
+        print("FOLD-POSE \(state) keyboard \(keyboardPlace)")
+        for need in needs { check(need.name, [need.element], fold: fold, state: state) }
+        let ids = ["BackButton", "chat.back", "chat.titlePill", "chat.more", "composer.attach", "composer.send", "composer.modelChip", "composer.voiceMode"]
+        check("chrome", ids.map(element) + [dictate, stopReply], fold: fold, state: state)
+        read("field", [element("composer.pill"), element("composer.text")], fold: fold, state: state)
+    }
+
+    /// The keyboard put away by a drag down the thread, on the fold's left.
+    private func keyboardDown() {
+        let window = app.windows.firstMatch
+        for end in [0.80, 0.88] where keyboardOnScreen {
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.3))
+                .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: end)))
+            for _ in 0..<6 where keyboardOnScreen { pause(0.5) }
+        }
+        pause(1)
+    }
+
+    /// Where a Back stands on the screen, the system's or the app's own: each place once, as one button can be in the tree
+    /// twice.
+    private func backPlaces() -> [CGRect] {
+        let window = app.windows.firstMatch.frame
+        var places: [CGRect] = []
+        for back in app.buttons.matching(NSPredicate(format: "identifier IN {'BackButton', 'chat.back', 'page.back'} OR label == 'Back'")).allElementsBoundByIndex where back.exists {
+            let f = back.frame
+            print("FOLD-POSE Back id '\(back.identifier)' label '\(back.label)' frame \(f)")
+            guard !f.isEmpty, window.contains(CGPoint(x: f.midX, y: f.midY)), !places.contains(where: { $0.intersects(f) }) else { continue }
+            places.append(f)
+        }
+        return places
+    }
+
+    /// A chat opened from a bot's page has no list beside it, so half open like a book it lies over both sides of the fold.
+    /// Its buttons (+, Dictate, Voice mode, Send, Stop, the model chip, the header's) and the + panel's rows keep clear of
+    /// the fold, with the keyboard down and up, the lists open and a reply running. The message field and the rows of the
+    /// "/" and "@" lists may cross it: their frames are printed.
+    /// XCTest runs a class's tests by name: this one's sorts after the other's, since it sends a message.
+    func testOverBothSidesNoButtonStandsOnTheFold() throws {
+        let e = ProcessInfo.processInfo.environment
+        guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], let bundle = e["HERMES_E2E_BUNDLE"],
+              !url.isEmpty, !token.isEmpty, !bundle.isEmpty else {
+            throw XCTSkip("NOT TESTED: needs the mock (HERMES_E2E_URL / TOKEN / BUNDLE)")
+        }
+        continueAfterFailure = true
+        DuoTestHelpers.declineNotificationsAtATouch(in: self)
+        app = XCUIApplication(bundleIdentifier: bundle)
+        app.launchArguments = ["-vory-demo-gateway", url, token, "Workshop", "-companionPromptShown", "YES", "-launchTab", "bots",
+                               "-colorSchemePreference", "light", "-vory-geometry-probe"]
+        app.launch()
+        let readout = app.staticTexts["geometry.regions"].firstMatch
+        guard readout.waitForExistence(timeout: 20) else { throw XCTSkip("NOT TESTED: no regions readout") }
+        pause(1)
+        guard let fold = Self.activeFolds(in: readout.label).first, fold.height > fold.width else {
+            throw XCTSkip("NOT TESTED: no active fold up the window: \(readout.label.replacingOccurrences(of: "\n", with: " | "))")
+        }
+        let name = "book bot chat"
+        print("FOLD-POSE \(name) fold \(fold) window \(app.windows.firstMatch.frame)")
+
+        // The bot's card, its page, a chat on it.
+        let card = element("bots.card.default")
+        guard card.waitForExistence(timeout: 40) else { throw XCTSkip("NOT TESTED: no card of the default bot") }
+        card.tap()
+        guard app.staticTexts["Profile"].firstMatch.waitForExistence(timeout: 10) else { throw XCTSkip("NOT TESTED: the bot's page didn't open") }
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup' AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'bots.card')")).firstMatch
+        guard row.waitForExistence(timeout: 20) else { throw XCTSkip("NOT TESTED: no Disk cleanup row on the bot's page") }
+        row.tap()
+        let plus = element("composer.attach")
+        guard plus.waitForExistence(timeout: 20), dictate.waitForExistence(timeout: 5) else { throw XCTSkip("NOT TESTED: the bot's chat didn't open") }
+        pause(1.5)
+        guard plus.frame.midX < fold.midX, dictate.frame.midX > fold.midX else {
+            throw XCTSkip("NOT TESTED: the chat isn't over both sides: + \(plus.frame), Dictate \(dictate.frame), fold \(fold)")
+        }
+        print("FOLD-POSE \(name) over both sides: + \(plus.frame), Dictate \(dictate.frame)")
+
+        // One way back, not the system's and the app's own one under the other.
+        let backs = backPlaces()
+        XCTAssertEqual(backs.count, 1, "\(name): exactly one Back belongs in the strip, found \(backs)")
+
+        // At rest, then the + panel.
+        let camera = element("attach.camera")
+        let panel = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'attach.'"))
+        bothSides("\(name), keyboard down", picture: "botchat-1-rest", keyboard: false, needs: [("+", plus), ("Dictate", dictate)], fold: fold)
+        plus.tap(); pause(1.2)
+        bothSides("\(name) + panel, keyboard down", picture: "botchat-2-plus", keyboard: false, needs: [("Camera", camera), ("Dictate", dictate)], fold: fold)
+        check("+ row", panel.allElementsBoundByIndex, fold: fold, state: "\(name) + panel, keyboard down", rows: true)
+        plus.tap(); pause(1)
+
+        // The keyboard up, then the + panel over it.
+        var field = keyboardUp()
+        guard field.exists else {
+            print("NOT TESTED \(name), every state with the keyboard up, Send, Stop and the lists: no message field")
+            return XCTFail("NOT TESTED \(name), every state with the keyboard up, Send, Stop and the lists: no message field")
+        }
+        bothSides("\(name), keyboard up", picture: "botchat-3-keyboard", keyboard: true, needs: [("+", plus), ("Dictate", dictate)], fold: fold)
+        plus.tap(); pause(1.2)
+        bothSides("\(name) + panel, keyboard up", picture: "botchat-4-plus-keyboard", keyboard: true, needs: [("Camera", camera), ("Dictate", dictate)], fold: fold)
+        check("+ row", panel.allElementsBoundByIndex, fold: fold, state: "\(name) + panel, keyboard up", rows: true)
+        plus.tap(); pause(1)
+
+        // The two lists. Their rows are read, not judged.
+        field = keyboardUp()
+        field.typeText("/"); pause(1.5)
+        let commands = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'composer.command.'"))
+        bothSides("\(name) / list", picture: "botchat-5-slash", keyboard: true, needs: [("+", plus)], fold: fold)
+        listRows("/ row", commands, fold: fold, state: "\(name) / list")
+        field.typeText(XCUIKeyboardKey.delete.rawValue); pause(1)
+        field.typeText("@"); pause(1.5)
+        let bots = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '@' OR label CONTAINS ', @'"))
+        bothSides("\(name) @ list", picture: "botchat-6-mention", keyboard: true, needs: [("+", plus)], fold: fold)
+        listRows("@ row", bots, fold: fold, state: "\(name) @ list")
+        field.typeText(XCUIKeyboardKey.delete.rawValue); pause(1)
+
+        // Send, with words in the field: the mock answers "long 120" for about two minutes.
+        field.typeText("long 120"); pause(1)
+        let send = element("composer.send")
+        bothSides("\(name), words typed", picture: "botchat-7-send", keyboard: true, needs: [("Send", send)], fold: fold)
+        guard send.exists else {
+            print("NOT TESTED \(name), a reply running: no Send")
+            return XCTFail("NOT TESTED \(name), a reply running: no Send")
+        }
+        send.tap()
+        // The first message can bring the question about notifications: Don't Allow, before anything else is touched.
+        for _ in 0..<4 {
+            pause(0.5)
+            if !DuoTestHelpers.handleAlerts(app: app, tag: "after the send").isEmpty { break }
+        }
+        _ = stopReply.waitForExistence(timeout: 15)
+
+        // Stop, with the keyboard down and up. A send may leave the keyboard either way.
+        keyboardDown()
+        bothSides("\(name) reply running, keyboard down", picture: "botchat-8-stop", keyboard: false, needs: [("Stop", stopReply)], fold: fold)
+        _ = keyboardUp()
+        bothSides("\(name) reply running, keyboard up", picture: "botchat-9-stop-keyboard", keyboard: true, needs: [("Stop", stopReply)], fold: fold)
+        if stopReply.exists { stopReply.tap() }
+        print("FOLD-POSE \(name) the reply was stopped: \(stopReply.waitForNonExistence(timeout: 10) ? "yes" : "no")")
+
+        XCTAssertGreaterThan(checked, 20, "too few frames checked (\(checked)): the identifiers may have moved")
+    }
+
+    /// An open list's rows, read and not judged; with none there, NOT TESTED by name.
+    private func listRows(_ what: String, _ query: XCUIElementQuery, fold: CGRect, state: String) {
+        let rows = query.allElementsBoundByIndex
+        guard !rows.isEmpty else {
+            print("NOT TESTED \(state): no \(what)")
+            return XCTFail("NOT TESTED \(state): no \(what)")
+        }
+        read(what, rows, fold: fold, state: state)
+    }
 }
