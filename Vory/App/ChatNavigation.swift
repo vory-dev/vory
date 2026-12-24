@@ -236,11 +236,21 @@ struct ChatDetailStack<Placeholder: View>: View {
     @ObservationIgnored private var publishing = false
     @ObservationIgnored private var lastBody: Bool?
     @ObservationIgnored private let start = Date()
+    /// `-vory-thread-notes` as well (#1031): each move of the open Duo's list, the thread, the dock and the page's
+    /// bottom inset, the last 600.
+    static let hearsMoves = isOn && DemoMode.given.contains("-vory-thread-notes")
+
+    /// One of those moves: what moved, from where to where, if it's a point or more; and where it first stood (twice the same).
+    func moved(_ what: String, _ was: CGFloat, _ now: CGFloat) {
+        guard Self.hearsMoves, was == now || abs(now - was) >= 1 else { return }
+        note(String(format: "%@ %.0f %.0f", what, was, now))
+    }
 
     func note(_ s: String) {
         guard Self.isOn else { return }
         buffer.append(String(format: "%.3f ", Date().timeIntervalSince(start)) + s)
-        if buffer.count > 32 { buffer.removeFirst(buffer.count - 32) }
+        let most = Self.hearsMoves ? 600 : 32
+        if buffer.count > most { buffer.removeFirst(buffer.count - most) }
         guard !publishing else { return }
         publishing = true
         Task { @MainActor in self.publishing = false; self.lines = self.buffer }

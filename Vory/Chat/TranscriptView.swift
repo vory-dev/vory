@@ -21,6 +21,9 @@ struct TranscriptView: View {
     var dockTop: CGFloat = 0
     /// What to use until the dock has been measured.
     var fallbackInset: CGFloat = 60
+    /// What a tab bar that stays under the chat adds to the page's bottom inset (the open Duo upright), 0 with none. The
+    /// scroll view insets its content by that too.
+    var barBelow: CGFloat = 0
     @State private var scrollBottom: CGFloat = 0
     /// What the scroll view insets its content by on its own (safe area, ancestors' margins),
     /// found by subtracting the margin this view set from the inset it reports. Without this,
@@ -30,7 +33,10 @@ struct TranscriptView: View {
     /// Not re-derived on every report: while the dock resizes (the slash list opening, say) a
     /// report lags the margin by a frame, and a value fed straight back into the margin chased
     /// itself frame after frame.
-    private var autoInset: CGFloat { autoInsetFixed ?? 0 }
+    private var autoInset: CGFloat {
+        guard let fixed = autoInsetFixed, fixed > 0 else { return 0 }
+        return fixed + barBelow
+    }
     @State private var autoInsetFixed: CGFloat?
     /// How far the dock reaches up into the scroll view's frame: what the overlays clear.
     private var dockReach: CGFloat { dockTop > 0 && scrollBottom > dockTop ? scrollBottom - dockTop : fallbackInset }
@@ -52,7 +58,7 @@ struct TranscriptView: View {
     /// no dock position this view had measured could explain, so the floor holds on its own.
     private var bottomInset: CGFloat {
         let measured = dockTop > 0 && visibleBottom > dockTop ? visibleBottom - dockTop : fallbackInset
-        return max(measured, keyboardFloor > 0 ? keyboardFloor + 44 : 0)
+        return max(measured, keyboardFloor > 0 ? keyboardFloor - barBelow + 44 : 0)
     }
     /// The keyboard's height once it has settled. The floor is not applied while the keyboard
     /// rises: a content margin does not animate, so the thread jumped up a beat before the
@@ -360,8 +366,11 @@ struct TranscriptView: View {
             .modifier(ThreadGeometryWatch(chat: chat, metrics: metrics, position: String(describing: scrollPosition),
                                           hidden: (chat.isResuming && chat.items.isEmpty) || landingOutOfSight))
             #endif
-            .onScrollGeometryChange(for: CGFloat.self) { $0.contentInsets.bottom } action: { _, v in
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentInsets.bottom } action: { was, v in
                 metrics.reportedInsetBottom = v
+                #if DEBUG
+                ChatPathProbe.shared.moved("inset", was, v)
+                #endif
                 guard autoInsetFixed == nil, dockTop > 0 else { return }
                 #if os(iOS)
                 let raw = max(0, v - (bottomInset + 8))
@@ -379,7 +388,10 @@ struct TranscriptView: View {
                                         frame: { scrollTop = $0.minY; scrollBottom = $0.maxY },
                                         shapeChanged: { autoInsetFixed = nil },
                                         keyboard: { keyboardMoved(to: $0) }))
-            .onScrollGeometryChange(for: [CGFloat].self) { [$0.contentOffset.y, $0.contentInsets.top] } action: { _, new in
+            .onScrollGeometryChange(for: [CGFloat].self) { [$0.contentOffset.y, $0.contentInsets.top] } action: { old, new in
+                #if DEBUG
+                ChatPathProbe.shared.moved("thread", old[0], new[0])
+                #endif
                 metrics.offsetY = new[0]; metrics.insetTop = new[1]
                 guard ThreadFix.on else { return }
                 // Each offset report is the place keeper's baseline for the rows' next moves (`ThreadAnchor.report`).

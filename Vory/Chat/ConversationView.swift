@@ -71,10 +71,24 @@ struct ConversationView: View {
     /// The tab bar's height under the chat, when it is there at rest and runs along the bottom. At rest, not as it is now:
     /// the bar steps aside for the keyboard, and a reserve that went with it moved the dock ahead of the keyboard (#777).
     /// The dock rides the keyboard's inset up from this rest place instead (`ReplyBarRules.dockDistance`).
-    /// On the Duo and with stock bars enabled, Apple's stock TabView handles its own bottom inset, so custom reserve is 0.
-    private var barReserve: CGFloat { !model.isDuo && !StockBars.enabled && !model.tabBarVertical && model.tabBarReservedAtRest ? VoryTabBar.reservedHeight(in: windowGeometry) : 0 }
+    /// On the Duo and with stock bars enabled, Apple's stock TabView handles its own bottom inset, so custom reserve is 0,
+    /// except where Apple's bar stays under the chat (`barStays`): the dock ignores the page's bottom inset, so it takes the
+    /// bar's height from here.
+    private var barReserve: CGFloat {
+        if barStays { return stockBarInset }
+        return !model.isDuo && !StockBars.enabled && !model.tabBarVertical && model.tabBarReservedAtRest ? VoryTabBar.reservedHeight(in: windowGeometry) : 0
+    }
+    @Environment(\.chatsSplit) private var chatsSplit
+    /// Apple's tab bar stays under this chat: the open Duo upright.
+    private var barStays: Bool { StockBars.staysInChat(isDuo: model.isDuo, split: chatsSplit, wide: wide) }
+    /// What that bar adds to the page's bottom inset, 0 without it. The dock and the thread's margin both go by this value.
+    private var stockBarInset: CGFloat { barStays ? max(0, pageBottomInset - windowGeometry.safeArea.bottom) : 0 }
+    /// The page's bottom inset with that bar and without the keyboard. A new page starts with the last one's, and the first
+    /// with the bar's own height, so its dock is in its place from the first frame.
+    @State private var pageBottomInset = Self.lastPageBottomInset
+    private static var lastPageBottomInset: CGFloat = 83
     /// Open Duo held upright (`669×951`): Apple's stock horizontal navigation bar carries Back, compact bot identity,
-    /// and More, and hides the stock bottom tab bar.
+    /// and More; the tab bar stays below (`barStays`).
     private var duoUpright: Bool { model.isDuo && !model.tabBarVertical }
     /// The Duo with its bars in the side strip (closed, open on its side or as a book, or a split-screen pane of it): the
     /// chat's name stands in a glass pill, centered over the thread in a bar of its own (`DuoOpenPillTopBar`).
@@ -152,6 +166,7 @@ struct ConversationView: View {
             + ";restingGap \(n(ReplyBarRules.restingGap(safeBottom: g.safeArea.bottom, noBarBelowWide: noBarBelowWide)))"
             + ";slotBottom \(n(dockSlotBottom));window \(n(g.bounds.height));keyboard \(n(g.keyboardOverlap))"
             + ";kb \(n(keyboard));rest \(n(restDistance));distance \(n(ReplyBarRules.dockDistance(keyboard: keyboard, rest: restDistance)))"
+            + ";pageInset \(n(pageBottomInset));barInset \(n(stockBarInset))"
     }
     #endif
     #endif
@@ -238,7 +253,7 @@ struct ConversationView: View {
 
     private var duoTabBarHider: DuoTabBarHider {
         let base = DuoTabBarHider(
-            active: (model.isDuo && !wide && !inDetailColumn) || nonDuoStockChatBar,
+            active: (model.isDuo && !wide && !inDetailColumn && !barStays) || nonDuoStockChatBar,
             trackSettlement: model.isDuo && model.tabBarVertical,
             onStripSettledChanged: { settled in
                 if duoStripSettled != settled {
@@ -452,6 +467,25 @@ struct ConversationView: View {
         .hidesTabBar()
         // The navigation bar is hidden, which switches off UIKit's edge-swipe back; put it back.
         .background(InteractivePopEnabler())
+        #if os(iOS)
+        .background {
+            if barStays {
+                Color.clear
+                    .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: {
+                        // Only with a tab bar in it: a page still opening, or one in a turn, may give less, and the next chat starts with this.
+                        let hasBar = $0 >= windowGeometry.safeArea.bottom + 40
+                        #if DEBUG
+                        ChatPathProbe.shared.moved(hasBar ? "page" : "refused", pageBottomInset, $0)
+                        #endif
+                        guard hasBar else { return }
+                        pageBottomInset = $0
+                        Self.lastPageBottomInset = $0
+                    }
+                    .ignoresSafeArea(.keyboard, edges: .bottom)
+                    .accessibilityHidden(true)
+            }
+        }
+        #endif
         .task(id: openTry) { await open() }
     }
 
@@ -713,7 +747,9 @@ struct ConversationView: View {
         // The dock is a bottom inset on the Mac: the thread needs no margins of its own.
         let (dockTopArg, fallback, top, fade, hdrBottom): (CGFloat, CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0, 0)
         let stockTopBar = false
+        let barBelow: CGFloat = 0
         #else
+        let barBelow = stockBarInset
         // On the Duo a bar insets the thread natively: open upright the stock horizontal navigation bar; with its bars in
         // the side strip (closed, on its side or as a book) the pill's. With `nonDuoStockChatBar` it is as upright.
         // Everywhere else, reserve space for the floating header until measured.
@@ -729,7 +765,7 @@ struct ConversationView: View {
         // A notice in a Bot Chat opens no further one (#347). One opened read-only came from such a notice.
         return TranscriptView(chat: chat, onEditMessage: editMessage, onOpenBot: { openBot($0, from: chat) },
                        noticesOpen: !route.readOnly && !chat.isKnownBotChat, onReply: reply,
-                       dockTop: dockTopArg, fallbackInset: fallback, topInset: top, keepsTopSafeArea: stockTopBar, headerBottom: hdrBottom, bandFade: fade)
+                       dockTop: dockTopArg, fallbackInset: fallback, barBelow: barBelow, topInset: top, keepsTopSafeArea: stockTopBar, headerBottom: hdrBottom, bandFade: fade)
             #if os(iOS)
             // The thread's margins (header above, dock and keyboard below) add up to a minimum
             // height. On a small phone with the keyboard up, or any phone with a tall card in
@@ -833,6 +869,9 @@ struct ConversationView: View {
                 if ThreadGeometryWatch.log { Perf.stamp("DOCK top \(Int($0.rounded()))") }
                 #endif
             }
+            #if DEBUG
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { ChatPathProbe.shared.moved("dock", $0, $1) }
+            #endif
     }
     private func header(_ chat: ChatSession) -> some View {
         // The fold of a partly open Duo, where it crosses the thread: the pill keeps off it.

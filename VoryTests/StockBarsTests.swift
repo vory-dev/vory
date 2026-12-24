@@ -35,6 +35,18 @@ import UIKit
     }
     #endif
 
+    /// Only the open Duo upright keeps the tab bar under a chat: its Chats page is a split view in a window that isn't wide.
+    @Test func theTabBarStaysInAChatOnTheOpenDuoUprightOnly() {
+        #expect(StockBars.staysInChat(isDuo: true, split: true, wide: false))
+        #expect(!StockBars.staysInChat(isDuo: true, split: true, wide: true))    // on its side, or as a book
+        #expect(!StockBars.staysInChat(isDuo: true, split: false, wide: false))  // closed
+        for split in [false, true] {
+            for wide in [false, true] {
+                #expect(!StockBars.staysInChat(isDuo: false, split: split, wide: wide), "split \(split), wide \(wide)")
+            }
+        }
+    }
+
     @Test func noPageHidesApplesTabBarWithTheSwitchOff() {
         for isDuo in [false, true] {
             for wide in [false, true] {

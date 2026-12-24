@@ -136,16 +136,14 @@ struct ChatsSplitPage: View {
                     // chat's bar and is the way back to the list (no Back there).
                     // The column's width last, outside everything else on the column: put inside a toolbar
                     // modifier, the split no longer read it and gave the list its own 320 pt.
+                    #if DEBUG
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: { ChatPathProbe.shared.moved("list", $0, $1) }
+                    #endif
                     .navigationSplitViewColumnWidth(min: listWidth.min, ideal: listWidth.ideal, max: 480)
             } detail: {
                 ChatDetailStack(path: chatPath("split-detail")) { NoChatPlaceholder(listOver: listOverlays && columns != .detailOnly) }
             }
             .modifier(ChatsSplitStyle(overlays: listOverlays))
-            #if os(iOS)
-            // Upright on the open Duo a chat with the list away has the window to itself; with the list there, or no chat
-            // open, the tab bar shows.
-            .toolbarVisibility(model.isDuo && listOverlays && columns == .detailOnly && !model.chatPath.isEmpty ? .hidden : .automatic, for: .tabBar)
-            #endif
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: { leading = $0 }
             .onAppear {
                 guard !splitMade else { return }

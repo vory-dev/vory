@@ -1547,7 +1547,7 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
         isDuo: Bool = DuoState.shared.isDuo,
         selectedTab: AppModel.AppTab = AppModel.shared.selectedTab,
         chatHasChatsAlone: Bool = AppModel.shared.chatHasChatsAlone,
-        chatsListOverlays: Bool = AppModel.shared.chatsListOverlays,
+        chatsListOverlays: Bool = AppModel.shared.chatsListOverlays && !AppModel.shared.barStaysInChat,
         hasPendingChatRoute: Bool = AppModel.shared.pendingRoute != nil && AppModel.shared.runtime != nil && !AppModel.shared.routeWaits
     ) -> Bool {
         guard isDuo, selectedTab == .chats else { return false }
@@ -1691,6 +1691,9 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
                     restoreTabBarImmediately()
                 }
             }
+            // A chat opened with the tab bar under it, and the Duo folded closed since: `hidesBottomBarWhenPushed` does nothing
+            // for a page that already stands.
+            if !wasActive, active, stands, !didCoordinateHide, DuoState.shared.isDuo { hideATurnLater() }
         }
 
         func updateSettlementHandlers(
@@ -3025,7 +3028,7 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
         }
 
         private func handlesCurrentPush() -> Bool {
-            guard active else { return false }
+            guard active, !AppModel.shared.barStaysInChat else { return false }
             if let appTab {
                 return DuoState.shared.composedPushByTab[appTab] != nil
             }

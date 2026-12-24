@@ -26,6 +26,10 @@ enum StockBars {
         enabled && !isDuo && (alsoWide || !wide)
     }
 
+    /// Whether the tab bar stays under an open chat: on the open Duo upright (`split`: its Chats page is a split view, with
+    /// the list over the chat). Everywhere else what takes the bar away from a chat is as it was.
+    nonisolated static func staysInChat(isDuo: Bool, split: Bool, wide: Bool) -> Bool { isDuo && split && !wide }
+
     /// Whether this device uses the five-tab bar with More in place of Settings: always on the Duo, and on other iPhones
     /// and iPads when the switch is on. On macOS, both `isDuo` and `StockBars.enabled` are false.
     nonisolated static func usesMore(isDuo: Bool, enabled: Bool = StockBars.enabled) -> Bool {

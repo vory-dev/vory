@@ -702,6 +702,9 @@ struct RoomView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(AppModel.self) private var model
     @Environment(\.wideLayout) private var wide
+    #if os(iOS)
+    @Environment(\.chatsSplit) private var chatsSplit
+    #endif
     var room: Room
     /// The first message, when the chat was started from the compose sheet.
     var initialText: String? = nil
@@ -844,7 +847,7 @@ struct RoomView: View {
             #if os(iOS)
             .background {
                 if model.isDuo || StockBars.enabled {
-                    DuoTabBarHider(active: (model.isDuo && !wide && !inDetailColumn) || StockBars.pageHidesTabBar(isDuo: model.isDuo, wide: wide, alsoWide: false))
+                    DuoTabBarHider(active: (model.isDuo && !wide && !inDetailColumn && !StockBars.staysInChat(isDuo: model.isDuo, split: chatsSplit, wide: wide)) || StockBars.pageHidesTabBar(isDuo: model.isDuo, wide: wide, alsoWide: false))
                 }
             }
             #endif
