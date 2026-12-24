@@ -5,7 +5,7 @@ import Testing
 @testable import VoryCore
 
 /// What the store asks a gateway, answered by the test.
-@MainActor private final class BotChatGateway {
+@MainActor final class BotChatGateway {
     enum Answer {
         case json(JSONValue)
         case error(any Error)
@@ -689,7 +689,7 @@ import Testing
 // MARK: - The changes themselves
 
 /// The HTTP side of a gateway inside the test: by host, so that tests don't see each other's.
-private final class ChatHTTP: URLProtocol {
+final class ChatHTTP: URLProtocol {
     final class Log: @unchecked Sendable {
         struct Asked: Equatable { var method: String, path: String, bot: String?, body: JSONValue? }
         private let lock = NSLock()
@@ -697,6 +697,8 @@ private final class ChatHTTP: URLProtocol {
         private var refusing = false
         func note(_ a: Asked) -> Int { lock.withLock { all.append(a); return refusing ? 409 : 200 } }
         func refuse() { lock.withLock { refusing = true } }
+        /// The bots that were asked for this, in order.
+        func reads(_ path: String) -> [String] { lock.withLock { all.filter { $0.method == "GET" && $0.path == path }.map { $0.bot ?? "nobody" } } }
         /// What was asked to be changed.
         var changes: [Asked] { lock.withLock { all.filter { $0.method != "GET" } } }
     }

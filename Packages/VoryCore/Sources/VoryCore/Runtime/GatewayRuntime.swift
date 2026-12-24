@@ -715,8 +715,8 @@ public final class GatewayRuntime {
 
     /// Which bot's store holds a chat, for an open that was not told (a notification without
     /// its bot, a card for a chat started elsewhere). One small request per bot, the selected
-    /// one first. Returns nil when no store has it yet (a chat seconds old), and throws when
-    /// the gateway could not be asked: guessing is what moves chats.
+    /// one first. Nil only on a gateway without named bots. Throws when no bot has it (a chat seconds old,
+    /// or a deleted one) and when the gateway could not be asked: guessing is what moves chats (#991).
     public func ownerProfile(ofStored id: String) async throws -> String? {
         if profiles.isEmpty { await loadProfiles() }
         let names = Self.lookupOrder(profiles: profiles.map(\.name), selected: selectedProfile)
@@ -734,9 +734,19 @@ public final class GatewayRuntime {
                 failure = error
             }
         }
-        if let owner = Self.owner(among: found) { return owner }
+        // The list of Bot Chats can have come in meanwhile, and it knows more ids than the bots' own answers.
+        if let owner = botChats.bot(of: id) ?? Self.owner(among: found) { return owner }
         if let failure { throw failure }
-        return selectedProfile
+        // The bots couldn't be read, and there's a picked one: there can be others.
+        if profiles.isEmpty, !profilesLoaded, selectedProfile != nil { throw HermesAPIError.transport(lastError ?? NoOwner().localizedDescription) }
+        // With one bot there's no other it could be.
+        guard profiles.count > 1 else { return profiles.first?.name ?? selectedProfile }
+        throw NoOwner()
+    }
+
+    /// None of the gateway's bots has the chat.
+    struct NoOwner: LocalizedError {
+        var errorDescription: String? { "Vory couldn't find which bot this chat belongs to." }
     }
 
     /// The selected bot first (the usual answer), then the rest in the gateway's order.
@@ -763,9 +773,16 @@ public final class GatewayRuntime {
     public func chat(runtimeID: String) -> ChatSession? { registry.byRuntime(runtimeID) }
     public func chatForStored(_ storedID: String) -> ChatSession? { registry.byStored(storedID) }
     /// The same when it's `bot`'s chat, nil when only another bot's is open: two bots can each have a chat of that id, and both
-    /// can be open. Without a name, whosever it is.
+    /// can be open. One that doesn't know its bot yet isn't given for any. Without a name, whosever it is.
     func chatForStored(_ storedID: String, of bot: String?) -> ChatSession? {
-        storedID.isEmpty ? nil : registry.all.first { $0.storedID == storedID && (bot == nil || $0.profileName == bot) }
+        storedID.isEmpty ? nil : registry.all.first { $0.storedID == storedID && (bot == nil || $0.knownBot == bot) }
+    }
+
+    /// The id under which what was written for a chat is kept, for one that may not be open: its own, or for a Bot Chat under an id
+    /// it had, that of its open page, else the one it opens under now.
+    public func pageID(of storedID: String) -> String {
+        guard chatForStored(storedID) == nil, let now = botChats.currentID(of: storedID) else { return storedID }
+        return registry.all.first { botChats.currentID(of: $0.storedID) == now }?.storedID ?? now
     }
 
     /// Opens (or returns) the live chat for a stored session id.
@@ -773,10 +790,11 @@ public final class GatewayRuntime {
     /// (`ChatSession.isResuming` / `resumeError`). Pass `waitForResume` to keep the old blocking contract.
     /// `profile`: the bot whose store holds the chat. When the caller does not know it, the
     /// gateway is asked before anything is resumed: a `session.resume` sent under another bot
-    /// does not fail, it makes the gateway move the chat into that bot's store.
+    /// does not fail, it makes the gateway move the chat into that bot's store. A Bot Chat's bot is the one the gateway keeps it
+    /// for, whoever is named (#991); if that isn't known yet, the chat takes it before its first attach (`ChatSession.takeItsBot`).
     public func openChat(storedID: String, title: String?, profile: String? = nil, waitForResume: Bool = false) async throws -> ChatSession {
         if let c = registry.byStored(storedID) { return try await reopen(c, waitForResume: waitForResume) }
-        var owner = profile
+        var owner = botChats.bot(of: storedID, for: profile) ?? profile
         if owner == nil || owner!.isEmpty {
             owner = try await ownerProfile(ofStored: storedID)
             // Another open of the same chat may have finished while the gateway was asked.
@@ -887,7 +905,7 @@ public final class GatewayRuntime {
     /// Drops a bot's open chats from the registry without closing them on the gateway: the bot
     /// was renamed (#315), so they are reopened under the new name from the reloaded list.
     public func forgetChats(of profile: String) {
-        for c in registry.all where c.profileName == profile { registry.remove(c) }
+        for c in registry.all where c.knownBot == profile { registry.remove(c) }
     }
 
     /// Closes a chat without asking whether it's a Bot Chat: after its delete, and with its bot (`closeChats(ofDeletedBot:)`).
@@ -898,9 +916,9 @@ public final class GatewayRuntime {
         Task { await chat.close() }
     }
 
-    /// The gateway took a bot's delete: its chats close with it, its Bot Chat too.
+    /// The gateway took a bot's delete: its chats close with it, its Bot Chat too. Not one that doesn't know its bot yet.
     public func closeChats(ofDeletedBot name: String) {
-        for chat in registry.all where chat.profileName == name { closeChat(chat) }
+        for chat in registry.all where chat.knownBot == name { closeChat(chat) }
     }
 
     // MARK: What isn't done to a Bot Chat (#725)
@@ -920,7 +938,7 @@ public final class GatewayRuntime {
                        titled: Set(sessions.filter { $0.title == BotChats.title }.map(\.id)),
                        chat: { [weak self] id, bot in
                            let bot = bot?.isEmpty == true ? nil : bot
-                           return open.first { $0.id == id && (bot == nil || $0.chat.profileName == bot) }?.chat ?? self?.chatForStored(id, of: bot)
+                           return open.first { $0.id == id && (bot == nil || $0.chat.knownBot == bot) }?.chat ?? self?.chatForStored(id, of: bot)
                        })
     }
 
@@ -931,11 +949,12 @@ public final class GatewayRuntime {
         let bot = profile ?? tap.bot
         let now = try await botChats.allow(.delete, id, titles: [title], bot: bot, tap: tap)
         // It can stand open beside the list: what was written in it meanwhile would go with it. Another bot's chat under that id
-        // stays open. Without a name, as from a gateway that has none (""), the id alone says.
+        // stays open. Without a name, as from a gateway that has none (""), the id alone says. One that doesn't know its bot yet may be
+        // this chat: it isn't closed, and what was written in it counts.
         let named = bot.flatMap { $0.isEmpty ? nil : $0 }
-        let open = registry.all.filter { $0 === tap.chat(id, bot) || [id, now].contains($0.storedID) && (named == nil || $0.profileName == named) }
+        let open = registry.all.filter { $0 === tap.chat(id, bot) || [id, now].contains($0.storedID) && (named == nil || $0.knownBot == nil || $0.knownBot == named) }
         guard open.allSatisfy({ $0.sendsBegun <= tap.sends[ObjectIdentifier($0)] ?? 0 }) else { throw BotChats.Refusal.writtenIn }
-        for chat in open { closeChat(chat) }
+        for chat in open where named == nil || chat.knownBot == named { closeChat(chat) }
         try await SessionMutation.deleteAndForget(api, id: now, profile: bot, connection: connection.id)
         if now != id { TranscriptCache.remove(connection: connection.id, storedID: id) }
     }
@@ -961,7 +980,8 @@ public final class GatewayRuntime {
     /// Chat (`BotChats.closing`). The chat says so then, and says why when it stays. One written in or opened again during
     /// that wait stays open, and a page that was left isn't told.
     public func closeChat(_ chat: ChatSession, closed: @escaping @MainActor () -> Void) {
-        let id = chat.storedID, title = chat.title, bot = chat.profileName
+        // "" for one that doesn't know its bot: then any bot's silence counts, and never the picked one's alone.
+        let id = chat.storedID, title = chat.title, bot = chat.knownBot ?? ""
         switch botChats.closing(id, title: title, bot: bot) {
         case .goes:
             closeChat(chat)
@@ -1049,14 +1069,16 @@ public final class GatewayRuntime {
     public internal(set) var sessionAuthority = false
     public private(set) var lastServerRequest: String?
 
-    private func answer(serverRequest req: ServerRequest) async -> JSONValue? {
+    /// Nil sends nothing (`GatewaySocket.answer`).
+    func answer(serverRequest req: ServerRequest) async -> JSONValue? {
         serverRequestsReceived += 1
         lastServerRequest = "\(req.method) · \(Date().formatted(date: .omitted, time: .shortened))"
         if let chat = registry.byRuntime(req.sessionID) ?? registry.byStored(req.sessionID) {
             return await chat.answer(serverRequest: req)
         }
-        // An approval for a session this app has not opened (a cron run, a chat started
-        // elsewhere): refusing it withdraws the prompt, so open the session and show the card.
+        // An approval for a chat this app has not opened (a cron run, a chat started elsewhere): it's opened, to show the card. One that
+        // can't be, as no bot is known to have it, is left alone: the question stays open at the gateway, for any client, and comes with
+        // the chat's next attach (`applyCards`). Nobody is named for it on a guess.
         let stored = req.params["stored_session_id"]?.stringValue ?? req.sessionID
         log.warning("server request \(req.method, privacy: .public) for unopened session \(stored, privacy: .public); opening it")
         if let chat = try? await openChat(storedID: stored, title: nil, profile: req.params["profile"]?.stringValue, waitForResume: true) {

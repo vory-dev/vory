@@ -2263,10 +2263,11 @@ enum ComposerDrafts {
         return t.isEmpty ? nil : t
     }
 
-    /// Words that didn't go, for a chat that may not be open: in front of the draft that's there (#924).
+    /// Words that didn't go, for a chat that may not be open: in front of the draft that's there (#924). A Bot Chat's own draft, also
+    /// when it's under an id it had before.
     static func putBack(_ words: UnsentWords, for storedID: String, on runtime: GatewayRuntime) {
         guard runtime !== over else { return }
-        let k = "composerDraft." + storedID
+        let k = "composerDraft." + runtime.pageID(of: storedID)
         let draft = runtime.isEphemeral ? demo[k] : UserDefaults.standard.string(forKey: k)
         let text = words.back(into: draft ?? "", quote: "").message
         guard !text.isEmpty else { return }

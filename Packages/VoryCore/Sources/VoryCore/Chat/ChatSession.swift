@@ -564,8 +564,11 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// The bot this chat belongs to, fixed when the chat is opened or created: every call
     /// carries it and the header names it. Never the bot selected at the time of a call. A
     /// reconnect that resumed the chat under whichever bot was selected by then made the
-    /// gateway move the chat into that bot's store.
-    public let profile: String?
+    /// gateway move the chat into that bot's store. Set once more at most, before the first attach (`takeItsBot`).
+    public private(set) var profile: String?
+    /// The bot it's known to be of; nil while nobody knows, for one opened when no bot was picked, until its attach says. Chats are
+    /// told apart by this. `profileName` is for showing, and has the picked bot's name then.
+    var knownBot: String? { profile ?? info?.profileName }
 
     public init(runtime: GatewayRuntime, storedID: String?, title: String?, profile: String? = nil) {
         self.runtime = runtime
@@ -797,7 +800,9 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// older one hears what came of the newest, so if that fails the chat isn't attached, and its tries go on.
     /// An attach that worked counts only while the connection its answer came on is up.
     /// A closed or deleted chat isn't attached again, whoever asks (#988). `timeout`: how long the gateway may take.
+    /// The first one waits until it's known whose chat it is, if only the gateway can say (`takeItsBot`).
     private func resumeFromGateway(timeout: Double = 120) async throws {
+        if runtimeID.isEmpty, !closed { try await takeItsBot() }
         guard !closed else { throw CancellationError() }
         let asked = Date()
         let asking = askingForList(at: asked)
@@ -825,6 +830,32 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         // Another attach's rows may still be made, with the word that this live id is over held until then.
         let overAlready = heldEvents.contains { Self.isAbout(runtimeID, $0.event) && $0.event.type == "session.reclaimed" }
         if letGo, timesLetGo == letGoBefore, !overAlready { attachedAgain() }
+    }
+
+    /// Before the first attach: if it's a bot's Bot Chat, it's that bot's, whoever was named where it was opened. Under another bot the
+    /// gateway doesn't refuse: it copies the chat to that one and puts the original away (#991).
+    ///
+    /// A notification, a widget or a link opens a chat without its title and can name a bot that's out of date. Only such a one, and
+    /// one called "Bot Chat", waits for the gateway's first list of this run, `BotChats.limit` at most once the connection is up. If that one
+    /// goes meanwhile, the next is asked too, once: the attach would go out on it, under a name nobody had checked. Any
+    /// other, and one whose list doesn't come, goes on under the name it has. Not on the Watch, which doesn't read that list.
+    private func takeItsBot() async throws {
+        let store = runtime.botChats
+        #if !os(watchOS)
+        // A test that answers the chat's calls itself has a list only if it says so.
+        let asks = gatewayStandIn == nil || store.gateway?.isOpen() == true
+        if asks, !store.isKnown, BotChats.isUntitled(title) || title.localizedCaseInsensitiveContains(BotChats.title) {
+            for _ in 0..<2 {
+                guard !closed else { throw CancellationError() }
+                try await answerReady()
+                if try await store.firstAnswer() { break }
+            }
+        }
+        #endif
+        guard runtimeID.isEmpty, let bot = store.bot(of: storedID, for: profile), bot != profile else { return }
+        profile = bot
+        // What was read of it under the other bot's name, if anything, isn't this chat's.
+        if isResuming, hasOnlyPrefetchedRows { Task { [weak self] in await self?.prefetchFromREST(instead: true) } }
     }
 
     /// The attaches sent so far, each with its number.
@@ -1312,6 +1343,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// The gateway has no such chat, as a try or a message's own attach found: nothing tries it any more, and the banner says so
     /// whoever asked, the Watch too (#988).
     private func foundGone() {
+        runtime.botChats.noteGone(storedID)
         attachGone = true
         reattachGeneration += 1
         reattachTimer?.cancel(); reattachTimer = nil
@@ -1438,7 +1470,10 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
                 // chat, and a send was the first sign it is gone (#422).
                 attachGone = Self.isGone(why)
                 openFailure = attachGone && error is RPCError ? .noSuchChat : OpenFailure(error)
-                if attachGone { banner = Self.goneBanner; bannerIsReconnect = true }
+                if attachGone {
+                    banner = Self.goneBanner; bannerIsReconnect = true
+                    runtime.botChats.noteGone(storedID)
+                }
                 openingFailed()
             }
             isResuming = false
@@ -1455,14 +1490,23 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         }
     }
 
-    private func prefetchFromREST() async {
+    /// The rows that came so, as long as the chat opens.
+    @ObservationIgnored private var prefetchedRowIDs: Set<String> = []
+    /// Whether nothing else is shown: no kept page either.
+    private var hasOnlyPrefetchedRows: Bool { items.allSatisfy { prefetchedRowIDs.contains($0.id) } }
+
+    /// `instead`: in place of the rows that were read under another bot's name (`takeItsBot`).
+    private func prefetchFromREST(instead: Bool = false) async {
+        let bot = profile
         guard let r: JSONValue = try? await runtime.api.get("/api/sessions/\(storedID)/messages",
                                                             query: [URLQueryItem(name: "order", value: "latest"), URLQueryItem(name: "limit", value: "60")],
                                                             profile: profile) else { return }
-        guard isResuming, items.isEmpty else { return }
+        // Its bot became known meanwhile: these are the other's, and the right ones are on their way.
+        guard isResuming, bot == profile, instead ? hasOnlyPrefetchedRows : items.isEmpty else { return }
         let msgs = (r["messages"]?.arrayValue ?? []).compactMap { try? $0.decode(TranscriptMessage.self) }
         items = TranscriptItem.fromHistory(msgs)
         fetchedRowIDs = Set(items.map(\.id))
+        prefetchedRowIDs = fetchedRowIDs
         // They read as a chat that's ready: the line, if its time has come (#985).
         updateShow()
     }
@@ -1683,7 +1727,11 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         // a turn already running went nowhere meanwhile, on a chat just opened (no id yet) or
         // one the gateway gave a new id, and a reply that finished then never ended here.
         if let rid = r["session_id"]?.stringValue, !rid.isEmpty { runtimeID = rid }
-        if let sid = r["stored_session_id"]?.stringValue, !sid.isEmpty { storedID = sid }
+        if let sid = r["stored_session_id"]?.stringValue, !sid.isEmpty {
+            // Asked for under one id, answered with another: both are this chat's.
+            if sid != storedID { runtime.botChats.noteSame(storedID, sid, of: knownBot) }
+            storedID = sid
+        }
         runtime.noteAttachedID()
         // On Hermes's session authority, its execution, revision and this socket's subscription (#666).
         noteAttach(r)
@@ -3393,7 +3441,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         changesAsked += 1
         defer { changesAsked -= 1 }
         do {
-            try await runtime.botChats.allow(.rename, storedID, bot: profile, tap: runtime.chatTap())
+            try await runtime.botChats.allow(.rename, storedID, bot: knownBot ?? "", tap: runtime.chatTap())
             return true
         } catch {
             banner = error.localizedDescription
