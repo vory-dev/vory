@@ -735,12 +735,12 @@ public final class GatewayRuntime {
     /// gateway is asked before anything is resumed: a `session.resume` sent under another bot
     /// does not fail, it makes the gateway move the chat into that bot's store.
     public func openChat(storedID: String, title: String?, profile: String? = nil, waitForResume: Bool = false) async throws -> ChatSession {
-        if let c = registry.byStored(storedID) { return await reopen(c, waitForResume: waitForResume) }
+        if let c = registry.byStored(storedID) { return try await reopen(c, waitForResume: waitForResume) }
         var owner = profile
         if owner == nil || owner!.isEmpty {
             owner = try await ownerProfile(ofStored: storedID)
             // Another open of the same chat may have finished while the gateway was asked.
-            if let c = registry.byStored(storedID) { return await reopen(c, waitForResume: waitForResume) }
+            if let c = registry.byStored(storedID) { return try await reopen(c, waitForResume: waitForResume) }
         }
         let session = ChatSession(runtime: self, storedID: storedID, title: title, profile: owner)
         registry.add(session)
@@ -748,19 +748,33 @@ public final class GatewayRuntime {
         // Voice mode's quick answers are put back if the app died with them on.
         Task { await session.awaitResume(); if session.resumeError == nil { await session.restoreQuickAnswersIfNeeded() } }
         if waitForResume {
-            await session.awaitResume()
-            if let e = session.resumeError { registry.remove(session); throw HermesAPIError.transport(e) }
-        }
+            await opened(session)
+            if let e = session.resumeError { throw HermesAPIError.transport(e) }
+        } else { session.wantedAnyway = true }
         return session
     }
 
     /// An open chat asked for again. One whose attach failed (opened while the socket was
     /// down, which the first connect does not repair) is attached again rather than handed
     /// back as it was: every send to it failed for the rest of the visit.
-    private func reopen(_ c: ChatSession, waitForResume: Bool) async -> ChatSession {
+    private func reopen(_ c: ChatSession, waitForResume: Bool) async throws -> ChatSession {
         if c.resumeError != nil, !c.isResuming { c.beginResume() }
-        if waitForResume { await c.awaitResume() }
+        if waitForResume {
+            if await !opened(c), let e = c.resumeError { throw HermesAPIError.transport(e) }
+        } else { c.wantedAnyway = true }
         return c
+    }
+
+    /// Waits until the chat is open. If that failed, the last who waited takes it out again, unless something still uses it: a
+    /// page asked for it or shows it, or it holds what hasn't gone (#1003). Then it stays, and is tried again like any other
+    /// chat whose opening failed. Whether it's still here.
+    @discardableResult private func opened(_ c: ChatSession) async -> Bool {
+        c.openersWaiting += 1
+        await c.awaitResume()
+        c.openersWaiting -= 1
+        guard c.resumeError != nil, c.openersWaiting == 0, !c.wantedAnyway, !c.isOnScreen, !c.holdsUnsent else { return true }
+        registry.remove(c)
+        return false
     }
 
     /// `cwd`: a folder on the gateway the chat works in, so it belongs to that project.

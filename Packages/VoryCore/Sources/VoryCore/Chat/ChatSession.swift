@@ -1312,6 +1312,17 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     }
     public private(set) var openFailure: OpenFailure?
 
+    /// Who waits for this chat to open (`GatewayRuntime.openChat`), and whether someone who doesn't wait asked for it, as a
+    /// page does. What becomes of it if that fails hangs on both (#1003).
+    @ObservationIgnored var openersWaiting = 0
+    @ObservationIgnored var wantedAnyway = false
+    /// Whether something would be lost with this chat: words or files that haven't gone, a message on its way, or a question of
+    /// the bot's that waits for its answer here (#1003).
+    var holdsUnsent: Bool {
+        !taps.isEmpty || !stagings.isEmpty || !staged.isEmpty || !unsent.isEmpty || setOut != nil || !inlineAnswers.isEmpty
+            || queue.contains { !$0.fromGateway }
+    }
+
     /// Attaches again a chat whose attach failed, as it was opened (`beginResume`); a chat
     /// attached, attaching, or one the gateway does not have is left alone. Whether it did.
     @discardableResult public func retryFailedAttach() -> Bool {
