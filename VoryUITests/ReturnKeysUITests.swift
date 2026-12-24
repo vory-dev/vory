@@ -75,9 +75,20 @@ final class ReturnKeysUITests: XCTestCase {
         XCTAssertTrue(app.focusComposer(timeout: 20).waitForExistence(timeout: 10), "no message bar")
         field.tap()
         pause(0.5)
+        DraftCheck.opened(field, in: app)
+        noteTheEnd()
         XCTAssertEqual(held, "", "the field isn't empty")
         XCTAssertTrue(waitUntil(60) { !self.stop.exists }, "a reply from before was still running after 60 s")
         XCTAssertEqual(queued, 0, "messages wait in the queue already")
+    }
+
+    /// What the field holds at the end, for the next test (`DraftCheck`). The last teardown added runs first, so a test whose
+    /// teardown closes the app asks again after adding that one, and the field is read while the app still runs.
+    private func noteTheEnd() {
+        addTeardownBlock { @MainActor [weak self] in
+            guard let self else { return }
+            DraftCheck.ended(self.app, in: self)
+        }
     }
 
     /// Types `words` and returns what the field then holds.
@@ -94,6 +105,7 @@ final class ReturnKeysUITests: XCTestCase {
     /// The mock's long reply, this test's own, running; stopped again in a teardown.
     private func startReply() {
         addTeardownBlock { @MainActor [weak self] in self?.stopReply() }
+        noteTheEnd()
         let words = type("long 90")
         let send = app.buttons.matching(identifier: "composer.send").firstMatch
         XCTAssertTrue(send.waitForExistence(timeout: 5), "no Send")
@@ -123,12 +135,7 @@ final class ReturnKeysUITests: XCTestCase {
     }
 
     private func clear() {
-        for _ in 0..<6 {
-            let n = held.count
-            if n == 0 { return }
-            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: n))
-        }
-        XCTAssertEqual(held, "", "the field did not empty")
+        XCTAssertTrue(app.emptyComposer(field), "the field did not empty: '\(held)'")
     }
 
     /// The key, pressed once, and what the field holds after it. When nothing changes in 5 s the same key goes once more
@@ -181,6 +188,7 @@ final class ReturnKeysUITests: XCTestCase {
         XCTAssertEqual(queued, 0, "the message was queued as well")
         XCTAssertEqual(held, "", "something was left in the field")
         say("option-idle \(returnSends ? "on" : "off") PASS: sent once, nothing queued, the field empty")
+        DraftCheck.ended(app, in: self)
         app.terminate()
     }
 

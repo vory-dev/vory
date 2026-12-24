@@ -165,15 +165,8 @@ final class SlashMenuUITests: XCTestCase {
         app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", fragment)).firstMatch
     }
 
-    /// Empties the field. Once hardware keys have been sent a quick run of deletes can drop some,
-    /// so it goes round until the field is empty.
     private func clear(_ composer: XCUIElement) {
-        for _ in 0..<6 {
-            let n = (composer.value as? String)?.count ?? 0
-            if n == 0 { return }
-            composer.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: n))
-        }
-        XCTAssertEqual((composer.value as? String) ?? "", "", "the field did not empty")
+        XCTAssertTrue(app.emptyComposer(composer), "the field did not empty: '\((composer.value as? String) ?? "")'")
     }
 
     /// Waits for `id`'s row to be the marked one (Return and Tab take it).

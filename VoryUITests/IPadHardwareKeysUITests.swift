@@ -58,8 +58,8 @@ final class IPadHardwareKeysUITests: XCTestCase {
         return rows.allElementsBoundByIndex.first { $0.exists && $0.isHittable } ?? rows.firstMatch
     }
 
-    /// Opens the chat from the list and returns its field, focused. The list must still be on screen beside the chat:
-    /// the default iPad window is wide, and every key below is pressed with both columns showing.
+    /// Opens the chat from the list and returns its field, focused and empty (`DraftCheck`). The list must still be on screen
+    /// beside the chat: the default iPad window is wide, and every key below is pressed with both columns showing.
     @discardableResult private func openChat() -> XCUIElement {
         row(Self.chat).tap()
         let field = app.focusComposer(timeout: 20)
@@ -68,16 +68,17 @@ final class IPadHardwareKeysUITests: XCTestCase {
                       "the list isn't beside the open chat: the window isn't wide (\(app.windows.firstMatch.frame))")
         field.tap()
         pause(0.5)
+        DraftCheck.opened(field, in: app)
+        // Runs after the teardown that stops a turn and empties the field: the last one added runs first.
+        addTeardownBlock { @MainActor [weak self] in
+            guard let self else { return }
+            DraftCheck.ended(self.app, in: self)
+        }
         return field
     }
 
     private func clear(_ field: XCUIElement) {
-        for _ in 0..<6 {
-            let n = value(field).count
-            if n == 0 { return }
-            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: n))
-        }
-        XCTAssertEqual(value(field), "", "the field did not empty")
+        XCTAssertTrue(app.emptyComposer(field), "the field did not empty: '\(value(field))'")
     }
 
     /// Types `words`, taps Send, and waits for the field to empty. Returns the words as the field held them. The button
@@ -219,7 +220,11 @@ final class IPadHardwareKeysUITests: XCTestCase {
         Self.note("ARROWS Q at \(q), Z at \(z) of \(afterDown.count)")
         XCTAssertGreaterThan(z, q + 1, "Down didn't move the caret down a line")
 
-        // An empty field still recalls, and Down past the newest entry empties it.
+        // An empty field still recalls, and Down past the newest entry empties it. Up first, so that the field is emptied with
+        // the caret in the middle of the words on any iPad (EMPTYFIELD in the log).
+        field.typeKey(XCUIKeyboardKey.upArrow.rawValue, modifierFlags: [])
+        pause(0.5)
+        XCTAssertEqual(value(field), afterDown, "Up replaced the typed message")
         clear(field)
         field.typeKey(XCUIKeyboardKey.upArrow.rawValue, modifierFlags: [])
         XCTAssertTrue(waitUntil(3) { self.value(field) == sent }, "Up in an empty field didn't recall '\(sent)': '\(value(field))'")
