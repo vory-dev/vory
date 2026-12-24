@@ -173,25 +173,24 @@ struct ChatListView: View {
 
     private var runtime: GatewayRuntime? { model.runtime }
 
-    #if os(macOS)
-    /// The list as shown, for stepping through it from the keyboard.
-    private func entries(_ runtime: GatewayRuntime) -> [ListEntry] {
-        let (rows, scheduled) = parts(filtered(searchText.isEmpty ? sessions : searchResults, runtime: runtime))
-        // The scheduled chats first, as drawn, while their section is open (#673).
-        let runs = prefs.scheduledOpen ? scheduled.map(ListEntry.session) : []
+    /// The list's one order, which the drawing, the Mac's keys and the scroll to the top read (`ChatListOrder`). `held`: what
+    /// the list holds with its filters on (`listed`).
+    private func ordered(_ held: [StoredSession], runtime: GatewayRuntime) -> ChatListOrder {
+        let drawn = parts(held)
+        // With the "Group chats" filter on, rooms sit among the chats by recency, as chats.
         let visibleRooms = prefs.groupsOnly
             ? rooms.filter { (prefs.showArchived || !archivedRooms.contains($0.roomId)) && (searchText.isEmpty || $0.name.localizedCaseInsensitiveContains(searchText)) }
             : []
-        if grouped(runtime) {
-            // Top to bottom as drawn: each open project's visible chats, then the group chats.
-            return runs + groups(rows, runtime: runtime).flatMap { g in collapsed.contains(g.id) ? [] : shown(g).map(ListEntry.session) } + visibleRooms.map(ListEntry.room)
-        }
-        return runs + Self.merge(rows, visibleRooms, sort: prefs.sortKey)
+        return ChatListOrder(chats: drawn.chats, scheduled: drawn.scheduled, scheduledOpen: prefs.scheduledOpen,
+                             rooms: visibleRooms, sort: prefs.sortKey,
+                             groups: grouped(runtime) ? groups(drawn.chats, runtime: runtime) : nil,
+                             collapsed: collapsed, shownInFull: shownInFull)
     }
 
-    /// Opens the chat `direction` rows away from the open one (the first when none is open).
+    #if os(macOS)
+    /// Opens the chat `direction` rows away from the open one (the first when none is open), through the rows as drawn.
     private func step(_ direction: Int, runtime: GatewayRuntime) {
-        let list = entries(runtime)
+        let list = ordered(listed, runtime: runtime).entries
         guard !list.isEmpty else { return }
         let current = list.firstIndex { e in
             switch e {
@@ -854,18 +853,13 @@ struct ChatListView: View {
     #endif
 
     @ViewBuilder private func list(_ runtime: GatewayRuntime, held: [StoredSession]) -> some View {
-        let drawn = parts(held)
-        let rows = drawn.chats
-        let scheduled = drawn.scheduled
+        let order = ordered(held, runtime: runtime)
+        let scheduled = order.scheduled
         #if DEBUG
         let _ = Perf.tick("chatlist-body")
         #endif
         ScrollViewReader { proxy in
         List {
-            // With the "Group chats" filter on, rooms sit among the chats by recency, as chats.
-            let visibleRooms = prefs.groupsOnly
-                ? rooms.filter { (prefs.showArchived || !archivedRooms.contains($0.roomId)) && (searchText.isEmpty || $0.name.localizedCaseInsensitiveContains(searchText)) }
-                : []
             #if os(macOS)
             topRows(runtime)
             // The scheduled tasks' chats, above the person's own, in a section of their own (#673).
@@ -885,10 +879,10 @@ struct ChatListView: View {
                 if !scheduled.isEmpty { scheduledSection(scheduled, runtime: runtime) }
             }
             #endif
-            if grouped(runtime) {
-                groupedRows(rows, rooms: visibleRooms, runtime: runtime)
-            } else {
-                let entries = Self.merge(rows, visibleRooms, sort: prefs.sortKey)
+            switch order.content {
+            case .grouped(let groups, let rooms):
+                groupedRows(groups, rooms: rooms, runtime: runtime)
+            case .flat(let entries):
                 if entries.isEmpty && scheduled.isEmpty && !loading && emptyIsKnown {
                     if let waiting = model.needsSignIn {
                         ContentUnavailableView("Sign in to see your chats", systemImage: "person.badge.key",
@@ -982,8 +976,7 @@ struct ChatListView: View {
         .animation(.snappy, value: model.needsSignIn == nil)
         .onChange(of: scrollToTop) { _, _ in
             // The Scheduled section's row when there is one: it stands above the first chat (#673).
-            let first = scheduled.isEmpty ? Self.merge(rows, prefs.groupsOnly ? rooms : [], sort: prefs.sortKey).first?.id ?? rows.first?.id
-                : ScheduledChats.rowID
+            let first = scheduled.isEmpty ? order.entries.first?.id : ScheduledChats.rowID
             if let first { withAnimation(.snappy) { proxy.scrollTo(first, anchor: .top) } }
         }
         }
@@ -1106,22 +1099,16 @@ struct ChatListView: View {
                                       others: prefs.allBots ? store.others : [:], keepEmpty: !filtering)
     }
 
-    /// The first few chats of a project, or all of them once "Show all" was chosen.
-    private func shown(_ g: ChatProjectGroup) -> [StoredSession] {
-        shownInFull.contains(g.id) || g.sessions.count <= ChatProjectGroups.previewCount + 1 ? g.sessions : Array(g.sessions.prefix(ChatProjectGroups.previewCount))
-    }
-
-    @ViewBuilder private func groupedRows(_ rows: [StoredSession], rooms: [Room], runtime: GatewayRuntime) -> some View {
-        ForEach(groups(rows, runtime: runtime)) { g in
-            let folded = collapsed.contains(g.id)
+    @ViewBuilder private func groupedRows(_ groups: [ChatListOrder.Group], rooms: [Room], runtime: GatewayRuntime) -> some View {
+        ForEach(groups) { g in
             if flatGroups {
                 // A row where a section's header was (#697): the header's own room around it, said as a header.
-                projectHeader(g, folded: folded, runtime: runtime, asRow: true)
+                projectHeader(g.project, folded: g.folded, runtime: runtime, asRow: true)
                     .listRowInsets(EdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20))
                     .listRowBackground(Color.clear)
-                projectRows(g, folded: folded, runtime: runtime)
+                projectRows(g, runtime: runtime)
             } else {
-                Section { projectRows(g, folded: folded, runtime: runtime) } header: { projectHeader(g, folded: folded, runtime: runtime, asRow: false) }
+                Section { projectRows(g, runtime: runtime) } header: { projectHeader(g.project, folded: g.folded, runtime: runtime, asRow: false) }
             }
         }
         if !rooms.isEmpty {
@@ -1129,25 +1116,24 @@ struct ChatListView: View {
                 Text("Group chats").font(.footnote).foregroundStyle(.secondary)
                     .accessibilityAddTraits(.isHeader)
                     .listRowBackground(Color.clear)
-                ForEach(rooms.sorted { $0.updatedAt > $1.updatedAt }, id: \.roomId) { roomRow($0, runtime: runtime) }
+                ForEach(rooms, id: \.listRowID) { roomRow($0, runtime: runtime) }
             } else {
-                Section("Group chats") { ForEach(rooms.sorted { $0.updatedAt > $1.updatedAt }, id: \.roomId) { roomRow($0, runtime: runtime) } }
+                Section("Group chats") { ForEach(rooms, id: \.listRowID) { roomRow($0, runtime: runtime) } }
             }
         }
     }
 
     /// A project's chats under its header: the first few, "Show all", or the line that says there are none.
-    @ViewBuilder private func projectRows(_ g: ChatProjectGroup, folded: Bool, runtime: GatewayRuntime) -> some View {
-        if !folded {
-            let visible = shown(g)
-            ForEach(visible, id: \.listRowID) { s in sessionRow(s, runtime: runtime, showProject: false) }
-            if visible.count < g.sessions.count {
+    @ViewBuilder private func projectRows(_ g: ChatListOrder.Group, runtime: GatewayRuntime) -> some View {
+        if !g.folded {
+            ForEach(g.visible, id: \.listRowID) { s in sessionRow(s, runtime: runtime, showProject: false) }
+            if g.visible.count < g.project.sessions.count {
                 Button { withAnimation(.snappy) { _ = shownInFull.insert(g.id) } } label: {
-                    Text("Show all \(g.sessions.count)").font(.subheadline).frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
+                    Text("Show all \(g.project.sessions.count)").font(.subheadline).frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
                 }
                 .buttonStyle(.borderless)
             }
-            if g.sessions.isEmpty {
+            if g.project.sessions.isEmpty {
                 Text("No chats here yet.").font(.subheadline).foregroundStyle(.secondary)
             }
         }
@@ -1747,40 +1733,6 @@ struct ChatListView: View {
             if Task.isCancelled || searchKey != asked { return }
             searchProblem = Self.problemLine(error, searching: true)
             searchAnswered = nil
-        }
-    }
-
-    /// A row of the list: a chat, or a group chat when the filter lets them in.
-    enum ListEntry: Identifiable {
-        case session(StoredSession), room(Room)
-        var id: String { switch self { case .session(let s): return s.listRowID; case .room(let r): return "room:" + r.roomId } }
-        var pinned: Bool { if case .session(let s) = self { return s.pinned ?? false }; return false }
-        var date: Double { switch self { case .session(let s): return s.lastActive ?? 0; case .room(let r): return r.updatedAt } }
-    }
-
-    /// The chats in the order `filtered` chose; group chats join them by recency under the
-    /// Recent order, by name under Title, and after them otherwise. (This used to re-sort
-    /// everything by date, which undid the Title / Bot / Model orders.)
-    private static func merge(_ sessions: [StoredSession], _ rooms: [Room], sort: String = "recent") -> [ListEntry] {
-        let chats = sessions.map(ListEntry.session)
-        guard !rooms.isEmpty else { return chats }
-        switch sort {
-        case "recent":
-            return (chats + rooms.map(ListEntry.room)).sorted { ($0.pinned ? 1 : 0, $0.date) > ($1.pinned ? 1 : 0, $1.date) }
-        case "title":
-            let byName = rooms.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }.map(ListEntry.room)
-            var out: [ListEntry] = [], r = byName.makeIterator(), next = r.next()
-            for c in chats {
-                if case .session(let s) = c {
-                    while let n = next, case .room(let room) = n, !(s.pinned ?? false),
-                          room.name.localizedCaseInsensitiveCompare(s.displayTitle) == .orderedAscending { out.append(n); next = r.next() }
-                }
-                out.append(c)
-            }
-            while let n = next { out.append(n); next = r.next() }
-            return out
-        default:
-            return chats + rooms.sorted { $0.updatedAt > $1.updatedAt }.map(ListEntry.room)
         }
     }
 
