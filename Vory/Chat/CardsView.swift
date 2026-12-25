@@ -21,6 +21,7 @@ struct PendingCardView: View {
             else if let v = card.valuePrompt { ValuePromptCardView(method: card.method, request: v) { value in Task { await chat.respond(card: card, result: ["value": .string(value)]) } } }
             else { Text("Unsupported request \(card.method)").font(.footnote) }
         }
+        .id(card.approval?.requestId ?? card.id)
         .padding(14)
         .background(voiceMode ? Color.black.opacity(VoiceLook.cardFillOpacity) : Color.clear, in: .rect(cornerRadius: 20))
         .glassEffect(.regular, in: .rect(cornerRadius: 20))
