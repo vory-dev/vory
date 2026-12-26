@@ -2093,9 +2093,11 @@ struct InteractivePopEnabler: UIViewControllerRepresentable {
         // content swipe) natively. Leaving edge.delegate and nav.view untouched preserves stock interactive
         // pop and bar morphing. Ensure each stack item carries a stock back button label so VoiceOver and
         // XCUITest announce "Chats" / "Back" instead of "" on the icon-only strip button.
+        // On other iPhones under Apple's tab bar Back already speaks its page's name, and an item of ours makes the
+        // bar empty Back and draw it again after each push. The iPad keeps our item, and the words beside the arrow.
         // Non-Duo iPhones and iPad keep FullScreenPop unchanged.
         if DuoState.shared.isDuo || nav.tabBarController != nil {
-            ensureStockBackLabel(on: nav)
+            if DuoState.shared.isDuo || UIDevice.current.userInterfaceIdiom == .pad { ensureStockBackLabel(on: nav) }
             return
         }
         FullScreenPop.install(on: nav)
