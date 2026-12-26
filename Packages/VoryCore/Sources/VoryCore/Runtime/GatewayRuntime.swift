@@ -289,6 +289,9 @@ public final class GatewayRuntime {
     /// it to the person, as before. Set by the app, never on the watch. Returns the new session,
     /// or nil to fall back to asking.
     public var signInAgain: (@MainActor (GatewayConnection, GatewaySecrets) async -> GatewaySecrets?)?
+    /// For a Bot Chat's page: what its other open chat sent before it was left, and what the gateway didn't take, as far as is known. The words of a
+    /// message, for the reply bar, and the line that says so (#725). For an answer to a card there's the line alone. Set by the app.
+    public var wordsCameBack: (@MainActor (String, ChatSession, String) -> Void)?
     /// The gateway turned the refresh token down and nothing has signed it in since: the
     /// session ended for good. A socket refused while this is false (a 4401 close, a ws-ticket
     /// refused right after a renewal that worked) is not mended by signing in again, so the app
@@ -788,7 +791,49 @@ public final class GatewayRuntime {
     /// The open chat that's meant by this id and this name, for a page to show before it's opened. Two bots can each have a chat under
     /// one id, so it's never another bot's (#1065). Whose a Bot Chat is, the gateway says, whoever is named.
     public func chatMeant(by storedID: String, for bot: String?) -> ChatSession? {
-        registry.byStored(storedID, of: botChats.bot(of: storedID, for: bot) ?? bot)
+        let owner = botChats.bot(of: storedID, for: bot) ?? bot
+        if let owner, botChats.ids(of: owner).contains(storedID), let its = openBotChat(of: owner) { return its }
+        return registry.byStored(storedID, of: owner)
+    }
+
+    // MARK: One Bot Chat, one open chat (#725)
+
+    /// `bot`'s Bot Chat, opened now or open already, for whoever taps on the bot. Nil when it has none, or the gateway keeps none. It never goes
+    /// by a title. Two who ask at once get the same chat.
+    public func botChat(of bot: String) async throws -> ChatSession? {
+        guard let id = try await botChats.id(of: bot) else { return nil }
+        return try await openChat(storedID: id, title: BotChats.title, profile: bot)
+    }
+
+    /// The open chat that is `bot`'s Bot Chat, under any id it has or had. Of two, one that's on screen; and of those the one that holds
+    /// something, or has voice mode on, or else is attached.
+    private func openBotChat(of bot: String) -> ChatSession? {
+        let ids = botChats.ids(of: bot), its = registry.all.filter { ids.contains($0.storedID) && $0.knownBot == bot }
+        func best(_ these: [ChatSession]) -> ChatSession? {
+            these.first { $0.holdsAnything || $0.keepsObserversLive } ?? these.first { !$0.runtimeID.isEmpty } ?? these.first
+        }
+        return best(its.filter(\.isOnScreen)) ?? best(its)
+    }
+
+    /// Two are left when it was opened under two ids, or for two bots, before the store knew better. The spare one goes, without a word to the
+    /// gateway: both can have one live id. It stays while it's on screen or about to be, has voice mode on, is being opened or waited for, or
+    /// holds something, and it's looked at again after each opening of that Bot Chat and as a page of it comes or goes. The other
+    /// hears the gateway from now on, and attaches once more if a spare one stood before it, or one that goes had another live id or stream:
+    /// which of the two is over isn't known here. Not for one that stays behind it, or it would attach with each visit.
+    func keepOneBotChat(of bot: String?) {
+        guard let bot, let one = openBotChat(of: bot) else { return }
+        let ids = botChats.ids(of: bot), spare = registry.all.filter { $0 !== one && ids.contains($0.storedID) && $0.knownBot == bot }
+        guard !spare.isEmpty else { return }
+        let before = registry.all.prefix { $0 !== one }.filter { c in spare.contains { $0 === c } }
+        if !before.isEmpty { registry.putFirst(one) }
+        let going = spare.filter { !$0.isOnScreen && !$0.keepsObserversLive && !$0.isExpected && !$0.isResuming && $0.openersWaiting == 0 && !$0.holdsAnything }
+        for c in going {
+            c.stayed = one
+            registry.remove(c)
+            c.leave()
+        }
+        let elsewhere = going.contains { !$0.runtimeID.isEmpty && ($0.runtimeID != one.runtimeID || $0.stream != one.stream) }
+        if elsewhere || before.contains(where: { !$0.runtimeID.isEmpty }) { one.noteReplayGap() }
     }
 
     /// Whether this bot has a chat under this id, by its row in the bot's own store. The gateway only reads for it: it attaches nothing

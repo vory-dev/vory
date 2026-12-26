@@ -306,7 +306,7 @@ struct ConversationView: View {
                     .onAppear {
                         pageLifecycle.isOnScreen = true
                         // On screen while one of its views is up: its re-attach gets the schedule and the line (#641).
-                        chat.cameOnScreen()
+                        pageLifecycle.show(chat)
                         model.chatAppeared(chat, page: pageID, tab: ownTab, chatsRoute: inChats ? route : nil, isNewChats: hasNewChat)
                         LocalNotifier.clearDelivered(for: chat.storedID)
                         Perf.stamp("notifications: cleared for \(chat.storedID) (chat shown)")
@@ -329,7 +329,8 @@ struct ConversationView: View {
                         #if os(iOS)
                         showBarContextPopover = false
                         #endif
-                        chat.wentOffScreen()
+                        // The page can have got another chat since it was drawn (#725).
+                        let chat = pageLifecycle.hide() ?? chat
                         // Another page still shows this chat (across a fold): it stays on screen, with its edit and its bot.
                         guard !model.chatGone(chat, page: pageID) else { return }
                         // Leaving the chat ends an edit: its words stay as the chat's draft, to send as a new message.
@@ -659,6 +660,8 @@ struct ConversationView: View {
             // The chat keeps the bot it belongs to for as long as it is open, whatever is selected later.
             if let sid = route.storedID, start == nil {
                 chat = try await runtime.openChat(storedID: sid, title: route.title, profile: route.profile)
+                // Two pages can be up at once, each with one of the two. A page that shows its chat keeps it.
+                if let mine = self.chat, mine.resumeError == nil, runtime.chats.contains(where: { $0 === mine }) { chat = mine }
             }
             // A new chat once, when its page first opens. This runs again each time the page comes back into view (Back
             // or a swipe from a Bot Chat opened over it): another new chat then took the place of the one written in,
@@ -673,7 +676,14 @@ struct ConversationView: View {
                 }
                 chat = made
             }
-            if self.chat !== chat { self.chat = chat }
+            if self.chat !== chat {
+                // The page is up, and another open chat has taken the place of the one it came up with (#725).
+                if let chat, let was = pageLifecycle.counted, was !== chat {
+                    pageLifecycle.show(chat)
+                    model.chatAppeared(chat, page: pageID, tab: ownTab, chatsRoute: inChats ? route : nil, isNewChats: hasNewChat)
+                }
+                self.chat = chat
+            }
             // The "Ask in a New Chat" words (#875): they sit in the composer, unsent, ahead of
             // any draft (the route's words are the fresher ones), and they seed once.
             if chat != nil, !seededPrefill, let prefill = route.prefillText, !prefill.isEmpty {
@@ -982,7 +992,7 @@ struct ConversationView: View {
             showBarContextPopover = false
             #endif
             if swap.offScreen != nil, let previous = current {
-                previous.wentOffScreen()
+                pageLifecycle.hide()
                 _ = model.chatGone(previous, page: pageID)
             }
             chat = fresh
@@ -990,7 +1000,7 @@ struct ConversationView: View {
             let kept = start ?? ChatStarts.shared.start(for: route, on: runtime)
             kept.put(fresh)
             start = kept
-            fresh.cameOnScreen()
+            pageLifecycle.show(fresh)
             model.chatAppeared(fresh, page: pageID, tab: ownTab, chatsRoute: inChats ? route : nil, isNewChats: true)
         } catch { loadError = error.localizedDescription }
     }
@@ -1012,12 +1022,18 @@ struct ConversationView: View {
 /// Non-observed reference box tracking screen presence for a `ConversationView` instance without
 /// triggering SwiftUI view invalidations.
 @MainActor
-private final class ConversationPageLifecycle {
+final class ConversationPageLifecycle {
     /// Off screen, the page has its reply bar's draft to take again as it comes up.
     var isOnScreen = false { didSet { if !isOnScreen { barIsCurrent = false } } }
     /// The reply bar is what the person left or wrote: the page has taken the chat's draft since it came up, or something was
     /// written (#924).
     var barIsCurrent = false
+    /// The chat this page counts for while it's up. It can come up before it has the one it keeps (#725).
+    private(set) var counted: ChatSession?
+    /// The new one first: with neither on screen, the new one could be the spare one of two, and go.
+    func show(_ chat: ChatSession) { chat.cameOnScreen(); counted?.wentOffScreen(); counted = chat }
+    /// The chat it counted for until now: what's left to do as the page goes is that one's.
+    @discardableResult func hide() -> ChatSession? { defer { counted = nil }; counted?.wentOffScreen(); return counted }
 }
 
 /// The iPhone Duo vertical strip's transition settlement: the strip declares the context ring only
@@ -2419,6 +2435,13 @@ enum ComposerDrafts {
         let now = load(for: chat) ?? ""
         // Unchanged: they went to another page's draft, and aren't put there twice.
         cameBack[k] = now == written ? nil : (all, written, now)
+    }
+
+    /// Words that another chat of the same bot sent before it was left (`GatewayRuntime.wordsCameBack`): they go into the reply bar here, or the draft
+    /// if no page is up, and the banner says why.
+    static func comeBack(_ message: String, in chat: ChatSession, _ line: String) {
+        chat.putBack(UnsentWords(message))
+        chat.banner = line
     }
 }
 

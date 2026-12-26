@@ -464,6 +464,8 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     @ObservationIgnored private var messagesSent = 0
     /// Closed or deleted (`close`): nothing that still waited is sent. Leaving the chat's page isn't closing.
     @ObservationIgnored private var closed = false
+    /// The bot's other open chat, which stayed when this one was left (`GatewayRuntime.keepOneBotChat`): what comes back late goes there.
+    @ObservationIgnored var stayed: ChatSession?
     public var composerHistory: [String] = []
     public var lastSubmitStatus: String?
     public var stale = false
@@ -1113,19 +1115,25 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// In trouble, and not a chat the gateway no longer has: the runtime's triggers try it.
     var needsReattach: Bool { troubleSince != nil && !attachGone }
     private var socketOpen: Bool { gatewayStandIn != nil || runtime.socketState.isOpen }
+    /// Whether the thread here has all that's in the chat, so that a copy of it can be kept (#725): attached, and nothing missed since. Never on
+    /// the older protocol, where it isn't known whether the gateway sends here what was begun elsewhere.
+    public var isComplete: Bool {
+        subscriptionID != nil && !isResuming && !letGo && !closed && resumeError == nil && troubleSince == nil && gapReattach == nil && snapshotsBuilding == 0
+    }
 
     /// A view of this chat came up. One that comes up while the chat isn't attached gets a try at once, and the
     /// schedule from then. One whose opening failed is opened again instead: the tap that brings it here asks for that too,
     /// and whichever comes second finds it on its way, so the gateway gets one request (#985).
     public func cameOnScreen() {
         screens += 1
+        if screens == 1 { runtime.keepOneBotChat(of: knownBot) }
         if screens == 1, needsReattach, !retryFailedAttach() { reattachNow() }
     }
 
     /// A view of this chat went. Off screen, no more scheduled tries: the runtime's triggers try it once each.
     public func wentOffScreen() {
         screens = max(0, screens - 1)
-        if screens == 0 { reattachTimer?.cancel() }
+        if screens == 0 { reattachTimer?.cancel(); runtime.keepOneBotChat(of: knownBot) }
     }
 
     /// The socket left .open: a chat attached until now has lost its live attach, and waits for the socket. A chat whose
@@ -1433,13 +1441,21 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// Who waits for this chat to open (`GatewayRuntime.openChat`), and whether someone who doesn't wait asked for it, as a
     /// page does. What becomes of it if that fails hangs on both (#1003).
     @ObservationIgnored var openersWaiting = 0
-    @ObservationIgnored var wantedAnyway = false
+    @ObservationIgnored var wantedAnyway = false { didSet { visitsThen = isOnScreen ? -1 : visits } }
+    @ObservationIgnored private var visitsThen = -1
+    /// Asked for by a page that hasn't come up yet (#725). One that asks again while the chat is on screen, as a page does each time it comes
+    /// back, isn't waited for.
+    var isExpected: Bool { wantedAnyway && visits == visitsThen }
     /// Whether something would be lost with this chat: words or files that haven't gone, a message on its way, or a question of
     /// the bot's that waits for its answer here (#1003).
     var holdsUnsent: Bool {
         !taps.isEmpty || !stagings.isEmpty || !staged.isEmpty || !unsent.isEmpty || setOut != nil || !inlineAnswers.isEmpty
             || queue.contains { !$0.fromGateway }
     }
+
+    /// Also what only this one knows, and the chat on the gateway doesn't say: a model that waits for the person's word, a shortening that's
+    /// under way, and what came of something done here, which is said only once (#725).
+    var holdsAnything: Bool { holdsUnsent || pendingModelConfirmation != nil || isShortening || bannerKind == .done }
 
     /// Attaches again a chat whose attach failed, as it was opened (`beginResume`); a chat
     /// attached, attaching, or one the gateway does not have is left alone. Whether it did.
@@ -1534,6 +1550,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
                 openingFailed()
             }
             isResuming = false
+            runtime.keepOneBotChat(of: knownBot)
         }
     }
 
@@ -2239,6 +2256,16 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         return ["invalid_params", "admission_conflict"].contains(answer.reason) || (file && (4015...4019).contains(answer.code))
     }
 
+    /// Whether it's sure that the gateway didn't take a message that failed like this: it says so by a number, and by a reason if it gives one,
+    /// that mean nothing else. 4001 and 4090 stand for several things, so without a reason they say nothing. With any other answer, or none, it may
+    /// have it (#725).
+    private nonisolated static func isRefused(_ error: Error) -> Bool {
+        guard let answer = error as? RPCError, [4001, 4007, 4009, 4090, 4122, 5035, 5070, 5071, 5072, 5122].contains(answer.code) else { return false }
+        guard let why = answer.data?["reason"]?.stringValue else { return ![4001, 4090].contains(answer.code) }
+        return ["invalid_params", "not_found", "permission_denied", "profile_mismatch", "runtime_draining",
+                "MAX_CONCURRENT_SESSIONS", "SESSION_COORDINATION_UNAVAILABLE", "SESSION_NOT_OWNED", "SESSION_OWNER_BUSY"].contains(why)
+    }
+
     /// `why` for whoever sent a message that comes back. The newer gateway refuses with a bare code, which says nothing to a person:
     /// then it's what the app says for that code already, or that the chat isn't connected.
     private nonisolated static func inWords(_ why: String) -> String {
@@ -2605,6 +2632,12 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             return .went
         } catch {
             items.append(TranscriptItem(id: UUID().uuidString, kind: .error(text: error.localizedDescription)))
+            // Left while its message was at the gateway, this one shows nothing any more: the words go to the bot's open chat (#725).
+            if let stayed, !stayed.closed {
+                var line = Self.isRefused(error) ? Self.notSentLine(Self.inWords(error.localizedDescription)) : "Your message may not have been sent. Check the chat before you send it again."
+                if !files.isEmpty { line += (line.hasSuffix(".") ? "" : ".") + " You'll need to add its files again." }
+                runtime.wordsCameBack?(text, stayed, line)
+            }
             // A reply can end before this answer comes. The one that runs now is the next message's then, or another
             // device's, and its end sends what waits.
             guard number == messagesSent else { return .refused }
@@ -3763,17 +3796,24 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         return r
     }
 
-    /// Leaves the chat on the gateway (the chat list's close; `GatewayRuntime.closeChat`). On the session authority's
-    /// wire it detaches this socket's subscription, ending the chat as the old wire's close does ("tui_close", #666);
-    /// a late detach of an old subscription only answers `detached: false`. On the old wire, `session.close`, sent as
-    /// before. Nobody waits on its answer.
-    func close() async {
+    /// This one isn't used any more, whatever becomes of the chat on the gateway: nothing is sent or attached from here.
+    func leave() {
         // What still waits here isn't sent any more (#981).
         closed = true
         giveBackHeld(Self.closedLine)
         // A pick still waiting for the person's answer leaves with the chat, and so do its tries and a replay gap's re-attach.
         cancelModelConfirmation()
         wentAwayForReattach()
+    }
+
+    /// Leaves the chat on the gateway (the chat list's close; `GatewayRuntime.closeChat`). On the session authority's
+    /// wire it detaches this socket's subscription, ending the chat as the old wire's close does ("tui_close", #666);
+    /// a late detach of an old subscription only answers `detached: false`. On the old wire, `session.close`, sent as
+    /// before. Nobody waits on its answer.
+    func close() async {
+        // One that was left isn't the chat's any more: another open one can have its live id (#725).
+        guard !closed else { return }
+        leave()
         if runtime.sessionAuthority {
             guard let subscriptionID else { return }
             _ = try? await rpc("session.detach", ["session_id": .string(runtimeID), "subscription_id": .string(subscriptionID),
@@ -4073,6 +4113,8 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         cardAsOf[card.id] = asOf
         runtime.setAttention(for: self, needed: true)
         activity.update(for: self, attention: true)
+        // Left while the answer was on its way: the card is up in the bot's open chat, which hears that the answer failed, and not what it was.
+        if let stayed, !stayed.closed { runtime.wordsCameBack?("", stayed, "Your answer may not have gone through.") }
     }
 
     private func cancelCard(id: String, reason: String) {

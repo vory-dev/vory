@@ -154,6 +154,25 @@ public final class BotChats {
     /// The id a Bot Chat opens under now, by any it had; nil for any other chat.
     func currentID(of storedID: String) -> String? { rows.first { $0.has(storedID) }?.resolvedID }
 
+    /// All the ids of `bot`'s Bot Chat, those it had too; none where the gateway names none. Not one it's still open about.
+    func ids(of bot: String) -> Set<String> { rows.first { $0.bot == bot }?.ids ?? [] }
+
+    /// The id under which `bot`'s Bot Chat opens now, for a tap on the bot (#725). At once if it's known, be it from before the connection went; if
+    /// something may have changed since, the list is read again behind it. Else the gateway is asked, one read for all who wait and `limit` at most.
+    /// Nil: the bot has none, or the gateway keeps none, which its list doesn't tell apart. Without a connection the last answer counts.
+    /// Throws when no answer came in this run.
+    func id(of bot: String) async throws -> String? {
+        func known() -> String? { rows.first { $0.bot == bot }?.resolvedID }
+        if let id = known() {
+            if answeredAt < epoch { refresh() }
+            return id
+        }
+        if !isKnown { _ = try await firstAnswer() } else if gateway?.isOpen() == true { try? await inTime(Task { try await answer(since: epoch) }) }
+        try Task.checkCancellation()
+        guard isKnown else { throw GatewayRuntime.NoOwner(errorDescription: "The gateway didn't answer. Try again.") }
+        return known()
+    }
+
     func noteStarted(_ storedID: String) { if !storedID.isEmpty { started.insert(storedID) } }
 
     /// An attach of `bot`'s chat that asked for one id was answered with the other. Without a bot it says nothing.

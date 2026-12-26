@@ -40,5 +40,8 @@ public struct ChatRegistry<Chat: ChatIdentity> {
         all.append(chat)
     }
 
+    /// Of two chats under one live id only the first hears the gateway: that's this one from now on.
+    public mutating func putFirst(_ chat: Chat) { remove(chat); all.insert(chat, at: 0) }
+
     public mutating func remove(_ chat: Chat) { all.removeAll { $0 === chat } }
 }

@@ -1104,6 +1104,7 @@ final class AppModel {
         // A session that runs out for good signs in again by itself, after Face ID, when this
         // device remembers the gateway's sign-in; otherwise the person is asked, as before.
         rt.signInAgain = { [weak self] c, s in await self?.rememberedSignIn.signInAgain(c, access: s.access) }
+        rt.wordsCameBack = ComposerDrafts.comeBack
         runtime = rt
         ChatGoals.shared.attach(rt)
         activationError = nil
