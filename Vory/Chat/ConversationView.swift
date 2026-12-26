@@ -1188,7 +1188,7 @@ struct BottomDock: View {
                     // glyph where it was.
                     .padding(.leading, 12)
                     .glassEffect(.regular, in: .rect(cornerRadius: 16))
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
                 if !chat.queue.isEmpty { QueueStrip(chat: chat) }
                 if readOnly {
@@ -1226,8 +1226,8 @@ struct BottomDock: View {
             .padding(.bottom, Self.bottomPadding)
         }
         .animation(.snappy, value: chat.firstCard?.id)
-        .animation(.snappy, value: chat.banner)
         // With Reduce Motion the row only fades: no spring, nothing that moves (#641).
+        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .snappy, value: chat.banner)
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : .snappy, value: chat.reattachShow)
         // VoiceOver hears the banner once when it comes, and once that the chat is back if it had come; the quiet line
         // is read in order, never announced, so a flaky network doesn't chatter (#641).
