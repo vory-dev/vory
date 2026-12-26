@@ -273,6 +273,10 @@ public final class GatewayRuntime {
             },
             get: { [api] path, bot in try await api.get(path, profile: bot) },
             isOpen: { [weak self] in self?.socketState.isOpen == true },
+            version: { [api] in
+                let status: GatewayStatusResponse? = try? await api.get("/api/status")
+                return status?.version
+            },
             active: { [weak self] bot, timeout in
                 guard let socket = self?.socket else { throw SocketError.cancelled }
                 return try await socket.call("session.active_list", params: bot.map { ["profile": .string($0)] } ?? [:], timeout: timeout)

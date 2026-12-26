@@ -241,6 +241,7 @@ struct ChatListView: View {
                 content
                     .navigationDestination(for: ChatRoute.self) { route in ConversationView(route: route, inChats: true).countsChatOnScreen() }
                     .navigationDestination(for: RoomRoute.self) { r in RoomView(room: r.room, initialText: r.initialText).countsChatOnScreen(room: true) }
+                    .navigationDestination(for: BotsView.BotRoute.self) { r in BotDetailView(profile: r.bot, runtime: r.gateway.runtime).pushedPage() }
             }
         }
     }

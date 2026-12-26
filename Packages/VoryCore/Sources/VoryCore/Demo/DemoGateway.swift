@@ -20,7 +20,8 @@ public actor DemoGateway {
     public static var voiceLine: String { DemoContent.voiceLine }
     /// When the demo started: the chats' times count back from here.
     let started: Double
-    let version = "0.21.4"
+    /// New enough for a tap on a bot to open its Bot Chat (`BotChatFloor`).
+    let version = "0.23.4"
 
     // MARK: State
 

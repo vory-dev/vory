@@ -120,7 +120,6 @@ struct BotsView: View {
             // The question is closed with its gateway.
             .onChange(of: deleting.map { $0.runtime !== model.runtime } ?? false) { _, left in if left { deleting = nil } }
             .emptiesStack(stack, withBot: openBot)
-            .navigationDestination(for: BotRoute.self) { r in BotDetailView(profile: r.bot, runtime: r.gateway.runtime).pushedPage() }
             .navigationDestination(for: BotSettingsRoute.self) { r in ProfileCardView(profileName: r.profile, runtime: r.gateway.runtime).untitledPage() }
             .navigationDestination(for: Room.self) { RoomView(room: $0).pushedPage() }
             .navigationDestination(for: ChatRoute.self) { ConversationView(route: $0).pushedPage() }
@@ -626,8 +625,11 @@ struct BotDetailView: View {
     @State private var loaded = false
     @State private var error: String?
     @State private var pendingDelete: StoredSession?
+    /// Read so that the title follows a name given on this device.
+    @AppStorage(BotNames.storageKey) private var namesRaw = ""
 
     var body: some View {
+        let _ = namesRaw
         SettingsList {
             Section {
                 NavigationLink { ProfileCardView(profileName: profile.name, runtime: runtime).pushedPage() } label: {

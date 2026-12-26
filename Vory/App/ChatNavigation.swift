@@ -199,6 +199,7 @@ struct ChatDetailStack<Placeholder: View>: View {
                     RoomView(room: r.room, initialText: r.initialText, inDetailColumn: true).id(r).navigationBarBackButtonHidden(true)
                         .onAppear { settling.wrappedValue = false }
                 }
+                .navigationDestination(for: BotsView.BotRoute.self) { r in BotDetailView(profile: r.bot, runtime: r.gateway.runtime).pushedPage() }
         }
         .id(made)
     }

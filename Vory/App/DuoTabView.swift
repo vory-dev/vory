@@ -495,6 +495,8 @@ struct DuoTabNavigationStack<Content: View>: View {
         if model.isDuo {
             NavigationStack(path: DuoState.shared.pathBinding(for: tab)) {
                 content()
+                    // A bot's page, over a card on the Bots tab or over its Bot Chat in any tab. Chats has it on its own stacks.
+                    .navigationDestination(for: BotsView.BotRoute.self) { r in BotDetailView(profile: r.bot, runtime: r.gateway.runtime).pushedPage() }
                     .navigationDestination(for: DuoState.ComposedChatRoute.self) { composed in
                         ConversationView(route: composed.route).leaves(withBot: composed.route.profile)
                     }
@@ -514,6 +516,7 @@ struct DuoTabNavigationStack<Content: View>: View {
     private var ownStack: some View {
         NavigationStack(path: path ?? $ownPath) {
             content()
+                .navigationDestination(for: BotsView.BotRoute.self) { r in BotDetailView(profile: r.bot, runtime: r.gateway.runtime).pushedPage() }
                 .navigationDestination(for: DuoState.ComposedChatRoute.self) { composed in
                     ConversationView(route: composed.route).leaves(withBot: composed.route.profile).pushedPage()
                 }
@@ -1262,7 +1265,9 @@ struct DuoChatPrincipalHeader: View {
         return chat.runtime.profiles.first { $0.name == chat.profileName }?.label ?? chat.profileName
     }
 
-    private var headline: String { headerShowsTitle ? chat.title : botLabel }
+    /// A Bot Chat has the bot's name alone, at rest and at work, whichever name the setting puts first.
+    private var nameAlone: Bool { chat.isKnownBotChat }
+    private var headline: String { headerShowsTitle && !nameAlone ? chat.title : botLabel }
 
     private var statusLine: String {
         let goal = chat.isRunning ? ChatGoals.shared.goal(for: chat.storedID) : nil
@@ -1296,7 +1301,7 @@ struct DuoChatPrincipalHeader: View {
                             .font(.caption2.weight(.bold))
                             .foregroundStyle(.tertiary)
                     }
-                    if typeSize < .xxxLarge {
+                    if !nameAlone, typeSize < .xxxLarge {
                         Text(statusLine.count > 36 ? String(statusLine.prefix(35)) + "…" : statusLine)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
@@ -1313,14 +1318,14 @@ struct DuoChatPrincipalHeader: View {
             Button(action: onProfile) { Label("Bot info", systemImage: "person.text.rectangle") }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Chat info: \(chat.title), \(chat.subtitle)")
+        .accessibilityLabel(nameAlone ? chat.botChatInfo(bot: botLabel) : "Chat info: \(chat.title), \(chat.subtitle)")
         .accessibilityAddTraits([.isButton, .isHeader])
         .accessibilityAction { open() }
         .accessibilityActions {
             if renames { Button("Rename chat", action: onRename) }
             Button("Bot info", action: onProfile)
         }
-        .accessibilityShowsLargeContentViewer { Label(chat.title, systemImage: "person.text.rectangle") }
+        .accessibilityShowsLargeContentViewer { Label(nameAlone ? "\(botLabel), Bot Chat" : chat.title, systemImage: "person.text.rectangle") }
         .accessibilityIdentifier("chat.titlePill")
     }
 }

@@ -434,6 +434,9 @@ struct ConversationView: View {
                             openingTitle
                         }
                     }
+                    if let page = resolvedChat?.botPage {
+                        ToolbarItem(id: "chat.botPage", placement: .topBarTrailing) { BotPageLink(page: page) }
+                    }
                 }
                 // Upright, the ring is declared from frame 0 beside More, so that trailing set never changes
                 // mid-transition. On the vertical strip it joins only once the push settles (`ringItemDeclared`), and
@@ -454,7 +457,8 @@ struct ConversationView: View {
                         if let activeChat = resolvedChat {
                             ChatMenuItems(chat: activeChat, onProfile: { showProfile = true }, onRename: { renaming = true },
                                           onContext: { showContext = true }, onNewChat: { Task { await newChat() } },
-                                          onClose: { activeChat.runtime.closeChat(activeChat) { dismiss() } })
+                                          onClose: { activeChat.runtime.closeChat(activeChat) { dismiss() } },
+                                          botPage: nonDuoStockChatBar ? nil : activeChat.botPage)
                         } else {
                             Text("Opening chat…")
                         }
@@ -805,6 +809,9 @@ struct ConversationView: View {
                         .padding(.bottom, dockHeight + windowGeometry.keyboardOverlap)
                 }
             }
+            #if os(iOS)
+            .overlay { BotChatOpening(chat: chat).padding(.bottom, dockHeight + windowGeometry.keyboardOverlap) }
+            #endif
             .onChange(of: !chat.isResuming && chat.resumeError == nil, initial: true) { _, up in
                 if up, inChats { model.chatCameUp(route.storedID) }
             }
@@ -1442,7 +1449,9 @@ struct ChatHeader: View {
     private var botLabel: String { _ = namesRaw; return chat.runtime.profiles.first { $0.name == chat.profileName }?.label ?? chat.profileName }
     /// Read here so a shape changed on the bot's card re-seats the face on its pill.
     @AppStorage(BotAvatarStore.storageKey) private var avatarsRaw = ""
-    private var headline: String { headerShowsTitle ? chat.title : botLabel }
+    /// A Bot Chat has the bot's name alone, at rest and at work, whichever name the setting puts first.
+    private var nameAlone: Bool { chat.isKnownBotChat }
+    private var headline: String { headerShowsTitle && !nameAlone ? chat.title : botLabel }
     private var idleLine: String { headerShowsTitle ? chat.subtitle : (chat.title.count > 30 ? String(chat.title.prefix(29)) + "…" : chat.title) }
     /// The pill's second line: while it works, the goal the on-device model wrote, else the step it is on.
     private var statusLine: String {
@@ -1584,8 +1593,9 @@ struct ChatHeader: View {
                 onProfile()
             } label: {
                 // Seated on the pill by its base; while it asks (the "!"), it lifts clear so the
-                // dot does not cover the name.
-                VStack(spacing: chat.botState == .awaitingApproval ? 2 : -(9 + 52 * BotFace.seatDrop(BotAvatarStore.choice(for: chat.profileName, overrides: BotLookMaps.map(avatarsRaw)).spec(hex: "").shape))) {
+                // dot does not cover the name. In a Bot Chat it stays seated: the header has one height, and the
+                // thread under it stands still.
+                VStack(spacing: chat.botState == .awaitingApproval && !nameAlone ? 2 : -(9 + 52 * BotFace.seatDrop(BotAvatarStore.choice(for: chat.profileName, overrides: BotLookMaps.map(avatarsRaw)).spec(hex: "").shape))) {
                     // The bot sits on the pill, its base a few points over the top edge (measured from
                     // the shape, not the frame), like a contact photo in Messages; it springs in from
                     // small on the first appearance.
@@ -1597,24 +1607,33 @@ struct ChatHeader: View {
                         // it; the whole plate, bot included, is one target.
                         .allowsHitTesting(false)
                     VStack(spacing: 1) {
-                        HStack(spacing: 3) {
+                        let name = HStack(spacing: 3) {
                             // Hug the text like Messages does; long titles are shortened in code rather
                             // than letting a max-width frame stretch the pill across the screen.
                             Text(headline.count > 26 ? String(headline.prefix(25)) + "…" : headline).font(.caption.weight(.semibold)).lineLimit(1)
                             Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
                         }
-                        // Shortened in code like the title: a compaction notice runs to a full
-                        // sentence, and the pill would stretch to the edges for it.
-                        // While it works: the goal the on-device model wrote, else the step it is on.
-                        let goal = chat.isRunning ? ChatGoals.shared.goal(for: chat.storedID) : nil
-                        let status = chat.checkingLine ?? (chat.isRunning ? (goal ?? chat.statusLine ?? "Thinking…") : (chat.showsSyncing ? "Syncing…" : idleLine))
-                        Text(status.count > 42 ? String(status.prefix(41)).trimmingCharacters(in: .whitespaces) + "…" : status)
-                            .font(.caption2).lineLimit(1)
-                            .foregroundStyle(.secondary)
-                            .contentTransition(.numericText())
-                            .animation(.snappy, value: chat.statusLine)
-                            .animation(.snappy, value: goal)
-                            .animation(.snappy, value: chat.botState == .awaitingApproval)
+                        if nameAlone {
+                            // As tall as with a second line, the name in the middle.
+                            ZStack {
+                                VStack(spacing: 1) { Text(" ").font(.caption.weight(.semibold)); Text(" ").font(.caption2) }.hidden()
+                                name
+                            }
+                        } else {
+                            name
+                            // Shortened in code like the title: a compaction notice runs to a full
+                            // sentence, and the pill would stretch to the edges for it.
+                            // While it works: the goal the on-device model wrote, else the step it is on.
+                            let goal = chat.isRunning ? ChatGoals.shared.goal(for: chat.storedID) : nil
+                            let status = chat.checkingLine ?? (chat.isRunning ? (goal ?? chat.statusLine ?? "Thinking…") : (chat.showsSyncing ? "Syncing…" : idleLine))
+                            Text(status.count > 42 ? String(status.prefix(41)).trimmingCharacters(in: .whitespaces) + "…" : status)
+                                .font(.caption2).lineLimit(1)
+                                .foregroundStyle(.secondary)
+                                .contentTransition(.numericText())
+                                .animation(.snappy, value: chat.statusLine)
+                                .animation(.snappy, value: goal)
+                                .animation(.snappy, value: chat.botState == .awaitingApproval)
+                        }
                     }
                     .padding(.horizontal, 14).padding(.top, 11).padding(.bottom, 6)
                     // Its full height, but never wider than the room between the circles: with
@@ -1635,7 +1654,7 @@ struct ChatHeader: View {
             .onAppear { withAnimation(.easeOut(duration: 0.25).delay(0.05)) { popped = true } }
             // A long press on the pill offers the rename; a tap opens the card as before.
             .modifier(PillMenu(on: showsActions, renames: !chat.isKnownBotChat, onRename: onRename, onProfile: onProfile))
-            .accessibilityLabel("Chat info: \(chat.title), \(chat.subtitle)")
+            .accessibilityLabel(nameAlone ? chat.botChatInfo(bot: botLabel) : "Chat info: \(chat.title), \(chat.subtitle)")
             // The chat's title, as a navigation bar's is: the rotor's Headings reach the header
             // from anywhere in the thread.
             .accessibilityAddTraits(.isHeader)
@@ -1669,7 +1688,7 @@ struct ChatHeader: View {
             HStack(spacing: 0) {
                 BarContextRingButton(chat: chat, fill: chat.contextFill, isPresented: $showContextPopover)
                 Menu {
-                    ChatMenuItems(chat: chat, onProfile: onProfile, onRename: onRename, onContext: onContext, onNewChat: onNewChat, onClose: onClose)
+                    ChatMenuItems(chat: chat, onProfile: onProfile, onRename: onRename, onContext: onContext, onNewChat: onNewChat, onClose: onClose, botPage: chat.botPage)
                 } label: {
                     Image(systemName: "ellipsis").font(.title3.weight(.semibold))
                         .frame(width: 44, height: 44).contentShape(.rect)
@@ -1691,7 +1710,7 @@ struct ChatHeader: View {
 
     private var headerMoreCircle: some View {
         Menu {
-            ChatMenuItems(chat: chat, onProfile: onProfile, onRename: onRename, onContext: onContext, onNewChat: onNewChat, onClose: onClose)
+            ChatMenuItems(chat: chat, onProfile: onProfile, onRename: onRename, onContext: onContext, onNewChat: onNewChat, onClose: onClose, botPage: chat.botPage)
         } label: {
             Image(systemName: "ellipsis").font(.title3.weight(.semibold))
                 .frame(width: 44, height: 44).glassEffect(.regular.interactive(), in: .circle)
@@ -2051,18 +2070,27 @@ struct ChatMenuItems: View {
     var onContext: () -> Void
     var onNewChat: () -> Void
     var onClose: () -> Void
+    /// The page of a Bot Chat's bot, where the bar has no button for it. A menu outside the chat's stack leaves it out: the
+    /// link would go nowhere.
+    var botPage: BotsView.BotRoute? = nil
 
     var body: some View {
         let _ = Perf.tick("chat-menu-items")
-        // A Bot Chat keeps its name, isn't filed or closed, and New Chat would put another chat in its place unsaid.
+        // A Bot Chat keeps its name, isn't filed or closed, and New Chat would put another chat in its place unsaid. Its bot's card
+        // opens from the name in the bar.
         let botChat = chat.isKnownBotChat
+        #if os(iOS)
+        if let botPage { NavigationLink(value: botPage) { MenuLabel("Bot page", systemImage: "info.circle") } }
+        #endif
         Menu {
             ModelMenuContent(chat: chat)
         } label: { MenuLabel("Model: \(chat.modelName.isEmpty ? "none" : (chat.modelName.split(separator: "/").last.map(String.init) ?? chat.modelName))", systemImage: "cpu") }
         ReasoningEffortMenu(chat: chat)
         Button(action: onContext) { MenuLabel("Context usage\(chat.contextFill.percent.map { " · \($0)%" } ?? "")", systemImage: "gauge.with.dots.needle.33percent") }
-        Button(action: onProfile) { MenuLabel("Bot info", systemImage: "person.text.rectangle") }
-        if !botChat { Button(action: onRename) { MenuLabel("Rename chat", systemImage: "pencil") } }
+        if !botChat {
+            Button(action: onProfile) { MenuLabel("Bot info", systemImage: "person.text.rectangle") }
+            Button(action: onRename) { MenuLabel("Rename chat", systemImage: "pencil") }
+        }
         Button { HandsFreeSession.shared.start(chat: chat) } label: { MenuLabel("Voice mode", systemImage: "waveform.badge.mic") }
         #if os(iOS)
         // The newest finished reply read aloud, as the Mac's Chat menu has it; again stops it.

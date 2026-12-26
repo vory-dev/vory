@@ -251,6 +251,15 @@ struct TranscriptView: View {
         if case .assistant(let t, _, true) = chat.items.last?.kind { return !t.isEmpty }
         return false
     }
+    /// Whether what the bot is working on, when the on-device model has written it, stands here with the step: the Mac has no
+    /// header pill over the thread, and a Bot Chat's bar has the bot's name alone.
+    private var threadSaysGoal: Bool {
+        #if os(macOS)
+        true
+        #else
+        chat.isKnownBotChat && chat.checkingLine == nil
+        #endif
+    }
     /// The tool the bot is running, for the dark typing bubble ("Running terminal…" → "terminal").
     private var typingTool: String? {
         guard chat.botState == .usingTool, let s = chat.statusLine else { return nil }
@@ -296,20 +305,12 @@ struct TranscriptView: View {
                         // slide there drew one bubble over the other.
                     }
                     // Not under a reply whose words are streaming (`lastIsStreamingText`).
-                    if let s = chat.statusLine, chat.isRunning, !lastIsStreamingText {
+                    if let s = chat.footLine(writing: lastIsStreamingText) {
                         HStack(spacing: 8) {
                             // The words beside it say what's under way; on its own the spinner was an element with no
                             // name and a 14-point hit area to the audit.
                             ProgressView().controlSize(.small).accessibilityHidden(true)
-                            #if os(macOS)
-                            // The Mac has no header pill over the thread: what the bot is working
-                            // on, when the on-device model has written it, sits here with the step.
-                            if let goal = ChatGoals.shared.goal(for: chat.storedID) {
-                                Label(goal, systemImage: "sparkles").font(.caption).foregroundStyle(.tint).lineLimit(1)
-                                Text("·").font(.caption).foregroundStyle(.tertiary)
-                            }
-                            #endif
-                            Text(s).font(.caption).foregroundStyle(.secondary).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                            WorkingWords(step: s, goal: threadSaysGoal ? ChatGoals.shared.goal(for: chat.storedID) : nil)
                         }
                         // Clear of the bot column when the pinned working bot sits there.
                         .padding(.leading, showBots ? 38 : 4).padding(.trailing, 4)

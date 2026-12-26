@@ -42,6 +42,9 @@ final class BotChatItemsUITests: XCTestCase {
         app.launchArguments = ["-vory-demo-gateway", url, token, "Workshop", "-companionPromptShown", "YES", "-launchTab", tab,
                                "-restore.openChat", "none", "-colorSchemePreference", "light", "-chats.allBots", "<true/>"]
         app.launch()
+        guard app.windows.firstMatch.waitForExistence(timeout: 20) else { throw nothing("no window") }
+        let size = app.windows.firstMatch.frame.size
+        say("window \(Int(size.width))x\(Int(size.height))")
     }
 
     // MARK: Rows and menus
@@ -122,17 +125,17 @@ final class BotChatItemsUITests: XCTestCase {
 
     // MARK: Tests
 
-    /// The chat's ... menu, the long press on its title, and its bot's card.
+    /// The chat's ... menu, the long press on its title, and its bot's card, which opens from the title in both.
     func testABotChatsOwnMenusLeaveTheItemsOut() throws {
         try launch(tab: "chats")
-        let more = ["Rename chat", "Project:", "New Chat", "Close session"]
+        let more = ["Bot info", "Rename chat", "Project:", "New Chat", "Close session"]
         var inMore: [[String]] = [], onPill: [[String]] = [], onCard: [[String]] = []
         for (title, short) in Self.both {
             try open(title)
             any("chat.more").tap()
-            inMore.append(try menu("the menu (\(short))", sure: "Bot info", more))
+            inMore.append(try menu("the menu (\(short))", sure: "Refresh usage", more))
             shot("menu-\(short)")
-            try closeMenu("Bot info")
+            try closeMenu("Refresh usage")
             any("chat.titlePill").press(forDuration: 0.9)
             onPill.append(try menu("the title's menu (\(short))", sure: "Bot info", ["Rename chat"]))
             shot("title-\(short)")

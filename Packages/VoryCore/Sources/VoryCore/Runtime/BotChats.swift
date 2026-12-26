@@ -84,6 +84,8 @@ public final class BotChats {
         var list: @MainActor (_ timeout: TimeInterval) async throws -> JSONValue
         var get: @MainActor (_ path: String, _ bot: String?) async throws -> JSONValue
         var isOpen: @MainActor () -> Bool
+        /// The version of its Hermes; nil when it doesn't say.
+        var version: @MainActor () async -> String? = { nil }
         /// `session.active_list`: the chats that are live on the gateway. Nil asks for every bot's; the session authority gives one bot's a call.
         var active: @MainActor (_ bot: String?, _ timeout: TimeInterval) async throws -> JSONValue = { _, _ in throw SocketError.notConnected }
     }
@@ -156,6 +158,14 @@ public final class BotChats {
     /// The id a Bot Chat opens under now, by any it had; nil for any other chat.
     func currentID(of storedID: String) -> String? { rows.first { $0.has(storedID) }?.resolvedID }
 
+    /// Whether `bot` has a Bot Chat, as far as is known now.
+    public func hasBotChat(_ bot: String) -> Bool { rows.contains { $0.bot == bot } }
+
+    /// The version of the gateway's Hermes, as it said last; nil until it has. A question that gets no answer takes nothing back.
+    private(set) var hermes: String?
+    /// Whether a tap on a bot opens its Bot Chat on this Hermes (`BotChatFloor`). Nobody waits for the version: until it's
+    /// known it counts as new enough.
+    public var opensAtATap: Bool { BotChatFloor.holds(hermes) }
     /// All the ids of `bot`'s Bot Chat, those it had too; none where the gateway names none. Not one it's still open about.
     func ids(of bot: String) -> Set<String> { rows.first { $0.bot == bot }?.ids ?? [] }
 
@@ -328,6 +338,17 @@ public final class BotChats {
     func noteConnected() {
         forgetAnswer()
         refresh()
+        askVersion()
+    }
+
+    /// Once per connection, as the gateway can have been updated between two. The last answer stands until there's another.
+    private func askVersion() {
+        guard let ask = gateway?.version else { return }
+        let on = connection
+        Task { [weak self] in
+            guard let answer = await ask(), let self, self.connection == on, self.hermes != answer else { return }
+            self.hermes = answer
+        }
     }
 
     /// A read that's out went down with its connection: nobody waits for that.
