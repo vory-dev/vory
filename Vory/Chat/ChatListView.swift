@@ -171,7 +171,6 @@ struct ChatListView: View {
     @State private var pendingDeleteMany = false
     /// Rooms have no archive on the gateway; archived ones are remembered here.
     @State private var pendingRoomDelete: Room?
-    private var archivedRooms: Set<String> { Set(prefs.archivedRoomsRaw.split(separator: ",").map(String.init)) }
     private var filtering: Bool { prefs.filtering }
     /// The bots whose chats the list shows: its own choice, whichever bot is selected.
     private var listedBots: ListedBots { runtime.map { prefs.listed($0) } ?? .nameless }
@@ -192,7 +191,7 @@ struct ChatListView: View {
         let drawn = parts(held)
         // With the "Group chats" filter on, rooms sit among the chats by recency, as chats.
         let visibleRooms = prefs.choices.groupChats
-            ? rooms.filter { (prefs.choices.archived || !archivedRooms.contains($0.roomId)) && (searchText.isEmpty || $0.name.localizedCaseInsensitiveContains(searchText)) }
+            ? rooms.filter { (prefs.choices.archived || !prefs.archivedRooms.contains($0.roomId)) && (searchText.isEmpty || $0.name.localizedCaseInsensitiveContains(searchText)) }
             : []
         return ChatListOrder(chats: drawn.chats, scheduled: drawn.scheduled, scheduledOpen: prefs.scheduledOpen,
                              rooms: visibleRooms, sort: prefs.choices.sort,
@@ -1924,9 +1923,9 @@ struct ChatListView: View {
     }
 
     @ViewBuilder private func roomRow(_ room: Room, runtime: GatewayRuntime) -> some View {
-        let archived = archivedRooms.contains(room.roomId)
+        let archived = prefs.archivedRooms.contains(room.roomId)
         let log = roomLogs[room.roomId] ?? []
-        let summary = summarizer.shown(summarizer.summary(forRoom: room, events: log), title: room.name, preview: Self.lastLine(room, log) ?? "")
+        let summary = summarizer.shown(summarizer.summary(forRoom: room, events: log), title: room.name, preview: Room.lastLine(room, log) ?? "")
                 rowLink(RoomRoute(room: room, initialText: nil), selected: selectedID == ChatNavigation.selectionID(ofRoom: room.roomId)) {
                     HStack(spacing: 12) {
                         HStack(spacing: -12) {
@@ -1942,7 +1941,7 @@ struct ChatListView: View {
                                 SummarySparkle(key: ChatSummarizer.roomKey(room), done: summary != nil)
                             }
                             // The summary, else the last thing said, else who is in it.
-                            Text(summary?.summary ?? Self.lastLine(room, log) ?? room.members.compactMap { $0.displayName ?? $0.handle ?? $0.profile }.joined(separator: ", "))
+                            Text(summary?.summary ?? Room.lastLine(room, log) ?? room.members.compactMap { $0.displayName ?? $0.handle ?? $0.profile }.joined(separator: ", "))
                                 .font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                         }
                     }
@@ -1963,7 +1962,7 @@ struct ChatListView: View {
                 .contextMenu {
                     if !selecting {
                     Button { open(RoomRoute(room: room, initialText: nil)) } label: { Label("Open", systemImage: "bubble.left") }
-                    Button { setArchived(room, !archived) } label: { Label(archived ? "Unarchive" : "Archive", systemImage: "archivebox") }
+                    Button { prefs.setArchived(room, !archived) } label: { Label(archived ? "Unarchive" : "Archive", systemImage: "archivebox") }
                     Divider()
                     Button(role: .destructive) { if roomsAreTheirs { pendingRoomDelete = room } } label: { Label("Delete", systemImage: "trash") }
                     }
@@ -1974,41 +1973,16 @@ struct ChatListView: View {
                     if !selecting { Button(role: .destructive) { if roomsAreTheirs { pendingRoomDelete = room } } label: { Label("Delete", systemImage: "trash") } }
                 }
                 .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                    if !selecting { Button { setArchived(room, !archived) } label: { Label(archived ? "Unarchive" : "Archive", systemImage: "archivebox") }.tint(.orange) }
+                    if !selecting { Button { prefs.setArchived(room, !archived) } label: { Label(archived ? "Unarchive" : "Archive", systemImage: "archivebox") }.tint(.orange) }
                 }
-    }
-
-    /// "You: …" or "Hermes: …" from the last message in a room's log.
-    private static func lastLine(_ room: Room, _ log: [RoomEvent]) -> String? {
-        guard let ev = log.last(where: { $0.kind.hasPrefix("message.") }) else { return nil }
-        // Plain words for a one-line preview: no markdown marks, no line breaks.
-        let text = (ev.payload["text"]?.stringValue ?? ev.payload["content"]?.stringValue ?? "")
-            .replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "").replacingOccurrences(of: "\n", with: " ")
-        guard !text.isEmpty else { return nil }
-        if ev.kind == "message.user" { return "You: \(text)" }
-        let who = ev.payload["member_id"]?.stringValue ?? ev.actor.id
-        let name = room.members.first { $0.memberId == who || $0.handle == who }?.displayName ?? who
-        return "\(name): \(text)"
-    }
-
-    private func setArchived(_ room: Room, _ on: Bool) {
-        var set = archivedRooms
-        if on { set.insert(room.roomId) } else { set.remove(room.roomId) }
-        prefs.archivedRoomsRaw = set.sorted().joined(separator: ",")
     }
 
     private func deleteRoom(_ room: Room) async {
         guard let runtime else { return }
         do {
-            // Gateways name it differently; try the common ones before giving up.
-            var lastError: Error?
-            for method in ["groups.disband", "groups.delete", "groups.close"] {
-                do { _ = try await runtime.rpc(method, ["room_id": .string(room.roomId)]); lastError = nil; break }
-                catch { lastError = error }
-            }
-            if let lastError { throw lastError }
+            try await runtime.disband(room)
             listedRooms.rooms.removeAll { $0.roomId == room.roomId }
-            setArchived(room, false)
+            prefs.setArchived(room, false)
         } catch { errorText = "Could not delete the group chat: \(error.localizedDescription)" }
     }
 
