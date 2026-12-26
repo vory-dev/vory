@@ -1874,6 +1874,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         if let t = info?.title, !t.isEmpty { title = t }
         var keptAttachments: [String: [AttachmentPreview]] = [:]
         for it in items { if case .user(let t, let a) = it.kind, !a.isEmpty { keptAttachments[t] = a } }
+        let shown = items
         items = rows
         toolIndex = [:]
         // A message sent here since is a turn the snapshot cannot know about yet.
@@ -1932,6 +1933,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         // now. Its id kept, the next turn's text went into a row no longer there, and its end
         // added the answer a second time.
         if let id = streamingItemID, !items.contains(where: { $0.id == id }) { streamFlush?.cancel(); streamFlush = nil; streamingItemID = nil; assembler.reset() }
+        if runtime.sessionAuthority { putPending(of: r, from: shown) }
         fetchedRowIDs = Set(items.map(\.id))
         noteGatewaysQueued(r["queued"]?["user"]?.stringValue ?? "")
         items += added
@@ -2603,7 +2605,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         var out = setOutEnded()
         messagesSent += 1
         let number = messagesSent
-        items.append(TranscriptItem(id: UUID().uuidString, kind: .user(text: text, attachments: up.previews)))
+        let inputID = Self.newInputID(); items.append(TranscriptItem(id: inputID, kind: .user(text: text, attachments: up.previews)))
         startedHere = true
         isRunning = true
         statusLine = "Sending…"
@@ -2616,7 +2618,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             // new message, a queued one sent, a spoken turn and Edit & resend each get their own. The legacy handler
             // refuses a key its contract doesn't declare, and declares neither, so that wire's submit stays as it was.
             // Kept, so this chat knows its own prompt when the authority lists it to every viewer (`showOthersPrompts`).
-            if runtime.sessionAuthority { let inputID = Self.newInputID(); sentInputIDs.insert(inputID); params["input_id"] = .string(inputID) }
+            if runtime.sessionAuthority { sentInputIDs.insert(inputID); params["input_id"] = .string(inputID) }
             // The staged pictures, exactly as the authority's admission takes them, and never an empty list. Only that
             // wire stages one, so the legacy submit never carries the key.
             if let attachments = Self.submitAttachments(up.pictures).param { params["attachments"] = attachments }
@@ -4479,6 +4481,29 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         items.append(TranscriptItem(id: UUID().uuidString, kind: .error(text: text)))
     }
 
+    /// The messages that an attach's answer has in `pending` alone, since the bot hasn't written them down yet. The answer's rows take the place of
+    /// those here, so each such message keeps the row it had, or gets one (#1081). Whether it's written down goes by the ids it was sent and taken
+    /// under, which its stored row carries, and not by its words: the same ones can be sent twice in a row. One that's in neither is gone.
+    private func putPending(of r: JSONValue, from shown: [TranscriptItem]) {
+        let stored = Set((r["messages"]?.arrayValue ?? []).flatMap(Self.sentAs))
+        for entry in r["pending"]?.arrayValue ?? [] {
+            guard let admission = entry["admission_id"]?.stringValue, ["queued", "started"].contains(entry["status"]?.stringValue) else { continue }
+            let ids = [admission, entry["input_id"]?.stringValue ?? admission], row = shown.first { ids.contains($0.id) || $0.id == shownAdmissions[admission] }
+            shownAdmissions[admission] = stored.isDisjoint(with: ids) ? row?.id : admission
+            // A stored message was taken for this one by its words and has its row's id (`keepingIDs`). One that names its own ids is another message.
+            // It gets a new id: one made of this row's could be there already, from an earlier attach.
+            if let row, shownAdmissions[admission] == row.id, let i = items.firstIndex(where: { $0.id == row.id }), let n = items[i].rowID, r["messages"]?.arrayValue?.contains(where: { $0["row_id"]?.intValue == n && !Self.sentAs($0).isEmpty }) == true { items[i].id = UUID().uuidString }
+            if let row, shownAdmissions[admission] == row.id, !items.contains(where: { $0.id == row.id }) { items.append(row) }
+            showOthersPrompts([entry])
+        }
+    }
+
+    /// The ids a stored message was sent and taken under: its own, and with several sent as one turn each one's.
+    private nonisolated static func sentAs(_ message: JSONValue) -> [String] {
+        let more = message["display_metadata"]
+        return ([message["message_id"], more?["submission_id"]] + (more?["submission_ids"]?.arrayValue ?? [])).compactMap { $0?.stringValue }
+    }
+
     /// Hermes's session authority lists a session's pending admissions to every viewer in `session.info`, each with its
     /// public `text` and the `input_id` its sender named it by; the claim's `message.start` carries nothing of a person's
     /// prompt. So a prompt another client sent shows here only from that list: once its entry reads `started`, as an
@@ -4486,9 +4511,11 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// chat already shows for the turn (a snapshot's inflight one: the last user row, with no finished reply after it)
     /// is taken as the admission's row. Queued entries wait for their claim, and a steering one (a queued admission in
     /// transfer to the running turn, which reads `started` too) is never shown: it is a steer, not a turn's prompt.
+    /// Neither is what no person wrote, by the entry's own `automation` or its `display_kind` "hidden" (#1081).
     private func showOthersPrompts(_ pending: [JSONValue]) {
         for entry in pending {
             guard entry["status"]?.stringValue == "started", entry["steering"]?.boolValue != true,
+                  entry["automation"]?.boolValue != true, entry["display_kind"]?.stringValue != "hidden",
                   let admission = entry["admission_id"]?.stringValue, !admission.isEmpty,
                   shownAdmissions[admission] == nil, let text = entry["text"]?.stringValue, !text.isEmpty else { continue }
             if let input = entry["input_id"]?.stringValue, sentInputIDs.contains(input) { continue }
