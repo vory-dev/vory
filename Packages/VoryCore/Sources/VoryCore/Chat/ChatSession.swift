@@ -610,7 +610,9 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     public private(set) var profile: String?
     /// The bot it's known to be of; nil while nobody knows, for one opened when no bot was picked, until its attach says. Chats are
     /// told apart by this. `profileName` is for showing, and has the picked bot's name then.
-    var knownBot: String? { profile ?? info?.profileName }
+    /// It counts as it is, also where the gateway's list of bots doesn't have it: "custom" is a home folder with a chat store of its own,
+    /// and never another name for the list's "default" (#1065).
+    public var knownBot: String? { profile ?? info?.profileName }
 
     public init(runtime: GatewayRuntime, storedID: String?, title: String?, profile: String? = nil) {
         self.runtime = runtime
@@ -1466,11 +1468,13 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         openingRun += 1
         let run = openingRun
         resumeTask?.cancel()
-        if items.isEmpty, !runtime.isEphemeral, let cached = TranscriptCache.load(connection: runtime.connection.id, storedID: storedID), !cached.isEmpty {
+        // What's kept goes by the id alone. With another bot's chat open under it, it can be that one's (#1065).
+        let mayKeep = !runtime.isEphemeral && !runtime.registry.all.contains { $0 !== self && $0.storedID == storedID }
+        if items.isEmpty, mayKeep, let cached = TranscriptCache.load(connection: runtime.connection.id, storedID: storedID), !cached.isEmpty {
             items = TranscriptItem.fromHistory(cached)
             fetchedRowIDs = Set(items.map(\.id))
         }
-        if info == nil, cachedModel == nil, !runtime.isEphemeral {
+        if info == nil, cachedModel == nil, mayKeep {
             cachedModel = TranscriptCache.loadInfo(connection: runtime.connection.id, storedID: storedID)?.model
             // No cache and no bots yet (a first launch whose profile load failed and was not
             // asked again): the bot's default model needs the list.

@@ -6,6 +6,8 @@ import Foundation
 public protocol ChatIdentity: AnyObject {
     var runtimeID: String { get }
     var storedID: String { get }
+    /// The bot it belongs to; nil while that isn't known. Two bots can each have a chat under one stored id.
+    var knownBot: String? { get }
 }
 
 /// Open chats, looked up by whichever id the caller has.
@@ -24,9 +26,17 @@ public struct ChatRegistry<Chat: ChatIdentity> {
     /// id, then as a stored one (`answer(serverRequest:)`), so a request with none went to that chat by this lookup.
     public func byStored(_ id: String) -> Chat? { id.isEmpty ? nil : all.first(where: { $0.storedID == id }) }
 
-    /// Registers a chat, replacing any earlier entry for the same stored id.
+    /// `bot`'s chat under this stored id, or one that doesn't know its bot yet. Without a name the only one there is: of two bots'
+    /// chats it can't be said which is meant (#1065).
+    public func byStored(_ id: String, of bot: String?) -> Chat? {
+        let those = id.isEmpty ? [] : all.filter { $0.storedID == id }
+        guard let bot, !bot.isEmpty else { return those.count == 1 ? those[0] : nil }
+        return those.first { $0.knownBot == bot } ?? those.first { $0.knownBot == nil }
+    }
+
+    /// Registers a chat, replacing any earlier entry for the same stored id. Not another bot's: that is a chat of its own (#1065).
     public mutating func add(_ chat: Chat) {
-        all.removeAll { $0.storedID == chat.storedID }
+        all.removeAll { $0.storedID == chat.storedID && ($0.knownBot == chat.knownBot || $0.knownBot == nil || chat.knownBot == nil) }
         all.append(chat)
     }
 

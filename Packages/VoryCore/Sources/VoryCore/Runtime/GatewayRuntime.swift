@@ -744,9 +744,9 @@ public final class GatewayRuntime {
         throw NoOwner()
     }
 
-    /// None of the gateway's bots has the chat.
+    /// None of the gateway's bots has the chat, or, by its words, the gateway didn't say whether one has.
     struct NoOwner: LocalizedError {
-        var errorDescription: String? { "Vory couldn't find which bot this chat belongs to." }
+        var errorDescription: String? = "Vory couldn't find which bot this chat belongs to."
     }
 
     /// The selected bot first (the usual answer), then the rest in the gateway's order.
@@ -785,6 +785,21 @@ public final class GatewayRuntime {
         return registry.all.first { botChats.currentID(of: $0.storedID) == now }?.storedID ?? now
     }
 
+    /// The open chat that's meant by this id and this name, for a page to show before it's opened. Two bots can each have a chat under
+    /// one id, so it's never another bot's (#1065). Whose a Bot Chat is, the gateway says, whoever is named.
+    public func chatMeant(by storedID: String, for bot: String?) -> ChatSession? {
+        registry.byStored(storedID, of: botChats.bot(of: storedID, for: bot) ?? bot)
+    }
+
+    /// Whether this bot has a chat under this id, by its row in the bot's own store. The gateway only reads for it: it attaches nothing
+    /// and copies nothing. Only its own words are a no, for a chat or a bot it doesn't have: a proxy in front of it can say 404 too, and then the
+    /// other bot's chat would be taken for the one that's meant.
+    private func has(_ storedID: String, _ bot: String) async throws -> Bool {
+        do { let _: JSONValue = try await api.get("/api/sessions/\(storedID)", profile: bot); return true }
+        catch HermesAPIError.http(404, let why) where why.lowercased() == "session not found" || why.hasPrefix("Profile '") && why.hasSuffix("' does not exist.") { return false }
+        catch HermesAPIError.http(_, let why) where why != "gateway_not_ready" { throw NoOwner(errorDescription: "Vory couldn't check which bot this chat belongs to. Try again.") }
+    }
+
     /// Opens (or returns) the live chat for a stored session id.
     /// Returns immediately with the cached transcript; the live attach runs behind it
     /// (`ChatSession.isResuming` / `resumeError`). Pass `waitForResume` to keep the old blocking contract.
@@ -793,13 +808,14 @@ public final class GatewayRuntime {
     /// does not fail, it makes the gateway move the chat into that bot's store. A Bot Chat's bot is the one the gateway keeps it
     /// for, whoever is named (#991); if that isn't known yet, the chat takes it before its first attach (`ChatSession.takeItsBot`).
     public func openChat(storedID: String, title: String?, profile: String? = nil, waitForResume: Bool = false) async throws -> ChatSession {
-        if let c = registry.byStored(storedID) { return try await reopen(c, waitForResume: waitForResume) }
         var owner = botChats.bot(of: storedID, for: profile) ?? profile
-        if owner == nil || owner!.isEmpty {
-            owner = try await ownerProfile(ofStored: storedID)
-            // Another open of the same chat may have finished while the gateway was asked.
-            if let c = registry.byStored(storedID) { return try await reopen(c, waitForResume: waitForResume) }
+        if chatMeant(by: storedID, for: owner) == nil {
+            // Another bot's is open under this id. The one named can have one of its own, or the name is out of date (#1065).
+            if registry.byStored(storedID) != nil, botChats.bot(of: storedID) == nil, let bot = owner, !bot.isEmpty, try await !has(storedID, bot) { owner = nil }
+            if owner?.isEmpty != false, chatMeant(by: storedID, for: nil) == nil { owner = try await ownerProfile(ofStored: storedID) }
         }
+        // Looked up only now: another open of the same chat may have finished while the gateway was asked.
+        if let c = chatMeant(by: storedID, for: owner) { return try await reopen(c, waitForResume: waitForResume) }
         let session = ChatSession(runtime: self, storedID: storedID, title: title, profile: owner)
         registry.add(session)
         session.beginResume()

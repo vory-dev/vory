@@ -88,15 +88,16 @@ final class BotPages: URLProtocol {
     let rt: GatewayRuntime, store = BotChatGateway(), host: String, http: ChatHTTP.Log
     var s: BotChats { rt.botChats }
 
-    /// `lines`: what its socket connects to; without it it isn't connected.
-    init(bots: [String] = ["ada", "gizmo"], lines: LostAnswerTests.Lines? = nil) throws {
+    /// `lines`: what its socket connects to; without it it isn't connected. `keeps`: this device keeps its chats' messages. Otherwise it's like the
+    /// demo's, of which nothing is kept.
+    init(bots: [String] = ["ada", "gizmo"], lines: LostAnswerTests.Lines? = nil, keeps: Bool = false) throws {
         host = "h-\(UUID().uuidString.lowercased()).example.test"
         http = ChatHTTP.log(host)
         let transport = GatewayTransport(makeHTTPSession: {
             let c = URLSessionConfiguration.ephemeral
-            c.protocolClasses = [BotPages.self, ChatHTTP.self]
+            c.protocolClasses = [BotRows.self, BotPages.self, ChatHTTP.self]
             return URLSession(configuration: c)
-        }, makeFramePipe: { request, session in lines?.make() ?? GatewayTransport.network.makeFramePipe(request, session) }, isInProcess: true)
+        }, makeFramePipe: { request, session in lines?.make() ?? GatewayTransport.network.makeFramePipe(request, session) }, isInProcess: !keeps)
         let connection = GatewayConnection(name: "unit", gateway: try GatewayURL.normalize("https://\(host)"), authMode: .sessionToken)
         let defaults = try #require(UserDefaults(suiteName: "dev.vory.tests.rightbot." + UUID().uuidString))
         rt = GatewayRuntime(connection: connection, store: ConnectionStore(defaults: defaults, connections: []), transport: transport)

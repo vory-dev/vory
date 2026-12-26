@@ -234,7 +234,7 @@ struct ConversationView: View {
     private var resolvedChat: ChatSession? {
         if let chat { return chat }
         if let kept = start ?? ChatStarts.shared.kept(for: route) { return kept.chat(on: model.runtime) }
-        return route.storedID.flatMap { model.runtime?.chatForStored($0) }
+        return route.storedID.flatMap { model.runtime?.chatMeant(by: $0, for: route.profile) }
     }
 
     /// Whether `/new` typed in `posted` is for this page to pass on: the page shows that chat, and is on screen on the tab

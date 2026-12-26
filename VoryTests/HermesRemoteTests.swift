@@ -482,7 +482,8 @@ final class MockURLProtocol: URLProtocol {
 private final class StubChat: ChatIdentity {
     var runtimeID: String
     var storedID: String
-    init(runtimeID: String, storedID: String) { self.runtimeID = runtimeID; self.storedID = storedID }
+    let knownBot: String?
+    init(runtimeID: String, storedID: String, knownBot: String? = nil) { (self.runtimeID, self.storedID, self.knownBot) = (runtimeID, storedID, knownBot) }
 }
 
 @MainActor
@@ -508,6 +509,16 @@ private final class StubChat: ChatIdentity {
         #expect(reg.byStored("S") === b)
         reg.remove(b)
         #expect(reg.all.isEmpty)
+    }
+
+    /// Two bots can each have a chat under one stored id: the one doesn't take the other's place (#1065).
+    @Test func addKeepsAnotherBotsChat() {
+        var reg = ChatRegistry<StubChat>()
+        let ada = StubChat(runtimeID: "rt-1", storedID: "S", knownBot: "ada"), gizmo = StubChat(runtimeID: "rt-2", storedID: "S", knownBot: "gizmo")
+        reg.add(ada); reg.add(gizmo)
+        #expect(reg.all.map(\.runtimeID) == ["rt-1", "rt-2"])
+        reg.add(StubChat(runtimeID: "rt-3", storedID: "S", knownBot: "ada"))
+        #expect(reg.all.map(\.runtimeID) == ["rt-2", "rt-3"])
     }
 
     /// A session-less refresh must not be swallowed by a chat awaiting attach.
