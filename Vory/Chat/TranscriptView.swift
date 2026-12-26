@@ -1126,7 +1126,7 @@ extension TranscriptView {
             // Eased, not snapped: a tap that moved a little on its way in nudged the thread,
             // and the two snaps back read as a jump (2026-10-12, "opening a chat and
             // moving my finger a bit").
-            if metrics.distanceFromBottom < -8 || metrics.distanceFromBottom > 8 { withAnimation(.easeOut(duration: 0.25)) { scrollPosition.scrollTo(edge: .bottom) } }
+            if metrics.landsAtItsEnd { withAnimation(.easeOut(duration: 0.25)) { scrollPosition.scrollTo(edge: .bottom) } }
         }
     }
 
@@ -2126,6 +2126,15 @@ final class ScrollMetrics {
     var lastFromTop: CGFloat = .nan
     var userScrolling = false
     var distanceFromBottom: CGFloat = 0
+    /// Whether a look after an opening moves the thread, never from a reader. By UIKit's figures: SwiftUI can leave out insets that come after the first layout.
+    @MainActor var landsAtItsEnd: Bool {
+        #if os(iOS)
+        let distance = scrollView.map { $0.contentSize.height + $0.adjustedContentInset.bottom - $0.bounds.height - $0.contentOffset.y } ?? distanceFromBottom
+        #else
+        let distance = distanceFromBottom
+        #endif
+        return stickToBottom && !userScrolling && abs(distance) > 8
+    }
     /// How far from the end the thread was when the current touch began.
     var touchStartDistance: CGFloat = 0
     var offsetY: CGFloat = 0
