@@ -824,6 +824,8 @@ struct RoomView: View {
                 .readingColumn(ChatStyle.readingColumn)
             }
             .overlay {
+                // A long log takes a while (#1073).
+                if shown.isEmpty, !loaded, error == nil { ProgressView().accessibilityIdentifier("group.loading") }
                 // Nothing said yet: the bots in the room, the way a new chat shows its bot.
                 if shown.isEmpty, loaded, error == nil {
                     VStack(spacing: 12) {
@@ -903,15 +905,35 @@ struct RoomView: View {
 
     private func load() async {
         guard let rt = model.runtime else { return }
-        do {
-            let r: GroupsLogResult = try await rt.rpc("groups.log", ["room_id": .string(room.roomId), "since_seq": .number(Double(cursor)), "limit": 200]).decode()
-            let changed = cursor == 0 || !r.events.isEmpty
-            if cursor == 0 { events = r.events } else { events.append(contentsOf: r.events) }
-            if changed { activity = GroupActivity.read(members: room.members, events: events) }
-            cursor = r.latestSeq
-            loaded = true
-        } catch { self.error = error.localizedDescription }
+        let read = await Self.readOn(from: cursor) {
+            try await rt.rpc("groups.log", ["room_id": .string(room.roomId), "since_seq": .number(Double($0)), "limit": 200]).decode()
+        }
+        // Another gateway came in use meanwhile: its group isn't this one.
+        guard model.runtime === rt else { return }
+        let all = Self.joined(events, read.events)
+        if cursor == 0 || all.count > events.count { (events, activity) = (all, GroupActivity.read(members: room.members, events: all)) }
+        cursor = max(cursor, read.cursor)
+        if let e = read.error { error = e.localizedDescription } else { loaded = true }
     }
+
+    /// The group's log after `start`, page by page until the gateway has no more (#1073): it answers with the oldest events
+    /// first. What came before a failure counts, and an answer that doesn't move on ends it.
+    static func readOn(from start: Int, page: (Int) async throws -> GroupsLogResult) async -> (events: [RoomEvent], cursor: Int, error: (any Error)?) {
+        var events: [RoomEvent] = [], cursor = start
+        while true {
+            do {
+                let r = try await page(cursor)
+                events += r.events
+                // Without its numbers an answer ends it, and the next poll goes on after the last event.
+                let at = r.cursor ?? r.events.last?.seq ?? cursor, more = r.hasMore == true && at > cursor
+                cursor = max(cursor, at)
+                if !more { return (events, cursor, nil) }
+            } catch { return (events, cursor, error) }
+        }
+    }
+
+    /// The poll and a send can read at the same time: each event once.
+    static func joined(_ held: [RoomEvent], _ new: [RoomEvent]) -> [RoomEvent] { held + new.filter { $0.seq > held.last?.seq ?? 0 } }
 
     /// Quick while someone is typing or a send is fresh (replies land within seconds), lazy
     /// otherwise.
