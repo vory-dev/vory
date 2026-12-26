@@ -820,7 +820,18 @@ public final class GatewayRuntime {
     }
 
     /// Asks the gateway once which bots work or wait in their Bot Chats, for the list of bots in front (`BotChats.isWorking`, `needsYou`).
-    public func askWhoWorks() async { await botChats.askWhoWorks(each: sessionAuthority) { self.openBotChat(of: $0)?.isHeard == true } }
+    /// Whoever waits is asked about again from then on, also once the list is out of view, so that a badge doesn't stand for long after somebody
+    /// answered elsewhere. Not while the app is away or the connection down, and at most a round a minute.
+    public func askWhoWorks(onlyWaiting: Bool = false) async {
+        await botChats.askWhoWorks(each: sessionAuthority, onlyWaiting: onlyWaiting) { self.openBotChat(of: $0)?.isHeard == true }
+        guard botChats.clock == nil, botChats.asksAgain != nil else { return }
+        botChats.clock = Task { [weak self, tick = botChats.tick] in
+            while (try? await Task.sleep(for: tick)) != nil, let self, !stopped, let at = botChats.asksAgain {
+                if at <= .now, !isAway, botChats.gateway?.isOpen() == true { await askWhoWorks(onlyWaiting: true) }
+            }
+            self?.botChats.clock = nil
+        }
+    }
 
     /// Two are left when it was opened under two ids, or for two bots, before the store knew better. The spare one goes, without a word to the
     /// gateway: both can have one live id. It stays while it's on screen or about to be, has voice mode on, is being opened or waited for, or

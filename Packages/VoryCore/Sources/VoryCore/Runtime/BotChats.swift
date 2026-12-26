@@ -267,6 +267,11 @@ public final class BotChats {
     @ObservationIgnored private var askedIn: [String: Int] = [:]
     @ObservationIgnored private var openIn: [String: Int] = [:]
     @ObservationIgnored private var isAsking = false
+    /// The runtime's clock for whoever waits while the list is out of view, how often it looks, and when the last round went out, at which `epoch`.
+    @ObservationIgnored var clock: Task<Void, Never>?
+    @ObservationIgnored var tick = Duration.seconds(15)
+    @ObservationIgnored var askedAt = ContinuousClock.Instant.now
+    @ObservationIgnored var askedFor = 0
 
     /// Whether it's at work. For 30 s after the answer that said so: one that isn't true any more is worse than none.
     public func isWorking(_ bot: String, at now: ContinuousClock.Instant = .now) -> Bool { doing[bot].map { !$0.waits && now - $0.since < .seconds(30) } ?? false }
@@ -275,19 +280,24 @@ public final class BotChats {
     /// When the first of those at work is no longer said to be, without another answer; nil if none is.
     public var workingUntil: ContinuousClock.Instant? { doing.filter { isWorking($0.key) }.map { $0.value.since + .seconds(30) }.min() }
 
+    /// When whoever waits is asked about again without the list: a minute after the last round if the chats may have changed since it went out,
+    /// else five: 4 looks of the clock, or 20. nil if nobody waits.
+    var asksAgain: ContinuousClock.Instant? { doing.values.contains(where: \.waits) ? askedAt + tick * (askedFor == epoch ? 20 : 4) : nil }
+
     /// `bot`'s Bot Chat is attached here now. What was said of it before, or was asked before, doesn't come back once it's closed.
     func noteOpen(_ bot: String) { openIn[bot] = round; if doing[bot] != nil { doing[bot] = nil } }
 
-    /// One round, for the list in front; `load()` goes first, as its times tell whom to ask. `each`: a call covers one bot. Five are asked then: who
+    /// One round, for the list in front; `load()` goes first, as its times tell whom to ask. `onlyWaiting`: whoever waits, for the clock. That's
+    /// for the calls: an answer for all bots counts for all. `each`: a call covers one bot. Five are asked then: who
     /// was asked longest ago first, and of those whoever worked or waited, or was active within two minutes of the newest one. One that isn't
     /// asked keeps what was said of it, and so does one whose call fails.
-    func askWhoWorks(each: Bool, isOpenHere: (String) -> Bool) async {
+    func askWhoWorks(each: Bool, onlyWaiting: Bool = false, isOpenHere: (String) -> Bool) async {
         guard let gateway, !isAsking else { return }
-        (isAsking, round) = (true, round + 1)
+        (isAsking, round, askedAt, askedFor) = (true, round + 1, .now, epoch)
         defer { isAsking = false }
         let on = connection, now = round, open = Set(rows.map(\.bot).filter(isOpenHere)), newest = lastSaid.values.compactMap(\.at).max() ?? .distantPast
         for bot in doing.keys where open.contains(bot) || !rows.contains(where: { $0.bot == bot }) { doing[bot] = nil }
-        let due = rows.map(\.bot).filter { bot in !open.contains(bot) && (doing[bot] != nil || lastActive(of: bot).map { newest.timeIntervalSince($0) <= 120 } ?? false) }
+        let due = rows.map(\.bot).filter { bot in !open.contains(bot) && (onlyWaiting ? needsYou(bot) : doing[bot] != nil || lastActive(of: bot).map { newest.timeIntervalSince($0) <= 120 } ?? false) }
             .sorted { (askedIn[$0] ?? 0, doing[$0] == nil ? 1 : 0) < (askedIn[$1] ?? 0, doing[$1] == nil ? 1 : 0) }
         for bot in each ? due.prefix(5).map(Optional.some) : [nil] {
             if let bot { askedIn[bot] = now }
