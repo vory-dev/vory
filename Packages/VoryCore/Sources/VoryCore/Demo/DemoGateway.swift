@@ -264,9 +264,9 @@ extension DemoGateway {
         case "profiles.list":
             return .success(["profiles": DemoContent.bots.map { b -> [String: Any] in
                 var r: [String: Any] = ["name": b.name, "is_default": b.name == "default"]
-                if b.name == "gizmo" {
+                if b.name == "gizmo", let chat = stored.first(where: { $0.id == DemoContent.botChatID }) {
                     r["canonical_session"] = ["id": DemoContent.botChatID, "resolved_id": DemoContent.botChatID, "title": "Bot Chat",
-                                              "message_count": messageCount(DemoContent.botChatID)]
+                                              "message_count": messageCount(DemoContent.botChatID), "preview": chat.preview, "last_active": chat.lastActive]
                 }
                 return r
             }])

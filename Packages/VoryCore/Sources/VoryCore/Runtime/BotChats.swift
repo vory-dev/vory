@@ -192,6 +192,69 @@ public final class BotChats {
         refresh()
     }
 
+    // MARK: The last words and the time, for the list of bots (#725)
+
+    /// What was said last in a bot's Bot Chat, and when the bot last did something there. Apart from `rows`, which every row of the chat list
+    /// looks at.
+    public struct LastSaid: Codable, Equatable, Sendable {
+        /// The id the chat goes under in the answer that had them.
+        public var chat: String
+        /// Ready to show (`readable`); nil for none.
+        public var words: String?
+        public var at: Date?
+    }
+    /// By bot, as the answer that stands has them; before the first one, as they were remembered.
+    public private(set) var lastSaid: [String: LastSaid] = [:]
+    /// How many lists were begun in this run, and the number of the one that stands. That one was asked for after a given moment if its number is
+    /// higher than `listsAsked` was then.
+    @ObservationIgnored public private(set) var listsAsked = 0
+    public private(set) var listAnswered = 0
+
+    public func lastWords(of bot: String) -> String? { lastSaid[bot]?.words }
+    public func lastActive(of bot: String) -> Date? { lastSaid[bot]?.at }
+
+    /// Puts back what an earlier run had last, until the gateway answers. It says nothing of which chats are Bot Chats; the first answer tells what
+    /// became of each, as of one it named earlier in this run (`read`).
+    public func recall(_ kept: [String: LastSaid]) { if listAnswered == 0 { lastSaid = kept } }
+
+    /// For the list in front: reads it now. One read for all who ask meanwhile; a failure leaves what's known.
+    public func load() async throws {
+        if reading == nil { noteChange() }
+        try await inTime(Task { try await answer(since: epoch) })
+    }
+
+    /// One that's named without words or time keeps those it had, if it's the same chat.
+    private func takeLast(_ answer: JSONValue) {
+        var new: [String: LastSaid] = [:]
+        for row in rows {
+            let chat = answer["profiles"]?.arrayValue?.first { $0["name"]?.stringValue == row.bot }?["canonical_session"]
+            let was = lastSaid[row.bot].flatMap { row.has($0.chat) ? $0 : nil }
+            new[row.bot] = LastSaid(chat: row.resolvedID, words: chat?["preview"]?.stringValue.map(Self.readable) ?? was?.words,
+                                    at: chat?["last_active"]?.doubleValue.map { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil } ?? was?.at)
+        }
+        if lastSaid != new { lastSaid = new }
+    }
+
+    /// The beginnings of what a gateway writes into a chat for the model, beside its notes (`InjectedNote`): a summary, raw data, a file's
+    /// contents. And of another bot's message whose header is cut off.
+    private nonisolated static let forTheModel = ["\0json:", "[CONTEXT", "[PRIOR CONTEXT", "[Runtime note:", "[The user ", "Message from 🤖"]
+
+    /// The first words of a message in one line, as the list of bots shows them, or nil where they aren't meant for people. The gateway's own list
+    /// cuts them at 80 characters, so that's done here too: a row reads the same whoever the words come from.
+    public nonisolated static func readable(_ words: String) -> String? {
+        var line = words.prefix(1000).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        if line.count > 83 { line = line.prefix(80) + "..." }
+        line = AgentMessage.parse(line)?.body ?? line
+        // A picture leaves a mark at its place, and for the model its path behind the words or a description in front of them.
+        let bare = line.replacing(/\[screenshot[^\]]*\]?|\[User attached image:[^\]]*\]?|\[Image attached.*$|^\[The user (?:sent|attached) an image.*$/, with: "").trimmingCharacters(in: .whitespaces)
+        guard InjectedNote.parse(bare) == nil, !forTheModel.contains(where: bare.hasPrefix) else { return nil }
+        let said = MarkdownTable.plain(MediaScan.textWithoutMedia(bare).replacing(/^(?:#{1,6}|>|[-*+])\s/, with: "")).replacing(/\*\*|`+/, with: "").trimmingCharacters(in: .whitespaces)
+        let none = said.isEmpty || said == "..."
+        guard bare != line else { return none ? nil : said }
+        // What the gateway writes for a picture that came without words.
+        return none || said == "What do you see in this image?" ? "Photo" : "Photo: " + said
+    }
+
     // MARK: Reading
 
     /// The chats may have changed since the answer that stands: the gateway said so, or couldn't have.
@@ -266,6 +329,7 @@ public final class BotChats {
 
     private func begin() -> (epoch: Int, work: Task<Void, Error>) {
         let at = epoch, on = connection
+        listsAsked += 1
         let work = Task { @MainActor [weak self] in
             defer { if self?.connection == on { self?.reading = nil } }
             guard let self, let gateway = self.gateway else { throw Refusal.unchecked }
@@ -273,10 +337,16 @@ public final class BotChats {
             let call = Task { try await gateway.list(limit) }
             do {
                 let answer = try await self.inTime(call)
-                if self.connection == on { self.take(self.read(answer), askedAt: at) }
+                if self.connection == on {
+                    self.take(self.read(answer), askedAt: at)
+                    self.takeLast(answer)
+                    self.listAnswered = self.listsAsked
+                }
             } catch let e as RPCError where e.code == RPCError.methodNotFound && self.connection == on {
                 self.unsupported = true
                 self.take(([], [], [:]), askedAt: at)
+                self.takeLast(.null)
+                self.listAnswered = self.listsAsked
             } catch {
                 call.cancel()
                 throw error
@@ -352,12 +422,14 @@ public final class BotChats {
         let bots = answer["profiles"]?.arrayValue ?? []
         if bots.contains(where: { $0["canonical_session"] != nil }) { hasNamed = true }
         let names = Set(bots.compactMap { $0["name"]?.stringValue })
+        // One that was remembered counts only here, where the first answer names the bot's chat: the same, a later part of it, or another.
+        let known = listAnswered == 0 ? lastSaid.map { Row(bot: $0.key, id: $0.value.chat, resolvedID: $0.value.chat) } : rows
         var found: [Row] = [], before = formers.filter { names.contains($0.bot) }, silent: [String: Silence] = [:]
         for bot in bots {
             guard let name = bot["name"]?.stringValue else { continue }
-            if let row = Self.row(of: bot, name: name, among: names, after: rows) {
+            if let row = Self.row(of: bot, name: name, among: names, after: known) {
                 found.append(row)
-                if let was = rows.first(where: { $0.bot == name }), was.ids.isDisjoint(with: row.ids) {
+                if let was = known.first(where: { $0.bot == name }), was.ids.isDisjoint(with: row.ids) {
                     before.append(Former(bot: name, ids: was.ids, last: was.resolvedID))
                 }
                 continue
