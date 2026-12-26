@@ -1831,7 +1831,8 @@ struct ChatListView: View {
     /// the row: 4 pt in on the left, 3 at the top and bottom, flush on the right, its line still drawn.
     private func rowBackground(selected: Bool) -> AnyView? {
         if closedStrip { return AnyView(Color.clear) }
-        if isOpenRow(selected) { return AnyView(Color(.secondarySystemGroupedBackground).overlay(Color.accentColor.opacity(0.16))) }
+        // The tint reaches past a safe area by itself, the gray only when told: a Duo held as a book has one at its fold.
+        if isOpenRow(selected) { return AnyView(Color(.secondarySystemGroupedBackground).ignoresSafeArea(edges: .horizontal).overlay(Color.accentColor.opacity(0.16))) }
         return nil
     }
     #endif
