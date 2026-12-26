@@ -121,6 +121,10 @@ public final class BotChats {
         return isKnown ? false : nil
     }
 
+    /// Whether the chat that `bot` has under this id is its Bot Chat, as far as is known now. Two bots can each have a chat under one id. Nil
+    /// for `bot`: nobody knows whose it is, and any bot's counts.
+    public func isBotChat(_ storedID: String, of bot: String?) -> Bool { self.bot(of: storedID, for: bot).map { bot == nil || $0 == bot } ?? false }
+
     /// Whose Bot Chat this is, by the bot's name on the gateway; nil for any other chat. Two bots can each have one under this id. Then it's
     /// that of `named`, the bot it was opened or tapped for, if that's one of them, else the first one's in the list. One still in doubt
     /// counts only where the list names none.

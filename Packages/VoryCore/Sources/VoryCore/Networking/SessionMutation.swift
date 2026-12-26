@@ -67,6 +67,8 @@ public enum SessionMutation {
     }
 
     public static func refusal(_ error: Error) -> Refusal? {
+        // Over the socket the reason is the error's own.
+        if let e = error as? RPCError { return Refusal(rawValue: e.reason) }
         guard let e = error as? HermesAPIError, case .http(_, let detail) = e else { return nil }
         if let r = Refusal(rawValue: detail) { return r }
         // The upgrade refusal carries a sentence after its code.

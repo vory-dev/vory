@@ -1093,9 +1093,14 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
 
     /// The commands the app does itself, with no need of the chat.
     private nonisolated static let appsOwnCommands: Set<String> = ["approve", "deny", "stop", "new", "reset", "clear", "help", "commands"]
-    private nonisolated static func isAppsOwn(_ command: String) -> Bool {
-        appsOwnCommands.contains(command.dropFirst().split(separator: " ", maxSplits: 1).first.map { $0.lowercased() } ?? "")
+    /// In a Bot Chat, `/new` and `/reset` are the gateway's to do (`dispatchSlash`).
+    private func isAppsOwn(_ command: String) -> Bool {
+        let name = command.dropFirst().split(maxSplits: 1, whereSeparator: \.isWhitespace).first?.lowercased() ?? ""
+        return Self.appsOwnCommands.contains(name) && !(["new", "reset"].contains(name) && isBotChat)
     }
+
+    /// The chat its bot keeps for good (#725), as far as the gateway has said.
+    public var isBotChat: Bool { runtime.botChats.isBotChat(storedID, of: knownBot) }
 
     // MARK: Re-attach (#641)
 
@@ -2161,7 +2166,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         if closed { return .notSent(Self.closedLine) }
         if let e = resumeError { return .notSent(Self.notOpenedLine(e)) }
         // A chat the gateway let go is attached first (#988). The app's own commands don't need that.
-        if command, !Self.isAppsOwn(text) {
+        if command, !isAppsOwn(text) {
             if let why = await attachLetGo() { return .notSent(why) }
             if closed { return .notSent(Self.closedLine) }
         }
@@ -3180,8 +3185,9 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// and the whole path on a gateway too old to have `slash.exec`.
     private func dispatchSlash(_ text: String, depth: Int = 0) async -> String? {
         let body = String(text.dropFirst())
-        // A tab or a line break ends a command's name as well: past here the gateway would take "/title" with one after it.
-        let named = ["title", "rename"].contains(body.split(maxSplits: 1, whereSeparator: \.isWhitespace).first?.lowercased() ?? "")
+        // A tab or a line break ends a command's name as well: past here the gateway would take "/title" or "/new" with one after it.
+        let first = body.split(maxSplits: 1, whereSeparator: \.isWhitespace).first?.lowercased() ?? ""
+        let named = Self.appsOwnCommands.union(["title", "rename", "compress", "compact"]).contains(first)
         let parts = named ? body.split(maxSplits: 1, whereSeparator: \.isWhitespace) : body.split(separator: " ", maxSplits: 1)
         let name = parts.first.map { String($0).lowercased() } ?? ""
         let arg = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: named ? .whitespacesAndNewlines : .whitespaces) : nil
@@ -3211,6 +3217,18 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
                 return nil
             }
         case "new", "reset", "clear":
+            if isBotChat {
+                // It goes on for good, so the gateway makes it shorter instead, as in its own apps: with the command its list has for
+                // that, if an app may send it. What's said is in the banner, since a line in the chat can be hidden.
+                guard name != "clear" else { banner = "A Bot Chat isn't cleared. /compact makes it shorter."; return nil }
+                guard let list = await commandsCatalog() else { banner = "Vory couldn't ask the gateway how to shorten this chat. Try again."; return nil }
+                guard let shorter = list.canon?["/compact"] ?? list.canon?["/compress"],
+                      Self.localRefusalReason(name: shorter, arg: nil, meta: list.commands?[shorter]) == nil else {
+                    banner = "This gateway doesn't offer a way to shorten a Bot Chat from here."
+                    return nil
+                }
+                return await dispatchSlash(shorter, depth: depth + 1)
+            }
             // A fresh chat with this bot opens on top; this one stays as it is. The page that shows it passes that on.
             NotificationCenter.default.post(name: .hermesNewChatRequested, object: self, userInfo: ["profile": profileName])
             return nil
@@ -3230,8 +3248,10 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             systemLine(refusal, symbol: "info.circle")
             return nil
         }
+        let shortens = ["compress", "compact"].contains(name)
         do {
-            let r = try await rpc("slash.exec", ["session_id": .string(runtimeID), "command": .string(body)], timeout: 120)
+            let params: [String: JSONValue] = ["session_id": .string(runtimeID), "command": .string(body)]
+            guard let r = try await shortens ? shortened(params, about: arg) : rpc("slash.exec", params) else { return nil }
             if r["type"]?.stringValue != nil, let d = try? r.decode(CommandDispatchResult.self) {
                 return await apply(d, name: name, arg: arg, depth: depth)
             }
@@ -3244,10 +3264,48 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         } catch let e as RPCError where e.code == RPCError.methodNotFound {
             return await dispatchViaCommand(name: name, arg: arg, depth: depth)
         } catch {
-            items.append(TranscriptItem(id: UUID().uuidString, kind: .error(text: "/\(name): \(error.localizedDescription)")))
+            let why = SessionMutation.message(for: error) ?? error.localizedDescription
+            items.append(TranscriptItem(id: UUID().uuidString, kind: .error(text: "/\(name): \(why)")))
             return nil
         }
     }
+
+    /// Has the gateway make this chat shorter, and gives its answer; nil while it's at it already. A model writes the summary, which
+    /// can take minutes: Hermes's desktop app waits as long. All that time the banner says so, and nothing else shows the chat as busy.
+    /// The thread keeps what it shows.
+    private func shortened(_ command: [String: JSONValue], about focus: String?) async throws -> JSONValue? {
+        let words = isBotChat ? "A Bot Chat goes on for good. The gateway is making it shorter." : "The gateway is making this chat shorter."
+        banner = words
+        guard !isShortening else { return nil }
+        isShortening = true
+        defer { isShortening = false; if banner == words { banner = nil } }
+        var sent = false
+        do {
+            try await answerReady()
+            sent = true
+            guard runtime.sessionAuthority else { return try await rpc("slash.exec", command, timeout: 660) }
+            // The session authority refuses the command. There it's a change of the chat, as a model pick is, and its answer has the
+            // report that the terminal prints.
+            let r = try await mutate("compress", focus.map { ["focus": .string($0)] } ?? [:], needsGeneration: true, timeout: 660)
+            await loadUsage()
+            triggerContextBreakdown()
+            let report = r["lines"]?.arrayValue ?? ["headline", "token_line", "note"].compactMap { r["summary"]?[$0] }
+            return .object(["output": .string(report.compactMap(\.stringValue).joined(separator: "\n"))])
+        } catch let e as SocketError {
+            // Once it's out, the gateway carries it through without the connection. In the banner, since the next attach draws the chat's
+            // lines anew.
+            let lost = switch e {
+            case .timeout: sent ? "The gateway hasn't answered yet. It may still be making this chat shorter." : "Not connected to the gateway."
+            default: e.localizedDescription + (sent ? " The gateway may still be making this chat shorter." : "")
+            }
+            // What came of something else that was done here stays, and this waits behind it. The gateway's own words wait behind this.
+            let other = banner == words ? nil : banner, stays = other != nil && _bannerKind == .done
+            if let other { behindBanner = stays ? (lost, .done) : (other, _bannerKind) }
+            if !stays { put(lost, .done) }
+            return nil
+        }
+    }
+    @ObservationIgnored private var isShortening = false
 
     private func dispatchViaCommand(name: String, arg: String?, depth: Int) async -> String? {
         do {
@@ -3678,10 +3736,10 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     }
 
     /// A `session.mutate` of this chat, with its fences; the answer's revision is kept (#666).
-    private func mutate(_ operation: String, _ payload: [String: JSONValue], needsGeneration: Bool = false,
+    private func mutate(_ operation: String, _ payload: [String: JSONValue], needsGeneration: Bool = false, timeout: Double = 120,
                         beforeRetry: (@MainActor () async throws -> Void)? = nil) async throws -> JSONValue {
         let r = try await SessionMutation.send(
-            call: { [unowned self] method, params in try await self.rpc(method, params) },
+            call: { [unowned self] method, params in try await self.rpc(method, params, timeout: timeout) },
             sessionID: runtimeID, operation: operation, payload: payload, revision: revision, generation: executionGeneration,
             needsGeneration: needsGeneration, beforeRetry: beforeRetry,
             fences: { [unowned self] rev, gen in self.takeFences(revision: rev, generation: gen) })
