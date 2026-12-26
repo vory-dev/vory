@@ -1226,11 +1226,16 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     ///   trouble: one slow socket can end every chat's subscription at once, and the pass keeps it to one off-screen
     ///   resume in flight across them all, as #641 does for a reconnect. Coming on screen first, it re-attaches then.
     private func reattachForGap(run: Int, after wait: Double) async {
+        // Not beside an opening that's still on its way.
+        await awaitResume()
         if wait > 0 {
             let spread = wait * Double.random(in: (1 - ReattachSchedule.jitter)...(1 + ReattachSchedule.jitter))
             do { try await reattachClock.sleep(spread) } catch { return }
         }
         guard run == gapRun, !Task.isCancelled else { return }
+        // That opening can have found the chat gone: there's nothing to attach. Nothing of this gap stays either, or a later one, once the
+        // chat is found again, would wait for it.
+        guard !closed, !attachGone else { return stopGapReattach() }
         if isOnScreen {
             await reattachAfterReconnect()
         } else {
@@ -3605,6 +3610,14 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
 
     // MARK: Server → client requests
 
+    /// Whether the gateway lists this question as open in this chat's stream. The call only reads: it attaches nothing, and without a mark
+    /// it brings no events either. A chat that never was attached, or whose call fails, attaches again once it can, and
+    /// that brings its open questions (`applyCards`). Never a closed one: nobody can answer there.
+    func isAsked(_ id: String) async -> Bool {
+        guard !closed, stream != nil, let r = try? await rpc("session.events.since", ["session_id": .string(runtimeID)], timeout: 20), !closed else { noteReplayGap(); return false }
+        return r["open_requests"]?.arrayValue?.contains { $0["id"]?.stringValue == id } == true
+    }
+
     public func answer(serverRequest req: ServerRequest) async -> JSONValue? {
         guard ["approval", "clarify", "sudo", "secret", "vault.unlock_prompt", "vault.save_login", "vault.code"].contains(req.method) else { return nil }
         let card = PendingCard(id: req.id, method: req.method, params: req.params)
@@ -3693,6 +3706,8 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     private(set) var revision: Int?
     /// This socket's subscription to the session, from the create or the last resume: what `session.detach` names (#666).
     private(set) var subscriptionID: String?
+    /// The mark of its stream of events (`GatewayEvent.stream`), as its last attach was told; nil where the gateway names none.
+    @ObservationIgnored private(set) var stream: String?
 
     private func noteRevision(_ r: Int?) {
         guard let r, r > (revision ?? Int.min) else { return }
@@ -3705,6 +3720,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         guard runtime.sessionAuthority else { return }
         takeFences(revision: r["revision"]?.intValue, generation: r["execution_generation"]?.intValue)
         if let s = r["subscription_id"]?.stringValue, !s.isEmpty { subscriptionID = s }
+        if let s = r["replay_epoch"]?.stringValue, !s.isEmpty { stream = s; runtime.noteMarks(of: self) }
     }
 
     /// The gateway's present word on the session (an attach's answer, a refusal's data), which comes in socket order:

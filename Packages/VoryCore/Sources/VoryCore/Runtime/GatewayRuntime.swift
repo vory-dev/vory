@@ -928,6 +928,7 @@ public final class GatewayRuntime {
     /// Settings, Sessions still does it from the app (#987); everything else there asks with `closeChat(_:closed:)`.
     public func closeChat(_ chat: ChatSession) {
         registry.remove(chat)
+        noteMarks(of: chat)
         // A detach on Hermes's session authority, session.close on the old wire (#666).
         Task { await chat.close() }
     }
@@ -1040,10 +1041,41 @@ public final class GatewayRuntime {
     /// Intervals for Instruments (Points of Interest): event batches and snapshots.
     nonisolated static let signposter = OSSignposter(subsystem: "Vory", category: .pointsOfInterest)
 
+    /// The open chats that can't be told apart by a live id, if there are any. On the newer protocol that's the stored id, and two bots
+    /// can each have a chat under one. Their streams have different marks, from each one's first attach on (#1065). None for an
+    /// empty id: every chat has that one until its first attach is answered.
+    private func sharing(_ id: String) -> [ChatSession] {
+        let those = id.isEmpty ? [] : registry.all.filter { $0.storedID == id || $0.runtimeID == id }
+        return those.count > 1 && (sessionAuthority || those.contains { $0.stream != those[0].stream }) ? those : []
+    }
+
+    /// The marks of closed chats, and of two bots' that were open together, by their live id. What still comes of a closed one mustn't get
+    /// into another that has the same live id, now or later: the gateway hears of a closing late, and never of one that's closed before its
+    /// attach is answered. Kept as long as this gateway is the one in use: the next has a runtime of its own.
+    @ObservationIgnored private var marks: [String: Set<String>] = [:]
+    /// As `chat` is closed, and as an attach is answered, also after the closing. One that's open alone needs none noted: it has everything
+    /// under its live id. Nor is anything noted while the same bot's chat is open there on another page (#1059): what comes under the one
+    /// page's mark can be all that the other page hears.
+    func noteMarks(of chat: ChatSession) {
+        let others = registry.all.filter { $0 !== chat && $0.runtimeID == chat.runtimeID }, isOpen = registry.all.contains { $0 === chat }
+        guard !chat.runtimeID.isEmpty, !isOpen || !others.isEmpty, !others.contains(where: { $0.knownBot == chat.knownBot }) else { return }
+        marks[chat.runtimeID, default: []].formUnion((others + [chat]).compactMap(\.stream))
+    }
+
     private func handle(event: GatewayEvent) {
         // Each ready says which wire this socket speaks; a reconnect may reach another gateway.
         if event.type == "gateway.ready" { sessionAuthority = event.payload["session_authority"]?.boolValue == true }
-        if let chat = registry.byRuntime(event.sessionID) {
+        // Where two chats have one live id, the mark says whose the event is. One that neither has is of a stream that has begun anew, or of
+        // the chat that's just being opened. That one's go to nobody, as with any chat before its attach is answered.
+        let those = event.stream == nil ? [] : sharing(event.sessionID), its = those.first { $0.stream == event.stream }
+        let isEarly = its == nil && those.contains(where: \.isResuming)
+        // Of a chat that's closed: nobody's, and nobody has missed anything. An open one's own mark always counts, noted or not. While one is
+        // being opened it can be that one's: closed before, and opened again.
+        if its == nil, !isEarly, let mark = event.stream, marks[event.sessionID]?.contains(mark) == true, registry.byRuntime(event.sessionID)?.stream != mark { return }
+        // Else each reads its state again, so that nothing stays in the wrong one. The one that's being opened does it for a question alone.
+        if its == nil, !isEarly || event.type.hasSuffix(".request") { for c in those where !isEarly || c.isResuming { c.noteReplayGap() } }
+        if isEarly { return }
+        if let chat = its ?? registry.byRuntime(event.sessionID) {
             chat.handle(event: event)
             return
         }
@@ -1089,6 +1121,10 @@ public final class GatewayRuntime {
     func answer(serverRequest req: ServerRequest) async -> JSONValue? {
         serverRequestsReceived += 1
         lastServerRequest = "\(req.method) · \(Date().formatted(date: .omitted, time: .shortened))"
+        // It says neither the bot nor the stream, so the gateway is asked whose it is. It stays open there until its own chat has it.
+        let those = sharing(req.sessionID)
+        for c in those { if await c.isAsked(req.id) { return await c.answer(serverRequest: req) } }
+        guard those.isEmpty else { return nil }
         if let chat = registry.byRuntime(req.sessionID) ?? registry.byStored(req.sessionID) {
             return await chat.answer(serverRequest: req)
         }

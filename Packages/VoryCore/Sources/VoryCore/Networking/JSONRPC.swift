@@ -41,12 +41,15 @@ public struct GatewayEvent: Hashable, Sendable {
     public var sessionID: String
     public var payload: JSONValue
     public var seq: Int?
+    /// The mark of the stream it came on, a new one for each stream. Two bots' chats can have one live id, but never one mark (#1065).
+    public var stream: String?
 
-    public init(type: String, sessionID: String, payload: JSONValue, seq: Int? = nil) {
+    public init(type: String, sessionID: String, payload: JSONValue, seq: Int? = nil, stream: String? = nil) {
         self.type = type
         self.sessionID = sessionID
         self.payload = payload
         self.seq = seq
+        self.stream = stream
     }
 }
 
@@ -69,7 +72,7 @@ public enum InboundFrame: Sendable {
             return .event(GatewayEvent(type: params["type"]?.stringValue ?? "",
                                        sessionID: params["session_id"]?.stringValue ?? "",
                                        payload: params["payload"] ?? .null,
-                                       seq: params["seq"]?.intValue))
+                                       seq: params["seq"]?.intValue, stream: (params["replay_epoch"] ?? params["payload"]?["replay_epoch"])?.stringValue))
         }
         if let method, let id, let sid = id.stringValue {
             return .serverRequest(ServerRequest(id: sid, method: method, params: obj["params"] ?? .object([:])))
