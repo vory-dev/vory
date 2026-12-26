@@ -1,0 +1,89 @@
+import CoreGraphics
+import Testing
+@testable import Vory
+
+/// Where the pill may stand across its bar (`PillPlace`). The bars are those of a Duo: 382 pt closed, 851 pt open on its
+/// side, and 520 pt beside the list.
+@Suite struct PillPlaceTests {
+    private func span(_ start: CGFloat, _ room: CGFloat) -> PillPlace.Span { .init(start: start, room: room) }
+
+    @Test func itStartsAtTheLeadingEdge() {
+        #expect(PillPlace.span(in: 382, fold: nil, rightToLeft: false) == span(20, 346))
+        #expect(PillPlace.span(in: 382, fold: nil, rightToLeft: true) == span(20, 346))
+    }
+
+    @Test func itsRoomEndsBeforeTheFold() {
+        let fold = CGRect(x: 456, y: 0, width: 40, height: 64)
+        #expect(PillPlace.span(in: 851, fold: fold, rightToLeft: false) == span(20, 420))
+    }
+
+    /// The fold is off the middle here, so the two directions don't have the same room.
+    @Test func rightToLeftItsRoomIsOnTheOtherSideOfTheFold() {
+        let fold = CGRect(x: 456, y: 0, width: 40, height: 64)
+        #expect(PillPlace.span(in: 851, fold: fold, rightToLeft: true) == span(20, 319))
+    }
+
+    @Test func withASliverBeforeTheFoldItStartsPastIt() {
+        let sliver = CGRect(x: 100, y: 0, width: 40, height: 64)
+        #expect(PillPlace.span(in: 520, fold: sliver, rightToLeft: false) == span(156, 348))
+        // From the other side the same fold leaves room enough.
+        #expect(PillPlace.span(in: 520, fold: sliver, rightToLeft: true) == span(20, 344))
+    }
+
+    @Test func theLeastRoomIsEnough() {
+        #expect(PillPlace.span(in: 520, fold: CGRect(x: 196, y: 0, width: 40, height: 64), rightToLeft: false) == span(20, 160))
+        #expect(PillPlace.span(in: 520, fold: CGRect(x: 195, y: 0, width: 40, height: 64), rightToLeft: false) == span(251, 253))
+    }
+
+    @Test func aFoldOutsideTheBarCountsForNothing() {
+        #expect(PillPlace.span(in: 382, fold: CGRect(x: -40, y: 0, width: 40, height: 64), rightToLeft: false) == span(20, 346))
+        #expect(PillPlace.span(in: 382, fold: CGRect(x: 382, y: 0, width: 40, height: 64), rightToLeft: false) == span(20, 346))
+    }
+
+    @Test func aBarWithNoRoomGivesNone() {
+        #expect(PillPlace.span(in: 0, fold: nil, rightToLeft: false) == span(20, 0))
+    }
+
+    /// The list hidden: the button that brings it back stands in the bar's leading corner, its glass from 20 to 68 pt. The
+    /// system gives its width, 40, and more at a larger text: the pill keeps its gap after the glass.
+    @Test func pastTheButtonInTheCornerWithAGap() {
+        for width in [40, 43, 60] as [CGFloat] {
+            #expect((10...16).contains(PillPlace.start(after: width, listHidden: true) - (24 + width + 4)))
+        }
+        #expect(PillPlace.span(in: 851, fold: nil, rightToLeft: false, from: 80) == span(80, 755))
+        let fold = CGRect(x: 456, y: 0, width: 40, height: 64)
+        #expect(PillPlace.span(in: 851, fold: fold, rightToLeft: false, from: 80) == span(80, 360))
+        #expect(PillPlace.span(in: 851, fold: fold, rightToLeft: true, from: 80) == span(80, 259))
+    }
+
+    /// The list is hidden and the button's width isn't there yet: the pill keeps clear of a button of the usual width.
+    @Test func beforeTheButtonsWidthIsKnownItKeepsClearOfIt() {
+        #expect((10...16).contains(PillPlace.start(after: 0, listHidden: true) - (24 + 40 + 4)))
+    }
+
+    /// Beside the list, closed, or on another page: the edge, also with a width left over from a list that was hidden.
+    @Test func withTheListNotHiddenItStartsAtTheEdge() {
+        for width in [0, 40, 42.7] as [CGFloat] { #expect(PillPlace.start(after: width, listHidden: false) == PillPlace.leading) }
+    }
+
+    /// A larger text gives the button a width of 42.7 pt, so what is left of the bar is no whole number.
+    @Test func itsRoomIsInWholePoints() {
+        let start = PillPlace.start(after: 42.7, listHidden: true), fold = CGRect(x: 456, y: 0, width: 40, height: 64)
+        #expect(PillPlace.span(in: 851, fold: nil, rightToLeft: false, from: start).room == 752)
+        #expect(PillPlace.span(in: 851, fold: fold, rightToLeft: false, from: start).room == 357)
+        // Past the fold, in a bar beside the list on a Duo held as a book.
+        #expect(PillPlace.span(in: 455.3, fold: CGRect(x: 100, y: 0, width: 40, height: 64), rightToLeft: false).room == 283)
+    }
+
+    @Test func inApplesBarItLeavesRoomForTheButtons() {
+        #expect(PillPlace.barRoom(in: CGSize(width: 669, height: 951)) == 289)
+        // Before the window is measured, and in one too narrow for all of it, the face and a short name.
+        #expect(PillPlace.barRoom(in: .zero) == 160)
+        #expect(PillPlace.barRoom(in: CGSize(width: 539, height: 951)) == 160)
+    }
+
+    /// Opened upright after it was last used on its side, the app starts with the window it remembers.
+    @Test func inApplesBarTheWindowOnItsSideGivesNoMore() {
+        #expect(PillPlace.barRoom(in: CGSize(width: 951, height: 669)) == 289)
+    }
+}

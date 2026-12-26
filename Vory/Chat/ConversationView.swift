@@ -51,6 +51,7 @@ struct ConversationView: View {
     @State private var showBarContextPopover = false
     /// Flips true only after the vertical strip's push or pop-back transition completes (`transitionCoordinator` gone).
     @State private var duoStripSettled = false
+    @Environment(\.dynamicTypeSize) private var typeSize
     #endif
     @State private var showProfile = false
     /// The whole model list, searchable (#401): "All Models…" in a model menu.
@@ -87,13 +88,16 @@ struct ConversationView: View {
     /// with the bar's own height, so its dock is in its place from the first frame.
     @State private var pageBottomInset = Self.lastPageBottomInset
     private static var lastPageBottomInset: CGFloat = 83
-    /// Open Duo held upright (`669×951`): Apple's stock horizontal navigation bar carries Back, compact bot identity,
-    /// and More; the tab bar stays below (`barStays`).
+    /// Open Duo held upright (`669×951`): Apple's stock horizontal navigation bar carries Back, the title pill
+    /// (`ChatTitlePill`), the context ring and More; the tab bar stays below (`barStays`).
     private var duoUpright: Bool { model.isDuo && !model.tabBarVertical }
+    /// The title in Apple's bar until the chat is there.
+    private var openingTitle: some View { Text(route.title ?? "Chat").font(.subheadline.weight(.semibold)).lineLimit(1) }
     /// The Duo with its bars in the side strip (closed, open on its side or as a book, or a split-screen pane of it): the
-    /// chat's name stands in a glass pill, centered over the thread in a bar of its own (`DuoOpenPillTopBar`).
+    /// chat's name stands in a glass pill at the thread's leading edge, in a bar of its own (`DuoOpenPillTopBar`).
     private var duoOpenPillBar: Bool { model.isDuo && model.tabBarVertical }
-    /// The open Duo upright's bar on an iPhone and in an iPad's narrow window, with Apple's bars on there (`StockBars`).
+    /// Apple's bar on an iPhone and in an iPad's narrow window, as the open Duo upright has it but with the title in the
+    /// middle (`DuoChatPrincipalHeader`), with Apple's bars on there (`StockBars`).
     private var nonDuoStockChatBar: Bool { StockBars.chatHasBar(isDuo: model.isDuo, wide: wide) }
     /// Apple's bar stands along the top of this chat.
     private var stockHorizontalChatBar: Bool { duoUpright || nonDuoStockChatBar }
@@ -405,19 +409,28 @@ struct ConversationView: View {
         .toolbar(usesStockNavBar ? .visible : .hidden, for: .navigationBar)
         .toolbar {
             if usesStockNavBar {
-                if stockHorizontalChatBar {
+                if duoUpright {
+                    // After the bar's first button. The pill has its own glass, so Apple's isn't drawn behind it.
+                    ToolbarItem(placement: .topBarLeading) {
+                        WidthLimit(most: PillPlace.barRoom(in: windowGeometry.bounds.size)) {
+                            if let activeChat = resolvedChat {
+                                ChatTitlePill(chat: activeChat, largeText: typeSize.isAccessibilitySize,
+                                              onProfile: { showProfile = true }, onRename: { renaming = true })
+                            } else {
+                                openingTitle.frame(minHeight: ChatTitlePill.height)
+                            }
+                        }
+                        // Apple's bar doesn't grow with the text.
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                    .duoAxisHorizontalOnly(true)
+                } else if nonDuoStockChatBar {
                     ToolbarItem(placement: .principal) {
                         if let activeChat = resolvedChat {
-                            DuoChatPrincipalHeader(
-                                chat: activeChat,
-                                onProfile: { showProfile = true },
-                                onRename: { renaming = true },
-                                showsLargeContentViewer: nonDuoStockChatBar
-                            )
+                            DuoChatPrincipalHeader(chat: activeChat, onProfile: { showProfile = true }, onRename: { renaming = true })
                         } else {
-                            Text(route.title ?? "Chat")
-                                .font(.subheadline.weight(.semibold))
-                                .lineLimit(1)
+                            openingTitle
                         }
                     }
                 }
@@ -602,7 +615,7 @@ struct ConversationView: View {
     /// The pill's bar on the Duo with its bars in the side strip: its height and bottom edge are the header's here (the
     /// attach panel's cap, the Voice Mode pill).
     private func duoStripTitleBar(_ chat: ChatSession) -> some View {
-        DuoStripTitlePill(chat: chat, onProfile: { showProfile = true }, onRename: { renaming = true })
+        DuoStripTitlePill(chat: chat, onSplitPage: inDetailColumn, onProfile: { showProfile = true }, onRename: { renaming = true })
             // Kept as the dock's height is: a fixed cap would be passed at the largest text sizes.
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
                 if Self.keepsDockHeight($0, window: windowGeometry.bounds.height) { headerHeight = $0 }
@@ -1776,51 +1789,121 @@ private struct DuoOpenPillTopBar<Bar: View>: ViewModifier {
     }
 }
 
-/// The chat's name on the Duo with its bars in the side strip (closed, on its side or as a book): a glass pill centered
-/// over the thread with the bot's face on its top edge, one Chat info button like the other headers' names. The bot's name
-/// and the chat's under it, or the other way around (Settings, Appearance). A tap opens Bot info and the face reacts; a
-/// long press offers Rename chat and Bot info (the Large Content Viewer at the accessibility sizes), and VoiceOver has both
-/// as actions. The pill is as tall as its text.
+/// The title pill's bar on the Duo with its bars in the side strip (closed, on its side or as a book): the pill
+/// (`ChatTitlePill`) at the thread's leading edge, off the fold of a Duo held as a book (`PillPlace`).
 private struct DuoStripTitlePill: View {
     @Bindable var chat: ChatSession
+    /// On the Chats split page the pill stands level with the list's header, 48 pt down to their middles. With the list hidden
+    /// too, so the title keeps its place as the list comes and goes.
+    var onSplitPage: Bool
     var onProfile: () -> Void
     var onRename: () -> Void
-    /// False shows the bot's name alone: no chat name, and no status while it works.
-    var showsChatName = true
 
-    nonisolated private static let space = "duoStripHeader"
-    /// The bar's own, each side of the pill.
-    private static let margin: CGFloat = 16
     @Environment(\.windowGeometry) private var windowGeometry
     @Environment(\.reservedRegions) private var regions
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @AppStorage(ChatStyle.headerShowsTitle) private var headerShowsTitle = false
-    /// Read here so a bot's new name shows at once.
-    @AppStorage(BotNames.storageKey) private var namesRaw = ""
-    /// Read here so a new shape seats the face at once.
-    @AppStorage(BotAvatarStore.storageKey) private var avatarsRaw = ""
-    /// The bar in the window, and the pill in the bar.
+    @Environment(\.layoutDirection) private var direction
+    /// The bar in the window, as wide as it's offered (`OfferedWidth`): read on the pill and its margins, which are worked out
+    /// from it, it would hold a width it no longer has, as after a fold.
     @State private var barFrame: CGRect = .zero
-    @State private var pillFrame: CGRect = .zero
+    /// What the system keeps for itself in the bar's leading corner: the button that brings a hidden list back.
+    @State private var corner: CGFloat = 0
     @AccessibilityFocusState private var infoFocused: Bool
 
     /// The list stands beside the chat: the pane starts past the window's leading safe edge.
     private var listBeside: Bool { barFrame.minX > windowGeometry.safeArea.leading + 1 }
 
-    private var botLabel: String {
-        _ = namesRaw
-        return chat.runtime.profiles.first { $0.name == chat.profileName }?.label ?? chat.profileName
+    private var span: PillPlace.Span {
+        PillPlace.span(in: barFrame.width, fold: regions.verticalFold?.offsetBy(dx: -barFrame.minX, dy: 0),
+                       rightToLeft: direction == .rightToLeft, from: PillPlace.start(after: corner, listHidden: onSplitPage && !listBeside))
     }
-    /// The bot's name and the chat's, the one that leads first.
+
+    var body: some View {
+        OfferedWidth {
+            ChatTitlePill(chat: chat, onProfile: onProfile, onRename: onRename)
+                .accessibilitySortPriority(2)
+                .accessibilityFocused($infoFocused)
+                .frame(maxWidth: span.room, alignment: .leading)
+                .padding(.leading, span.start)
+                .padding(.top, onSplitPage ? 24 : 8).padding(.bottom, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { barFrame = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.containerCornerInsets.topLeading.width } action: { corner = $0 }
+        // Not before the bar is measured: it could stand over the fold.
+        .opacity(barFrame.width > 0 ? 1 : 0)
+        // Beside the list VoiceOver starts on Chat info.
+        .task(id: barFrame.width > 0) {
+            guard barFrame.width > 0 else { return }
+            try? await Task.sleep(for: .milliseconds(600))
+            if !Task.isCancelled, listBeside { infoFocused = true }
+        }
+    }
+}
+
+/// Offers its view `most` in width, and is as wide as the view then is, whatever it is offered itself. Apple's bar gives an
+/// item the least width it answers with, room or not: the names would be gone. A frame with a maximum width takes all of it,
+/// and a view alone would answer without knowing the limit.
+private struct WidthLimit: Layout {
+    var most: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews.first?.sizeThatFits(ProposedViewSize(width: most, height: proposal.height)) ?? .zero
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let view = subviews.first else { return }
+        // A bar can give less than the view asked for, and it rounds what it gives down to whole points. Without that point back,
+        // a name that fits could lose a step.
+        view.place(at: bounds.origin, proposal: ProposedViewSize(width: min(bounds.width + 1, most), height: proposal.height))
+    }
+}
+
+/// In whole points and at least half a point wider than its view, where there is room: offered its own width again, the names
+/// keep the cut they were measured with.
+private struct WholeWidth: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let size = subviews.first?.sizeThatFits(proposal) ?? .zero, whole = (size.width + 0.5).rounded(.up)
+        return CGSize(width: max(size.width, min(whole, proposal.width ?? whole)), height: size.height)
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: proposal.height))
+    }
+}
+
+/// The chat's name on the Duo in a glass pill with the bot's face in it, one Chat info button like the other headers' names:
+/// in a bar of its own beside the side strip (`DuoStripTitlePill`), and in Apple's bar with the Duo open upright. The bot's
+/// name and the chat's under it, or the other way around (Settings, Appearance); a Bot Chat has the bot's name alone. A tap
+/// opens Bot info and the face reacts; a long press offers Rename chat and Bot info (the Large Content Viewer at the
+/// accessibility sizes), and VoiceOver has both as actions. The names set its width, never a status.
+private struct ChatTitlePill: View {
+    /// The least, and what it is at the default text size.
+    static let height: CGFloat = 48
+
+    @Bindable var chat: ChatSession
+    /// The text is at an accessibility size around a bar that keeps the pill's own smaller: a long press is the Large Content
+    /// Viewer's alone there too.
+    var largeText = false
+    var onProfile: () -> Void
+    var onRename: () -> Void
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @AppStorage(ChatStyle.headerShowsTitle) private var headerShowsTitle = false
+    /// Read here so a bot's new name shows at once.
+    @AppStorage(BotNames.storageKey) private var namesRaw = ""
+    @ScaledMetric(relativeTo: .caption) private var leastWords = PillPlace.leastWords
+
+    private var bot: String {
+        _ = namesRaw
+        let label = chat.runtime.profiles.first { $0.name == chat.profileName }?.label
+        return ConversationView.pillLine(label) ?? chat.profileName
+    }
+    /// The bot's name and the chat's, the one that leads first: in a Bot Chat always the bot's.
     private var names: [String] {
-        let bot = ConversationView.pillLine(botLabel) ?? chat.profileName
-        guard showsChatName, let title = ConversationView.pillLine(chat.title) else { return [bot] }
-        return headerShowsTitle ? [title, bot] : [bot, title]
+        guard let title = ConversationView.pillLine(chat.title) else { return [bot] }
+        return headerShowsTitle && !nameAlone ? [title, bot] : [bot, title]
     }
     /// A card waiting for an answer, as the face's "!" has it (`ChatSession.botState`). While the bot works, the goal the
     /// on-device model wrote, else the step it is on.
     private var status: String? {
-        guard showsChatName else { return nil }
         if let line = chat.checkingLine { return line }
         if !chat.cards.isEmpty { return "Waiting for you" }
         if chat.isRunning {
@@ -1828,19 +1911,14 @@ private struct DuoStripTitlePill: View {
         }
         return chat.showsSyncing ? "Syncing…" : nil
     }
-    private var headline: String { names.first ?? chat.profileName }
+    /// The bot's name alone: its Bot Chat is named the same for every bot, and its face has the "!" and shows it at work.
+    private var nameAlone: Bool { chat.isKnownBotChat }
+    private var headline: String { names.first ?? bot }
     /// The name that doesn't lead: the second line at rest.
     private var restingLine: String? { names.dropFirst().first }
-    private var secondLine: String? { status ?? restingLine }
-    /// Both names whole, then the status: the pill cuts them short, has the status in a name's place, and at the largest text
-    /// sizes leaves the second line out.
+    /// Both names whole, then the status: the pill cuts them short, has the status in a name's place, and leaves the second
+    /// line out in a Bot Chat and at the largest text sizes.
     private var spoken: String { "Chat info: " + (names + [status].compactMap { $0 }).joined(separator: ", ") }
-    /// The fold of a Duo held as a book, where it crosses this bar: the pill keeps off it.
-    private var fold: CGRect? {
-        guard barFrame.width > 0, let fold = regions.verticalFold else { return nil }
-        let here = fold.offsetBy(dx: -barFrame.minX, dy: -barFrame.minY)
-        return here.intersects(CGRect(origin: .zero, size: barFrame.size)) ? here : nil
-    }
 
     private func open() {
         BotAmbient.shared.tap(profile: chat.profileName, session: chat.storedID)
@@ -1849,76 +1927,69 @@ private struct DuoStripTitlePill: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            Spacer(minLength: 0)
-            Button(action: open) { label }
-                .buttonStyle(.plain)
-                .modifier(PillMenu(on: !typeSize.isAccessibilitySize, renames: !chat.isKnownBotChat, onRename: onRename, onProfile: onProfile))
-                .accessibilityShowsLargeContentViewer { Label(names.joined(separator: ", "), systemImage: "person.text.rectangle") }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(spoken)
-                .accessibilityAddTraits([.isButton, .isHeader])
-                .accessibilityAction { open() }
-                .modifier(ChatInfoActions(on: true, renames: !chat.isKnownBotChat, onRename: onRename, onProfile: onProfile))
-                .accessibilitySortPriority(2)
-                .accessibilityIdentifier("chat.titlePill")
-                .accessibilityFocused($infoFocused)
-                // Off the fold with everything on it: the menu, the large name and VoiceOver's frame move too. Measured outside
-                // the shift, where the pill would stand without it.
-                .offset(x: FoldAvoidance.offset(for: pillFrame, fold: fold, in: barFrame.width))
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { pillFrame = $0 }
-                // As a book the pill has one side of the fold: its lines are cut to that side's room.
-                .frame(maxWidth: FoldAvoidance.room(beside: fold, in: barFrame.width, margin: Self.margin))
-                // Offered the room before the spacers beside it.
-                .layoutPriority(1)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, Self.margin)
-        .padding(.vertical, 8)
-        .coordinateSpace(.named(Self.space))
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { barFrame = $0 }
-        // Beside the list VoiceOver starts on Chat info.
-        .task(id: barFrame.width > 0) {
-            guard barFrame.width > 0 else { return }
-            try? await Task.sleep(for: .milliseconds(600))
-            if !Task.isCancelled, listBeside { infoFocused = true }
-        }
+        Button(action: open) { label }
+            .buttonStyle(.plain)
+            // A long press lifts the pill in its own shape.
+            .contentShape(.contextMenuPreview, shape)
+            .modifier(PillMenu(on: !largeText && !typeSize.isAccessibilitySize, renames: !chat.isKnownBotChat, onRename: onRename, onProfile: onProfile))
+            .accessibilityShowsLargeContentViewer { Label(names.joined(separator: ", "), systemImage: "person.text.rectangle") }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(spoken)
+            .accessibilityAddTraits([.isButton, .isHeader])
+            .accessibilityAction { open() }
+            .modifier(ChatInfoActions(on: true, renames: !chat.isKnownBotChat, onRename: onRename, onProfile: onProfile))
+            .accessibilityIdentifier("chat.titlePill")
     }
 
     private var label: some View {
-        VStack(spacing: showsFace ? -faceOverlap : 0) {
-            if showsFace {
+        HStack(spacing: 8) {
+            if typeSize.isAccessibilitySize {
+                // No face at the accessibility sizes: the name needs the room.
+                Text(headline).font(.subheadline.weight(.semibold)).lineLimit(2)
+            } else {
                 BotAvatar(profile: chat.profileName, size: Self.faceSize, active: chat.isRunning,
                           mood: BotFaceView.Mood(session: chat.storedID, state: chat.botState))
-                    // Over the glass, and no target of its own: the button is face and pill together.
-                    .zIndex(1)
+                    // No target of its own: the button is face and pill together.
                     .allowsHitTesting(false)
+                WholeWidth { lines }
             }
-            VStack(spacing: 1) {
-                Group {
-                    if typeSize.isAccessibilitySize { Text(headline).lineLimit(2) } else { Self.fitted(headline) }
+        }
+        .padding(.leading, typeSize.isAccessibilitySize ? 14 : 6)
+        .padding(.trailing, 14)
+        .padding(.vertical, 5)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(minWidth: 44, minHeight: Self.height, alignment: .leading)
+        .glassEffect(.regular.interactive(), in: shape)
+        .contentShape(.rect)
+    }
+
+    /// At the accessibility sizes two tall lines would reach past a capsule's round ends.
+    private var shape: AnyShape { typeSize.isAccessibilitySize ? AnyShape(.rect(cornerRadius: 24)) : AnyShape(.capsule) }
+
+    /// The name that leads, and under it the other one or the status. The names set the width: the status is laid over the
+    /// second line and cut to the room there, so the pill is as wide while the bot works as at rest.
+    private var lines: some View {
+        let second = !nameAlone && typeSize < .xxxLarge
+        let status = second ? self.status : nil
+        let room = PillPlace.wordsRoom(scaled: leastWords)
+        return ZStack(alignment: .leading) {
+            // Room for a short status, as far as the bar has it.
+            if second { Color.clear.frame(idealWidth: room, maxWidth: room, maxHeight: 0) }
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 4) {
+                    Self.fitted(headline)
+                    Image(systemName: "chevron.forward").font(.caption2.weight(.bold)).imageScale(.medium)   // Apple's bar has them large.
                 }
                 .font(.subheadline.weight(.semibold))
                 // Primary, as the name is: the thread scrolls under the glass, and secondary is too faint over it.
-                if typeSize < .xxxLarge, let secondLine {
-                    ZStack {
-                        // Under a status the resting line keeps its room: a reply never makes the pill narrower.
-                        if status != nil, let restingLine { Self.fitted(restingLine).hidden() }
-                        Self.fitted(secondLine)
-                    }
-                    .font(.caption)
+                if second, restingLine != nil || status != nil {
+                    Self.fitted(restingLine ?? " ").font(.caption).opacity(status == nil ? 1 : 0)
                 }
             }
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 14)
-            .padding(.top, showsFace ? 11 : 7)
-            .padding(.bottom, 7)
-            .frame(minHeight: showsFace ? nil : 44)
-            .fixedSize(horizontal: false, vertical: true)
-            .glassEffect(.regular.interactive(), in: .capsule)
         }
-        .frame(minWidth: 44, minHeight: 44)
-        .contentShape(.rect)
+        .overlay(alignment: .bottomLeading) {
+            if let status { Self.fitted(status).font(.caption) }
+        }
     }
 
     /// One line at the longest cut that fits whole: a line cut by its frame is clipped text to VoiceOver's audit.
@@ -1931,15 +2002,7 @@ private struct DuoStripTitlePill: View {
         .lineLimit(1)
     }
 
-    private static let faceSize: CGFloat = 44
-    /// No face at the accessibility sizes: the name needs the room.
-    private var showsFace: Bool { !typeSize.isAccessibilitySize }
-    /// How far the face's frame reaches into the pill: its base stands about 6 pt under the pill's top edge, whatever the
-    /// bot's shape.
-    private var faceOverlap: CGFloat {
-        let look = BotAvatarStore.choice(for: chat.profileName, overrides: BotLookMaps.map(avatarsRaw)).spec(hex: "")
-        return 7 + Self.faceSize * BotFace.seatDrop(look.shape)
-    }
+    private static let faceSize: CGFloat = 36
 }
 
 /// Rename chat and Bot info as VoiceOver actions, where the header has its actions (`ChatHeader.showsActions`).

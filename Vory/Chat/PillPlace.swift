@@ -1,0 +1,51 @@
+import CoreGraphics
+
+/// Where a chat's title pill may stand across its bar: from the leading edge, and never over the fold of a Duo held as a
+/// book. The room ends at the fold, so a long name is cut there and the pill stays at its edge. Only where the fold leaves
+/// too little room before it does the pill start past it.
+enum PillPlace {
+    struct Span: Equatable {
+        /// From the bar's leading edge.
+        var start: CGFloat
+        /// The most the pill may be wide, in whole points: rounded by a layout, a part of one could cost the names a step.
+        var room: CGFloat
+        init(start: CGFloat, room: CGFloat) { self.start = start; self.room = room.rounded(.down) }
+    }
+
+    static let leading: CGFloat = 20
+    /// Off the bar's trailing edge and off the fold.
+    static let margin: CGFloat = 16
+    /// Room for the face and a short name.
+    static let least: CGFloat = 160
+    /// The least room for the words of a pill with a second line, at the default text size: the longest fixed status,
+    /// "Checking this chat…", fits whole under a short name.
+    static let leastWords: CGFloat = 120
+    /// That room at the text size it was `scaled` for, and never less: below the default size the font stops shrinking first.
+    static func wordsRoom(scaled: CGFloat) -> CGFloat { max(leastWords, scaled) }
+    /// What else stands in Apple's bar with the Duo open upright, gaps and all: Back with its bot's name, and the context ring,
+    /// More, the clock and the battery (from 239 pt before the end). Read off stills on iOS 27.1. After a six-letter name in
+    /// Back (it ends at 124 pt) the pill begins at 136 pt, and the widest one ends 5 pt before the ring.
+    static let barButtons: CGFloat = 380
+
+    /// The most the pill may be wide in Apple's bar. Upright the width is the shorter side: a window remembered from the last
+    /// launch can still be the one on its side.
+    static func barRoom(in window: CGSize) -> CGFloat { max(least, min(window.width, window.height) - barButtons) }
+
+    /// With the list hidden, past the button in the bar's leading `corner` that brings it back, with the gap Apple's bar has
+    /// between two items. Else the bar's edge. The system gives the button's width alone (40 pt, 42.7 at XXL, iOS 27.1), and that
+    /// can come after the bar is drawn: never less than 40. It begins 24 pt in, and its glass ends 4 pt past it.
+    static func start(after corner: CGFloat, listHidden: Bool) -> CGFloat { listHidden ? 24 + max(corner, 40) + 4 + 12 : leading }
+
+    /// `fold` in the bar's own space, from its left edge whichever way the words run. `leading`: where the pill may begin.
+    static func span(in width: CGFloat, fold: CGRect?, rightToLeft: Bool, from leading: CGFloat = PillPlace.leading) -> Span {
+        let whole = Span(start: leading, room: max(0, width - leading - margin))
+        guard let fold, fold.maxX > 0, fold.minX < width else { return whole }
+        let near = rightToLeft ? width - fold.maxX : fold.minX
+        let far = rightToLeft ? width - fold.minX : fold.maxX
+        let before = Span(start: leading, room: max(0, near - margin - leading))
+        guard before.room < least else { return before }
+        let start = max(leading, far + margin)
+        let after = Span(start: start, room: max(0, width - start - margin))
+        return after.room > before.room ? after : before
+    }
+}

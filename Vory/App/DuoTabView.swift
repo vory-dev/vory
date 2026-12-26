@@ -1247,14 +1247,12 @@ extension View {
 }
 #endif
 
-/// Compact bot identity button for `ToolbarItem(placement: .principal)` in Open Duo Upright's stock horizontal
-/// navigation bar (`ConversationView`), replacing the custom `MorphTopBar` chat header there.
+/// The chat's name in the middle of Apple's bar on an iPhone and in an iPad's narrow window (`StockBars.chatHasBar`), a
+/// Chat info button. The Duo has `ChatTitlePill`.
 struct DuoChatPrincipalHeader: View {
     @Bindable var chat: ChatSession
     var onProfile: () -> Void
     var onRename: () -> Void
-    /// True only when Apple's stock chat header is shown via `StockBars.chatHasBar` (off-Duo narrow windows).
-    var showsLargeContentViewer: Bool = false
     @AppStorage(ChatStyle.headerShowsTitle) private var headerShowsTitle = false
     @AppStorage(BotNames.storageKey) private var namesRaw = ""
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -1280,7 +1278,7 @@ struct DuoChatPrincipalHeader: View {
         }
         // A Bot Chat keeps its name.
         let renames = !chat.isKnownBotChat
-        let pill = Button(action: open) {
+        Button(action: open) {
             HStack(spacing: 8) {
                 BotAvatar(
                     profile: chat.profileName,
@@ -1322,14 +1320,8 @@ struct DuoChatPrincipalHeader: View {
             if renames { Button("Rename chat", action: onRename) }
             Button("Bot info", action: onProfile)
         }
-        if showsLargeContentViewer {
-            pill
-                .accessibilityShowsLargeContentViewer { Label(chat.title, systemImage: "person.text.rectangle") }
-                .accessibilityIdentifier("chat.titlePill")
-        } else {
-            pill
-                .accessibilityIdentifier("chat.titlePill")
-        }
+        .accessibilityShowsLargeContentViewer { Label(chat.title, systemImage: "person.text.rectangle") }
+        .accessibilityIdentifier("chat.titlePill")
     }
 }
 

@@ -446,11 +446,11 @@ final class DuoStockCodeUITests: XCTestCase {
         XCTAssertFalse(byID("chat.more").exists, "chat.more must be absent after popping to list")
     }
 
-    /// The closed Duo's chat has the pill bar, as the open Duo on its side does: the chat's name in a glass pill centered
-    /// over the thread, where the old header stood it at the top left. Back, the context ring and More stay on the strip.
+    /// The closed Duo's chat has the pill bar, as the open Duo on its side does: the chat's name in a glass pill, 20 pt from
+    /// the thread's leading edge and 48 pt tall at the default text size. Back, the context ring and More stay on the strip.
     func testClosedDuoChatHasThePillBar() throws {
         let look = ProcessInfo.processInfo.environment["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"
-        launchDemo(look: look)
+        launchDemo(look: look, extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"])
         defer { app.terminate() }
 
         guard byID("geometry.window").waitForExistence(timeout: 30) else { try voidAndSkip("no geometry.window readout") }
@@ -474,17 +474,16 @@ final class DuoStockCodeUITests: XCTestCase {
         // The chat's width: the window less the side strip, on whichever side the strip stands.
         let stripTrailing = strip.minX > winFrame.midX
         let lane = stripTrailing ? (minX: winFrame.minX, maxX: strip.minX) : (minX: strip.maxX, maxX: winFrame.maxX)
-        let center = (lane.minX + lane.maxX) / 2
         let header = byID("chat.header")
         // The thread's first row on screen: the topmost `thread.row.*` whose top is in the window.
         let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'thread.row.'")).allElementsBoundByIndex
         let firstRowTop = rows.map(\.frame).filter { !$0.isEmpty && $0.minY >= winFrame.minY }.map(\.minY).min()
-        print("DUOSTOCK_CODE PILLBAR closed-\(look) pill \(formatRect(pill.frame)) header \(header.exists ? formatRect(header.frame) : "-") height \(header.exists ? Int(header.frame.height) : -1) top \(header.exists ? Int(header.frame.minY - winFrame.minY) : -1) firstRowTop \(firstRowTop.map { String(Int($0)) } ?? "-") lane \(Int(lane.minX))-\(Int(lane.maxX)) center \(Int(center))")
-        XCTAssertGreaterThan(pill.frame.minX, lane.minX + 40, "the chat's name stands at the leading edge: the old header, not the pill bar")
-        XCTAssertLessThanOrEqual(abs(pill.frame.midX - center), 12, "the chat's name isn't centered over the thread: not the pill bar")
+        print("DUOSTOCK_CODE PILLBAR closed-\(look) pill \(formatRect(pill.frame)) header \(header.exists ? formatRect(header.frame) : "-") height \(header.exists ? Int(header.frame.height) : -1) top \(header.exists ? Int(header.frame.minY - winFrame.minY) : -1) firstRowTop \(firstRowTop.map { String(Int($0)) } ?? "-") lane \(Int(lane.minX))-\(Int(lane.maxX))")
+        XCTAssertEqual(pill.frame.minX - lane.minX, 20, accuracy: 1, "the pill isn't 20 pt from the thread's leading edge")
+        XCTAssertEqual(pill.frame.height, 48, accuracy: 1, "the pill isn't 48 pt tall")
         XCTAssertTrue(pill.frame.maxX <= lane.maxX + 1 && pill.frame.minX >= lane.minX - 1, "chat.titlePill must stay clear of the strip")
         // The pill's bar: `chat.header` reports the pill's frame (the id is on the bar's container, its children
-        // contained), 8 pt under the safe top (`DuoStripTitlePill`'s vertical padding).
+        // contained), 8 pt under the safe top (`DuoStripTitlePill`'s insets).
         let safeTop = geoText.firstMatch(of: /safe t(\d+)/).flatMap { Double($0.1) }.map { CGFloat($0) }
         if let safeTop, header.exists {
             XCTAssertLessThanOrEqual(abs(header.frame.minY - (winFrame.minY + safeTop + 8)), 1,
@@ -506,10 +505,10 @@ final class DuoStockCodeUITests: XCTestCase {
         attachStill("duostock-code-pillbar-closed-\(look)")
 
         // A tap on the pill opens Bot info, judged as FaceTap judges it (its Close button within 3 s). At the middle of the bot's
-        // face, 44 pt tall: XCTest's own point may be at the top of the pill, where a touch doesn't reach it.
+        // face, 36 pt wide and 6 pt in from the pill's leading end.
         let closeBefore = app.buttons["Close"].exists
         app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: pill.frame.midX, dy: pill.frame.minY + 22)).tap()
+            .withOffset(CGVector(dx: pill.frame.minX + 24, dy: pill.frame.midY)).tap()
         let botInfo = app.buttons["Close"].waitForExistence(timeout: 3)
         print("DUOSTOCK_CODE PILLTAP closed-\(look) closeBefore \(closeBefore) botInfo \(botInfo)")
         XCTAssertFalse(closeBefore, "a Close button stood before the tap, so the tap can't be judged")
