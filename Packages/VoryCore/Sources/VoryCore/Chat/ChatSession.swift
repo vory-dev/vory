@@ -1115,6 +1115,8 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// In trouble, and not a chat the gateway no longer has: the runtime's triggers try it.
     var needsReattach: Bool { troubleSince != nil && !attachGone }
     private var socketOpen: Bool { gatewayStandIn != nil || runtime.socketState.isOpen }
+    /// Whether what happens in the chat is heard here, so that its own state and cards count.
+    var isHeard: Bool { !runtimeID.isEmpty && !isResuming && !letGo && !closed && troubleSince == nil }
     /// Whether the thread here has all that's in the chat, so that a copy of it can be kept (#725): attached, and nothing missed since. Never on
     /// the older protocol, where it isn't known whether the gateway sends here what was begun elsewhere.
     public var isComplete: Bool {

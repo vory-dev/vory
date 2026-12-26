@@ -84,6 +84,8 @@ public final class BotChats {
         var list: @MainActor (_ timeout: TimeInterval) async throws -> JSONValue
         var get: @MainActor (_ path: String, _ bot: String?) async throws -> JSONValue
         var isOpen: @MainActor () -> Bool
+        /// `session.active_list`: the chats that are live on the gateway. Nil asks for every bot's; the session authority gives one bot's a call.
+        var active: @MainActor (_ bot: String?, _ timeout: TimeInterval) async throws -> JSONValue = { _, _ in throw SocketError.notConnected }
     }
     @ObservationIgnored var gateway: Gateway?
     /// How long one change waits for the gateway in all: the connection, the list, and what an id became.
@@ -253,6 +255,50 @@ public final class BotChats {
         guard bare != line else { return none ? nil : said }
         // What the gateway writes for a picture that came without words.
         return none || said == "What do you see in this image?" ? "Photo" : "Photo: " + said
+    }
+
+    // MARK: Who works now
+
+    /// What a bot does in its Bot Chat, by the gateway's list of live chats. Only for one that isn't open here: an open one says it itself.
+    private struct Doing { var waits: Bool, since: ContinuousClock.Instant }
+    private var doing: [String: Doing] = [:]
+    /// The rounds of asking, and in which each bot was asked about last, and was last open here.
+    @ObservationIgnored private var round = 0
+    @ObservationIgnored private var askedIn: [String: Int] = [:]
+    @ObservationIgnored private var openIn: [String: Int] = [:]
+    @ObservationIgnored private var isAsking = false
+
+    /// Whether it's at work. For 30 s after the answer that said so: one that isn't true any more is worse than none.
+    public func isWorking(_ bot: String, at now: ContinuousClock.Instant = .now) -> Bool { doing[bot].map { !$0.waits && now - $0.since < .seconds(30) } ?? false }
+    /// Whether it stands still until somebody answers it. That holds until an answer about this bot says otherwise.
+    public func needsYou(_ bot: String) -> Bool { doing[bot]?.waits == true }
+    /// When the first of those at work is no longer said to be, without another answer; nil if none is.
+    public var workingUntil: ContinuousClock.Instant? { doing.filter { isWorking($0.key) }.map { $0.value.since + .seconds(30) }.min() }
+
+    /// `bot`'s Bot Chat is attached here now. What was said of it before, or was asked before, doesn't come back once it's closed.
+    func noteOpen(_ bot: String) { openIn[bot] = round; if doing[bot] != nil { doing[bot] = nil } }
+
+    /// One round, for the list in front; `load()` goes first, as its times tell whom to ask. `each`: a call covers one bot. Five are asked then: who
+    /// was asked longest ago first, and of those whoever worked or waited, or was active within two minutes of the newest one. One that isn't
+    /// asked keeps what was said of it, and so does one whose call fails.
+    func askWhoWorks(each: Bool, isOpenHere: (String) -> Bool) async {
+        guard let gateway, !isAsking else { return }
+        (isAsking, round) = (true, round + 1)
+        defer { isAsking = false }
+        let on = connection, now = round, open = Set(rows.map(\.bot).filter(isOpenHere)), newest = lastSaid.values.compactMap(\.at).max() ?? .distantPast
+        for bot in doing.keys where open.contains(bot) || !rows.contains(where: { $0.bot == bot }) { doing[bot] = nil }
+        let due = rows.map(\.bot).filter { bot in !open.contains(bot) && (doing[bot] != nil || lastActive(of: bot).map { newest.timeIntervalSince($0) <= 120 } ?? false) }
+            .sorted { (askedIn[$0] ?? 0, doing[$0] == nil ? 1 : 0) < (askedIn[$1] ?? 0, doing[$1] == nil ? 1 : 0) }
+        for bot in each ? due.prefix(5).map(Optional.some) : [nil] {
+            if let bot { askedIn[bot] = now }
+            guard let chats = try? await gateway.active(bot, limit)["sessions"]?.arrayValue, on == connection else { continue }
+            for row in rows where (bot ?? row.bot) == row.bot && !open.contains(row.bot) && openIn[row.bot] != now && !isOpenHere(row.bot) {
+                // Without a bot in the call, a chat under an id that two bots have can be either's.
+                let its = chats.filter { ($0["session_key"]?.stringValue).map { row.has($0) && (bot != nil || !isAlso($0, besides: row.bot)) } ?? false }.map { $0["status"]?.stringValue }
+                let does = its.contains("waiting") || its.contains("working") ? Doing(waits: its.contains("waiting"), since: .now) : nil
+                if does != nil || doing[row.bot] != nil { doing[row.bot] = does }
+            }
+        }
     }
 
     // MARK: Reading

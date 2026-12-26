@@ -273,7 +273,7 @@ extension DemoGateway {
         case "session.active_list":
             return .success(["sessions": live.values.map { l in
                 ["id": l.sid, "session_key": l.stored, "title": l.title, "source": "ios",
-                 "status": l.running ? "streaming" : "idle", "current": false] as [String: Any] }])
+                 "status": !l.running ? "idle" : l.openRequests.isEmpty ? "working" : "waiting", "current": false] as [String: Any] }])
         case "session.list":
             return .success(["sessions": stored.filter { !$0.archived }.map { s in
                 ["id": s.id, "title": s.title, "preview": s.preview, "started_at": s.startedAt,

@@ -272,7 +272,11 @@ public final class GatewayRuntime {
                 return try await socket.call("profiles.list", params: [:], timeout: timeout)
             },
             get: { [api] path, bot in try await api.get(path, profile: bot) },
-            isOpen: { [weak self] in self?.socketState.isOpen == true })
+            isOpen: { [weak self] in self?.socketState.isOpen == true },
+            active: { [weak self] bot, timeout in
+                guard let socket = self?.socket else { throw SocketError.cancelled }
+                return try await socket.call("session.active_list", params: bot.map { ["profile": .string($0)] } ?? [:], timeout: timeout)
+            })
         // An attempt that got no answer from the ticket's REST call twice in a row, or a network change while
         // waiting: the REST session's connections are made afresh, as quitting the app did (#423).
         Task { [socket, api] in await socket?.setTroubleHandler { _ in await api.resetSession() } }
@@ -815,6 +819,9 @@ public final class GatewayRuntime {
         return best(its.filter(\.isOnScreen)) ?? best(its)
     }
 
+    /// Asks the gateway once which bots work or wait in their Bot Chats, for the list of bots in front (`BotChats.isWorking`, `needsYou`).
+    public func askWhoWorks() async { await botChats.askWhoWorks(each: sessionAuthority) { self.openBotChat(of: $0)?.isHeard == true } }
+
     /// Two are left when it was opened under two ids, or for two bots, before the store knew better. The spare one goes, without a word to the
     /// gateway: both can have one live id. It stays while it's on screen or about to be, has voice mode on, is being opened or waited for, or
     /// holds something, and it's looked at again after each opening of that Bot Chat and as a page of it comes or goes. The other
@@ -822,6 +829,7 @@ public final class GatewayRuntime {
     /// which of the two is over isn't known here. Not for one that stays behind it, or it would attach with each visit.
     func keepOneBotChat(of bot: String?) {
         guard let bot, let one = openBotChat(of: bot) else { return }
+        if one.isHeard { botChats.noteOpen(bot) }
         let ids = botChats.ids(of: bot), spare = registry.all.filter { $0 !== one && ids.contains($0.storedID) && $0.knownBot == bot }
         guard !spare.isEmpty else { return }
         let before = registry.all.prefix { $0 !== one }.filter { c in spare.contains { $0 === c } }
