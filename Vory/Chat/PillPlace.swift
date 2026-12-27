@@ -28,10 +28,22 @@ enum PillPlace {
     /// More, the clock and the battery (from 239 pt before the end). Read off stills on iOS 27.1. After a six-letter name in
     /// Back (it ends at 124 pt) the pill begins at 136 pt, and the widest one ends 5 pt before the ring.
     static let barButtons: CGFloat = 380
+    /// The same on an iPhone: Back's arrow alone (it ends at 60 pt), and the context ring and More (from 114 pt before the end),
+    /// with 13 pt on each side of the pill. The clock is above the bar there. Read off a recording on iOS 27.2, 402 pt wide.
+    static let phoneButtons: CGFloat = 200
+    /// The pictures of the ring and More in it, 22 pt each. Apple's bar draws More's larger with larger text (the two take 98 pt,
+    /// and 104 at the largest). Both count, so the title stays well clear of them.
+    static let phonePictures: CGFloat = 44
+    /// Room for the face and a few letters.
+    static let leastOnPhone: CGFloat = 120
 
     /// The most the pill may be wide in Apple's bar. Upright the width is the shorter side: a window remembered from the last
-    /// launch can still be the one on its side.
-    static func barRoom(in window: CGSize) -> CGFloat { max(least, min(window.width, window.height) - barButtons) }
+    /// launch can still be the one on its side. On an iPhone it gives way by what the `pictures` grow with the text, below its
+    /// least too: a bar that is too full puts the ring and More away.
+    static func barRoom(in window: CGSize, onPhone: Bool = false, pictures: CGFloat = phonePictures) -> CGFloat {
+        let room = max(onPhone ? leastOnPhone : least, min(window.width, window.height) - (onPhone ? phoneButtons : barButtons))
+        return onPhone ? room - max(0, pictures - phonePictures) : room
+    }
 
     /// With the list hidden, past the button in the bar's leading `corner` that brings it back, with the gap Apple's bar has
     /// between two items. Else the bar's edge. The system gives the button's width alone (40 pt, 42.7 at XXL, iOS 27.1), and that

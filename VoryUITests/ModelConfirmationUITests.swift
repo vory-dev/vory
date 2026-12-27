@@ -129,7 +129,7 @@ final class ModelConfirmationUITests: XCTestCase {
     private func openCardsModelRow() -> XCUIElement {
         let pill = app.buttons["chat.titlePill"].firstMatch
         XCTAssertTrue(pill.waitForExistence(timeout: 30), "no title pill")
-        pill.tap()
+        DuoTestHelpers.touchTitlePill(app)
         XCTAssertTrue(any("profile.header").waitForExistence(timeout: 10), "the card's header did not show")
         let row = any("profile.model")
         for _ in 0..<6 where !(row.exists && row.isHittable) { app.swipeUp(velocity: .slow) }

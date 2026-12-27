@@ -341,7 +341,7 @@ final class ModelFavouritesUITests: XCTestCase {
 
         let pill = any("chat.titlePill")
         XCTAssertTrue(pill.waitForExistence(timeout: 10))
-        pill.tap()
+        DuoTestHelpers.touchTitlePill(app)
         XCTAssertTrue(any("profile.header").waitForExistence(timeout: 10), "no bot card")
         let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Model'")).allElementsBoundByIndex.first { $0.frame.minY > 150 }
         var modelRow = row

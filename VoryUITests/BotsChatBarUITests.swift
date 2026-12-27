@@ -184,14 +184,15 @@ final class BotsChatBarUITests: XCTestCase {
 
     /// The bar's pill of the open chat `title`.
     private func pills(_ title: String) -> XCUIElementQuery {
-        app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'chat.titlePill' AND label BEGINSWITH %@", "Chat info: \(title)"))
+        app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'chat.titlePill' AND label BEGINSWITH 'Chat info: ' AND label CONTAINS %@", title))
     }
 
-    /// The bot of the open chat `title`, the last of what its pill reads: the title, then the model, the share of the context
-    /// once it's known, and the bot, with middle dots between. Nil when no pill in reach reads so.
+    /// The bot of the open chat `title`, which its pill reads before the title. A header that reads the title first ends with the
+    /// bot, after a middle dot. Nil when no pill in reach reads one of the two.
     private func botInThePill(_ title: String) -> String? {
-        guard let label = hittable(pills(title), timeout: 5)?.label, label.contains(" \u{00B7} ") else { return nil }
-        return label.components(separatedBy: " \u{00B7} ").last
+        guard let label = hittable(pills(title), timeout: 5)?.label.dropFirst("Chat info: ".count) else { return nil }
+        if label.hasPrefix(title) { return label.contains(" \u{00B7} ") ? label.components(separatedBy: " \u{00B7} ").last : nil }
+        return label.components(separatedBy: ", \(title)").first
     }
 
     /// The controls only an open chat's bar has.

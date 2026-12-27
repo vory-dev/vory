@@ -68,7 +68,7 @@ final class ProfileCardUITests: XCTestCase {
         _ = text("Over to").firstMatch.waitForExistence(timeout: 30)
         let pill = app.buttons["chat.titlePill"].firstMatch
         XCTAssertTrue(pill.waitForExistence(timeout: 30), "no title pill")
-        pill.tap()
+        DuoTestHelpers.touchTitlePill(app)
         XCTAssertTrue(any("profile.header").waitForExistence(timeout: 10), "the card's header did not show")
     }
 
@@ -139,7 +139,7 @@ final class ProfileCardUITests: XCTestCase {
         app.buttons["Rename chat"].firstMatch.tap()
         XCTAssertTrue(app.textFields["rename.name"].firstMatch.waitForExistence(timeout: 5), "Rename chat from the menu opened no dialog")
         app.buttons["Cancel"].firstMatch.tap()
-        app.buttons["chat.titlePill"].firstMatch.press(forDuration: 0.8)
+        DuoTestHelpers.touchTitlePill(app, for: 0.8)
         XCTAssertTrue(app.buttons["Rename chat"].firstMatch.waitForExistence(timeout: 5), "a long press on the pill offers no Rename chat")
         shot("rename-from-pill")
         app.buttons["Rename chat"].firstMatch.tap()

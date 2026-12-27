@@ -98,9 +98,14 @@ struct ConversationView: View {
     /// The Duo with its bars in the side strip (closed, open on its side or as a book, or a split-screen pane of it): the
     /// chat's name stands in a glass pill at the thread's leading edge, in a bar of its own (`DuoOpenPillTopBar`).
     private var duoOpenPillBar: Bool { model.isDuo && model.tabBarVertical }
-    /// Apple's bar on an iPhone and in an iPad's narrow window, as the open Duo upright has it but with the title in the
-    /// middle (`DuoChatPrincipalHeader`), with Apple's bars on there (`StockBars`).
+    /// Apple's bar on an iPhone and in an iPad's narrow window, as the open Duo upright has it, with Apple's bars on there
+    /// (`StockBars`). An iPad's has the title in the middle (`DuoChatPrincipalHeader`).
     private var nonDuoStockChatBar: Bool { StockBars.chatHasBar(isDuo: model.isDuo, wide: wide) }
+    /// The title is the pill (`ChatTitlePill`): on the Duo in every pose, and in an iPhone's bar.
+    private var titleIsPill: Bool {
+        StockBars.titleIsPill(isDuo: model.isDuo, isPhone: UIDevice.current.userInterfaceIdiom == .phone, wide: wide)
+    }
+    private var phonePill: Bool { titleIsPill && !model.isDuo }
     /// Apple's bar stands along the top of this chat.
     private var stockHorizontalChatBar: Bool { duoUpright || nonDuoStockChatBar }
     /// The chat's controls are in Apple's bar, along the top or at the Duo's side.
@@ -407,20 +412,20 @@ struct ConversationView: View {
         // On a wide Chats page (`inChats`, always the split) there is no Back: the split view's own Show Sidebar brings the
         // list.
         // Everywhere else (standard iPhones, iPad) the navigation bar stays hidden as before, unless Apple's bars are on
-        // there (`nonDuoStockChatBar`): then it is the open Duo upright's bar.
+        // there (`nonDuoStockChatBar`): then it is the open Duo upright's bar, on an iPhone with the same pill (`titleIsPill`).
         .navigationTitle(usesStockNavBar ? "" : (pageShown ? (resolvedChat?.title ?? route.title ?? "") : model.selectedTab.title))
         .toolbar(usesStockNavBar ? .visible : .hidden, for: .navigationBar)
         .toolbar {
             if usesStockNavBar {
-                if duoUpright {
+                if stockHorizontalChatBar, titleIsPill {
                     // After the bar's first button. The pill has its own glass, so Apple's isn't drawn behind it.
                     ToolbarItem(placement: .topBarLeading) {
-                        WidthLimit(most: PillPlace.barRoom(in: windowGeometry.bounds.size)) {
+                        BesideTheButtons(window: windowGeometry.bounds.size, onPhone: phonePill) {
                             if let activeChat = resolvedChat {
-                                ChatTitlePill(chat: activeChat, show: pillShow, largeText: typeSize.isAccessibilitySize,
+                                ChatTitlePill(chat: activeChat, show: pillShow, onPhone: phonePill, largeText: typeSize.isAccessibilitySize,
                                               onProfile: { showProfile = true }, onRename: { renaming = true })
                             } else {
-                                openingTitle.frame(minHeight: ChatTitlePill.height)
+                                openingTitle.frame(minHeight: ChatTitlePill.height(onPhone: phonePill))
                             }
                         }
                         // Apple's bar doesn't grow with the text.
@@ -460,7 +465,7 @@ struct ConversationView: View {
                             ChatMenuItems(chat: activeChat, onProfile: { showProfile = true }, onRename: { renaming = true },
                                           onContext: { showContext = true }, onNewChat: { Task { await newChat() } },
                                           onClose: { activeChat.runtime.closeChat(activeChat) { dismiss() } },
-                                          botPage: nonDuoStockChatBar ? nil : activeChat.botPage)
+                                          botPage: nonDuoStockChatBar && !titleIsPill ? nil : activeChat.botPage)
                         } else {
                             Text("Opening chat…")
                         }
@@ -588,8 +593,8 @@ struct ConversationView: View {
             // as the fallback (`keyboardOverlap`, the window's number, unanimated).
             thread(chat)
                 .ignoresSafeArea(.keyboard, edges: .bottom)
-                // Under the pill's bar the text fades out: the system's own choice there is a hard edge with a line.
-                .scrollEdgeEffectStyle(duoOpenPillBar ? .soft : nil, for: .top)
+                // Under the pill's bar and an iPhone's the text fades out: the system's own choice there is a hard edge with a line.
+                .scrollEdgeEffectStyle(duoOpenPillBar || phonePill ? .soft : nil, for: .top)
             // The dock is a sibling, not an overlay of the thread: it sits in the keyboard's own
             // safe area and rides the keyboard's animation (2026-10-11: the bar "lags
             // behind the keyboard opening and closing", "the keyboard collapses completely
@@ -779,14 +784,14 @@ struct ConversationView: View {
         let (dockTopArg, fallback, top, fade, hdrBottom): (CGFloat, CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0, 0)
         let stockTopBar = false
         let barBelow: CGFloat = 0
-        let duoPill: PillShow? = nil
+        let titlePill: PillShow? = nil
         #else
         let barBelow = stockBarInset
         // On the Duo a bar insets the thread natively: open upright the stock horizontal navigation bar; with its bars in
         // the side strip (closed, on its side or as a book) the pill's. With `nonDuoStockChatBar` it is as upright.
         // Everywhere else, reserve space for the floating header until measured.
         let stockTopBar = stockHorizontalChatBar || duoOpenPillBar
-        let duoPill = model.isDuo ? pillShow : nil
+        let titlePill = titleIsPill ? pillShow : nil
         let (dockTopArg, fallback, top, fade, hdrBottom) = (
             dockTop,
             dockHeight + windowGeometry.keyboardOverlap,
@@ -799,7 +804,7 @@ struct ConversationView: View {
         return TranscriptView(chat: chat, onEditMessage: editMessage, onOpenBot: { openBot($0, from: chat) },
                        noticesOpen: !route.readOnly && !chat.isKnownBotChat, onReply: reply,
                        dockTop: dockTopArg, fallbackInset: fallback, barBelow: barBelow, topInset: top, keepsTopSafeArea: stockTopBar, headerBottom: hdrBottom, bandFade: fade,
-                       pillShow: duoPill)
+                       pillShow: titlePill)
             #if os(iOS)
             // The thread's margins (header above, dock and keyboard below) add up to a minimum
             // height. On a small phone with the keyboard up, or any phone with a tall card in
@@ -1899,6 +1904,16 @@ private struct WidthLimit: Layout {
     }
 }
 
+/// `WidthLimit` for a title that has the ring and More beside it in Apple's bar: at the larger text sizes they need more of it.
+private struct BesideTheButtons<Title: View>: View {
+    var window: CGSize
+    var onPhone: Bool
+    @ViewBuilder var title: () -> Title
+    @ScaledMetric(relativeTo: .body) private var pictures = PillPlace.phonePictures
+
+    var body: some View { WidthLimit(most: PillPlace.barRoom(in: window, onPhone: onPhone, pictures: pictures)) { title() } }
+}
+
 /// In whole points and at least half a point wider than its view, where there is room: offered its own width again, the names
 /// keep the cut they were measured with.
 private struct WholeWidth: Layout {
@@ -1951,17 +1966,19 @@ private struct PillComesAndGoes: ViewModifier {
     }
 }
 
-/// The chat's name on the Duo in a glass pill with the bot's face in it, one Chat info button like the other headers' names:
-/// in a bar of its own beside the side strip (`DuoStripTitlePill`), and in Apple's bar with the Duo open upright. The bot's
+/// The chat's name in a glass pill with the bot's face in it, one Chat info button like the other headers' names: on the Duo
+/// in a bar of its own beside the side strip (`DuoStripTitlePill`), and in Apple's bar open upright and on iPhones. The bot's
 /// name and the chat's under it, or the other way around (Settings, Appearance); a Bot Chat has the bot's name alone. A tap
 /// opens Bot info and the face reacts; a long press offers Rename chat and Bot info (the Large Content Viewer at the
 /// accessibility sizes), and VoiceOver has both as actions. The names set its width, never a status.
 private struct ChatTitlePill: View {
-    /// The least, and what it is at the default text size.
-    static let height: CGFloat = 48
+    /// The least, and what it is at the default text size: as tall as the buttons beside it.
+    static func height(onPhone: Bool) -> CGFloat { onPhone ? 44 : 48 }
 
     @Bindable var chat: ChatSession
     var show: PillShow
+    /// In an iPhone's bar.
+    var onPhone = false
     /// The text is at an accessibility size around a bar that keeps the pill's own smaller: a long press is the Large Content
     /// Viewer's alone there too.
     var largeText = false
@@ -2003,7 +2020,9 @@ private struct ChatTitlePill: View {
     /// line out in a Bot Chat and at the largest text sizes.
     private var spoken: String { "Chat info: " + (names + [status].compactMap { $0 }).joined(separator: ", ") }
 
+    /// Not while it is hidden: Voice Control can press what no finger reaches.
     private func open() {
+        guard show.shown else { return }
         BotAmbient.shared.tap(profile: chat.profileName, session: chat.storedID)
         BotAmbient.shared.markArrival(profile: chat.profileName)
         onProfile()
@@ -2020,7 +2039,7 @@ private struct ChatTitlePill: View {
             .accessibilityLabel(spoken)
             .accessibilityAddTraits([.isButton, .isHeader])
             .accessibilityAction { open() }
-            .modifier(ChatInfoActions(on: true, renames: !chat.isKnownBotChat, onRename: onRename, onProfile: onProfile))
+            .modifier(ChatInfoActions(on: true, renames: !chat.isKnownBotChat, onRename: { if show.shown { onRename() } }, onProfile: { if show.shown { onProfile() } }))
             .accessibilityIdentifier("chat.titlePill")
             .modifier(PillComesAndGoes(show: show))
     }
@@ -2040,9 +2059,9 @@ private struct ChatTitlePill: View {
         }
         .padding(.leading, typeSize.isAccessibilitySize ? 14 : 6)
         .padding(.trailing, 14)
-        .padding(.vertical, 5)
+        .padding(.vertical, onPhone ? 4 : 5)
         .fixedSize(horizontal: false, vertical: true)
-        .frame(minWidth: 44, minHeight: Self.height, alignment: .leading)
+        .frame(minWidth: 44, minHeight: Self.height(onPhone: onPhone), alignment: .leading)
         .glassEffect(.regular.interactive(), in: shape)
         .contentShape(.rect)
     }
@@ -2061,29 +2080,39 @@ private struct ChatTitlePill: View {
             if second { Color.clear.frame(idealWidth: room, maxWidth: room, maxHeight: 0) }
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {
-                    Self.fitted(headline)
+                    fitted(headline)
                     Image(systemName: "chevron.forward").font(.caption2.weight(.bold)).imageScale(.medium)   // Apple's bar has them large.
                 }
                 .font(.subheadline.weight(.semibold))
                 // Primary, as the name is: the thread scrolls under the glass, and secondary is too faint over it.
                 if second, restingLine != nil || status != nil {
-                    Self.fitted(restingLine ?? " ").font(.caption).opacity(status == nil ? 1 : 0)
+                    fitted(restingLine ?? " ").font(.caption).opacity(status == nil ? 1 : 0)
                 }
             }
         }
         .overlay(alignment: .bottomLeading) {
-            if let status { Self.fitted(status).font(.caption) }
+            if let status { fitted(status).font(.caption) }
         }
     }
 
-    /// One line at the longest cut that fits whole: a line cut by its frame is clipped text to VoiceOver's audit.
-    private static func fitted(_ words: String) -> some View {
+    /// One line at the longest cut that fits whole: a line cut by its frame is clipped text to VoiceOver's audit. An iPhone's bar
+    /// has room for some 10 to 28 letters, so the steps are finer there.
+    @ViewBuilder private func fitted(_ words: String) -> some View {
         let cut = { (n: Int) in words.count > n ? words.prefix(n - 1).trimmingCharacters(in: .whitespaces) + "…" : words }
-        return ViewThatFits(in: .horizontal) {
-            Text(cut(42)).fixedSize(); Text(cut(34)).fixedSize(); Text(cut(28)).fixedSize()
-            Text(cut(22)).fixedSize(); Text(cut(16))
+        if onPhone {
+            ViewThatFits(in: .horizontal) {
+                Text(cut(42)).fixedSize(); Text(cut(34)).fixedSize(); Text(cut(28)).fixedSize(); Text(cut(25)).fixedSize()
+                Text(cut(22)).fixedSize(); Text(cut(19)).fixedSize(); Text(cut(16)).fixedSize(); Text(cut(13)).fixedSize()
+                Text(cut(10)).fixedSize(); Text(cut(7))
+            }
+            .lineLimit(1)
+        } else {
+            ViewThatFits(in: .horizontal) {
+                Text(cut(42)).fixedSize(); Text(cut(34)).fixedSize(); Text(cut(28)).fixedSize()
+                Text(cut(22)).fixedSize(); Text(cut(16))
+            }
+            .lineLimit(1)
         }
-        .lineLimit(1)
     }
 
     private static let faceSize: CGFloat = 36

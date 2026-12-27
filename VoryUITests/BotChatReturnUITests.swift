@@ -22,6 +22,9 @@ final class BotChatReturnUITests: XCTestCase {
         }
     }
 
+    /// The two names the open chat's title says. While its bot works the pill says a status after them, which goes with the reply.
+    private var namesInPill: String { pill.exists ? pill.label.components(separatedBy: ", ").prefix(2).joined(separator: ", ") : "" }
+
     /// What the bar shows, for the log.
     private func bar(_ step: String) {
         print("BOTCHAT-BAR \(step): pill=\(pill.exists ? pill.label : "none") back=\(back.exists) more=\(more.exists) "
@@ -55,7 +58,7 @@ final class BotChatReturnUITests: XCTestCase {
         return listShowing
     }
 
-    /// A new chat whose turn messages the work bot, its notice on screen; the chat's pill.
+    /// A new chat whose turn messages the work bot, its notice on screen; the names in the chat's pill.
     private func chatWithANotice() throws -> String {
         let e = ProcessInfo.processInfo.environment
         guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty else {
@@ -79,7 +82,7 @@ final class BotChatReturnUITests: XCTestCase {
         XCTAssertTrue(notice.waitForExistence(timeout: 60), "no Messaged work notice")
         XCTAssertTrue(pill.waitForExistence(timeout: 10))
         XCTAssertFalse(pill.label.contains("Bot Chat"), "the first chat already reads as the Bot Chat: \(pill.label)")
-        return pill.label
+        return namesInPill
     }
 
     /// The notice found and tapped: whether the work bot's Bot Chat came to the front.
@@ -134,7 +137,7 @@ final class BotChatReturnUITests: XCTestCase {
         bar("after the edge swipe")
         shot("botchat-after-edge-swipe")
         XCTAssertTrue(pill.exists, "after the swipe the chat has no bot pill")
-        XCTAssertEqual(pill.exists ? pill.label : "", firstChat, "the swipe did not return to the chat it came from")
+        XCTAssertEqual(namesInPill, firstChat, "the swipe did not return to the chat it came from")
         XCTAssertTrue(back.exists, "after the swipe the chat has no Back")
         XCTAssertTrue(more.exists, "after the swipe the chat has no ⋯")
         assertListNotInFront("the list is up over the chat")
@@ -186,7 +189,7 @@ final class BotChatReturnUITests: XCTestCase {
         back.tap()
         sleep(2)
         bar("after Back")
-        XCTAssertEqual(pill.label, firstChat, "Back did not return to the chat it came from")
+        XCTAssertEqual(namesInPill, firstChat, "Back did not return to the chat it came from")
         let again = openBotChat("second tap")
         shot("botchat-second-tap")
         XCTAssertTrue(again, "the same notice did nothing after Back")
@@ -205,13 +208,13 @@ final class BotChatReturnUITests: XCTestCase {
         row.tap()
         XCTAssertTrue(pill.waitForExistence(timeout: 10))
         sleep(2)
-        let stored = pill.label
+        let stored = namesInPill
         bar("stored chat open")
         XCTAssertTrue(openBotChat("stored first tap"), "the notice did not open the Bot Chat from the stored chat")
         back.tap()
         sleep(2)
         bar("stored after Back")
-        XCTAssertEqual(pill.label, stored, "Back did not return to the stored chat")
+        XCTAssertEqual(namesInPill, stored, "Back did not return to the stored chat")
         let again = openBotChat("stored second tap")
         shot("botchat-stored-second-tap")
         XCTAssertTrue(again, "the same notice did nothing after Back")

@@ -86,4 +86,13 @@ import Testing
     @Test func inApplesBarTheWindowOnItsSideGivesNoMore() {
         #expect(PillPlace.barRoom(in: CGSize(width: 951, height: 669)) == 289)
     }
+
+    /// An iPhone's bar has Back's arrow, the ring and More, and no clock.
+    @Test func inAnIPhonesBarItLeavesRoomForTheButtons() {
+        let room = [375: 175, 390: 190, 402: 202, 420: 220, 440: 240] as [CGFloat: CGFloat]
+        for (width, most) in room { #expect(PillPlace.barRoom(in: CGSize(width: width, height: 874), onPhone: true) == most, "\(width) pt") }
+        // Before the window is measured, and with the display zoomed, the face and a few letters.
+        #expect(PillPlace.barRoom(in: .zero, onPhone: true) == 120)
+        #expect(PillPlace.barRoom(in: CGSize(width: 320, height: 693), onPhone: true) == 120)
+    }
 }

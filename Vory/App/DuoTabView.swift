@@ -1251,8 +1251,8 @@ extension View {
 }
 #endif
 
-/// The chat's name in the middle of Apple's bar on an iPhone and in an iPad's narrow window (`StockBars.chatHasBar`), a
-/// Chat info button. The Duo has `ChatTitlePill`.
+/// The chat's name in the middle of Apple's bar in an iPad's narrow window (`StockBars.chatHasBar`), a Chat info button. The Duo
+/// and iPhones have `ChatTitlePill` (`StockBars.titleIsPill`).
 struct DuoChatPrincipalHeader: View {
     @Bindable var chat: ChatSession
     var onProfile: () -> Void

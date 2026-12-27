@@ -107,6 +107,65 @@ enum DuoTestHelpers {
         return (spread <= flatThreshold, rawCG.width, rawCG.height, spread)
     }
 
+    /// A chat title's words as the window's picture has them, to see later whether they still stand there. The accessibility tree can keep a title
+    /// that is out of sight, and call one that is back out of reach. Only the strokes count, by their own brightness: the thread may run under the
+    /// glass around them. A picture can be upside down on a Duo held upright, so the way round that shows the title's faces counts.
+    @MainActor
+    struct TitleMark {
+        private let place: CGRect
+        private let turned: Bool
+        private let strokes: [(at: Int, light: Double)]
+
+        /// Nil: no face, or too few strokes to go by.
+        init?(_ app: XCUIApplication, at place: CGRect) {
+            let ways = [false, true].compactMap { turned in Self.read(app, place, turned: turned).map { (turned, $0) } }
+            guard let (turned, picture) = ways.max(by: { $0.1.face < $1.1.face }), picture.face >= 300 else { return nil }
+            let ground = picture.light.values.sorted()[picture.light.count / 2]
+            let most = picture.light.values.map { abs($0 - ground) }.max() ?? 0
+            let strokes = picture.light.filter { abs($0.value - ground) >= most * 0.8 }
+            guard most >= 120, strokes.count >= 150 else { return nil }
+            (self.place, self.turned) = (place, turned)
+            self.strokes = strokes.map { (at: $0.key, light: $0.value) }
+        }
+
+        /// How much of the words stands there now, from 0 to 1. Nil: no picture to read.
+        func part(_ app: XCUIApplication) -> Double? {
+            guard let now = Self.read(app, place, turned: turned) else { return nil }
+            return Double(strokes.filter { stroke in now.light[stroke.at].map { abs($0 - stroke.light) <= 45 } ?? false }.count) / Double(strokes.count)
+        }
+
+        /// Whether the title stands there, by `part`. Nil: neither clearly there nor clearly gone.
+        static func stands(_ part: Double?) -> Bool? { part.flatMap { $0 >= 0.8 ? true : $0 <= 0.35 ? false : nil } }
+
+        /// Two pixels a point: the brightness (0 to 255) right of the faces, and how many pixels have a strong color where the faces are.
+        private static func read(_ app: XCUIApplication, _ place: CGRect, turned: Bool) -> (light: [Int: Double], face: Int)? {
+            let window = app.windows.firstMatch, size = window.frame.size, image = window.screenshot().image
+            let wide = Int(place.width * 2), tall = Int(place.height * 2)
+            guard (image.size.width < image.size.height) == (size.width < size.height), wide > 140, tall > 40 else { return nil }
+            var bytes = [UInt8](repeating: 0, count: wide * tall * 4)
+            let isDrawn = bytes.withUnsafeMutableBytes { raw in
+                guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+                      let context = CGContext(data: raw.baseAddress, width: wide, height: tall, bitsPerComponent: 8, bytesPerRow: wide * 4,
+                                              space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+                context.concatenate(CGAffineTransform(a: 2, b: 0, c: 0, d: -2, tx: -place.minX * 2, ty: CGFloat(tall) + place.minY * 2))
+                if turned { context.concatenate(CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: size.width, ty: size.height)) }
+                UIGraphicsPushContext(context)
+                image.draw(in: CGRect(origin: .zero, size: size))
+                UIGraphicsPopContext()
+                return true
+            }
+            guard isDrawn else { return nil }
+            var light: [Int: Double] = [:], face = 0
+            for y in 6..<(tall - 6) {
+                for x in 4..<(wide - 16) {
+                    let i = (y * wide + x) * 4, r = Double(bytes[i]), g = Double(bytes[i + 1]), b = Double(bytes[i + 2])
+                    if x >= 96 { light[i] = 0.299 * r + 0.587 * g + 0.114 * b } else if max(r, g, b) - min(r, g, b) >= 100 { face += 1 }
+                }
+            }
+            return light.isEmpty ? nil : (light, face)
+        }
+    }
+
     private final class MockAnswer: @unchecked Sendable { var status = 0 }
 
     /// Has the mock gateway count the requests it gets, with every answer as it was. The run's log reads the count to know that
@@ -244,20 +303,26 @@ enum DuoTestHelpers {
         return SwipeResult(moved: moved, dy: dy)
     }
 
-    /// The open chat's title pill, in sight. On a Duo it hides as the thread scrolls toward older messages, and hidden it isn't
-    /// in the tree. A short drag toward newer messages brings it back; the same drag toward older ones before it leaves the
-    /// thread about where it was. Nothing is dragged while the pill shows. Never on a test's way to judging the hiding itself.
+    /// The open chat's title pill, in sight. It hides as the thread scrolls toward older messages. The accessibility tree can keep a hidden
+    /// one: with `mark`, its words in the picture say whether it's there, without it only the tree does. A short drag toward newer
+    /// messages brings it back; the same drag toward older ones before it leaves the thread about where it was.
+    /// Nothing is dragged while the pill shows. Never on a test's way to judging the hiding itself.
     ///
     /// At the newest message the pill always shows. Hidden there it is a fault, which fails here and isn't mended by a drag.
-    static func showTitlePill(_ app: XCUIApplication, tag: String) -> Bool {
+    static func showTitlePill(_ app: XCUIApplication, tag: String, mark: TitleMark? = nil) -> Bool {
         let pill = app.descendants(matching: .any).matching(identifier: "chat.titlePill").firstMatch
-        guard !pill.exists else { return true }
+        func inSight(_ wait: TimeInterval) -> Bool {
+            guard let mark else { return pill.waitForExistence(timeout: wait) }
+            RunLoop.current.run(until: Date().addingTimeInterval(wait))
+            return TitleMark.stands(mark.part(app)) == true
+        }
+        guard !(mark == nil ? pill.exists : inSight(0)) else { return true }
         let win = app.windows.firstMatch, frame = win.frame
         let dock = app.descendants(matching: .any).matching(identifier: "chat.dock").firstMatch
         // The thread's last row ends above the message bar only at the newest message: further up, rows go on under the bar.
         let last = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'thread.'")).allElementsBoundByIndex
             .compactMap { $0.exists ? $0.frame.maxY : nil }.max()
-        if dock.exists, let last, last <= dock.frame.minY + 1, !pill.waitForExistence(timeout: 1) {
+        if dock.exists, let last, last <= dock.frame.minY + 1, !inSight(1) {
             print("TITLEPILL-BACK \(tag) hidden at the newest message: last row ends at \(last), message bar at \(dock.frame.minY)")
             XCTFail("\(tag): the title pill is hidden at the newest message")
             return false
@@ -271,9 +336,19 @@ enum DuoTestHelpers {
             from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.3)
             RunLoop.current.run(until: Date().addingTimeInterval(0.5))
         }
-        let shown = pill.waitForExistence(timeout: 2)
+        let shown = inSight(2)
         print("TITLEPILL-BACK \(tag) \(shown ? "in sight" : "still hidden")")
         return shown
+    }
+
+    /// A tap at the middle of the chat's title pill, or a press for `seconds`, at that point of the window: XCTest's own point on
+    /// the pill can be at its top, where a touch doesn't reach it.
+    static func touchTitlePill(_ app: XCUIApplication, for seconds: TimeInterval? = nil) {
+        let pill = app.descendants(matching: .any).matching(identifier: "chat.titlePill").firstMatch, window = app.windows.firstMatch
+        guard pill.waitForExistence(timeout: 5) else { return XCTFail("no title pill to touch") }
+        let at = window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: pill.frame.midX - window.frame.minX, dy: pill.frame.midY - window.frame.minY))
+        if let seconds { at.press(forDuration: seconds) } else { at.tap() }
     }
 
     /// Reads any active app or SpringBoard alert (label + button titles).
