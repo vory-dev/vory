@@ -2555,6 +2555,10 @@ final class FullScreenPop: NSObject, UIGestureRecognizerDelegate {
 
     /// What was written goes with the demo, and with a reset.
     static func forgetWords() { quotes = [:]; groupWords = [:]; groupsCameBack = [:] }
+    /// A gateway that's removed takes along what was typed in its groups.
+    static func forgetGroups(of connection: UUID) {
+        for k in Set(groupWords.keys).union(groupsCameBack.keys) where k.hasPrefix(connection.uuidString) { (groupWords[k], groupsCameBack[k]) = (nil, nil) }
+    }
 }
 
 @MainActor

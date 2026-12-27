@@ -1258,6 +1258,7 @@ final class AppModel {
         HomeCache.forget(connection: id)
         // And the chats this device kept from it.
         TranscriptCache.clear(connection: id)
+        ChatViewMemory.forgetGroups(of: id)
         if let next = store.active { await activate(next) }
         #if os(iOS)
         WatchSync.shared.push(store: store)
