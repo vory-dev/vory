@@ -76,7 +76,7 @@ def _ws_direct() -> dict:
 log = logging.getLogger("hermes-push")
 
 # Keep in step with plugin/vory-push/plugin.yaml; the app compares the two.
-VERSION = "1.0.43"
+VERSION = "1.0.44"
 USER_AGENT = f"Vory-Push/{VERSION} (Hermes companion)"
 try:
     # Fingerprint of the code actually running: the app compares it with the copy it ships, so a
@@ -1811,7 +1811,8 @@ class Relay:
         bot = a.get("bot") or a.get("profile", "Hermes")
         if method == "approval":
             body = params.get("description") or params.get("command") or "A command is waiting for your decision"
-            via_la = self.update_live_activities(a.get("stored", sid), {**self.la_usage.get(sid, {}), "phase": "waiting", "detail": str(body)[:80], "needsAttention": True},
+            via_la = self.update_live_activities(a.get("stored", sid), {**self.la_usage.get(sid, {}), "phase": "waiting", "detail": str(body)[:80], "needsAttention": True,
+                                                                        "attentionRequest": str(params.get("request_id") or rid)},
                                                  alert={"title": bot, "body": "Approval needed. Tap to answer. It waits for you."}, runtime_id=sid)
             banner: set = set()
             self.push_all("approval", f"{bot} · approval needed", f"{title}: {str(body)[:180]}", {**self.meta(sid), "request_id": params.get("request_id", rid)}, collapse=rid, skip=via_la, reached=banner)

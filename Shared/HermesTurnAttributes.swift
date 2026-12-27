@@ -19,10 +19,10 @@ public struct HermesTurnAttributes: ActivityAttributes, Sendable {
         /// "approval" (Approve / Deny make sense) or "input" (a password, a secret, a question):
         /// the widget must not offer Approve on a sudo prompt. Absent on older pushes.
         public var attentionKind: String? = nil
-        /// The approval Approve / Deny answer: its request's id (or its card's), set by the app.
-        /// Absent (the Companion's pushes), they answer the chat's approval only when it has
-        /// just one; with several the chat opens on them, as the first shown may be another
-        /// approval than the one this card said.
+        /// The approval Approve / Deny answer: its request's id (or its card's), set by the app and
+        /// the Companion. Absent on pushes from a Companion older than 1.0.44: the app then asks once
+        /// more about the chat's approval when it has just one; with several the chat opens on them,
+        /// as the first shown may be another approval than the one this card said.
         public var attentionRequest: String? = nil
         /// What the bot is working toward this turn ("Finding why the export times out"), when
         /// Vory Summaries has written one. Leads the card while the turn runs; `detail` is then
