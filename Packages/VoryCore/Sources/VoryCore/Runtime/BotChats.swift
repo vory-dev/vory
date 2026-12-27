@@ -260,7 +260,9 @@ public final class BotChats {
         // A picture leaves a mark at its place, and for the model its path behind the words or a description in front of them.
         let bare = line.replacing(/\[screenshot[^\]]*\]?|\[User attached image:[^\]]*\]?|\[Image attached.*$|^\[The user (?:sent|attached) an image.*$/, with: "").trimmingCharacters(in: .whitespaces)
         guard InjectedNote.parse(bare) == nil, !forTheModel.contains(where: bare.hasPrefix) else { return nil }
-        let said = MarkdownTable.plain(MediaScan.textWithoutMedia(bare).replacing(/^(?:#{1,6}|>|[-*+])\s/, with: "")).replacing(/\*\*|`+/, with: "").trimmingCharacters(in: .whitespaces)
+        // A link that's cut off isn't one to the reader: its words stay, without the bracket and the address.
+        let whole = bare.replacing(/!?\[([^\[\]]+)(?:\]\([^\s)]*)?\.{3}$/) { "\($0.1)..." }
+        let said = MarkdownTable.plain(MediaScan.textWithoutMedia(whole).replacing(/^(?:#{1,6}|>|[-*+])\s/, with: "")).replacing(/\*\*|`+/, with: "").trimmingCharacters(in: .whitespaces)
         let none = said.isEmpty || said == "..."
         guard bare != line else { return none ? nil : said }
         // What the gateway writes for a picture that came without words.

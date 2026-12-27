@@ -390,6 +390,7 @@ final class BotsListUITests: XCTestCase {
         try backToTheList("one")
         XCTAssertTrue(wait(15) { work.label.contains(reply) }, "the row doesn't have the reply's words: \(work.label)")
         XCTAssertFalse(work.label.contains(", working,"), "the row says working after the reply: \(work.label)")
+        XCTAssertTrue(work.label.contains("status p") && !work.label.contains("["), "the row shows a cut link with its marks: \(work.label)")
         say("ONE row | \(work.label)")
         still("one-row")
 

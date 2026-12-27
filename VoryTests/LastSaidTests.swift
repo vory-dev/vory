@@ -39,6 +39,17 @@ import Testing
         ("Here's the chart. MEDIA:/srv/hermes/out/chart.png", "Here's the chart."),
         ("The report is in [report.pdf](/srv/hermes/out/report.pdf)", "The report is in report.pdf"),
         ("It ends in the middle of **bold wor...", "It ends in the middle of bold wor..."),
+        // A link that's cut off, in its words and in its address.
+        ("The details are on the [status p...", "The details are on the status p..."),
+        ("The details are on the [status page](...", "The details are on the status page..."),
+        ("The details are on the [status page](https://exa...", "The details are on the status page..."),
+        ("Here's the ![chart](https://exa...", "Here's the chart..."),
+        ("[One](https://example.com/1) and [two](https://exa...", "One and two..."),
+        // One that's whole, and brackets, stars and lines that are no marks.
+        ("The details are on the [status page](https://example.com)...", "The details are on the status page..."),
+        ("[draft] 3 * 4", "[draft] 3 * 4"),
+        ("[draft] 3 * 4 * 5 of the plan_for_the ga...", "[draft] 3 * 4 * 5 of the plan_for_the ga..."),
+        ("It's on the [status page]...", "It's on the [status page]..."),
         ("[screenshot]", "Photo"),
         ("[screenshot detail=high] Is this right?", "Photo: Is this right?"),
         ("Is this right? [User attached image: roof.jpg]", "Photo: Is this right?"),
@@ -73,6 +84,14 @@ import Testing
         let line = whole.split(whereSeparator: \.isWhitespace).joined(separator: " "), cut = line.prefix(80) + "..."
         #expect(BotChats.readable(whole) == String(cut))
         #expect(BotChats.readable(String(cut)) == String(cut))
+    }
+
+    /// Also where the cut goes through a link.
+    @Test func aLinkIsCutTheSameWay() {
+        let whole = "The details are on the page of the team, as always: [status page](https://example.com/status/today) and more", cut = whole.prefix(80) + "..."
+        #expect(cut.hasSuffix("(https://exampl..."), "NOT TESTED: the cut is elsewhere: \(cut)")
+        #expect(BotChats.readable(whole) == "The details are on the page of the team, as always: status page...")
+        #expect(BotChats.readable(String(cut)) == BotChats.readable(whole))
     }
 
     // MARK: From the gateway's list
