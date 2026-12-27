@@ -1181,6 +1181,8 @@ struct BottomDock: View {
     static let bottomPadding: CGFloat = 8
     /// How far above the composer's bottom edge its open list (+, "/") reaches, 0 with none open.
     @State private var listReach: CGFloat = 0
+    /// What VoiceOver has said of the lost message (`lostKey`).
+    @State private var lostSaid: [String]?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -1211,6 +1213,11 @@ struct BottomDock: View {
                     .padding(.leading, 12)
                     .glassEffect(.regular, in: .rect(cornerRadius: 16))
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                }
+                // Over the strip, as nothing in it starts before this is discarded. Not in another bot's chat, which is only to read.
+                if !readOnly, let line = chat.lostMessageLine {
+                    LostMessageRow(chat: chat, line: line)
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
                 if !chat.queue.isEmpty { QueueStrip(chat: chat) }
                 if readOnly {
@@ -1251,15 +1258,27 @@ struct BottomDock: View {
         // With Reduce Motion the row only fades: no spring, nothing that moves (#641).
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : .snappy, value: chat.banner)
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : .snappy, value: chat.reattachShow)
+        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .snappy, value: lostKey)
         // VoiceOver hears the banner once when it comes, and once that the chat is back if it had come; the quiet line
         // is read in order, never announced, so a flaky network doesn't chatter (#641).
         .onChange(of: chat.reattachShow) { was, now in
             if now == .failed, was != .failed { Self.announce(ChatSession.reattachFailedLine) }
             if now == .none, was == .failed { Self.announce(ChatSession.reattachBackLine) }
         }
+        // Once as it comes, and once more when the gateway's check is over and it can be discarded. Not again after a reconnect.
+        .onChange(of: lostKey) { _, now in
+            if let now, now != lostSaid, let line = chat.lostMessageLine { Self.announce([line.quote, line.says].compactMap(\.self).joined(separator: "\n")) }
+            if now != nil || chat.lostMessage == nil { lostSaid = now }
+        }
     }
 
-    private static func announce(_ words: String) {
+    /// Which lost message stands in the dock, and whether it can be discarded.
+    private var lostKey: [String]? {
+        guard !readOnly, chat.lostMessageLine != nil, let lost = chat.lostMessage else { return nil }
+        return [lost.id, lost.isChecked ? "checked" : ""]
+    }
+
+    static func announce(_ words: String) {
         var spoken = AttributedString(words)
         spoken.accessibilitySpeechAnnouncementPriority = .low
         AccessibilityNotification.Announcement(spoken).post()
@@ -1321,6 +1340,47 @@ struct ReattachRow: View {
         }
         .padding(.leading, 12).padding(.trailing, 8)
         .glassEffect(.regular, in: .rect(cornerRadius: 16))
+    }
+}
+
+/// A message the gateway lost track of (#1038): which one, what waits for it, and Discard. In the shape of the banner with Try again.
+/// No close button: it's a true state, and it goes once it's over.
+struct LostMessageRow: View {
+    var chat: ChatSession
+    var line: LostMessage.Line
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        // At the accessibility sizes the button goes under the words, out of the part that scrolls, and what's wrong comes first: only the
+        // first lines are in sight there.
+        let isLarge = typeSize.isAccessibilitySize
+        let layout = isLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 8))
+        layout {
+            BannerWords(words: (isLarge ? [line.says, line.quote] : [line.quote, line.says]).compactMap(\.self).joined(separator: "\n"),
+                        identifier: "chat.lost.words")
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if chat.lostMessage?.isChecked == false {
+                Button {
+                    // Said either way: the row goes, or its words change while the focus stays on the button.
+                    Task {
+                        if await chat.discardLost(line.id) { BottomDock.announce("Discarded") }
+                        else if chat.discardRefused, let line = chat.lostMessageLine { BottomDock.announce(line.says) }
+                    }
+                } label: {
+                    Text("Discard").font(.footnote.weight(.semibold)).lineLimit(1).fixedSize()
+                        .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .disabled(chat.discardWaits)
+                .accessibilityValue(chat.discardWaits ? "Waiting for the gateway" : "")
+                .accessibilityHint((line.startsMore ? "What waits behind it goes on. " : "") + "The message isn't sent again. Its words stay in Message History.")
+                .accessibilityIdentifier("chat.lost.discard")
+            }
+        }
+        .padding(.leading, 12).padding(.trailing, 8)
+        .glassEffect(.regular, in: .rect(cornerRadius: 16))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat.lost")
     }
 }
 

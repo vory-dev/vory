@@ -551,7 +551,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// What the dock shows of it: nothing, the quiet "Reconnecting…" line, or the banner with Try again.
     public private(set) var reattachShow: ReattachShow = .none
     /// When this chat lost its live attach, in this stretch in front; nil while attached.
-    @ObservationIgnored private var troubleSince: Date?
+    private var troubleSince: Date?
     /// When the opening on its way began (#985), counted from the first one when it's begun again after a failure; nil once
     /// it ended. Apart from `troubleSince`, which would have the triggers start a second attach beside it.
     @ObservationIgnored private var openingSince: Date?
@@ -2627,7 +2627,8 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             // admits every message to its own queue and answers "queued" even when the turn starts at once (#682), so
             // there the turn's own events set the line.
             if lastSubmitStatus == "queued" && !runtime.sessionAuthority { statusLine = "Queued on the gateway" }
-            activity.start(for: self)
+            // Behind a lost message nothing runs, and nothing would end it.
+            if lostMessage == nil { activity.start(for: self) }
             runtime.pushRegistrar?.noteSend(session: storedID, runtime: runtime)
             // Its reply runs, and what was held waits for that one's end. Also when an error came before this answer: the gateway
             // mostly sends the end behind it, and a message that went in between would wait there with nobody to run it.
@@ -3757,6 +3758,54 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         takeFences(revision: r["revision"]?.intValue, generation: r["execution_generation"]?.intValue)
         if let s = r["subscription_id"]?.stringValue, !s.isEmpty { subscriptionID = s }
         if let s = r["replay_epoch"]?.stringValue, !s.isEmpty { stream = s; runtime.noteMarks(of: self) }
+        noteLost(in: r)
+    }
+
+    // MARK: A message the gateway lost track of (#1038)
+
+    /// The oldest one, by the gateway's last list. Nothing more starts in the chat until somebody discards it.
+    public private(set) var lostMessage: LostMessage?
+    /// Whether a Discard is out.
+    public private(set) var discarding = false
+    /// Whether a tap has to wait: for the last one's answer, or for a chat that has lost its connection.
+    public var discardWaits: Bool { discarding || troubleSince != nil }
+    /// Whether the last one failed, until the next tap or anything new about that message.
+    public private(set) var discardRefused = false
+    /// What the gateway has discarded for this chat. A list that was made before can still have it.
+    @ObservationIgnored private var discarded: Set<String> = []
+    /// What the dock says of it. Not while it says that the chat isn't connected: Discard can do nothing then, and the list may be old.
+    public var lostMessageLine: LostMessage.Line? { reattachShow == .none ? lostMessage?.line(refused: discardRefused) : nil }
+
+    /// By an attach's answer, or a word that has the list. One without it says nothing about this.
+    private func noteLost(in r: JSONValue) {
+        guard r["pending"]?.arrayValue != nil else { return }
+        let lost = LostMessage(in: r)
+        if lost != lostMessage, !discarded.contains(lost?.id ?? "") { (lostMessage, discardRefused) = (lost, false) }
+    }
+
+    /// The person gives the message up. The gateway never runs it again, and starts what waits behind it. The words stay in Message History: if the
+    /// gateway went before it wrote them down, its thread doesn't have them. `id`: the one whose line they saw, as no other is given up. A second
+    /// tap meanwhile does nothing. Whether the message is gone.
+    @discardableResult public func discardLost(_ id: String) async -> Bool {
+        guard !closed, troubleSince == nil, let lost = lostMessage, lost.id == id, !lost.isChecked, !discarding else { return false }
+        (discarding, discardRefused) = (true, false)
+        defer { discarding = false }
+        var refused = await attachLetGo() != nil
+        // Only the message as it was tapped, in a chat that can send. How many wait behind it changes nothing.
+        if !refused, !closed, troubleSince == nil, let now = lostMessage, now.admissions == lost.admissions, now.generation == lost.generation, !now.isChecked {
+            do {
+                _ = try await rpc("prompt.resolve_unknown", ["session_id": .string(runtimeID), "admission_id": .string(id),
+                                                             "execution_generation": .number(Double(lost.generation))], timeout: 30)
+                discarded.formUnion(lost.admissions)
+                if lostMessage?.id == id { lostMessage = nil }
+            } catch { refused = error is RPCError }
+            // Also without an answer: the gateway may have done it.
+            if !refused { composerHistory += lost.texts.filter { !composerHistory.contains($0) } }
+            // What stands now, whatever came of it: another device may have been faster, or the answer was lost. In trouble the chat's own tries do it.
+            if !closed, troubleSince == nil { do { try await resumeFromGateway(timeout: ReattachSchedule.tryTimeout(try: 1)) } catch { reattachNow() } }
+        }
+        discardRefused = refused && lostMessage?.id == id
+        return lostMessage?.id != id
     }
 
     /// The gateway's present word on the session (an attach's answer, a refusal's data), which comes in socket order:
@@ -4274,6 +4323,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             if runtime.sessionAuthority {
                 noteGeneration(p["execution_generation"]?.intValue); noteRevision(p["revision"]?.intValue)
                 showOthersPrompts(p["pending"]?.arrayValue ?? [])
+                noteLost(in: p)
             }
         case "session.updated":
             // Hermes's session authority's receipt for an applied edit, sent to the chat's viewers: its fences, and a
