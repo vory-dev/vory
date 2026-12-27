@@ -784,11 +784,8 @@ struct RoomView: View {
         thread(working: working)
             // The group's own header: its bots over its name, and the member list a tap away.
             #if os(iOS)
-            .toolbar(.hidden, for: .navigationBar)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                GroupChatHeader(room: room, working: working, onBack: { dismiss() }, onMembers: { showMembers = true })
-            }
-            // The bar is hidden, which switches off the edge swipe back; put it back.
+            .modifier(GroupChatBar(room: room, working: working, onSplitPage: inDetailColumn, onBack: { dismiss() }, onMembers: { showMembers = true }))
+            // Off the Duo the bar is hidden, which switches off the edge swipe back; put it back.
             .background(InteractivePopEnabler())
             // The group chat's row, also when it was opened while the Duo was closed.
             .onAppear {
@@ -907,7 +904,12 @@ struct RoomView: View {
             }
             .onChange(of: events.count) { _, _ in withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo("bottom", anchor: .bottom) } }
         }
+        #if os(iOS)
+        // The name stands in the pill or in the group's own header, never in Apple's bar.
+        .navigationTitle("")
+        #else
         .navigationTitle(room.name)
+        #endif
         .navigationBarTitleDisplayMode(.inline)
         // For a page made anew: a group has no draft of its own.
         .onChange(of: text) { _, t in ChatViewMemory.setWords(t, for: room, on: model.runtime) }

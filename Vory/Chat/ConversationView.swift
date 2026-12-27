@@ -628,7 +628,9 @@ struct ConversationView: View {
     /// The pill's bar on the Duo with its bars in the side strip: its height and bottom edge are the header's here (the
     /// attach panel's cap, the Voice Mode pill).
     private func duoStripTitleBar(_ chat: ChatSession) -> some View {
-        DuoStripTitlePill(chat: chat, show: pillShow, onSplitPage: inDetailColumn, onProfile: { showProfile = true }, onRename: { renaming = true })
+        DuoStripTitlePill(onSplitPage: inDetailColumn) {
+            ChatTitlePill(chat: chat, show: pillShow, onProfile: { showProfile = true }, onRename: { renaming = true })
+        }
             // Kept as the dock's height is: a fixed cap would be passed at the largest text sizes.
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
                 if Self.keepsDockHeight($0, window: windowGeometry.bounds.height) { headerHeight = $0 }
@@ -1836,15 +1838,12 @@ private struct DuoOpenPillTopBar<Bar: View>: ViewModifier {
 }
 
 /// The title pill's bar on the Duo with its bars in the side strip (closed, on its side or as a book): the pill
-/// (`ChatTitlePill`) at the thread's leading edge, off the fold of a Duo held as a book (`PillPlace`).
-private struct DuoStripTitlePill: View {
-    @Bindable var chat: ChatSession
-    var show: PillShow
+/// (`ChatTitlePill`, a group's `GroupTitlePill`) at the thread's leading edge, off the fold of a Duo held as a book (`PillPlace`).
+struct DuoStripTitlePill<Pill: View>: View {
     /// On the Chats split page the pill stands level with the list's header, 48 pt down to their middles. With the list hidden
     /// too, so the title keeps its place as the list comes and goes.
     var onSplitPage: Bool
-    var onProfile: () -> Void
-    var onRename: () -> Void
+    @ViewBuilder var pill: () -> Pill
 
     @Environment(\.windowGeometry) private var windowGeometry
     @Environment(\.reservedRegions) private var regions
@@ -1866,7 +1865,7 @@ private struct DuoStripTitlePill: View {
 
     var body: some View {
         OfferedWidth {
-            ChatTitlePill(chat: chat, show: show, onProfile: onProfile, onRename: onRename)
+            pill()
                 .accessibilitySortPriority(2)
                 .accessibilityFocused($infoFocused)
                 .frame(maxWidth: span.room, alignment: .leading)
@@ -1890,7 +1889,7 @@ private struct DuoStripTitlePill: View {
 /// Offers its view `most` in width, and is as wide as the view then is, whatever it is offered itself. Apple's bar gives an
 /// item the least width it answers with, room or not: the names would be gone. A frame with a maximum width takes all of it,
 /// and a view alone would answer without knowing the limit.
-private struct WidthLimit: Layout {
+struct WidthLimit: Layout {
     var most: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -1948,7 +1947,7 @@ private struct PillHolds: ViewModifier {
 /// The title pill's way out and in (`PillShow`): it fades, blurs and moves up, and with Reduce Motion it only fades. It keeps
 /// its place in the layout, so the thread doesn't move and the face goes on where it was. Hidden, it takes no taps and
 /// accessibility leaves it out: Bot info and Rename chat are in More as well.
-private struct PillComesAndGoes: ViewModifier {
+struct PillComesAndGoes: ViewModifier {
     var show: PillShow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -1974,6 +1973,8 @@ private struct PillComesAndGoes: ViewModifier {
 private struct ChatTitlePill: View {
     /// The least, and what it is at the default text size: as tall as the buttons beside it.
     static func height(onPhone: Bool) -> CGFloat { onPhone ? 44 : 48 }
+    /// At the accessibility sizes two tall lines would reach past a capsule's round ends.
+    static func shape(_ size: DynamicTypeSize) -> AnyShape { size.isAccessibilitySize ? AnyShape(.rect(cornerRadius: 24)) : AnyShape(.capsule) }
 
     @Bindable var chat: ChatSession
     var show: PillShow
@@ -1989,7 +1990,6 @@ private struct ChatTitlePill: View {
     @AppStorage(ChatStyle.headerShowsTitle) private var headerShowsTitle = false
     /// Read here so a bot's new name shows at once.
     @AppStorage(BotNames.storageKey) private var namesRaw = ""
-    @ScaledMetric(relativeTo: .caption) private var leastWords = PillPlace.leastWords
 
     private var bot: String {
         _ = namesRaw
@@ -2032,7 +2032,7 @@ private struct ChatTitlePill: View {
         Button(action: open) { label }
             .buttonStyle(.plain)
             // A long press lifts the pill in its own shape.
-            .contentShape(.contextMenuPreview, shape)
+            .contentShape(.contextMenuPreview, Self.shape(typeSize))
             .modifier(PillMenu(on: !largeText && !typeSize.isAccessibilitySize, renames: !chat.isKnownBotChat, onRename: onRename, onProfile: onProfile))
             .accessibilityShowsLargeContentViewer { Label(names.joined(separator: ", "), systemImage: "person.text.rectangle") }
             .accessibilityElement(children: .ignore)
@@ -2045,13 +2045,36 @@ private struct ChatTitlePill: View {
     }
 
     private var label: some View {
+        TitlePillLabel(headline: headline, restingLine: restingLine, status: status, nameAlone: nameAlone, onPhone: onPhone) {
+            BotAvatar(profile: chat.profileName, size: PillPlace.face, active: chat.isRunning,
+                      mood: BotFaceView.Mood(session: chat.storedID, state: chat.botState))
+        }
+    }
+}
+
+/// What stands in the title pill, a single chat's or a group's: the face, the name that leads, and the second line.
+struct TitlePillLabel<Face: View>: View {
+    var headline: String
+    /// The second line at rest.
+    var restingLine: String?
+    /// In the second line's place while there is one.
+    var status: String?
+    /// No second line, and no room kept for one.
+    var nameAlone: Bool
+    var onPhone = false
+    /// `PillPlace.face` wide and tall.
+    @ViewBuilder var face: () -> Face
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .caption) private var leastWords = PillPlace.leastWords
+
+    var body: some View {
         HStack(spacing: 8) {
             if typeSize.isAccessibilitySize {
                 // No face at the accessibility sizes: the name needs the room.
                 Text(headline).font(.subheadline.weight(.semibold)).lineLimit(2)
             } else {
-                BotAvatar(profile: chat.profileName, size: Self.faceSize, active: chat.isRunning,
-                          mood: BotFaceView.Mood(session: chat.storedID, state: chat.botState))
+                face()
                     // No target of its own: the button is face and pill together.
                     .allowsHitTesting(false)
                 WholeWidth { lines }
@@ -2061,13 +2084,10 @@ private struct ChatTitlePill: View {
         .padding(.trailing, 14)
         .padding(.vertical, onPhone ? 4 : 5)
         .fixedSize(horizontal: false, vertical: true)
-        .frame(minWidth: 44, minHeight: Self.height(onPhone: onPhone), alignment: .leading)
-        .glassEffect(.regular.interactive(), in: shape)
+        .frame(minWidth: 44, minHeight: ChatTitlePill.height(onPhone: onPhone), alignment: .leading)
+        .glassEffect(.regular.interactive(), in: ChatTitlePill.shape(typeSize))
         .contentShape(.rect)
     }
-
-    /// At the accessibility sizes two tall lines would reach past a capsule's round ends.
-    private var shape: AnyShape { typeSize.isAccessibilitySize ? AnyShape(.rect(cornerRadius: 24)) : AnyShape(.capsule) }
 
     /// The name that leads, and under it the other one or the status. The names set the width: the status is laid over the
     /// second line and cut to the room there, so the pill is as wide while the bot works as at rest.
@@ -2114,8 +2134,6 @@ private struct ChatTitlePill: View {
             .lineLimit(1)
         }
     }
-
-    private static let faceSize: CGFloat = 36
 }
 
 /// Rename chat and Bot info as VoiceOver actions, where the header has its actions (`ChatHeader.showsActions`).

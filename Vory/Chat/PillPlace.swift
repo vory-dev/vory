@@ -15,6 +15,8 @@ enum PillPlace {
     static let leading: CGFloat = 20
     /// Off the bar's trailing edge and off the fold.
     static let margin: CGFloat = 16
+    /// The face in it, a bot's or a group's.
+    static let face: CGFloat = 36
     /// Room for the face and a short name.
     static let least: CGFloat = 160
     /// How far up the pill moves as it goes, and down as it comes.

@@ -96,7 +96,7 @@ final class TabBarGapsUITests: XCTestCase {
             return pill.exists && pill.label.contains("New chat") ? "control:new-chat" : "row:chat"
         }
         if any("page.back").exists { return "row:page" }
-        if any("group.back").exists { return "row:group" }
+        if any("group.back").exists || any("group.header").exists { return "row:group" }
         let slot = any("tab.\(tab)")
         if !slot.exists || !slot.isHittable { return "row:covered" }
         if !slot.isSelected { return "control:tab" }

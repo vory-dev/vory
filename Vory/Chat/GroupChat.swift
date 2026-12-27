@@ -312,6 +312,115 @@ struct GroupChatHeader: View {
     }
 }
 
+#if os(iOS)
+/// The bar over a group chat. Where a single chat's title is the pill (`StockBars.titleIsPill`) a group's is too: beside the
+/// Duo's side strip, and in Apple's bar with the Duo open upright and on an iPhone, with Apple's own Back. Elsewhere Apple's bar
+/// is hidden and `GroupChatHeader` stands there.
+struct GroupChatBar: ViewModifier {
+    var room: Room
+    var working: [RoomMember]
+    /// As `DuoStripTitlePill` has it.
+    var onSplitPage: Bool
+    var onBack: () -> Void
+    var onMembers: () -> Void
+    @Environment(AppModel.self) private var model
+    @Environment(\.windowGeometry) private var windowGeometry
+    @Environment(\.wideLayout) private var wide
+    /// Not read here: only the pill draws again.
+    @State private var pillShow = PillShow()
+
+    private var pill: some View {
+        // Not while it is hidden, as in a single chat.
+        GroupTitlePill(room: room, working: working, onPhone: !model.isDuo, onMembers: { if pillShow.shown { onMembers() } }).modifier(PillComesAndGoes(show: pillShow))
+    }
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if StockBars.titleIsPill(isDuo: model.isDuo, isPhone: UIDevice.current.userInterfaceIdiom == .phone, wide: wide) {
+            let strip = model.isDuo && model.tabBarVertical
+            content
+                .modifier(GroupPillReader(show: pillShow))
+                .scrollEdgeEffectStyle(strip || !model.isDuo ? .soft : nil, for: .top)
+                // The bar is there in every pose, empty upright: a turn mustn't make the thread anew, it has no saved place.
+                .safeAreaBar(edge: .top, spacing: 0) {
+                    if strip { DuoStripTitlePill(onSplitPage: onSplitPage) { pill } }
+                }
+                // As in a single chat: what the empty bar would add at the top is ignored.
+                .ignoresSafeArea(.container, edges: strip && windowGeometry.safeArea.top <= 0 ? .top : [])
+                .toolbar {
+                    if !strip {
+                        ToolbarItem(placement: .topBarLeading) {
+                            WidthLimit(most: PillPlace.barRoom(in: windowGeometry.bounds.size, onPhone: !model.isDuo)) { pill }
+                                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                        }
+                        .sharedBackgroundVisibility(.hidden)
+                        .duoAxisHorizontalOnly(true)
+                    }
+                }
+        } else {
+            content
+                .toolbar(.hidden, for: .navigationBar)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    GroupChatHeader(room: room, working: working, onBack: onBack, onMembers: onMembers)
+                }
+        }
+    }
+}
+
+/// Reads a group's thread for its title pill (`PillShow`), as the transcript does for a single chat's: a finger's scroll toward
+/// older messages hides it. Under VoiceOver and Switch Control it stays. No card waits in a group's thread.
+private struct GroupPillReader: ViewModifier {
+    /// Whether a finger moves the thread, or it glides on after one. Noted beside the view: a change draws nothing.
+    @MainActor private final class Finger { var on = false }
+
+    var show: PillShow
+    @State private var finger = Finger()
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollPhaseChange { _, phase in finger.on = phase == .tracking || phase == .interacting || phase == .decelerating }
+            .onScrollGeometryChange(for: PillReveal.Reading.self) { g in
+                PillReveal.Reading(offset: g.contentOffset.y, distance: g.contentSize.height + g.contentInsets.bottom - g.visibleRect.maxY,
+                                   container: g.containerSize.height, topInset: g.contentInsets.top, bottomInset: g.contentInsets.bottom)
+            } action: { _, now in show.read(now, finger: finger.on) }
+            .onAppear { show.opened() }
+            .onChange(of: PillReveal.holds(card: false, voiceOver: voiceOver, switchControl: switchControl), initial: true) { _, on in show.hold(on) }
+    }
+}
+
+/// A group chat's name in a single chat's pill: its bots' faces in one round place, the group's name, and under it
+/// who is in it. A tap opens the members. No menu on a long press: a group has nothing else to do here.
+struct GroupTitlePill: View {
+    var room: Room
+    var working: [RoomMember]
+    /// In an iPhone's bar.
+    var onPhone: Bool
+    var onMembers: () -> Void
+
+    /// Not said twice: New Message names a group after its bots.
+    private var members: String? {
+        room.name == room.members.map(GroupActivity.name(of:)).joined(separator: ", ") ? nil : GroupActivity.names(room.members)
+    }
+
+    var body: some View {
+        Button(action: onMembers) {
+            TitlePillLabel(headline: ConversationView.pillLine(room.name) ?? "Group Chat", restingLine: members, nameAlone: members == nil, onPhone: onPhone) {
+                GroupFace(members: room.members, size: PillPlace.face, working: Set(working.map(GroupActivity.profile(of:))))
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityShowsLargeContentViewer { Label(room.name, systemImage: "person.2.fill") }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(room.name): \(GroupActivity.names(room.members))")
+        .accessibilityHint("Shows the members")
+        .accessibilityAddTraits([.isButton, .isHeader])
+        .accessibilityAction { onMembers() }
+        .accessibilityIdentifier("group.header")
+    }
+}
+#endif
+
 /// The Mac's group header, in the middle of the toolbar where a single chat shows its bot: the
 /// faces and the chat's name, a click for the member list.
 struct GroupToolbarTitle: View {
