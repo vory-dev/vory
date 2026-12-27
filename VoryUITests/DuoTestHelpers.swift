@@ -10,6 +10,24 @@ import XCTest
 /// - Front-of-screen diagnostics (picture, navigation titles, visible headings, and any alert) before a skip or fail.
 @MainActor
 enum DuoTestHelpers {
+    /// The bot's page from the Bots tab's list, by its row's menu: a tap on the row opens the Bot Chat. False: no such menu came.
+    static func openBotPage(_ app: XCUIApplication, from row: XCUIElement) -> Bool {
+        row.press(forDuration: 1.2)
+        let page = app.buttons["Bot page"].firstMatch
+        guard page.waitForExistence(timeout: 8) else { return false }
+        page.tap()
+        return true
+    }
+
+    /// Whether this row's bot is the one in use, by its menu, which offers every other one "Make active". Nil: no menu came.
+    static func isBotInUse(_ app: XCUIApplication, by row: XCUIElement) -> Bool? {
+        row.press(forDuration: 1.2)
+        guard app.buttons["Bot settings"].firstMatch.waitForExistence(timeout: 8) else { return nil }
+        let isInUse = !app.buttons["Make active"].exists
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
+        return app.buttons["Bot settings"].firstMatch.waitForNonExistence(timeout: 5) ? isInUse : nil
+    }
+
     struct PictureCheck {
         let name: String
         let width: Int

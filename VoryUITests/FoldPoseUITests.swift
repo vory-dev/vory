@@ -280,11 +280,11 @@ final class FoldPoseUITests: XCTestCase {
         print("FOLD-POSE \(name) fold \(fold) window \(app.windows.firstMatch.frame)")
 
         // The bot's card, its page, a chat on it.
-        let card = element("bots.card.default")
+        let card = element("bots.row.default")
         guard card.waitForExistence(timeout: 40) else { throw XCTSkip("NOT TESTED: no card of the default bot") }
         card.tap()
         guard app.staticTexts["Profile"].firstMatch.waitForExistence(timeout: 10) else { throw XCTSkip("NOT TESTED: the bot's page didn't open") }
-        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup' AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'bots.card')")).firstMatch
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup' AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'bots.row')")).firstMatch
         guard row.waitForExistence(timeout: 20) else { throw XCTSkip("NOT TESTED: no Disk cleanup row on the bot's page") }
         row.tap()
         let plus = element("composer.attach")

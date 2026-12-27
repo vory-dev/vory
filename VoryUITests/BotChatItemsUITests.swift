@@ -223,7 +223,7 @@ final class BotChatItemsUITests: XCTestCase {
     /// chat under each of its bots.
     func testABotChatsRowOnTheBotsPageHasNoMenu() throws {
         try launch(tab: "bots")
-        let card = any("bots.card.work")
+        let card = any("bots.row.work")
         guard card.waitForExistence(timeout: 40) else { throw nothing("no card of the work bot") }
         card.tap()
         var found: [[String]] = []

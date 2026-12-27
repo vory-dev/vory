@@ -299,7 +299,7 @@ final class ConfigApprovalsAuditUITests: XCTestCase {
             // The page with its mode and rules first, then the bot whose config fails.
             _ = try openApprovals(bots: ["work": ["status": 500, "routes": ["config"]]])
             try XCTUnwrap(app.appTab("bots", title: "Bots"), "no Bots tab").tap()
-            let work = any("bots.card.work")
+            let work = any("bots.row.work")
             guard work.waitForExistence(timeout: 20) else { throw notTested("no work card on the Bots page") }
             pause(1.5)
             work.press(forDuration: 1.2); pause(1)

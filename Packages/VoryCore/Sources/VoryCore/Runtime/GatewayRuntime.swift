@@ -209,6 +209,8 @@ public final class GatewayRuntime {
     public let kanban = KanbanStore()
     /// Which chats are a bot's Bot Chat, and what isn't done to one.
     public let botChats = BotChats()
+    /// What the list of bots shows beside that.
+    public let botsKept = BotsKept()
     /// Speech in and out, by the Speech setting: the gateway's providers or this device's engines.
     public let voice = VoiceEngine()
 
@@ -475,6 +477,9 @@ public final class GatewayRuntime {
         projects.attach(self)
         kanban.attach(self)
         voice.attach(self)
+        #if os(iOS)
+        botsKept.attach(self)
+        #endif
         if socketEnabled { watchNetwork(); await socket.connect() }
         // The first HTTP call waits for the socket, briefly: on first open the route may still
         // be coming up, and a profile list asked for before it failed and put up an error the
@@ -491,6 +496,7 @@ public final class GatewayRuntime {
         probeSession?.invalidateAndCancel(); probeSession = nil
         globalEventTask?.cancel()
         kanban.stopEvents()
+        botsKept.detach()
         await socket.disconnect()
         transport.stop()
         // The demo's files for the moment go with it.

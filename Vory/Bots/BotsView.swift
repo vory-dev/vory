@@ -2,12 +2,10 @@ import SwiftUI
 import VoryCore
 
 /// Bots are the gateway's profiles: each is an agent with its own instructions, model and
-/// sessions. A bot's chats are just sessions filtered to that profile; hosted group rooms
-/// (`groups.*`) sit underneath when the gateway offers them.
+/// sessions. A bot's chats are just sessions filtered to that profile. The iPhone and the iPad have them in
+/// one list with the group chats (`BotsList`); on the Mac hosted group rooms (`groups.*`) sit under the grid.
 struct BotsView: View {
     @Environment(AppModel.self) private var model
-    @State private var capabilities: GroupsCapabilities?
-    @State private var rooms: [Room] = []
     @State private var error: String?
     @State private var showNewBot = false
     @State private var searchText = ""
@@ -30,14 +28,20 @@ struct BotsView: View {
     @State private var openedBot: BotOnGateway?
 
     @Environment(\.wideLayout) private var wide
+    #if os(iOS)
+    /// Answers to a pull that have come.
+    @State private var pulls = 0
+    private var isInFront: Bool { model.selectedTab == .bots && stack.wrappedValue.isEmpty && DuoState.shared.composedPushByTab[.bots] == nil }
+    #else
     /// The page's width as laid out, for the grid's column count.
     @State private var pageWidth: CGFloat = 0
-    /// Two columns on the phone; on a wide layout as many 150 pt columns as fit, kept even so a
+    /// As many 150 pt columns as fit, kept even so a
     /// fold down the middle (the Duo's book posture) falls between cards.
     private var columns: [GridItem] {
         wide ? EvenColumns.items(EvenColumns.count(width: min(pageWidth, 720), minimum: 150, spacing: 18), spacing: 18)
              : EvenColumns.items(2, spacing: 14)
     }
+    #endif
 
     /// A bot's page, with the gateway it was opened on: it reads from that one and leaves with it (#933).
     struct BotRoute: Hashable {
@@ -70,9 +74,10 @@ struct BotsView: View {
         return $openedBot
     }
 
-    /// Opens a page of `bot` over the grid.
-    private func pushToStack<V: Hashable>(_ value: V, of bot: ProfileInfo, on gateway: GatewayRuntime) {
-        openBot.wrappedValue = BotOnGateway(name: bot.name, connectionID: gateway.connection.id)
+    /// Opens a page over the first one: one of `bot`'s, or a group's chat.
+    private func pushToStack<V: Hashable>(_ value: V, of bot: ProfileInfo?, on gateway: GatewayRuntime) {
+        openBot.wrappedValue = bot.map { BotOnGateway(name: $0.name, connectionID: gateway.connection.id) }
+        model.frontChanges += 1
         #if os(iOS)
         if model.isDuo {
             DuoState.shared.pathBox(for: .bots).path.append(value)
@@ -87,13 +92,7 @@ struct BotsView: View {
     }
 
     @ViewBuilder private var stackContent: some View {
-            ScrollView {
-                pageContent
-                    // Cards the size of the phone's, in a column, not pills the width of the window.
-                    .readingColumn(720)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
-            }
-            .onScrollPhaseChange { _, phase in BotAmbient.shared.scrolling = phase != .idle }
+            firstPage
             .modifier(DuoRootLiveScope(tab: .bots))
             .navigationTitle("Bots")
             .pageSearchable(text: $searchText, isPresented: $searchPresented, prompt: "Search bots")
@@ -119,12 +118,18 @@ struct BotsView: View {
             } message: { _ in Text(BotDelete.consequence) }
             // The question is closed with its gateway.
             .onChange(of: deleting.map { $0.runtime !== model.runtime } ?? false) { _, left in if left { deleting = nil } }
+            // What the last gateway said goes with it, also where the next one isn't connected.
+            .onChange(of: model.runtime.map(ObjectIdentifier.init)) { _, _ in (error, renameSupported) = (nil, false) }
             .emptiesStack(stack, withBot: openBot)
             .navigationDestination(for: BotSettingsRoute.self) { r in ProfileCardView(profileName: r.profile, runtime: r.gateway.runtime).untitledPage() }
             .navigationDestination(for: Room.self) { RoomView(room: $0).pushedPage() }
             .navigationDestination(for: ChatRoute.self) { ConversationView(route: $0).pushedPage() }
-            .reloadable(ownWheel: !(model.isDuo && !wide)) { await load() }
+            #if os(iOS)
+            .reloadable(ownWheel: !(model.isDuo && !wide)) { await load(); pulls += 1 }
+            #else
+            .reloadable { await load() }
             .task(id: model.runtime?.connection.id) { await load() }
+            #endif
             .onChange(of: model.pageRequest) { _, r in
                 guard let r, r.kind == .botsNewBot else { return }
                 model.pageRequest = nil; showNewBot = !model.isInDemo
@@ -136,33 +141,61 @@ struct BotsView: View {
             }
     }
 
-    /// What is being deleted and what went wrong, the grid of bots and the group chats under it. The first is at the top:
-    /// under a long list nobody saw it.
+    #if os(iOS)
+    @ViewBuilder private var firstPage: some View {
+        if let rt = model.runtime {
+            BotsList(runtime: rt, search: searchText, inFront: isInFront, pulls: pulls, load: load,
+                     stillInFront: { model.runtime === rt && isInFront }, push: { push($0, on: rt) }) { notices(rt) } botMenu: { botActions($0, rt) }
+                // Another gateway's list begins anew.
+                .id(ObjectIdentifier(rt))
+        } else {
+            noGateway
+        }
+    }
+
+    private func push(_ page: BotsPage, on rt: GatewayRuntime) {
+        switch page {
+        case .bot(let bot): pushToStack(BotRoute(bot: bot, gateway: InUse(runtime: rt)), of: bot, on: rt)
+        case .chat(let route, let bot): pushToStack(route, of: bot, on: rt)
+        case .group(let room): pushToStack(room, of: nil, on: rt)
+        }
+    }
+    #else
+    private var firstPage: some View {
+        ScrollView {
+            pageContent
+                // Cards the size of the phone's, in a column, not pills the width of the window.
+                .readingColumn(720)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
+        }
+        .onScrollPhaseChange { _, phase in BotAmbient.shared.scrolling = phase != .idle }
+    }
+    #endif
+
+    private var noGateway: some View { ContentUnavailableView("No gateway selected", systemImage: "antenna.radiowaves.left.and.right.slash") }
+
+    /// What is being deleted and what went wrong, at the top: under a long list nobody saw it.
+    @ViewBuilder private func notices(_ rt: GatewayRuntime) -> some View {
+        ForEach(rt.profiles.filter { BotDeletes.shared.contains($0.name, on: rt.connection.id) }) { p in
+            HStack(spacing: 8) { ProgressView(); Text("Deleting \(p.label)…") }
+                .font(.footnote).foregroundStyle(.secondary).padding()
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("bots.deleting")
+        }
+        if let error { Text(error).foregroundStyle(.red).font(.footnote).padding() }
+    }
+
+    #if os(macOS)
+    /// The notices, the grid of bots and the group chats under it.
     @ViewBuilder private var pageContent: some View {
         if let rt = model.runtime {
-            ForEach(rt.profiles.filter { BotDeletes.shared.contains($0.name, on: rt.connection.id) }) { p in
-                HStack(spacing: 8) { ProgressView(); Text("Deleting \(p.label)…") }
-                    .font(.footnote).foregroundStyle(.secondary).padding()
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("bots.deleting")
-            }
-            if let error { Text(error).foregroundStyle(.red).font(.footnote).padding() }
+            notices(rt)
             LazyVGrid(columns: columns, spacing: 22) {
                 ForEach(Array(rt.profiles.filter { searchText.isEmpty || $0.name.localizedCaseInsensitiveContains(searchText) || $0.label.localizedCaseInsensitiveContains(searchText) }.enumerated()), id: \.element.id) { i, p in
-                    // The card's tap opens the bot (the same push as a link; on the Mac, its
-                    // settings) and its face reacts on the phone, a blink and a small bounce. A
-                    // tap gesture beside a link's own lost the link's tap on the card's glass pill.
+                    // A click opens the bot's settings (its look, instructions and model); its chats and the rest are a
+                    // right-click away (2026-10-13).
                     Button {
-                        #if os(macOS)
-                        // The Mac: a click opens the bot's settings (its look, instructions and
-                        // model); its chats and the rest are a right-click away (2026-10-13).
                         pushToStack(BotSettingsRoute(profile: p.name, gateway: InUse(runtime: rt)), of: p, on: rt)
-                        #else
-                        BotAmbient.shared.tap(profile: p.name)
-                        // The push covers the card at once: the bot page's face plays it as it lands.
-                        BotAmbient.shared.markArrival(profile: p.name)
-                        pushToStack(BotRoute(bot: p, gateway: InUse(runtime: rt)), of: p, on: rt)
-                        #endif
                     } label: {
                         BotCardCell(runtime: rt, profile: p, slot: i, slots: rt.profiles.count)
                     }
@@ -170,9 +203,6 @@ struct BotsView: View {
                     // VoiceOver: the menu's items as the card's actions, from the same list.
                     .accessibilityActions { botActions(p, rt) }
                     .accessibilityIdentifier("bots.card.\(p.name)")
-                    // Press and hold (a right-click on the Mac): the bot's menu. The … that also
-                    // opened it is gone (feedback on 1.5 (21): "just press and hold").
-                    .modifier(BotCardLift(profile: p.name))
                     .contextMenu { botActions(p, rt) }
                 }
             }
@@ -186,10 +216,10 @@ struct BotsView: View {
                 .accessibilityRespondsToUserInteraction(false)
                 .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 .padding(.horizontal, 28).padding(.top, 14)
-            if capabilities != nil, !rooms.isEmpty {
+            if let rooms = rt.botsKept.groups, !rooms.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Group chats").font(.title3.weight(.semibold)).padding(.horizontal, 20).padding(.top, 26)
-                    if capabilities?.driver == false {
+                    if rt.botsKept.driver == false {
                         Label("The room driver is not running on the gateway; group chats are listed but the bots will not answer in them.", systemImage: "exclamationmark.triangle")
                             .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 20)
                     }
@@ -201,9 +231,10 @@ struct BotsView: View {
                 }
             }
         } else {
-            ContentUnavailableView("No gateway selected", systemImage: "antenna.radiowaves.left.and.right.slash")
+            noGateway
         }
     }
+    #endif
 
     /// Everything the Bots page does to one bot, in one menu (#139): what to do with it, then
     /// changing it, then deleting it, last and in red. The default bot's folder is fixed, so it
@@ -211,7 +242,12 @@ struct BotsView: View {
     @ViewBuilder private func botActions(_ p: ProfileInfo, _ rt: GatewayRuntime) -> some View {
         let going = BotDeletes.shared.contains(p.name, on: rt.connection.id)
         Button { pushToStack(ChatNavigation.tokened(ChatRoute(storedID: nil, title: nil, profile: p.name)), of: p, on: rt) } label: { Label("New chat", systemImage: "square.and.pencil") }
-        Button { pushToStack(BotRoute(bot: p, gateway: InUse(runtime: rt)), of: p, on: rt) } label: { Label("Chats", systemImage: "bubble.left.and.bubble.right") }
+        #if os(macOS)
+        let pageName = "Chats"
+        #else
+        let pageName = "Bot page"
+        #endif
+        Button { pushToStack(BotRoute(bot: p, gateway: InUse(runtime: rt)), of: p, on: rt) } label: { Label(pageName, systemImage: "bubble.left.and.bubble.right") }
         if rt.selectedProfile != p.name {
             Button { rt.selectedProfile = p.name } label: { Label("Make active", systemImage: "checkmark.circle") }
         }
@@ -241,38 +277,55 @@ struct BotsView: View {
         }
     }
 
-    private func load() async {
-        guard let rt = model.runtime else { return }
+    /// False when neither the bots nor the groups answered.
+    @discardableResult private func load() async -> Bool {
+        guard let rt = model.runtime else { return false }
+        #if os(iOS)
+        async let chats: Void = rt.botChats.load()
+        #endif
         await rt.loadProfiles()
+        var answered = false
         await Self.read(canRename: { await BotRename.supported(on: rt.api) }, call: { try await rt.rpc($0, $1) }, inUse: { model.runtime === rt }) { part in
             switch part {
             case .canRename(let can): renameSupported = can
-            case .capabilities(let c): capabilities = c
-            case .rooms(let r): rooms = r
+            case .groups(let rooms, let driver):
+                rt.botsKept.take(groups: rooms, driver: driver)
+                answered = true
             case .error(let words): error = words
             }
         }
+        #if os(iOS)
+        do { try await chats } catch {
+            if model.runtime === rt, self.error == nil { self.error = error.localizedDescription }
+            return answered
+        }
+        #endif
+        return true
     }
 
     /// What the page reads from its gateway beside the bots.
-    enum Part { case canRename(Bool), capabilities(GroupsCapabilities?), rooms([Room]), error(String?) }
+    enum Part { case canRename(Bool), groups([Room], driver: Bool?), error(String?) }
     /// Reads the parts in turn. `inUse`, asked after each wait, says whether their gateway is still the one in use: an answer
-    /// that comes later is nobody's, and the page has the next gateway's group chats by then.
+    /// that comes later is nobody's, and the page has the next gateway's group chats by then. A gateway that doesn't know the
+    /// call has no group chats. After any other failure those that are known stay.
     static func read(canRename: () async -> Bool, call: (String, [String: JSONValue]) async throws -> JSONValue,
                      inUse: () -> Bool, got: (Part) -> Void) async {
         let can = await canRename()
         guard inUse() else { return }
         got(.canRename(can))
-        let capabilities: GroupsCapabilities? = try? await call("groups.capabilities", [:]).decode()
-        guard inUse() else { return }
-        got(.capabilities(capabilities))
-        guard capabilities != nil else { got(.rooms([])); return }
         do {
+            let capabilities: GroupsCapabilities = try await call("groups.capabilities", [:]).decode()
+            guard inUse() else { return }
             let r: GroupsListResult = try await call("groups.list", ["limit": 50]).decode()
             guard inUse() else { return }
-            got(.rooms(r.rooms.filter { $0.disbandedAt == nil }))
+            got(.groups(r.rooms.filter { $0.disbandedAt == nil }, driver: capabilities.driver))
             got(.error(nil))
-        } catch { if inUse() { got(.error(error.localizedDescription)) } }
+        } catch {
+            guard inUse() else { return }
+            let none = (error as? RPCError)?.code == RPCError.methodNotFound
+            if none { got(.groups([], driver: nil)) }
+            got(.error(none ? nil : error.localizedDescription))
+        }
     }
 }
 
@@ -299,6 +352,7 @@ private struct BotsNewBotToolbar: ViewModifier {
     }
 }
 
+#if os(macOS)
 /// Isolates each bot card's `runtime.chats` / `isRunning` observation from `BotsView.body`,
 /// pausing working-state reads while `\.botsLive` is false (another tab or covered by a push)
 /// while keeping the last live status so a covered page or swipe-back never flashes idle.
@@ -369,37 +423,7 @@ struct BotCard: View {
         .accessibilityLabel("\(profile.label), \(profile.model ?? "no model")\(isActive ? ", active" : "")\(working ? ", working" : "")")
     }
 }
-
-/// A bot card's outline: the bot's own silhouette over its name pill. Its press and hold lifts
-/// just the bot and its name; the card's rectangle lifted on a light platter read as a window
-/// behind it (feedback on 1.5 (21)).
-struct BotCardOutline: Shape {
-    /// The body at rest; nil for a photo, a circle.
-    var head: BotBodyShape?
-    var overlap: CGFloat
-    func path(in rect: CGRect) -> Path {
-        let face = CGRect(x: rect.midX - 39, y: rect.minY, width: 78, height: 78)
-        let pill = CGRect(x: rect.minX, y: face.maxY - overlap, width: rect.width, height: rect.maxY - (face.maxY - overlap))
-        return (head?.path(in: face) ?? Path(ellipseIn: face)).union(Path(roundedRect: pill, cornerRadius: pill.height / 2))
-    }
-}
-
-/// The card's press-and-hold preview in its own outline (the phone; the Mac's right-click has no
-/// preview).
-private struct BotCardLift: ViewModifier {
-    let profile: String
-    @AppStorage(BotAvatarStore.storageKey) private var avatarsRaw = ""
-    func body(content: Content) -> some View {
-        #if os(iOS)
-        let choice = BotAvatarStore.choice(for: profile, overrides: BotLookMaps.map(avatarsRaw))
-        let spec = choice.spec(hex: "")
-        content.contentShape(.contextMenuPreview, BotCardOutline(head: choice == .photo ? nil : BotBodyShape(spec: spec, time: 0, active: false),
-                                                                  overlap: BotCard.overlap(shape: spec.shape)))
-        #else
-        content
-        #endif
-    }
-}
+#endif
 
 #if DEBUG
 /// Every body shape on its pill, for checking that each one sits the same.
@@ -487,6 +511,7 @@ struct MotionDemoView: View {
     }
 }
 
+#if os(macOS)
 struct RoomCard: View {
     var room: Room
     var body: some View {
@@ -509,6 +534,7 @@ struct RoomCard: View {
         .padding(.horizontal, 16)
     }
 }
+#endif
 
 /// Creates a hosted group chat on the gateway for these bots; the name is what the room is called.
 enum GroupChats {

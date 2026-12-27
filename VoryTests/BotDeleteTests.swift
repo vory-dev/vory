@@ -338,12 +338,11 @@ import UIKit
             }, inUse: { left -= 1; return left >= 0 }) { part in
                 switch part {
                 case .canRename: shown.append("rename")
-                case .capabilities: shown.append("capabilities")
-                case .rooms(let r): shown.append("rooms \(r.count)")
+                case .groups(let r, let driver): shown.append("groups \(r.count), driver \(driver == true)")
                 case .error: shown.append("error")
                 }
             }
-            #expect(shown == Array(["rename", "capabilities", "rooms 1", "error"].prefix(waits == 3 ? 4 : waits)), "left after \(waits)")
+            #expect(shown == Array(["rename", "groups 1, driver true", "error"].prefix(waits == 3 ? 3 : min(waits, 1))), "left after \(waits)")
         }
         // An error that comes late isn't shown either.
         var shown = 0, asked = 0
@@ -351,7 +350,7 @@ import UIKit
             if method == "groups.list" { throw URLError(.timedOut) }
             return ["driver": true]
         }, inUse: { asked += 1; return asked < 3 }) { _ in shown += 1 }
-        #expect(asked == 3 && shown == 2)
+        #expect(asked == 3 && shown == 1)
     }
 
     /// New Chat put a chat of its own into the page of another bot's, and that one couldn't be opened again: the page is New
@@ -457,6 +456,48 @@ import UIKit
             #expect(home.nav.viewControllers == Array(before.prefix(1)) && home.stack.path.isEmpty)
             #expect(!home.rt.chats.contains { $0.profileName == "coder" }, "the deleted bot has a chat again")
             #expect(home.wire.made == made && home.wire.sends.isEmpty, "a chat was made or written to on the way back")
+        }
+    }
+
+    /// What went wrong on a gateway stands over its list, and goes with it: the next one isn't connected, so no answer takes the line away.
+    @Test func theLastGatewaysErrorGoesWithIt() async throws {
+        defer { clear() }
+        try await SharedSessionGate.run {
+            let wire = CountingGateway("home"), rt = try await runtime(over: wire), next = runtime(of: UUID()), model = AppModel()
+            model.useForTests(rt)
+            model.selectedTab = .bots
+            wire.refuseOnce("groups.capabilities")
+            var failure: (any Error)?
+            do {
+                try await inWindow(BotsView().environment(model)) { nav in
+                    @MainActor func list(in view: UIView) -> UICollectionView? {
+                        if let found = view as? UICollectionView { return found }
+                        for one in view.subviews { if let found = list(in: one) { return found } }
+                        return nil
+                    }
+                    @MainActor func rows() -> Int {
+                        guard let found = list(in: nav.view) else { return -1 }
+                        return (0..<found.numberOfSections).reduce(0) { $0 + found.numberOfItems(inSection: $1) }
+                    }
+                    @MainActor func until(_ what: String, _ there: () -> Bool) async throws {
+                        for _ in 0..<200 where !there() { try await Task.sleep(for: .milliseconds(50)) }
+                        try #require(there(), "NOT TESTED: never came: \(what); \(rows()) rows, asked \(wire.methods)")
+                    }
+                    try await until("three bots and the line") { rows() == 4 }
+                    // Two bots there, so that its list is told apart.
+                    Gateway.has(["coder", "default"])
+                    // As its start does it. Without that its list knows no bots.
+                    next.botsKept.attach(next)
+                    await next.loadProfiles()
+                    try #require(next.profiles.count == 2 && !next.socketState.isOpen, "NOT TESTED: the next gateway isn't as it should be")
+                    model.useForTests(next)
+                    try await until("the next one's list") { rows() < 4 }
+                    try await Task.sleep(for: .milliseconds(300))
+                    #expect(rows() == 2, "the last one's line is over it")
+                }
+            } catch { failure = error }
+            await rt.stop()
+            if let failure { throw failure }
         }
     }
 

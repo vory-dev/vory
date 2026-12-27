@@ -38,18 +38,18 @@ final class FaceTapUITests: XCTestCase {
     private func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
     private func at(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate { app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y)) }
 
-    /// Bots: a tap on a card's face opens the bot, as a tap on its name does.
+    /// Bots: a tap on a row's face opens the bot, as a tap on its name does. The mock's Hermes is too old for a Bot Chat, so that's its page.
     func testACardsFaceOpensTheBot() throws {
         guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, tab: "bots")
-        // The card; the face is the 78 pt square at its top, centred.
-        let card = any("bots.card.work")
+        // The row; the face is the 44 pt square at its leading edge, after the dot's place.
+        let card = any("bots.row.work")
         XCTAssertTrue(card.waitForExistence(timeout: 30), "no work card on Bots")
         pause(2)
         let f = card.frame
         print("FACE-TAP card \(f)")
-        at(f.midX, f.minY + 39).tap(); pause(1.5); shot("card-face-tap")
-        XCTAssertNotNil(app.appBack(ids: ["page.back", "BackButton"], timeout: 5), "a tap on the card's face did not open the bot")
+        at(f.minX + 38, f.midY).tap(); pause(1.5); shot("card-face-tap")
+        XCTAssertNotNil(app.appBack(ids: ["page.back", "BackButton"], timeout: 5), "a tap on the row's face did not open the bot")
         // Deeper and back (the bot page lands again with no new tap: nothing replays there).
         let profile = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Profile'")).firstMatch
         if profile.waitForExistence(timeout: 5) {
@@ -57,12 +57,12 @@ final class FaceTapUITests: XCTestCase {
             print("FACE-TAP-AT profile pop"); try XCTUnwrap(app.appBack(ids: ["page.back", "BackButton"])).tap(); pause(2)
         }
         print("FACE-TAP-AT bot page pop"); try XCTUnwrap(app.appBack(ids: ["page.back", "BackButton"])).tap(); pause(1.5)
-        // The card's name still opens it too. (Read again: back on Bots the search field may have
+        // The row's name still opens it too. (Read again: back on Bots the search field may have
         // folded away and the cards moved up.)
         let g = card.frame
         print("FACE-TAP card after Back \(g)")
-        at(g.midX, g.minY + 78 + 12).tap(); pause(1.5)
-        XCTAssertNotNil(app.appBack(ids: ["page.back", "BackButton"], timeout: 5), "a tap on the card's name did not open the bot")
+        at(g.minX + 92, g.minY + 12).tap(); pause(1.5)
+        XCTAssertNotNil(app.appBack(ids: ["page.back", "BackButton"], timeout: 5), "a tap on the row's name did not open the bot")
     }
 
     /// A chat: tapping the face and the title opens Bot info. Under stock bars the face sits inline at the

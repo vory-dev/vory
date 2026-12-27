@@ -130,7 +130,7 @@ final class OneBackUITests: XCTestCase {
     private var chatGone: Bool { !element("chat.titlePill").exists }
 
     private var diskCleanup: XCUIElementQuery {
-        app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup' AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'bots.card')"))
+        app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup' AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'bots.row')"))
     }
 
     /// The page the row was tapped on is in front again.
@@ -139,7 +139,7 @@ final class OneBackUITests: XCTestCase {
     func testAChatFromABotsPageHasOneBack() throws {
         let way = "a bot page"
         try launch(on: "bots", way: way)
-        let card = element("bots.card.default")
+        let card = element("bots.row.default")
         guard card.waitForExistence(timeout: 40) else { throw notTested(way, "no card of the default bot") }
         card.tap()
         let profile = app.staticTexts["Profile"].firstMatch
@@ -153,7 +153,7 @@ final class OneBackUITests: XCTestCase {
     func testANewChatFromABotsMenuHasOneBack() throws {
         let way = "a bot menu"
         try launch(on: "bots", way: way)
-        let card = element("bots.card.default")
+        let card = element("bots.row.default")
         guard card.waitForExistence(timeout: 40) else { throw notTested(way, "no card of the default bot") }
         card.press(forDuration: 1.2)
         let new = app.buttons["New chat"].firstMatch
@@ -229,7 +229,7 @@ final class OneBackUITests: XCTestCase {
         let way = "group chat"
         try makeGroup(way)
         try launch(on: "bots", way: way)
-        guard element("bots.card.default").waitForExistence(timeout: 40) else { throw notTested(way, "no bots") }
+        guard element("bots.row.default").waitForExistence(timeout: 40) else { throw notTested(way, "no bots") }
         let name = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", groupName))
         let card = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", groupName))
         guard let group = reachable(card) ?? reachable(name, scrolls: 0) else { throw notTested(way, "the group chat isn't listed on Bots") }

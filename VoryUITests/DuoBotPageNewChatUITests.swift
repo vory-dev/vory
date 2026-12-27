@@ -32,7 +32,7 @@ final class DuoBotPageNewChatUITests: XCTestCase {
         guard let first = count("the Bots tab"), first.inStrip == 1, first.outside == 0, first.system == 1, !first.overflow, drawn("the Bots tab") else {
             throw nothing("New Chat isn't read once, and drawn, in the strip of the Bots tab, so a count says nothing")
         }
-        let selected = [Self.selectedBot, Self.pageBot].filter { byID("bots.card.\($0)").firstMatch.label.contains(", active") }
+        let selected = [Self.selectedBot, Self.pageBot].filter { DuoTestHelpers.isBotInUse(app, by: byID("bots.row.\($0)").firstMatch) == true }
         guard selected == [Self.selectedBot] else { throw nothing("the selected bot isn't the default one alone: \(selected)") }
         // What the app calls the two, for New Message: a name kept on this device goes before the gateway's.
         let selectedName = shownName(Self.selectedBot), pageName = shownName(Self.pageBot)
@@ -83,7 +83,7 @@ final class DuoBotPageNewChatUITests: XCTestCase {
         guard once("after Back") else { return }
 
         swipeBack(to: 0.9)
-        guard hittable(byID("bots.card.\(Self.pageBot)"), timeout: 8) != nil else { throw nothing("the same swipe carried through didn't go back") }
+        guard hittable(byID("bots.row.\(Self.pageBot)"), timeout: 8) != nil else { throw nothing("the same swipe carried through didn't go back") }
         say("the swipe carried through goes back")
         guard once("back on the Bots tab") else { return }
 
@@ -115,9 +115,9 @@ final class DuoBotPageNewChatUITests: XCTestCase {
         app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'chats.')", Self.botsChat))
     }
 
-    /// The name the app shows for the bot `profile`, from its card: "<name>, <model>, active".
+    /// The name the app shows for the bot `profile`, from its row: "<name>, <words>, <time>".
     private func shownName(_ profile: String) -> String {
-        byID("bots.card.\(profile)").firstMatch.label.components(separatedBy: ", ").first ?? ""
+        byID("bots.row.\(profile)").firstMatch.label.components(separatedBy: ", ").first ?? ""
     }
 
     /// Every bot in New Message's To:, by name, each of which reads "<name>, tap to remove". Read again half a second after the
@@ -149,7 +149,7 @@ final class DuoBotPageNewChatUITests: XCTestCase {
     private func onThePage(timeout: TimeInterval) -> Bool {
         let end = Date().addingTimeInterval(timeout)
         while true {
-            if hittable(rows, timeout: 0) != nil, app.appBack(timeout: 0) != nil, hittable(byID("bots.card.\(Self.pageBot)"), timeout: 0) == nil,
+            if hittable(rows, timeout: 0) != nil, app.appBack(timeout: 0) != nil, hittable(byID("bots.row.\(Self.pageBot)"), timeout: 0) == nil,
                hittable(byID("chat.more"), timeout: 0) == nil { return true }
             if Date() >= end { return false }
             pause(0.25)
@@ -205,7 +205,7 @@ final class DuoBotPageNewChatUITests: XCTestCase {
                                // What a tap on New Chat does, whatever was chosen on this device before.
                                "-compose.tap", "quick", "-compose.duoSkipMenu", "NO", "-vory-strip-finder", "-vory-pop-probe"]
         app.launch()
-        for bot in [Self.selectedBot, Self.pageBot] where !byID("bots.card.\(bot)").firstMatch.waitForExistence(timeout: 40) { throw nothing("no card of the bot \(bot)") }
+        for bot in [Self.selectedBot, Self.pageBot] where !byID("bots.row.\(bot)").firstMatch.waitForExistence(timeout: 40) { throw nothing("no card of the bot \(bot)") }
         pause(1)
         let end = Date().addingTimeInterval(5)
         var read = app.sideStrip()
@@ -218,7 +218,7 @@ final class DuoBotPageNewChatUITests: XCTestCase {
     }
 
     private func openThePage() throws {
-        guard let card = hittable(byID("bots.card.\(Self.pageBot)"), timeout: 5) else { throw nothing("the bot's card can't be tapped") }
+        guard let card = hittable(byID("bots.row.\(Self.pageBot)"), timeout: 5) else { throw nothing("the bot's card can't be tapped") }
         card.tap()
         guard onThePage(timeout: 20) else { throw nothing("the bot's page wasn't read with its chat and its Back") }
     }

@@ -33,7 +33,7 @@ final class BotChatBarUITests: XCTestCase {
     /// Opens the demo's Bot Chat from the Chats page, its last message in view.
     private func openBotChat(_ part: String, extra: [String] = []) throws {
         launch(tab: "chats", extra: extra)
-        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Bot Chat' AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'bots.card')")).firstMatch
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Bot Chat' AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'bots.row')")).firstMatch
         guard row.waitForExistence(timeout: 30) else { throw XCTSkip("NOT TESTED: \(part): no row of the demo's Bot Chat") }
         row.tap()
         guard pill.waitForExistence(timeout: 20) else { throw XCTSkip("NOT TESTED: \(part): no chat.titlePill") }
@@ -155,13 +155,13 @@ final class BotChatBarUITests: XCTestCase {
     func testTheBotsPageOpensFromABotChatOnTheBotsTab() throws {
         launch(tab: "bots")
         defer { app.terminate() }
-        let card = any("bots.card.gizmo")
+        let card = any("bots.row.gizmo")
         guard card.waitForExistence(timeout: 30) else { throw XCTSkip("NOT TESTED: tab: no card of the bot") }
         let size = app.windows.firstMatch.frame.size
         say("OPEN tab window \(Int(size.width))x\(Int(size.height))")
-        card.tap()
-        guard profile.waitForExistence(timeout: 10) else { return XCTFail("the bot's card doesn't open its page") }
-        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Bot Chat' AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'bots.card')")).firstMatch
+        guard DuoTestHelpers.openBotPage(app, from: card) else { throw XCTSkip("NOT TESTED: tab: no Bot page in the row's menu") }
+        guard profile.waitForExistence(timeout: 10) else { return XCTFail("the menu's Bot page doesn't open it") }
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Bot Chat' AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'bots.row')")).firstMatch
         guard row.waitForExistence(timeout: 15) else { throw XCTSkip("NOT TESTED: tab: the bot's page has no row of its Bot Chat") }
         row.tap()
         guard pill.waitForExistence(timeout: 20), profile.waitForNonExistence(timeout: 10) else { throw XCTSkip("NOT TESTED: tab: the Bot Chat didn't open") }

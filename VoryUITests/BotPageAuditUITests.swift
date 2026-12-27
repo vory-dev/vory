@@ -89,7 +89,7 @@ final class BotPageAuditUITests: XCTestCase {
         let rows = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND NOT (identifier BEGINSWITH 'chat')", Self.botsChat))
         let end = Date().addingTimeInterval(timeout)
         while true {
-            if hittable(rows, timeout: 0) != nil, app.appBack(timeout: 0) != nil, hittable(byID("bots.card.\(Self.bot)"), timeout: 0) == nil { return true }
+            if hittable(rows, timeout: 0) != nil, app.appBack(timeout: 0) != nil, hittable(byID("bots.row.\(Self.bot)"), timeout: 0) == nil { return true }
             if Date() >= end { return false }
             pause(0.25)
         }
@@ -106,7 +106,7 @@ final class BotPageAuditUITests: XCTestCase {
                                "-restore.openChat", "none", "-colorSchemePreference", look, "-tabLayout", "", "-tabLayout.duo", "",
                                "-tabLayout.homeFirstApplied", "YES", "-compose.tap", "quick", "-compose.duoSkipMenu", "NO"]
         app.launch()
-        guard let card = hittable(byID("bots.card.\(Self.bot)"), timeout: 40) else { throw nothing("no card of the bot \(Self.bot)") }
+        guard let card = hittable(byID("bots.row.\(Self.bot)"), timeout: 40) else { throw nothing("no card of the bot \(Self.bot)") }
         let name = card.label.components(separatedBy: ", ").first ?? ""
         guard !name.isEmpty else { throw nothing("the bot's card has no name") }
         pause(1)

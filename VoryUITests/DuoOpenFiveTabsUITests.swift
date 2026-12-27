@@ -130,7 +130,7 @@ final class DuoOpenFiveTabsUITests: XCTestCase {
         // Walk every one of the five real tabs and confirm each opens its own page.
         let botsTab = try XCTUnwrap(waitTab("Bots"), "\(pose.rawValue): Bots tab missing")
         botsTab.tap()
-        let botCard = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'bots.card.'")).firstMatch
+        let botCard = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'bots.row.'")).firstMatch
         XCTAssertTrue(botCard.waitForExistence(timeout: 12), "\(pose.rawValue): Bots page did not open")
 
         let tasksTab = try XCTUnwrap(waitTab("Tasks"), "\(pose.rawValue): Tasks tab missing")

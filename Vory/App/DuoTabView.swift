@@ -418,6 +418,7 @@ extension AppModel {
     func consumePendingComposePush() {
         guard let pending = DuoState.shared.pendingComposePush else { return }
         DuoState.shared.pendingComposePush = nil
+        frontChanges += 1
         if pending.tab == .chats {
             switch pending.destination {
             case .chat(let route):

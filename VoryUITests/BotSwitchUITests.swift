@@ -99,7 +99,7 @@ final class BotSwitchUITests: XCTestCase {
     /// Makes the work bot the one in use, from its card on the Bots page, with `fault` set just before, and goes back to the page.
     private func switchToWork(_ fault: [String: Any]) throws {
         try XCTUnwrap(app.appTab("bots", title: "Bots"), "no Bots tab").tap()
-        let work = any("bots.card.work")
+        let work = any("bots.row.work")
         guard work.waitForExistence(timeout: 20) else { throw XCTSkip("NOT TESTED: no work card on the Bots page") }
         pause(1.5)
         work.press(forDuration: 1.2); pause(1)

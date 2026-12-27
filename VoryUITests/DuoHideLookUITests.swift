@@ -259,7 +259,7 @@ final class DuoHideLookUITests: XCTestCase {
 
     private var chatInFront: Bool { let d = byID("chat.dock"); return d.exists && d.isHittable }
     private var botsInFront: Bool {
-        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'bots.card.'")).allElementsBoundByIndex.contains { $0.exists && $0.isHittable }
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'bots.row.'")).allElementsBoundByIndex.contains { $0.exists && $0.isHittable }
     }
     private var homeInFront: Bool {
         let e = byID("home.heading")

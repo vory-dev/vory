@@ -37,14 +37,14 @@ final class TitlePillUITests: XCTestCase {
         if !extra.contains(Self.textSize) { app.launchArguments += [Self.textSize, "UICTContentSizeCategoryL"] }
         app.launch()
         if fromItsBot {
-            let card = any("bots.card.default")
+            let card = any("bots.row.default")
             guard card.waitForExistence(timeout: 30) else { throw XCTSkip("NOT TESTED: \(part): no card of the chat's bot") }
             pause(1)
             card.tap()
             guard app.staticTexts["Profile"].firstMatch.waitForExistence(timeout: 10) else { throw XCTSkip("NOT TESTED: \(part): the bot's page didn't open") }
         }
         // A bot's card can have the chat's name on it too.
-        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'bots.card')", name)).firstMatch
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'bots.row')", name)).firstMatch
         guard row.waitForExistence(timeout: 30) else { throw XCTSkip("NOT TESTED: \(part): no demo chat row") }
         let window = app.windows.firstMatch.frame
         say("POSE \(part)-\(look) window \(Int(window.width))x\(Int(window.height))")

@@ -1955,7 +1955,7 @@ struct ChatListView: View {
                 #endif
                 .task(id: "\(room.roomId)-\(room.latestSeq ?? 0)-\(aiSummaries)") {
                     if roomLogs[room.roomId] == nil || (room.latestSeq ?? 0) > (roomLogs[room.roomId]?.last?.seq ?? 0),
-                       let r: GroupsLogResult = try? await runtime.rpc("groups.log", ["room_id": .string(room.roomId), "since_seq": 0, "limit": 40], timeout: 10).decode() {
+                       let r: GroupsLogResult = try? await runtime.rpc("groups.log", ["room_id": .string(room.roomId), "since_seq": .number(Double(room.since(last: 40))), "limit": 40], timeout: 10).decode() {
                         roomLogs[room.roomId] = r.events
                     }
                     if aiSummaries, let events = roomLogs[room.roomId] { summarizer.refreshRoom(room, events: events) }
@@ -2146,7 +2146,7 @@ struct ActionFailure: Equatable {
     var message: String
 }
 
-private struct ActionFailureAlert: ViewModifier {
+struct ActionFailureAlert: ViewModifier {
     @Binding var failure: ActionFailure?
     func body(content: Content) -> some View {
         content.alert(failure?.title ?? "", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
@@ -2316,7 +2316,7 @@ struct RoomPreview: View {
         .padding(16)
         .frame(width: 340, alignment: .leading)
         .task {
-            if let r: GroupsLogResult = try? await runtime.rpc("groups.log", ["room_id": .string(room.roomId), "since_seq": 0, "limit": 60], timeout: 10).decode() {
+            if let r: GroupsLogResult = try? await runtime.rpc("groups.log", ["room_id": .string(room.roomId), "since_seq": .number(Double(room.since(last: 60))), "limit": 60], timeout: 10).decode() {
                 events = r.events.filter { $0.kind == "message.user" || $0.kind == "message.member" }
             }
         }

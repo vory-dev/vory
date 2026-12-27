@@ -90,12 +90,13 @@ final class BotPages: URLProtocol {
 
     /// `lines`: what its socket connects to; without it it isn't connected. `keeps`: this device keeps its chats' messages. Otherwise it's like the
     /// demo's, of which nothing is kept.
-    init(bots: [String] = ["ada", "gizmo"], lines: LostAnswerTests.Lines? = nil, keeps: Bool = false) throws {
+    /// `answers`: what answers its requests before the others do.
+    init(bots: [String] = ["ada", "gizmo"], lines: LostAnswerTests.Lines? = nil, keeps: Bool = false, answers: [AnyClass] = []) throws {
         host = "h-\(UUID().uuidString.lowercased()).example.test"
         http = ChatHTTP.log(host)
         let transport = GatewayTransport(makeHTTPSession: {
             let c = URLSessionConfiguration.ephemeral
-            c.protocolClasses = [BotRows.self, BotPages.self, ChatHTTP.self]
+            c.protocolClasses = answers + [BotRows.self, BotPages.self, ChatHTTP.self]
             return URLSession(configuration: c)
         }, makeFramePipe: { request, session in lines?.make() ?? GatewayTransport.network.makeFramePipe(request, session) }, isInProcess: !keeps)
         let connection = GatewayConnection(name: "unit", gateway: try GatewayURL.normalize("https://\(host)"), authMode: .sessionToken)

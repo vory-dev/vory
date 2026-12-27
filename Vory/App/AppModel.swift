@@ -101,7 +101,7 @@ final class AppModel {
         // nobody took yet opens nothing here either.
         didSet {
             guard oldValue !== runtime else { return }
-            if oldValue != nil { comingChat = nil; strayChat = strayAsked; dropButtonRequests() }
+            if oldValue != nil { comingChat = nil; strayChat = strayAsked; dropButtonRequests(); frontChanges += 1 }
             if let page = lastChatsPage, !page.openFailed || (oldValue != nil && page.route.profile?.isEmpty == false) { lastChatsPage?.gatewayLeft = true }
         }
     }
@@ -332,10 +332,13 @@ final class AppModel {
     /// approvals" is on: the chat shows it as a question and answers only on a yes.
     var approvalConfirm: ApprovalConfirm?
     var activationError: String?
+    /// Goes up as another tab comes to the front, as the gateway in use is left, and as a page opens over the Bots tab's list. What waits for an
+    /// answer keeps the number it began with: another one now, and the person has left since, also if they're back.
+    var frontChanges = 0
     var selectedTab: AppTab = .chats {
         // What a button or Siri asked for on the tab before and nobody took yet isn't wanted any more: coming back opens
         // nothing. Siri's own change to Chats comes before its ask.
-        didSet { if oldValue != selectedTab { dropButtonRequests(); dropNewChatAsk() } }
+        didSet { if oldValue != selectedTab { dropButtonRequests(); dropNewChatAsk(); frontChanges += 1 } }
     }
 
     /// Resolves the initial tab before the first `TabView` mounts so `UITabBarController` lands
