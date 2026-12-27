@@ -98,6 +98,43 @@ extension DemoNoTraceTests {
             }
         }
 
+        /// An Approve or a Deny that names no request: the app can't tell which one was meant, so it asks once more on the chat's
+        /// page, whatever Confirm approvals says. The chat comes to the front for it, and nothing is answered yet.
+        @Test func anAnswerThatNamesNoRequestIsAskedAboutOnceMore() async throws {
+            for (action, choice) in [(LocalNotifier.approveOnceAction, "once"), (LocalNotifier.denyAction, "deny")] {
+                try await onHome { m, rt in
+                    let answers = Answers(), c = try await opened(rt, approvals: ["ap-1"], answers)
+                    m.route(from: notification(["profile": "default"]), action: action)
+                    #expect(stayed(m), "turned to the chat before its approval was looked for, \(choice)")
+                    await m.routing?.value
+                    #expect(c.cards.count == 1 && answers.given.isEmpty, "answered at once, \(choice)")
+                    let asked = m.approvalConfirm
+                    #expect(asked?.choice == choice && asked?.storedID == c.storedID && asked?.cardID == c.cards.first?.id, "it isn't asked about, \(choice)")
+                    #expect(asks(m, for: chat), "the chat stayed behind, \(choice)")
+                }
+            }
+        }
+
+        #if os(iOS)
+        /// The Live Activity's buttons go the same way: one that names its request answers that one, and one that names none is
+        /// asked about once more.
+        @Test func theLiveActivitysAnswerIsAskedAboutWhenItNamesNoRequest() async throws {
+            for named in ["ap-1", nil] {
+                try await onHome { m, rt in
+                    let answers = Answers(), c = try await opened(rt, approvals: ["ap-1"], answers)
+                    let activity = HermesTurnAttributes(sessionTitle: "Beans", storedSessionID: chat, connectionID: "", profile: "default")
+                    var state = HermesTurnAttributes.ContentState(phase: "waiting", detail: "Clear the cache", outputTokens: 0, contextPercent: nil, needsAttention: true)
+                    state.attentionRequest = named
+                    m.open(activity.approvalURL(choice: "once", state: state))
+                    #expect(await until { m.approvalConfirm != nil || !answers.given.isEmpty }, "neither asked nor answered, \(named ?? "no name")")
+                    #expect(answers.given == (named == nil ? [:] : ["ap-1": "once"]), "answered \(answers.given), \(named ?? "no name")")
+                    #expect(c.cards.count == (named == nil ? 1 : 0), "\(named ?? "no name")")
+                    #expect((m.approvalConfirm?.cardID == "req-ap-1") == (named == nil), "asked \(m.approvalConfirm?.cardID ?? "nothing"), \(named ?? "no name")")
+                }
+            }
+        }
+        #endif
+
         /// Named and gone, or not named with two waiting: nothing is answered, and the chat comes to the front to say so.
         @Test func anApprovalThatIsGoneOrCannotBeToldApartOpensItsChat() async throws {
             for (about, waiting) in [(["request_id": "ap-0"], ["ap-1"]), ([:], ["ap-1", "ap-2"])] as [([String: String], [String])] {

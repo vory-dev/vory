@@ -752,12 +752,11 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         cards.first { card in card.method == "approval" && keys.contains(where: card.isNamed(by:)) }
     }
 
-    /// The approval an Approve or Deny from outside the chat answers: the one `keys` name, and
-    /// no other (`approvalCard(named:)`). One that names none (the Live Activity as the
-    /// Companion last updated it, a push or a notification without a usable id) answers the
-    /// chat's approval when it has just one, as before approvals were named; with several,
-    /// which one was meant is unknown and none is answered. Answering none at all, Approve on
-    /// the Companion's activity only opened the app.
+    /// The approval an Approve or Deny from outside the chat is for: the one `keys` name, and
+    /// no other (`approvalCard(named:)`). For one that names none (the Live Activity as an older
+    /// Companion last updated it, a notification without a usable id) it's the chat's approval
+    /// when it has just one, and whoever asks here asks the person once more before it's answered;
+    /// with several, which one was meant is unknown and it's none.
     public func approvalToAnswer(named keys: [String]) -> PendingCard? {
         guard keys.isEmpty else { return approvalCard(named: keys) }
         let approvals = cards.filter { $0.method == "approval" }

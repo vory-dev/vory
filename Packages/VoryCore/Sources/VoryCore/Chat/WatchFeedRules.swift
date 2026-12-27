@@ -239,7 +239,8 @@ public enum WatchFeedRules {
 
     /// An answer that found nothing to answer. `named`: a notification's says which approval it's for, a card's always does.
     public static func notFoundWords(named: Bool, waiting: Int, approval: Bool = true) -> String {
-        !named && waiting > 1 ? "Several approvals are waiting. Open the chat to answer the one you mean."
+        if !named, waiting == 1 { return "An approval is waiting. Open the chat to answer it." }
+        return !named && waiting > 1 ? "Several approvals are waiting. Open the chat to answer the one you mean."
             : "The \(approval ? "approval" : "question") was not found. It may have been answered already."
     }
 

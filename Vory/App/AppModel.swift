@@ -45,7 +45,7 @@ struct PendingRoute: Hashable, Sendable {
     }
 
     /// What Approve or Deny answers (`ChatSession.approvalToAnswer(named:)`): that and nothing
-    /// else, or with none the chat's approval when it has just one.
+    /// else. With none, the chat's approval when it has just one, asked about once more first.
     var cardKeys: [String] { [cardID, requestID].compactMap { $0 }.filter { !$0.isEmpty } }
 }
 
@@ -64,9 +64,9 @@ extension PendingRoute {
     }
 
     /// The Live Activity's Approve / Deny (`vory://approval?session=…&choice=…&request=…`): its
-    /// chat, the choice as the notification's action, and the approval the activity showed. One
-    /// without it (an activity the Companion last updated) answers the chat's approval when it
-    /// has just one; with several the chat opens on them.
+    /// chat, the choice as the notification's action, and the approval the activity showed. For one
+    /// without it (an activity an older Companion last updated) the app asks once more about the
+    /// chat's approval when it has just one; with several the chat opens on them.
     init?(approvalURL url: URL) {
         guard let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
               let sid = items.first(where: { $0.name == "session" })?.value, !sid.isEmpty else { return nil }
@@ -1348,11 +1348,12 @@ final class AppModel {
                     LiveActivityController.note("\(choice) from outside the chat: \(r.cardKeys.isEmpty ? "no single approval waits" : "the approval it names is not waiting"), nothing sent")
                     return
                 }
-                if ApprovalConfirm.shouldAsk(for: card.approval) {
-                    // Settings › Security › Confirm approvals: the chat is open on its card; the
-                    // conversation asks once more and only then answers.
+                if r.cardKeys.isEmpty || ApprovalConfirm.shouldAsk(for: card.approval) {
+                    // Settings › Security › Confirm approvals, or the app can't tell which request was meant: the chat is open
+                    // on its card; the conversation asks once more and only then answers.
                     approvalConfirm = ApprovalConfirm(storedID: chat.storedID, cardID: card.id, choice: choice)
                     LiveActivityController.note("\(choice) from the Lock Screen: waiting for the confirmation")
+                    notAnswered(r, shown: shown, on: rt)
                 } else if sending.isUp {
                     // The time in the background ended meanwhile, and the app may run on hours later: an old answer doesn't
                     // go then (#997).
@@ -1386,8 +1387,9 @@ final class AppModel {
 
     /// The approval an Approve or Deny from outside the chat is for: the card the notification
     /// or the Live Activity names (`PendingRoute.cardKeys`), or with none named the chat's only
-    /// approval (`ChatSession.approvalToAnswer`), looked for while the chat opens (`wait`). Nil
-    /// when that request is gone, or none is named and the chat has no approval or several.
+    /// approval (`ChatSession.approvalToAnswer`), looked for while the chat opens (`wait`); that
+    /// one is asked about first. Nil when the request named is gone, or none is named and the chat
+    /// has no approval or several.
     static func approvalCard(for r: PendingRoute, in chat: ChatSession, wait: TimeInterval = 8) async -> PendingCard? {
         await chat.approvalToAnswer(named: r.cardKeys, waitingUpTo: wait)
     }

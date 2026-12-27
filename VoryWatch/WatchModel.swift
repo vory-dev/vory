@@ -464,7 +464,7 @@ final class WatchModel {
         // What Approve or Deny may answer: the approval the notification was for, by its card or
         // its request (`PendingCard.isNamed(by:)`). Gone, nothing is answered and the chat opens:
         // the first approval shown was answered once, a newer one nobody had read. One that names
-        // none (posted by an older build) answers the chat's approval when it has just one.
+        // none answers nothing either: the Watch can't tell which was meant, and says to open the chat.
         let names = ["card_id", "request_id"].compactMap { hermes[$0] as? String }.filter { !$0.isEmpty }
         guard let rt = runtime, socketUsable else {
             // No socket of its own (launched in the background by the action, or a watch that
@@ -485,7 +485,7 @@ final class WatchModel {
                     let r = try await connectivity.request(base.merging(["op": "cards"]) { $1 })
                     guard r["ok"] as? Bool == true else { WatchNotifier.notSent(r["error"] as? String); return }
                     let approvals = (r["cards"] as? [[String: Any]] ?? []).filter { ($0["method"] as? String) == "approval" }
-                    let named = names.isEmpty ? (approvals.count == 1 ? approvals.first : nil) : approvals.first { c in
+                    let named = approvals.first { c in
                         names.contains { PendingCard.isNamed(id: c["id"] as? String ?? "", requestID: c["request"] as? String, by: $0) }
                     }
                     // A chat the iPhone has just opened may not have its list yet: the approval goes by the name the
@@ -511,7 +511,7 @@ final class WatchModel {
                 return
             }
             let choice = action == WatchNotifier.approveOnceAction ? "once" : "deny"
-            guard let card = await chat.approvalToAnswer(named: names, waitingUpTo: 8) else {
+            guard let card = await chat.approvalToAnswer(named: names, waitingUpTo: 8), !names.isEmpty else {
                 let waiting = chat.cards.filter { $0.method == "approval" }.count
                 WatchNotifier.notSent(chat.resumeError.map { "The Watch couldn't open the chat: \($0)" }
                                       ?? WatchFeedRules.notFoundWords(named: !names.isEmpty, waiting: waiting))
