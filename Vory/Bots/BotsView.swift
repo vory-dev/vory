@@ -15,6 +15,8 @@ struct BotsView: View {
     /// A bot whose folder is being renamed, and one about to be deleted, from its menu (#139).
     @State private var renaming: Asked?
     @State private var deleting: Asked?
+    /// The sheet "Pins" (#522).
+    @State private var pinsAsked: PinsAsked?
     /// With the gateway it was asked on: the answer can come once Vory is on another one, with a bot of the same name (#933).
     private struct Asked: Identifiable {
         let bot: ProfileInfo
@@ -112,6 +114,7 @@ struct BotsView: View {
             .sheet(isPresented: $showNewBot) { if let rt = model.runtime { NewBotSheet(runtime: rt).sheetFrame().withAppModel() } }
             .sheet(item: $editing) { a in NewBotSheet(runtime: a.runtime, editing: a.bot).sheetFrame().withAppModel() }
             .sheet(item: $renaming) { a in BotRenameSheet(profileName: a.bot.name, runtime: a.runtime) { _ in renaming = nil }.sheetFrame().withAppModel() }
+            .sheet(item: $pinsAsked) { asked in if let rt = model.runtime { PinsSheet(runtime: rt, asked: asked).sheetFrame().withAppModel() } }
             .confirmationDialog(BotDelete.question(deleting?.bot.label ?? "this bot"), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                                 titleVisibility: .visible, presenting: deleting) { d in
                 Button("Delete bot", role: .destructive) { Task { await delete(d) } }
@@ -145,7 +148,7 @@ struct BotsView: View {
     @ViewBuilder private var firstPage: some View {
         if let rt = model.runtime {
             BotsList(runtime: rt, search: searchText, inFront: isInFront, pulls: pulls, load: load,
-                     stillInFront: { model.runtime === rt && isInFront }, push: { push($0, on: rt) }) { notices(rt) } botMenu: { botActions($0, rt) }
+                     stillInFront: { model.runtime === rt && isInFront }, push: { push($0, on: rt) }, pinsAsked: $pinsAsked) { notices(rt) } botMenu: { botActions($0, rt) }
                 // Another gateway's list begins anew.
                 .id(ObjectIdentifier(rt))
         } else {
@@ -190,14 +193,15 @@ struct BotsView: View {
     @ViewBuilder private var pageContent: some View {
         if let rt = model.runtime {
             notices(rt)
+            let pins = PinnedNow(on: rt), pinned = Set(pins.shown.map(\.id))
             LazyVGrid(columns: columns, spacing: 22) {
-                ForEach(Array(rt.profiles.filter { searchText.isEmpty || $0.name.localizedCaseInsensitiveContains(searchText) || $0.label.localizedCaseInsensitiveContains(searchText) }.enumerated()), id: \.element.id) { i, p in
+                ForEach(Array(pins.first(rt.profiles, BotsEntry.bot).filter { searchText.isEmpty || $0.name.localizedCaseInsensitiveContains(searchText) || $0.label.localizedCaseInsensitiveContains(searchText) }.enumerated()), id: \.element.id) { i, p in
                     // A click opens the bot's settings (its look, instructions and model); its chats and the rest are a
                     // right-click away (2026-10-13).
                     Button {
                         pushToStack(BotSettingsRoute(profile: p.name, gateway: InUse(runtime: rt)), of: p, on: rt)
                     } label: {
-                        BotCardCell(runtime: rt, profile: p, slot: i, slots: rt.profiles.count)
+                        BotCardCell(runtime: rt, profile: p, slot: i, slots: rt.profiles.count).pinSign(pinned.contains(BotsEntry.bot(p).id))
                     }
                     .buttonStyle(.plain)
                     // VoiceOver: the menu's items as the card's actions, from the same list.
@@ -223,8 +227,11 @@ struct BotsView: View {
                         Label("The room driver is not running on the gateway; group chats are listed but the bots will not answer in them.", systemImage: "exclamationmark.triangle")
                             .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 20)
                     }
-                    ForEach(rooms) { room in
-                        NavigationLink(value: room) { RoomCard(room: room) }.buttonStyle(.plain)
+                    ForEach(pins.first(rooms, BotsEntry.group)) { room in
+                        let entry = BotsEntry.group(room)
+                        NavigationLink(value: room) { RoomCard(room: room).pinSign(pinned.contains(entry.id)) }.buttonStyle(.plain)
+                            .accessibilityActions { pinButtons(entry, on: rt, asked: $pinsAsked) }
+                            .contextMenu { pinButtons(entry, on: rt, asked: $pinsAsked) }
                     }
                     Text("Start one from the compose button on Chats by adding more than one bot.")
                         .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 20)
@@ -251,6 +258,7 @@ struct BotsView: View {
         if rt.selectedProfile != p.name {
             Button { rt.selectedProfile = p.name } label: { Label("Make active", systemImage: "checkmark.circle") }
         }
+        pinButtons(.bot(p), on: rt, asked: $pinsAsked)
         Divider()
         // Not in the demo (#494): Edit Bot has the look editor, which wrote the person's own bot's look.
         if !rt.isEphemeral { Button { editing = Asked(bot: p, runtime: rt) } label: { Label("Edit bot…", systemImage: "pencil") }.disabled(going) }
@@ -319,7 +327,7 @@ struct BotsView: View {
             guard inUse() else { return }
             let r: GroupsListResult = try await call("groups.list", ["limit": 50]).decode()
             guard inUse() else { return }
-            got(.groups(r.rooms.filter { $0.disbandedAt == nil }, driver: capabilities.driver))
+            got(.groups(r.rooms, driver: capabilities.driver))
             got(.error(nil))
         } catch {
             guard inUse() else { return }

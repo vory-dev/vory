@@ -297,6 +297,7 @@ enum BotDelete {
         // Before the app goes to the next bot: a chat that doesn't know its bot goes by the current one.
         NotificationCenter.default.post(name: .hermesBotDeleted, object: runtime, userInfo: ["name": name, "connectionID": connectionID])
         BotDeletes.shared.wentThrough(name, on: connectionID)
+        BotPins.shared.remove(BotPin(kind: .bot, name: name), connectionID)
         takeOff(name, from: runtime)
         await runtime.loadProfiles()
         NotificationCenter.default.post(name: .hermesSessionsChanged, object: nil)

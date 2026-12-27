@@ -70,6 +70,7 @@ extension GatewayRuntime {
             catch { lastError = error }
         }
         if let lastError { throw lastError }
+        BotPins.shared.remove(BotsEntry.group(room).pin, connection.id)
     }
 }
 

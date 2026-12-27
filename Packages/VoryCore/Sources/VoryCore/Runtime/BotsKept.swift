@@ -49,6 +49,8 @@ public final class BotsKept {
 
     /// The gateway's group chats; nil until they're known, be it from the run before. Empty is an answer.
     public private(set) var groups: [Room]?
+    /// The gateway is asked for 50 of them. It named fewer in this run: then one that isn't among them is gone.
+    public private(set) var hasAllGroups = false
     /// Whether the gateway's room driver runs, where it says so.
     public private(set) var driver: Bool?
     public private(set) var groupSaid: [String: GroupSaid] = [:]
@@ -125,6 +127,8 @@ public final class BotsKept {
     public func take(groups: [Room], driver: Bool?, asked by: (number: Int, heard: Int)? = nil) {
         guard by?.number ?? .max > reads.taken else { self.driver = driver ?? self.driver; return }
         reads = (reads.asked, by?.number ?? reads.asked, max(reads.heard, by?.heard ?? 0))
+        hasAllGroups = groups.count < 50
+        let groups = groups.filter { $0.disbandedAt == nil }
         (self.groups, self.driver) = (groups, driver)
         groupSaid = groupSaid.filter { said in groups.contains { $0.roomId == said.key } }
     }
@@ -132,7 +136,11 @@ public final class BotsKept {
     public func take(_ said: GroupSaid, of room: Room) { if groups?.contains(where: { $0.roomId == room.roomId }) == true { groupSaid[room.roomId] = said } }
 
     /// Deleted from here.
-    public func remove(_ room: Room) { if let groups { take(groups: groups.filter { $0.roomId != room.roomId }, driver: driver) } }
+    public func remove(_ room: Room) {
+        let hadAll = hasAllGroups
+        if let groups { take(groups: groups.filter { $0.roomId != room.roomId }, driver: driver) }
+        hasAllGroups = hadAll
+    }
 
     /// Reads the groups again as they move: at once, then every `apart` at most, and always after the last word. What moved before this began
     /// is for the read that the list begins with. A read that fails changes nothing, and the next word asks again.

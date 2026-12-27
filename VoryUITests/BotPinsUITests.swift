@@ -1,0 +1,397 @@
+import XCTest
+
+/// The pinned bots and groups on top of the Bots tab: the faces, the rows that go and come back, and the sheet that puts them in order (#522).
+///
+/// Most run in the demo, which has five bots and one group and forgets its pins when the app ends. The seventh, the order after a start, a group
+/// deleted elsewhere and a bot that waits need the mock (HERMES_E2E_URL / TOKEN / BUNDLE, r11d or newer, with --extra-bots 7). They leave groups at the mock.
+/// Every test with the mock has a gateway id of its own, so no pin is left from the one before. HERMES_E2E_LOOK: light (default) or dark.
+@MainActor
+final class BotPinsUITests: XCTestCase {
+    private var app: XCUIApplication!
+    private var look: String { ProcessInfo.processInfo.environment["HERMES_E2E_LOOK"] ?? "light" }
+
+    override func setUp() { continueAfterFailure = false }
+
+    private func pause(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
+    private func any(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
+    private func say(_ words: String) { print("BOTPINS \(look) \(words)") }
+    private func f(_ r: CGRect) -> String { String(format: "%.1f..%.1f x %.1f..%.1f", r.minX, r.maxX, r.minY, r.maxY) }
+    /// Every screen: the open Duo's isn't the main one.
+    private func still(_ name: String) { DuoTestHelpers.capturePicture(self, name: "botpins-\(look)-\(name)", app: app, includeAllScreens: true) }
+    private func wait(_ seconds: Double, until isSo: () -> Bool) -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while !isSo() { if Date() > end { return false }; pause(0.3) }
+        return true
+    }
+
+    private func mockAddress() throws -> (url: String, token: String, bundle: String) {
+        let e = ProcessInfo.processInfo.environment
+        guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], let bundle = e["HERMES_E2E_BUNDLE"], !url.isEmpty, !token.isEmpty, !bundle.isEmpty
+        else { throw XCTSkip("NOT TESTED: needs the mock (HERMES_E2E_URL / TOKEN / BUNDLE)") }
+        return (url, token, bundle)
+    }
+
+    /// The Bots tab, in the demo or at the mock with the gateway id `gateway`.
+    private func openTheTab(_ part: String, mock gateway: UUID? = nil, extra: [String] = []) throws {
+        let args = ["-companionPromptShown", "YES", "-launchTab", "bots", "-restore.openChat", "none", "-colorSchemePreference", look] + extra
+        if let gateway {
+            let (url, token, bundle) = try mockAddress()
+            app = XCUIApplication(bundleIdentifier: bundle)
+            app.launchArguments = ["-vory-demo-gateway", url, token, "Workshop", "-vory-demo-gateway-id", gateway.uuidString] + args
+        } else {
+            let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"].flatMap { $0.isEmpty ? nil : $0 }
+            app = bundle.map { XCUIApplication(bundleIdentifier: $0) } ?? XCUIApplication()
+            app.launchArguments = ["-vory-demo"] + args
+        }
+        app.launch()
+        guard wait(40, until: { self.rows.firstMatch.exists || self.faces.firstMatch.exists }) else { throw XCTSkip("NOT TESTED: \(part): nobody in the list") }
+        let w = app.windows.firstMatch.frame.size
+        say("OPEN \(part) window \(Int(w.width))x\(Int(w.height))")
+        pause(2)
+    }
+
+    private var rows: XCUIElementQuery { app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'bots.row.' OR identifier BEGINSWITH 'bots.group.'")) }
+    private var faces: XCUIElementQuery { app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'bots.pin.'")) }
+    private func rowIDs() -> [String] { rows.allElementsBoundByIndex.filter(\.exists).map { ($0.identifier, $0.frame.minY) }.sorted { $0.1 < $1.1 }.map(\.0) }
+    /// The faces as they're read: by rows, and in each from the left.
+    private func faceIDs() -> [String] {
+        let all: [(id: String, frame: CGRect)] = faces.allElementsBoundByIndex.filter(\.exists).map { ($0.identifier, $0.frame) }
+        func isBefore(_ a: CGRect, _ b: CGRect) -> Bool {
+            if abs(a.minY - b.minY) > 20 { return a.minY < b.minY }
+            return a.minX < b.minX
+        }
+        return all.sorted { isBefore($0.frame, $1.frame) }.map(\.id)
+    }
+    /// "bots.row.gizmo" is the row of "bots.pin.bot.gizmo", "bots.group.<id>" that of "bots.pin.group.<id>".
+    private func faceID(of row: String) -> String {
+        row.hasPrefix("bots.group.") ? "bots.pin.group." + row.dropFirst("bots.group.".count) : "bots.pin.bot." + row.dropFirst("bots.row.".count)
+    }
+
+    private func choose(_ item: String, from e: XCUIElement, _ part: String) throws {
+        e.press(forDuration: 1.2)
+        let button = app.buttons[item].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 8), "\(part): the menu has no \(item)")
+        button.tap()
+        pause(1.5)
+    }
+    private func swipe(_ item: String, _ row: XCUIElement, _ part: String) throws {
+        row.swipeRight()
+        let button = app.buttons[item].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 5), "\(part): the swipe has no \(item)")
+        button.tap()
+        pause(1.5)
+    }
+    private func pin(_ row: String, _ part: String) throws {
+        let e = any(row)
+        guard e.exists, e.isHittable else { throw XCTSkip("NOT TESTED: \(part): no \(row) in reach") }
+        try choose("Pin", from: e, part)
+        XCTAssertTrue(any(faceID(of: row)).waitForExistence(timeout: 5), "\(part): \(row) has no face after Pin")
+    }
+    private func backToTheList(_ part: String, _ e: XCUIElement) throws {
+        try XCTUnwrap(app.appBack(ids: ["group.back", "BackButton", "chat.back", "page.back"]), "\(part): no Back").tap()
+        XCTAssertTrue(wait(10) { e.exists && e.isHittable }, "\(part): one Back doesn't lead to the list")
+        pause(1)
+    }
+
+    // MARK: In the demo
+
+    /// A bot by the menu, a bot and the group by the swipe: each gets its face and loses its row. A tap on a face opens what its row opened:
+    /// the Bot Chat, the page of a bot without one, the group. Unpin brings each row back.
+    func testAPinIsAFaceAndNoRow() throws {
+        try openTheTab("pin")
+        defer { app.terminate() }
+        let before = rowIDs()
+        guard let group = before.first(where: { $0.hasPrefix("bots.group.") }), before.contains("bots.row.gizmo"), before.contains("bots.row.default") else {
+            throw XCTSkip("NOT TESTED: pin: the demo's rows are \(before)")
+        }
+        guard faceIDs().isEmpty else { throw XCTSkip("NOT TESTED: pin: something is pinned already") }
+        try pin("bots.row.gizmo", "menu")
+        try swipe("Pin", any("bots.row.default"), "swipe, a bot")
+        try swipe("Pin", any(group), "swipe, a group")
+        let pinned = ["bots.row.gizmo", "bots.row.default", group]
+        XCTAssertEqual(faceIDs(), pinned.map(faceID), "the faces, in the order they were pinned")
+        XCTAssertEqual(rowIDs(), before.filter { !pinned.contains($0) }, "the rows that are left")
+        still("three")
+        let gizmo = any(faceID(of: "bots.row.gizmo")), sprout = any(faceID(of: "bots.row.default")), friends = any(faceID(of: group))
+        say("PIN faces | '\(gizmo.label)' '\(sprout.label)' '\(friends.label)'")
+        XCTAssertEqual([gizmo.label, sprout.label, friends.label], ["Gizmo, pinned", "Sprout, pinned", "Weekend projects, group chat, pinned"])
+
+        gizmo.tap()
+        XCTAssertTrue(any("chat.titlePill").waitForExistence(timeout: 15), "the face doesn't open the Bot Chat")
+        try backToTheList("the Bot Chat", gizmo)
+        sprout.tap()
+        XCTAssertTrue(app.staticTexts["Profile"].firstMatch.waitForExistence(timeout: 15), "the face of a bot without a Bot Chat doesn't open its page")
+        try backToTheList("the bot's page", sprout)
+        friends.tap()
+        XCTAssertTrue(any("group.header").waitForExistence(timeout: 15), "the group's face doesn't open the group")
+        try backToTheList("the group", friends)
+
+        for id in pinned {
+            // A long press on one face is that one's menu, not another's in the same row of the list.
+            try choose("Unpin", from: any(faceID(of: id)), "unpin")
+            XCTAssertTrue(any(id).waitForExistence(timeout: 5), "\(id) isn't back after Unpin")
+            XCTAssertFalse(any(faceID(of: id)).exists, "\(id) still has its face")
+        }
+        XCTAssertEqual(Set(rowIDs()), Set(before))
+        say("PIN DONE")
+    }
+
+    /// All six pinned: two rows of faces, no row under them, and the page doesn't say that there are no bots.
+    func testEverybodyPinned() throws {
+        try openTheTab("all")
+        defer { app.terminate() }
+        let before = rowIDs()
+        guard before.count == 6 else { throw XCTSkip("NOT TESTED: all: \(before.count) in the demo, not six") }
+        for row in before { try pin(row, "all") }
+        still("all")
+        XCTAssertEqual(rowIDs(), [])
+        XCTAssertEqual(faceIDs(), before.map(faceID))
+        XCTAssertFalse(app.staticTexts["No Bots"].exists, "the page says there are no bots")
+        for face in faces.allElementsBoundByIndex { XCTAssertTrue(face.isHittable, "\(face.identifier) can't be tapped") }
+        // The last way out: the faces still have their menu.
+        try choose("Unpin", from: any(faceID(of: before[0])), "all")
+        XCTAssertEqual(rowIDs(), [before[0]])
+        say("ALL DONE | \(before.count) faces")
+    }
+
+    /// With none pinned, three and six: every face and row is clear of the open Duo's strip and of the window's edges, and no face stands on another one.
+    func testNothingReachesIntoTheStrip() throws {
+        try openTheTab("strip")
+        defer { app.terminate() }
+        let before = rowIDs(), window = app.windows.firstMatch.frame, strip = app.sideStrip()
+        guard before.count == 6 else { throw XCTSkip("NOT TESTED: strip: \(before.count) in the demo, not six") }
+        var free = (left: window.minX, right: window.maxX)
+        if let strip, !strip.frame.isEmpty { if strip.edge == "leading" { free.left = strip.frame.maxX } else { free.right = strip.frame.minX } }
+        say("STRIP \(strip.map { "\($0.edge) \(f($0.frame))" } ?? "none") free \(free.left)..\(free.right)")
+        func check(_ count: Int) {
+            let all = (faces.allElementsBoundByIndex + rows.allElementsBoundByIndex).filter(\.exists).map { ($0.identifier, $0.frame) }
+            XCTAssertEqual(all.count, 6, "\(count) pinned: not everybody is there")
+            for (id, frame) in all {
+                say("PLACE \(count) \(id) \(f(frame))")
+                XCTAssertTrue(frame.minX >= free.left - 0.5 && frame.maxX <= free.right + 0.5, "\(count) pinned: \(id) \(f(frame)) reaches out of \(free)")
+            }
+            for (i, a) in all.enumerated() { for b in all[(i + 1)...] {
+                let both = a.1.intersection(b.1)
+                XCTAssertTrue(both.isNull || both.width < 1 || both.height < 1, "\(count) pinned: \(a.0) and \(b.0) stand on each other")
+            } }
+            still("strip-\(count)")
+        }
+        check(0)
+        for (i, row) in before.enumerated() {
+            try pin(row, "strip")
+            if i == 2 || i == 5 { check(i + 1) }
+        }
+        say("STRIP DONE by the \(strip == nil ? "window" : "strip")")
+    }
+
+    /// In a search a pinned bot is an ordinary row, and the faces come back after it.
+    func testASearchFindsAPinnedBotAsARow() throws {
+        try openTheTab("search")
+        defer { app.terminate() }
+        try pin("bots.row.gizmo", "search")
+        let face = any(faceID(of: "bots.row.gizmo")), field = app.searchFields.firstMatch
+        if !(field.exists && field.isHittable) { app.buttons["Search"].firstMatch.tap(); _ = field.waitForExistence(timeout: 5) }
+        guard field.exists, field.isHittable else { throw XCTSkip("NOT TESTED: search: no search field") }
+        field.tap()
+        field.typeText("Giz")
+        XCTAssertTrue(any("bots.row.gizmo").waitForExistence(timeout: 5), "the search doesn't find the pinned bot")
+        XCTAssertFalse(face.exists, "the face stands beside its row")
+        XCTAssertEqual(rowIDs(), ["bots.row.gizmo"])
+        still("search")
+        let end = app.buttons.matching(NSPredicate(format: "label IN {'Cancel', 'Close', 'close'}")).firstMatch
+        guard end.waitForExistence(timeout: 5) else { throw XCTSkip("NOT TESTED: search: no way out of the search") }
+        end.tap()
+        XCTAssertTrue(face.waitForExistence(timeout: 8), "the face isn't back after the search")
+        XCTAssertFalse(any("bots.row.gizmo").exists, "the row stays after the search")
+        say("SEARCH DONE")
+    }
+
+    /// At the largest text size there are no faces: the pinned ones are rows on top, in their order.
+    func testAtTheLargestTextThePinnedOnesAreRowsOnTop() throws {
+        try openTheTab("largest", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        defer { app.terminate() }
+        let before = rowIDs()
+        // The second in the list, so that being on top shows something.
+        guard before.count > 1, any(before[1]).isHittable else { throw XCTSkip("NOT TESTED: largest: no second row in reach") }
+        try choose("Pin", from: any(before[1]), "largest")
+        XCTAssertEqual(faceIDs(), [], "a face at the largest text size")
+        XCTAssertEqual(rowIDs().first, before[1], "the pinned one isn't on top")
+        still("largest")
+        say("LARGEST DONE | '\(any(before[1]).label)'")
+    }
+
+    /// The accessibility audit, every type, judged on the faces. All else is printed as OTHER.
+    func testTheFacesPassTheAudit() throws {
+        try openTheTab("audit")
+        defer { app.terminate() }
+        continueAfterFailure = true
+        let before = rowIDs()
+        guard before.count >= 4 else { throw XCTSkip("NOT TESTED: audit: \(before.count) in the list") }
+        for row in before.prefix(4) { try pin(row, "audit") }
+        let places = faces.allElementsBoundByIndex.map(\.frame)
+        guard places.count == 4 else { throw XCTSkip("NOT TESTED: audit: \(places.count) faces, not four") }
+        var total = 0, found: [String] = []
+        try app.performAccessibilityAudit { issue in
+            total += 1
+            let frame = issue.element?.frame ?? .zero, id = issue.element?.identifier ?? ""
+            let isOurs = id.hasPrefix("bots.pin.") || !frame.isEmpty && places.contains { $0.insetBy(dx: -4, dy: -4).contains(frame) }
+            let line = "\(issue.auditType) '\(issue.compactDescription)' id '\(id)' label '\(issue.element?.label ?? "")' \(self.f(frame))"
+            self.say("AUDIT \(isOurs ? "FOUND" : "OTHER") \(line)")
+            if isOurs { found.append(line) }
+            return true
+        }
+        guard total > 0 else { throw XCTSkip("NOT TESTED: audit: no finding at all, so nothing shows that it looked") }
+        XCTAssertEqual(found, [], "the audit found something on the faces")
+        say("AUDIT DONE | \(total) findings, \(found.count) on \(places.count) faces")
+    }
+
+    // MARK: With the mock
+
+    /// The seventh isn't pinned: the sheet says why and has the six. After one is unpinned there it can be.
+    func testTheSeventhIsNotPinned() throws {
+        try openTheTab("seventh", mock: UUID())
+        defer { app.terminate() }
+        for _ in 0..<6 {
+            guard let next = rowIDs().first(where: { any($0).isHittable }) else { throw XCTSkip("NOT TESTED: seventh: fewer than seven in reach, so it needs --extra-bots") }
+            try pin(next, "seventh")
+        }
+        let six = faceIDs()
+        guard let seventh = rowIDs().first(where: { any($0).isHittable }) else { throw XCTSkip("NOT TESTED: seventh: no seventh in reach") }
+        try swipe("Pin", any(seventh), "seventh")
+        let words = any("pins.most")
+        XCTAssertTrue(words.waitForExistence(timeout: 8), "the seventh opens no sheet with its words")
+        XCTAssertEqual(words.label, "Six at most. Unpin one first.")
+        let listed = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'pins.row.'"))
+        XCTAssertEqual(Set(listed.allElementsBoundByIndex.map(\.identifier)).count, 6)
+        still("seventh")
+        // What the red button is called is Apple's: printed, and to be read from the still.
+        let minus = app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] 'Remove' OR label BEGINSWITH[c] 'Delete'")).firstMatch
+        guard minus.waitForExistence(timeout: 5) else { throw XCTSkip("NOT TESTED: seventh: no button to take one out, the sheet has \(app.buttons.allElementsBoundByIndex.map(\.label))") }
+        let name = minus.label
+        minus.tap()
+        pause(1)
+        still("seventh-red")
+        let red = app.buttons.matching(NSPredicate(format: "label IN {'Delete', 'Unpin', 'Remove'}")).firstMatch
+        guard red.waitForExistence(timeout: 5) else { throw XCTSkip("NOT TESTED: seventh: no red button after '\(name)'") }
+        say("SEVENTH the sheet's buttons | '\(name)', then '\(red.label)'")
+        red.tap()
+        pause(1)
+        any("pins.done").tap()
+        pause(1.5)
+        XCTAssertEqual(faceIDs().count, 5, "one was unpinned in the sheet")
+        XCTAssertEqual(faceIDs(), six.filter(faceIDs().contains), "the others keep their order")
+        try pin(seventh, "after one went")
+        XCTAssertEqual(faceIDs().last, faceID(of: seventh))
+        say("SEVENTH DONE")
+    }
+
+    /// The last of three goes to the front in the sheet, and stands there after a start.
+    func testTheOrderStaysAfterAStart() throws {
+        let gateway = UUID()
+        try openTheTab("order", mock: gateway)
+        for row in rowIDs().filter({ any($0).isHittable }).prefix(3) { try pin(row, "order") }
+        let was = faceIDs()
+        guard was.count == 3 else { throw XCTSkip("NOT TESTED: order: \(was.count) faces, not three") }
+        try choose("Edit Pins…", from: any(was[0]), "order")
+        guard any("pins.done").waitForExistence(timeout: 8) else { return XCTFail("Edit Pins… opens no sheet") }
+        XCTAssertFalse(any("pins.most").exists, "words about six with three pinned")
+        let handles = app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] 'Reorder'")).allElementsBoundByIndex.filter(\.isHittable).sorted { $0.frame.minY < $1.frame.minY }
+        guard handles.count == 3 else { throw XCTSkip("NOT TESTED: order: \(handles.count) handles in the sheet") }
+        handles[2].press(forDuration: 0.6, thenDragTo: handles[0], withVelocity: .slow, thenHoldForDuration: 0.6)
+        pause(1)
+        still("order-sheet")
+        any("pins.done").tap()
+        pause(1.5)
+        let now = faceIDs()
+        guard now != was else { throw XCTSkip("NOT TESTED: order: the drag moved nothing") }
+        XCTAssertEqual(now, [was[2], was[0], was[1]])
+        app.terminate()
+        try openTheTab("order again", mock: gateway)
+        defer { app.terminate() }
+        XCTAssertTrue(faces.firstMatch.waitForExistence(timeout: 10), "no pins after a start")
+        XCTAssertEqual(faceIDs(), now, "another order after a start")
+        still("order-again")
+        say("ORDER DONE | \(now)")
+    }
+
+    /// A pinned group that another device deletes: its face goes, the sheet names it as gone, and Unpin takes it out.
+    func testAGroupDeletedElsewhereLosesItsFace() throws {
+        let name = "Pinned \(UUID().uuidString.prefix(6))", base = try mockAddress().url
+        guard try post("/api/_mock/rooms", ["name": name, "handles": ["default", "work"], "events": 2, "kilobytes": 0]) else { throw XCTSkip("NOT TESTED: gone: the mock made no group") }
+        try openTheTab("gone", mock: UUID())
+        defer { app.terminate() }
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'bots.group.' AND label BEGINSWITH %@", name + ",")).firstMatch
+        guard row.waitForExistence(timeout: 20), row.isHittable else { throw XCTSkip("NOT TESTED: gone: the group isn't in reach") }
+        let group = row.identifier
+        try pin(group, "gone")
+        try pin("bots.row.work", "gone")
+        guard get(base + "/mock/disband-room?room=" + (name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")) else { throw XCTSkip("NOT TESTED: gone: the mock deleted no group") }
+        let face = any(faceID(of: group)), work = any(faceID(of: "bots.row.work"))
+        XCTAssertTrue(face.waitForNonExistence(timeout: 20), "a deleted group keeps its face")
+        XCTAssertTrue(work.exists, "the other face went with it")
+        try choose("Edit Pins…", from: work, "gone")
+        let line = any("pins.row.group." + group.dropFirst("bots.group.".count))
+        XCTAssertTrue(line.waitForExistence(timeout: 8), "the sheet doesn't have the deleted group")
+        XCTAssertTrue(line.label.contains("Not on this gateway"), "the sheet says '\(line.label)'")
+        still("gone-sheet")
+        try choose("Unpin", from: line, "gone")
+        XCTAssertTrue(line.waitForNonExistence(timeout: 5), "Unpin leaves it in the sheet")
+        any("pins.done").tap()
+        XCTAssertTrue(wait(5) { work.exists && work.isHittable }, "the other pin went too")
+        say("GONE DONE")
+    }
+
+    /// A pinned bot begins to wait: its face says so, and no face moves. The approval is the mock's own and asks for nothing real; it's settled at
+    /// the mock, so nobody approves anything here. The words under the face are part of it for XCUITest: whether they're clear of the name is read
+    /// from the still.
+    func testAWaitingFaceSaysSoAndNoneMoves() throws {
+        DuoTestHelpers.declineNotificationsAtATouch(in: self)
+        let base = try mockAddress().url, chat = "20260930_221000_work01", card = "pins-\(UUID().uuidString.prefix(8))"
+        try openTheTab("waits", mock: UUID())
+        defer { app.terminate() }
+        guard let first = rowIDs().first(where: { $0 != "bots.row.work" && any($0).isHittable }) else { throw XCTSkip("NOT TESTED: waits: no second bot in reach") }
+        try pin(first, "waits")
+        try pin("bots.row.work", "waits")
+        let work = any(faceID(of: "bots.row.work"))
+        // Its chat is opened once, so the app hears of the approval at once.
+        work.tap()
+        guard any("chat.titlePill").waitForExistence(timeout: 20) else { throw XCTSkip("NOT TESTED: waits: the face opened no Bot Chat, so the mock's Hermes is too old") }
+        pause(3)
+        try backToTheList("waits", work)
+        func places() -> [CGRect] { faceIDs().map { any($0).frame } }
+        let ids = faceIDs(), before = places()
+        guard get(base + "/mock/approval?session=\(chat)&id=\(card)&command=echo+made-up") else { throw XCTSkip("NOT TESTED: waits: the mock asked for no approval") }
+        let asks = wait(30) { work.label.hasSuffix(", needs you") }
+        let label = work.label, ids2 = faceIDs(), after = places()
+        still("waits")
+        let isSettled = get(base + "/mock/settle?id=\(card)")
+        say("WAITS face | '\(label)' | \(before.map(f)) then \(after.map(f))")
+        XCTAssertTrue(asks, "an approval waits, and the face says '\(label)'")
+        XCTAssertEqual(ids2, ids, "the faces changed places")
+        for (a, b) in zip(before, after) { XCTAssertTrue(abs(a.minX - b.minX) < 0.5 && abs(a.minY - b.minY) < 0.5, "a face moved from \(f(a)) to \(f(b))") }
+        guard isSettled else { throw XCTSkip("NOT TESTED: waits: the mock didn't settle its approval") }
+        XCTAssertTrue(wait(30) { !work.label.contains("needs you") }, "the approval is over, and the face says '\(work.label)'")
+        say("WAITS DONE")
+    }
+
+    // MARK: The mock's switches
+
+    private final class Answer: @unchecked Sendable { var isOK = false }
+    private func ask(_ request: URLRequest) -> Bool {
+        let done = DispatchSemaphore(value: 0), answer = Answer()
+        URLSession.shared.dataTask(with: request) { _, response, _ in
+            answer.isOK = (response as? HTTPURLResponse)?.statusCode == 200
+            done.signal()
+        }.resume()
+        return done.wait(timeout: .now() + 12) == .success && answer.isOK
+    }
+    private func get(_ address: String) -> Bool { URL(string: address).map { ask(URLRequest(url: $0, timeoutInterval: 10)) } ?? false }
+    private func post(_ path: String, _ body: [String: Any]) throws -> Bool {
+        guard let url = URL(string: try mockAddress().url + path) else { return false }
+        var request = URLRequest(url: url, timeoutInterval: 10)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        return ask(request)
+    }
+}

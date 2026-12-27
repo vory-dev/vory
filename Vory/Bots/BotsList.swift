@@ -165,6 +165,7 @@ struct BotsList<Notices: View, BotMenu: View>: View {
     /// Asked after a wait: whether the list is still what the person sees, on this gateway.
     var stillInFront: () -> Bool
     var push: (BotsPage) -> Void
+    @Binding var pinsAsked: PinsAsked?
     /// What went wrong and what's on its way, above the first entry.
     @ViewBuilder var notices: Notices
     @ViewBuilder var botMenu: (ProfileInfo) -> BotMenu
@@ -174,6 +175,7 @@ struct BotsList<Notices: View, BotMenu: View>: View {
     @Environment(\.windowGeometry) private var windowGeometry
     @Environment(\.reservedRegions) private var regions
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var order = BotsOrder()
     @State private var touched = false
     @State private var atTop = true
@@ -198,22 +200,29 @@ struct BotsList<Notices: View, BotMenu: View>: View {
 
     var body: some View {
         let _ = ranOut
-        let all = entries, rows = BotsEntry.rows(all, order: order.ids, search: search)
+        let all = entries, pinned = PinnedNow(on: runtime).shown
+        let (faces, rows) = BotsEntry.page(all, pinned: pinned, order: order.ids, search: search, large: typeSize.isAccessibilitySize)
         let margins = BotsColumn.margins(frame: frame, strip: strip, wide: wide, fold: regions.verticalFold)
         let closedStrip = TopBarRoom.closedStrip(barsVertical: model.tabBarVertical, size: windowGeometry.bounds.size)
         List {
             notices.listRowSeparator(.hidden).listRowBackground(Color.clear)
-            if showsTip, search.isEmpty, runtime.botChats.opensAtATap, rows.contains(where: hasBotChat) {
+            if showsTip, search.isEmpty, runtime.botChats.opensAtATap, (faces + rows).contains(where: hasBotChat) {
                 TipView(BotsTip()).listRowSeparator(.hidden).listRowBackground(Color.clear)
             }
+            if !faces.isEmpty {
+                PinnedFaces(entries: faces, runtime: runtime, state: state, opening: isOpening, open: open, menu: menu)
+                    .padding(.top, 6).padding(.bottom, 14)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+                    .listRowSeparator(.hidden).listRowBackground(Color.clear)
+            }
             ForEach(rows) { entry in
-                row(entry)
+                row(entry, isPinned: search.isEmpty && pinned.contains(entry))
                     .listRowInsets(EdgeInsets(top: 9, leading: 6, bottom: 9, trailing: 16))
                     // No line above the first one.
                     .listRowSeparator(entry.id == rows.first?.id ? .hidden : .automatic, edges: .top)
                     .listRowBackground(Color.clear)
             }
-            if kept.driver == false, rows.contains(where: { if case .group = $0 { true } else { false } }) {
+            if kept.driver == false, (faces + rows).contains(where: { if case .group = $0 { true } else { false } }) {
                 Text("The gateway's room driver isn't running, so bots won't answer in group chats.")
                     .font(.footnote).foregroundStyle(.secondary)
                     .listRowSeparator(.hidden).listRowBackground(Color.clear)
@@ -225,6 +234,7 @@ struct BotsList<Notices: View, BotMenu: View>: View {
         .contentMargins(.trailing, closedStrip ? nil : margins.trailing, for: .scrollContent)
         .contentMargins(.bottom, model.tabBarVertical || model.isDuo || StockBars.enabled ? 0 : VoryTabBar.reservedHeight(in: windowGeometry) + 16, for: .scrollContent)
         .accessibilityIdentifier("bots.list")
+        .animation(reduceMotion ? nil : .default, value: pinned.map(\.id))
         .overlay { if rows.isEmpty { nobody.allowsHitTesting(false) } }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.trailing } action: { strip = $0 }
@@ -242,7 +252,7 @@ struct BotsList<Notices: View, BotMenu: View>: View {
         // Not read in `body`: every word would draw the whole list again.
         .task(id: Watch(inFront: inFront, connected: runtime.socketState.isOpen)) {
             await kept.followGroups(while: { stillInFront() && runtime.socketState.isOpen && !runtime.isAway }) {
-                (try await runtime.rpc("groups.list", ["limit": 50], timeout: 10).decode() as GroupsListResult).rooms.filter { $0.disbandedAt == nil }
+                (try await runtime.rpc("groups.list", ["limit": 50], timeout: 10).decode() as GroupsListResult).rooms
             }
         }
         .task(id: runtime.botChats.workingUntil) {
@@ -257,12 +267,13 @@ struct BotsList<Notices: View, BotMenu: View>: View {
         .modifier(ActionFailureAlert(failure: $failure))
     }
 
-    private func row(_ entry: BotsEntry) -> some View {
-        Button { open(entry) } label: { BotsRow(entry: entry, runtime: runtime, state: state(entry), opening: entry.id == "bot." + (opening ?? "") && !hasBotChat(entry)) }
+    private func row(_ entry: BotsEntry, isPinned: Bool) -> some View {
+        Button { open(entry) } label: { BotsRow(entry: entry, runtime: runtime, state: state(entry), opening: isOpening(entry), isPinned: isPinned) }
             .buttonStyle(.plain)
             .accessibilityActions { menu(entry) }
             .accessibilityIdentifier(entry.rowID)
             .modifier(BotsRowMenu(entry: entry, runtime: runtime) { menu(entry) })
+            .swipeActions(edge: .leading, allowsFullSwipe: false) { pinButtons(entry, on: runtime, asked: $pinsAsked, inMenu: false).tint(.yellow) }
             // Only for a row in view, and only when something happened in the group since.
             .task(id: LogRead(inFront: inFront, connected: runtime.socketState.isOpen, latest: entry.latestSeq)) {
                 if inFront, runtime.socketState.isOpen, case .group(let room) = entry { await kept.readLast(of: room) { try await runtime.log(of: room, since: $0, limit: $1) } }
@@ -286,6 +297,8 @@ struct BotsList<Notices: View, BotMenu: View>: View {
         return opening == bot.name && !hasBotChat(entry) ? .working : kept.doing(bot.name)
     }
 
+    private func isOpening(_ entry: BotsEntry) -> Bool { entry.id == "bot." + (opening ?? "") && !hasBotChat(entry) }
+
     private func hasBotChat(_ entry: BotsEntry) -> Bool { if case .bot(let bot) = entry { runtime.botChats.hasBotChat(bot.name) } else { false } }
 
     /// A bot's Bot Chat, or its page where it has none; a group's chat.
@@ -308,6 +321,7 @@ struct BotsList<Notices: View, BotMenu: View>: View {
         case .bot(let bot): botMenu(bot)
         case .group(let room):
             Button { open(entry) } label: { Label("Open", systemImage: "bubble.left") }
+            pinButtons(entry, on: runtime, asked: $pinsAsked)
             Button { prefs.setArchived(room, true) } label: { Label("Archive", systemImage: "archivebox") }
             Divider()
             Button(role: .destructive) { deleting = room } label: { Label("Delete", systemImage: "trash") }
@@ -388,7 +402,7 @@ struct BotsTip: Tip {
 }
 
 /// Press and hold: a group shows its last messages with it, a bot has Apple's own lift.
-private struct BotsRowMenu<Items: View>: ViewModifier {
+struct BotsRowMenu<Items: View>: ViewModifier {
     var entry: BotsEntry
     var runtime: GatewayRuntime
     @ViewBuilder var items: () -> Items
@@ -416,6 +430,25 @@ struct BotsStateMark: View {
     }
 }
 
+/// A bot's face as it is now, or a group's.
+struct BotsFace: View {
+    var entry: BotsEntry
+    var runtime: GatewayRuntime
+    var state: BotsKept.Doing
+    var opening = false
+    var size: CGFloat = 44
+
+    var body: some View {
+        switch entry {
+        case .bot(let bot):
+            let chat = runtime.botsKept.heardChat(of: bot.name), isWorking = state == .working && !opening
+            BotAvatar(profile: bot.name, size: size, active: isWorking,
+                      mood: BotFaceView.Mood(session: chat?.storedID, state: state == .needsYou ? .awaitingApproval : isWorking ? chat?.botState ?? .working : .idle))
+        case .group(let room): GroupFace(members: room.members, size: size)
+        }
+    }
+}
+
 /// A row. It reads its own chat and words, so a reply that runs draws one row again and not the list.
 struct BotsRow: View {
     var entry: BotsEntry
@@ -423,6 +456,7 @@ struct BotsRow: View {
     var state: BotsKept.Doing
     /// The spinner is a tap's that waits for the gateway: the bot does nothing.
     var opening = false
+    var isPinned = false
     @Environment(\.dynamicTypeSize) private var typeSize
     /// Read so that a name given on this device shows at once.
     @AppStorage(BotNames.storageKey) private var namesRaw = ""
@@ -446,9 +480,10 @@ struct BotsRow: View {
             // The unread dot's place.
             Color.clear.frame(width: 10, height: 10)
             HStack(spacing: 12) {
-                face
+                BotsFace(entry: entry, runtime: runtime, state: state, opening: opening)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        if isPinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary) }
                         Text(entry.name).font(.body.weight(.semibold)).foregroundStyle(.primary).multilineTextAlignment(.leading).lineLimit(large ? 2 : 1)
                         Spacer(minLength: 0)
                         if !large { time(date) }
@@ -476,16 +511,6 @@ struct BotsRow: View {
         .accessibilityLabel(spoken(words, date))
     }
 
-    @ViewBuilder private var face: some View {
-        switch entry {
-        case .bot(let bot):
-            let chat = runtime.botsKept.heardChat(of: bot.name)
-            BotAvatar(profile: bot.name, size: 44, active: isWorking,
-                      mood: BotFaceView.Mood(session: chat?.storedID, state: state == .needsYou ? .awaitingApproval : isWorking ? chat?.botState ?? .working : .idle))
-        case .group(let room): GroupFace(members: room.members)
-        }
-    }
-
     @ViewBuilder private func time(_ date: Date?) -> some View {
         if let date { Text(BotsEntry.short(date)).font(.subheadline).foregroundStyle(.secondary).lineLimit(1).fixedSize() }
     }
@@ -493,6 +518,7 @@ struct BotsRow: View {
     func spoken(_ words: String?, _ date: Date?) -> String {
         var parts = [entry.name]
         if case .group = entry { parts.append("group chat") }
+        if isPinned { parts.append("pinned") }
         if state == .needsYou { parts.append("needs you") } else if state == .working { parts.append(opening ? "opening" : "working") }
         if let words, words != "Working…" { parts.append(words) }
         if let date { parts.append(date.formatted(date: .long, time: .shortened)) }

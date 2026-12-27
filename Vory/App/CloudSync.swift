@@ -182,6 +182,8 @@ struct CloudMerge {
 
         reconcileLooks(mode, joined: joined, stamps: &stamps, seen: &seen, out: &out)
         reconcileItems(FavouriteModel.self, mode, joined: joined, stamps: &stamps, seen: &seen, out: &out)
+        // An older build's erase leaves the pins in the cloud: they count as erased.
+        reconcileItems(BotPin.self, erased: cloud.cloudValue(CloudSync.erasedAtCloudKey) as? Double ?? 0, mode, joined: joined, stamps: &stamps, seen: &seen, out: &out)
 
         // Only when something moved: writing these wakes the defaults observer again.
         if stamps != before.0 { defaults.set(stamps, forKey: Self.stampsKey) }
@@ -1059,12 +1061,12 @@ final class CloudSync {
 
     /// The values that sync, as one string. Photos are not in it: the looks mirror calls
     /// `looksChanged()` when one is replaced.
-    private func localFingerprint() -> String {
-        let d = UserDefaults.standard
+    func localFingerprint(in d: UserDefaults = .standard) -> String {
         var parts = CloudMerge.syncedSettings.map { d.object(forKey: $0).map(CloudMerge.fingerprint) ?? "" }
         parts.append(d.string(forKey: BotColors.storageKey) ?? "")
         parts.append(d.string(forKey: BotAvatarStore.storageKey) ?? "")
         parts.append(d.string(forKey: BotNames.storageKey) ?? "")
+        parts.append(d.string(forKey: BotPin.storageKey) ?? "")
         return parts.joined(separator: "\u{1f}")
     }
 
@@ -1206,7 +1208,8 @@ final class CloudSync {
         let now = Date().timeIntervalSince1970
         for key in cloud.cloudKeys where key.hasPrefix(CloudMerge.settingPrefix) || key.hasPrefix(CloudMerge.lookPrefix)
             || key.hasPrefix(CloudMerge.gatewayLookPrefix) || key.hasPrefix(CloudMerge.devicePrefix)
-            || key.hasPrefix(CloudMerge.favouritePrefix) || key.hasPrefix(CloudMerge.favouriteOrderPrefix) {
+            || key.hasPrefix(CloudMerge.favouritePrefix) || key.hasPrefix(CloudMerge.favouriteOrderPrefix)
+            || key.hasPrefix(BotPin.cloudPrefix) || key.hasPrefix(BotPin.cloudOrderPrefix) {
             cloud.setCloudValue(nil, for: key)
         }
         cloud.setCloudValue(now, for: Self.erasedAtCloudKey)
