@@ -37,6 +37,10 @@ enum PillPlace {
     /// The same on an iPhone: Back's arrow alone (it ends at 60 pt), and the context ring and More (from 114 pt before the end),
     /// with 13 pt on each side of the pill. The clock is above the bar there. Read off a recording on iOS 27.2, 402 pt wide.
     static let phoneButtons: CGFloat = 200
+    /// What the pill gives up besides in the bar before iOS 27, which puts the ring and More away sooner. On iOS 26.5, at 375 and
+    /// 402 pt, at the usual text size, XXL and XXXL, both were seen to stay beside a pill as wide as this leaves it.
+    static let olderBarLess: CGFloat = 8
+    static var isOlderBar: Bool { if #available(iOS 27, *) { false } else { true } }
     /// The pictures of the ring and More in it, 22 pt each. Apple's bar draws More's larger with larger text (the two take 98 pt,
     /// and 104 at the largest). Both count, so the title stays well clear of them.
     static let phonePictures: CGFloat = 44
@@ -44,11 +48,11 @@ enum PillPlace {
     static let leastOnPhone: CGFloat = 120
 
     /// The most the pill may be wide in Apple's bar. Upright the width is the shorter side: a window remembered from the last
-    /// launch can still be the one on its side. On an iPhone it gives way by what the `pictures` grow with the text, below its
-    /// least too: a bar that is too full puts the ring and More away.
-    static func barRoom(in window: CGSize, onPhone: Bool = false, pictures: CGFloat = phonePictures) -> CGFloat {
+    /// launch can still be the one on its side. On an iPhone it gives way by what the `pictures` grow with the text and by what an
+    /// `older` bar needs, below its least too: a bar that is too full puts the ring and More away.
+    static func barRoom(in window: CGSize, onPhone: Bool = false, pictures: CGFloat = phonePictures, older: Bool = isOlderBar) -> CGFloat {
         let room = max(onPhone ? leastOnPhone : least, min(window.width, window.height) - (onPhone ? phoneButtons : barButtons))
-        return onPhone ? room - max(0, pictures - phonePictures) : room
+        return onPhone ? room - max(0, pictures - phonePictures) - (older ? olderBarLess : 0) : room
     }
 
     /// With the list hidden, past the button in the bar's leading `corner` that brings it back, with the gap Apple's bar has

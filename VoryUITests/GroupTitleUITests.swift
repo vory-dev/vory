@@ -33,7 +33,8 @@ final class GroupTitleUITests: XCTestCase {
     private var pose: Pose {
         let s = app.windows.firstMatch.frame.size, short = min(s.width, s.height), long = max(s.width, s.height)
         if UIDevice.current.userInterfaceIdiom != .phone { return .other }
-        if short < 550 { return long < 750 ? .closed : .phone }
+        // The closed Duo is 466 pt wide, no iPhone is wider than 440. The smallest is as low as the Duo.
+        if short < 550 { return short > 450 && long < 750 ? .closed : .phone }
         if s.width >= 600, s.width < 700, s.height > 900 { return .upright }
         return s.width > 900 && s.height >= 600 && s.height < 700 ? .side : .other
     }

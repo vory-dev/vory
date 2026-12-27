@@ -847,13 +847,14 @@ final class TitlePillUITests: XCTestCase {
             try needPhone(part)
             let window = app.windows.firstMatch.frame, frame = pill.frame
             let back = any("BackButton"), ring = any("chat.context"), more = any("chat.more")
-            guard back.exists, ring.exists, more.exists else {
-                XCTFail("NOT TESTED: \(part): Back \(back.exists), the ring \(ring.exists), More \(more.exists)")
+            still(part)
+            guard ring.exists, more.exists else {
+                XCTFail("\(part): the bar put the ring or More away (the ring \(ring.exists), More \(more.exists), pill \(words(frame)))")
                 app.terminate()
                 continue
             }
+            guard back.exists else { XCTFail("NOT TESTED: \(part): no Back"); app.terminate(); continue }
             say("PHONE \(part) \(look) | window \(Int(window.width)) back \(words(back.frame)) pill \(words(frame)) ring \(words(ring.frame)) more \(words(more.frame)) label '\(pill.label)'")
-            still(part)
             let gap = frame.minX - back.frame.maxX
             XCTAssertTrue(gap >= 4 && gap <= 28, "\(part): the pill doesn't stand right after Back, but \(Int(gap)) pt from it")
             XCTAssertGreaterThanOrEqual(ring.frame.minX - frame.maxX, 4, "\(part): the pill reaches the ring")

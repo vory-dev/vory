@@ -27,8 +27,11 @@ import UIKit
             let traits = UITraitCollection(preferredContentSizeCategory: size)
             let pictures = UIFontMetrics(forTextStyle: .body).scaledValue(for: PillPlace.phonePictures, compatibleWith: traits)
             for (width, most) in [(320, 120), (375, 175), (402, 202)] as [(CGFloat, CGFloat)] {
-                let room = PillPlace.barRoom(in: CGSize(width: width, height: 874), onPhone: true, pictures: pictures)
+                let room = PillPlace.barRoom(in: CGSize(width: width, height: 874), onPhone: true, pictures: pictures, older: false)
                 #expect(gives.contains(most - room), "\(size.rawValue), \(width) pt: \(room)")
+                // Before iOS 27 it gives up as much more at every size and width.
+                let older = PillPlace.barRoom(in: CGSize(width: width, height: 874), onPhone: true, pictures: pictures, older: true)
+                #expect(abs(room - older - PillPlace.olderBarLess) < 0.01, "\(size.rawValue), \(width) pt: \(older)")
             }
             #expect(PillPlace.barRoom(in: CGSize(width: 669, height: 951), pictures: pictures) == 289, "\(size.rawValue)")
         }

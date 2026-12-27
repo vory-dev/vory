@@ -98,9 +98,32 @@ import Testing
     /// An iPhone's bar has Back's arrow, the ring and More, and no clock.
     @Test func inAnIPhonesBarItLeavesRoomForTheButtons() {
         let room = [375: 175, 390: 190, 402: 202, 420: 220, 440: 240] as [CGFloat: CGFloat]
-        for (width, most) in room { #expect(PillPlace.barRoom(in: CGSize(width: width, height: 874), onPhone: true) == most, "\(width) pt") }
+        for (width, most) in room {
+            #expect(PillPlace.barRoom(in: CGSize(width: width, height: 874), onPhone: true, older: false) == most, "\(width) pt")
+        }
         // Before the window is measured, and with the display zoomed, the face and a few letters.
-        #expect(PillPlace.barRoom(in: .zero, onPhone: true) == 120)
-        #expect(PillPlace.barRoom(in: CGSize(width: 320, height: 693), onPhone: true) == 120)
+        #expect(PillPlace.barRoom(in: .zero, onPhone: true, older: false) == 120)
+        #expect(PillPlace.barRoom(in: CGSize(width: 320, height: 693), onPhone: true, older: false) == 120)
+    }
+
+    /// Before iOS 27 Apple's bar puts the ring and More away sooner. `seen` is the widest pill both were seen to stay beside on
+    /// iOS 26.5, at the usual text size and, with the pictures 8 pt wider, at XXL and above. The limit itself is a little wider.
+    @Test func inAnOlderIPhonesBarItIsNoWiderThanWasSeenToFit() {
+        for (width, pictures, most, seen) in [(375, 44, 167, 168), (375, 52, 159, 159), (402, 44, 194, 196), (402, 52, 186, 190)] as [(CGFloat, CGFloat, CGFloat, CGFloat)] {
+            let window = CGSize(width: width, height: 874)
+            let room = PillPlace.barRoom(in: window, onPhone: true, pictures: pictures, older: true)
+            #expect(room == most && room <= seen, "\(width) pt, pictures \(pictures): \(room)")
+            // From iOS 27 on nothing changes: 175 and 202 at the usual size.
+            #expect(PillPlace.barRoom(in: window, onPhone: true, pictures: pictures, older: false) == most + 8, "\(width) pt, pictures \(pictures)")
+        }
+        // With the display zoomed the face and a few letters are left. The open Duo's bar isn't one of them.
+        #expect(PillPlace.barRoom(in: CGSize(width: 320, height: 693), onPhone: true, pictures: 52, older: true) == 104)
+        #expect(PillPlace.barRoom(in: CGSize(width: 669, height: 951), older: true) == 289)
+    }
+
+    /// Which of the two bars it is goes by the system the test runs on.
+    @Test func theBarIsTheOlderOneBeforeIOS27() {
+        let now = PillPlace.barRoom(in: CGSize(width: 402, height: 874), onPhone: true)
+        if #available(iOS 27, *) { #expect(now == 202) } else { #expect(now == 194) }
     }
 }
