@@ -61,6 +61,27 @@ struct ProfileInfoSheet: View {
     }
 }
 
+/// What's typed in a bot's editors and not saved. A fold of the Duo makes their pages anew, and the words are there again as the editor is
+/// opened (#725). In memory only, by field, gateway and bot, until they're saved or the instructions are left by Back. `over`: the
+/// gateway's text as the typing began. An instance is one card's: whether it shows, for the editor over it.
+@MainActor final class Unsaved {
+    static var words: [String: (typed: String, over: String)] = [:]
+    var cardShows = false
+
+    static func key(_ field: String, of bot: String, on runtime: GatewayRuntime?) -> String { [field, runtime?.connection.id.uuidString ?? "", bot].joined(separator: " ") }
+    /// Said where words were brought back.
+    static func note(_ key: String, now: String, changed: String) -> String? { words[key].map { $0.over == now ? "You have unsaved changes." : changed } }
+}
+
+extension View {
+    /// `card`: the one under this editor. It shows as the editor goes: that was Back, and the words go too. A swipe back that's let go takes
+    /// the card away again, and at a fold it never came. Without one nobody can tell, and the words stay.
+    func keepsUnsaved(_ typed: String, over saved: String, as key: String, card: Unsaved? = nil) -> some View {
+        onChange(of: typed) { _, typed in Unsaved.words[key] = typed == saved ? nil : (typed: typed, over: Unsaved.words[key]?.over ?? saved) }
+            .onDisappear { if card?.cardShows == true { Unsaved.words[key] = nil } }
+    }
+}
+
 /// The bot's card: a hero header (the face, then the name and description on one card, with
 /// round Close and … buttons over it in a sheet), then the Info content: Character, Instructions,
 /// Description, Model, the chat's rows when opened from a chat, Show in chats, Home. Built so a
@@ -85,6 +106,8 @@ struct ProfileCardView: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @AppStorage(BotColors.storageKey) private var colorsRaw = ""
     @State private var description = ""
+    @State private var unsaved = Unsaved()
+    @State private var unsavedNote: String?
     @State private var tint: Color = .accentColor
     @State private var avatar: BotAvatarChoice = .default
     @AppStorage(BotAvatarStore.storageKey) private var avatarsRaw = ""
@@ -119,6 +142,7 @@ struct ProfileCardView: View {
     /// name, and to their other devices.
     private var lookShown: Bool { !(rt?.isEphemeral ?? false) }
     private var profile: ProfileInfo? { rt?.profiles.first { $0.name == profileName } }
+    private var descriptionKey: String { Unsaved.key("description", of: profileName, on: rt) }
     private var label: String { _ = namesRaw; return profile?.label ?? profileName }
     private var modelLabel: String {
         let s = [profile?.provider, profile?.model].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "/")
@@ -177,7 +201,7 @@ struct ProfileCardView: View {
         .task {
             guard !loaded else { return }
             loaded = true
-            description = profile?.description ?? ""
+            (description, unsavedNote) = (Unsaved.words[descriptionKey]?.typed ?? profile?.description ?? "", Unsaved.note(descriptionKey, now: profile?.description ?? "", changed: "This description changed on the gateway since you started. Saving replaces it."))
             tint = BotColors.color(for: profileName, gateway: rt?.connection.id)
             avatar = BotAvatarStore.choice(for: profileName, gateway: rt?.connection.id)
             if let rt {
@@ -185,6 +209,7 @@ struct ProfileCardView: View {
                 renameSupported = await BotRename.supported(on: rt.api)
             }
         }
+        .keepsUnsaved(description, over: profile?.description ?? "", as: descriptionKey).onAppear { unsaved.cardShows = true }.onDisappear { unsaved.cardShows = false }
         .leaves(with: rt)
     }
 
@@ -204,7 +229,7 @@ struct ProfileCardView: View {
     /// Instructions: the SOUL.md page, and the description.
     @ViewBuilder private var instructionsSections: some View {
         Section {
-            NavigationLink { SoulEditorView(profileName: profileName, runtime: rt).pushedPage(keepsOwnBar: true) } label: {
+            NavigationLink { SoulEditorView(profileName: profileName, runtime: rt, card: unsaved).pushedPage(keepsOwnBar: true) } label: {
                 Label("Instructions (SOUL.md)", systemImage: "doc.text")
             }
         } footer: { Text("The bot's standing instructions. Edits are written to the gateway when you \(DeviceWords.tap) the check mark.") }
@@ -212,6 +237,7 @@ struct ProfileCardView: View {
             TextField("Description", text: $description, axis: .vertical)
                 .lineLimit(1...4)
                 .onSubmit { Task { await saveDescription() } }
+            if let unsavedNote, description != (profile?.description ?? "") { Text(unsavedNote).font(.footnote).foregroundStyle(.secondary) }
             Button("Save description") { Task { await saveDescription() } }
                 .disabled(description == (profile?.description ?? ""))
         } header: { Text("Description") } footer: { Text("What other Hermes surfaces show for this bot (and what kanban routing reads).") }
@@ -412,6 +438,7 @@ struct ProfileCardView: View {
         guard let rt else { return }
         do {
             guard try await BotCardSave(bot: profileName, runtime: rt).description(description, inUse: self.model.runtime) else { return }
+            (Unsaved.words[descriptionKey], unsavedNote) = (nil, nil)
             await rt.loadProfiles()
             status = "Saved description."
         } catch { status = error.localizedDescription }
@@ -518,6 +545,8 @@ struct SoulEditorView: View {
     var profileName: String
     /// The card's gateway. The editor closes with it (#933): the next one's bot of this name never gets these instructions.
     let runtime: GatewayRuntime?
+    /// The card it was opened from.
+    let card: Unsaved
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
@@ -525,6 +554,8 @@ struct SoulEditorView: View {
     @State private var loading = true
     @State private var saving = false
     @State private var error: String?
+    @State private var note: String?
+    private var key: String { Unsaved.key("instructions", of: profileName, on: runtime) }
 
     var body: some View {
         Group {
@@ -562,15 +593,18 @@ struct SoulEditorView: View {
         }
         .safeAreaInset(edge: .bottom) {
             if let error { Text(error).font(.footnote).foregroundStyle(.red).padding(8) }
+            else if let note, text != original { Text(note).font(.footnote).foregroundStyle(.secondary).padding(8) }
         }
         .task {
             guard let runtime else { loading = false; return }
             do {
                 let r: JSONValue = try await runtime.api.get("/api/profiles/\(profileName)/soul")
-                text = r["content"]?.stringValue ?? ""; original = text
-            } catch { self.error = error.localizedDescription }
+                original = r["content"]?.stringValue ?? ""
+            } catch { (self.error, original) = (error.localizedDescription, Unsaved.words[key]?.over ?? original) }
+            (text, note) = (Unsaved.words[key]?.typed ?? original, Unsaved.note(key, now: original, changed: "These instructions changed on the gateway since you started. Saving replaces them."))
             loading = false
         }
+        .keepsUnsaved(text, over: original, as: key, card: card)
         .leaves(with: runtime)
     }
 
@@ -579,6 +613,7 @@ struct SoulEditorView: View {
         saving = true; defer { saving = false }
         do {
             guard try await BotCardSave(bot: profileName, runtime: runtime).instructions(text, inUse: model.runtime) else { return }
+            Unsaved.words[key] = nil
             original = text
             error = nil
             dismiss()
