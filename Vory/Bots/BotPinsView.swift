@@ -83,6 +83,8 @@ struct PinnedFaces<Items: View>: View {
     var entries: [BotsEntry]
     var runtime: GatewayRuntime
     var state: (BotsEntry) -> BotsKept.Doing
+    /// The entry whose page is open beside the list.
+    var chosen: String?
     /// The spinner is a tap's that waits for the gateway.
     var opening: (BotsEntry) -> Bool
     var open: (BotsEntry) -> Void
@@ -95,6 +97,8 @@ struct PinnedFaces<Items: View>: View {
                     .buttonStyle(.plain)
                     .accessibilityActions { menu(entry) }
                     .accessibilityIdentifier("bots.pin." + entry.id)
+                    .accessibilityAddTraits(entry.id == chosen ? .isSelected : [])
+                    .background(entry.id == chosen ? Color.accentColor.opacity(0.16) : .clear, in: .rect(cornerRadius: 12))
                     .modifier(BotsRowMenu(entry: entry, runtime: runtime) { menu(entry) })
             }
         }

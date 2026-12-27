@@ -720,7 +720,13 @@ final class TitlePillUITests: XCTestCase {
         pause(2)
         // Back to all the bots and in again: the bot's page keeps the title it was opened with, and that is Back's name.
         let card = any("bots.row.default")
-        for _ in 0..<2 where !(card.exists && card.isHittable) { app.buttons["BackButton"].firstMatch.tap(); pause(1.5) }
+        // Beside its list the bot's page has no Back: there Show Sidebar brings the bots.
+        for _ in 0..<2 where !(card.exists && card.isHittable) {
+            let back = app.buttons["BackButton"].firstMatch, list = app.buttons["Show Sidebar"].firstMatch
+            guard let next = [back, list].first(where: { $0.exists && $0.isHittable }) else { break }
+            next.tap()
+            pause(1.5)
+        }
         guard card.waitForExistence(timeout: 10), card.isHittable else { throw XCTSkip("NOT TESTED: \(part): no way back to the bots") }
         card.tap()
         guard app.staticTexts["Profile"].firstMatch.waitForExistence(timeout: 10),
@@ -737,7 +743,8 @@ final class TitlePillUITests: XCTestCase {
         say("\(line) \(look) | back \(back.exists ? "'\(back.label)' \(words(back.frame))" : "none") pill \(words(frame)) ring \(ring.exists ? words(ring.frame) : "none") more \(more.exists ? words(more.frame) : "none") label '\(pill.exists ? pill.label : "none")'")
         DuoTestHelpers.capturePicture(self, name: "titlepill-\(part)-\(look)", app: app, includeAllScreens: true)
         guard !frame.isEmpty else { return XCTFail("\(part): the pill left the bar beside Back") }
-        XCTAssertEqual(pill.label, "\(Self.spokenPrefix)\(longName), \(Self.title)", "NOT TESTED: \(part): the bot has another name")
+        let names = extra.contains("-chatHeaderShowsTitle") ? "\(Self.title), \(longName)" : "\(longName), \(Self.title)"
+        XCTAssertEqual(pill.label, Self.spokenPrefix + names, "NOT TESTED: \(part): the bot has another name")
         checkTheFacesMargin(part)
         XCTAssertTrue(back.exists && back.isHittable, "\(part): Back can't be tapped beside the pill")
         XCTAssertTrue(ring.exists && ring.isHittable && more.exists && more.isHittable, "\(part): the ring or More is gone beside the pill")
@@ -777,6 +784,46 @@ final class TitlePillUITests: XCTestCase {
             app.terminate()
         }
         say("UPRIGHT DONE \(look)")
+    }
+
+    /// Upright, with the button for the list and Back both before it, a pill whose names are too long for its room is cut and ends early
+    /// enough: Apple's bar keeps the ring and More. At the default text size, at an accessibility size, and with a long name for the
+    /// bot too. After the button for the list alone it is as wide as its names, 272 pt.
+    func testUprightAWidePillAfterTwoButtonsKeepsTheRingAndMore() throws {
+        let titleFirst = ["-chatHeaderShowsTitle", "YES"]
+        for (part, extra, pushed) in [("two-one", titleFirst, false), ("two-wide", titleFirst, true),
+                                      ("two-accessibility", titleFirst + [Self.textSize, "UICTContentSizeCategoryAccessibilityM"], true)] {
+            try openChat(part, extra: extra, fromItsBot: pushed)
+            defer { app.terminate() }
+            let window = app.windows.firstMatch.frame
+            guard window.width >= 600, window.width < 700, window.height > window.width else {
+                throw XCTSkip("NOT TESTED: \(part): the Duo isn't open upright (window \(Int(window.width))x\(Int(window.height)))")
+            }
+            let list = app.buttons["Show Sidebar"].firstMatch, back = app.buttons["BackButton"].firstMatch
+            let ring = any("chat.context"), more = any("chat.more"), frame = pill.frame
+            say("TWO \(part) \(look) | list \(list.exists ? words(list.frame) : "none") back \(back.exists ? words(back.frame) : "none") pill \(words(frame)) ring \(ring.exists ? words(ring.frame) : "none") more \(more.exists ? words(more.frame) : "none")")
+            DuoTestHelpers.capturePicture(self, name: "titlepill-\(part)-\(look)", app: app, includeAllScreens: true)
+            guard list.exists, list.isHittable, (back.exists && back.isHittable) == pushed else {
+                XCTFail("NOT TESTED: \(part): other buttons stand before the pill"); continue
+            }
+            XCTAssertTrue(ring.exists && ring.isHittable && more.exists && more.isHittable, "\(part): the ring or More is gone beside the pill")
+            if pushed {
+                XCTAssertLessThanOrEqual(frame.maxX, 403.5, "\(part): the pill ends too near the ring")
+                // The names are cut in steps, so it can end earlier than it has to.
+                XCTAssertGreaterThanOrEqual(frame.width, 200, "\(part): the pill gives up more than it has to")
+                if part == "two-wide" {
+                    // For the film: whether the ring and More keep their places while the chat slides away. Nothing is judged here.
+                    say("TWO BACK \(look) | tap at \(String(format: "%.3f", Date().timeIntervalSince1970))")
+                    back.tap()
+                    pause(2)
+                    say("TWO BACK \(look) | the chat is gone: \(ring.exists ? "no" : "yes")")
+                }
+            } else {
+                XCTAssertGreaterThanOrEqual(frame.width, 270, "\(part): the pill is narrower than its names after one button")
+            }
+        }
+        try checkTheBar("two-long-names", botNamed: "Garden and workshop assistant", extra: titleFirst, as: "TWO two-long-names")
+        say("TWO DONE \(look)")
     }
 
     /// For the tests of an iPhone's bar.

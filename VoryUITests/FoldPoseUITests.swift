@@ -255,7 +255,7 @@ final class FoldPoseUITests: XCTestCase {
         return places
     }
 
-    /// A chat opened from a bot's page has no list beside it, so half open like a book it lies over both sides of the fold.
+    /// A chat opened from a bot's page, with the Bots tab's list put away: half open like a book it lies over both sides of the fold.
     /// Its buttons (+, Dictate, Voice mode, Send, Stop, the model chip, the header's) and the + panel's rows keep clear of
     /// the fold, with the keyboard down and up, the lists open and a reply running. The message field and the rows of the
     /// "/" and "@" lists may cross it: their frames are printed.
@@ -291,6 +291,9 @@ final class FoldPoseUITests: XCTestCase {
         row.tap()
         let plus = element("composer.attach")
         guard plus.waitForExistence(timeout: 20), dictate.waitForExistence(timeout: 5) else { throw XCTSkip("NOT TESTED: the bot's chat didn't open") }
+        let hide = app.buttons["Hide Sidebar"].firstMatch
+        guard hide.waitForExistence(timeout: 5), hide.isHittable else { throw XCTSkip("NOT TESTED: no button puts the list away") }
+        hide.tap()
         pause(1.5)
         guard plus.frame.midX < fold.midX, dictate.frame.midX > fold.midX else {
             throw XCTSkip("NOT TESTED: the chat isn't over both sides: + \(plus.frame), Dictate \(dictate.frame), fold \(fold)")

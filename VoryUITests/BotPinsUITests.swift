@@ -88,8 +88,14 @@ final class BotPinsUITests: XCTestCase {
         XCTAssertTrue(any(faceID(of: row)).waitForExistence(timeout: 5), "\(part): \(row) has no face after Pin")
     }
     private func backToTheList(_ part: String, _ e: XCUIElement) throws {
-        try XCTUnwrap(app.appBack(ids: ["group.back", "BackButton", "chat.back", "page.back"]), "\(part): no Back").tap()
-        XCTAssertTrue(wait(10) { e.exists && e.isHittable }, "\(part): one Back doesn't lead to the list")
+        // Beside the list, on the open Duo, the only page has no Back. There the list is in view, or Show Sidebar brings it.
+        if [669, 951].contains(Int(app.windows.firstMatch.frame.width)) {
+            let show = app.buttons["Show Sidebar"].firstMatch
+            if !e.isHittable, show.waitForExistence(timeout: 5) { show.tap() }
+        } else {
+            try XCTUnwrap(app.appBack(ids: ["group.back", "BackButton", "chat.back", "page.back"]), "\(part): no Back").tap()
+        }
+        XCTAssertTrue(wait(10) { e.exists && e.isHittable }, "\(part): no way back to the list")
         pause(1)
     }
 

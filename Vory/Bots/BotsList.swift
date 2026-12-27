@@ -158,6 +158,8 @@ struct BotsList<Notices: View, BotMenu: View>: View {
     var search: String
     /// The tab's first page is what the person sees.
     var inFront: Bool
+    /// The entry whose page is open beside the list.
+    var chosen: String?
     /// Goes up as the answer to a pull is in.
     var pulls: Int
     /// Reads the bots and the groups; false when neither came.
@@ -210,7 +212,7 @@ struct BotsList<Notices: View, BotMenu: View>: View {
                 TipView(BotsTip()).listRowSeparator(.hidden).listRowBackground(Color.clear)
             }
             if !faces.isEmpty {
-                PinnedFaces(entries: faces, runtime: runtime, state: state, opening: isOpening, open: open, menu: menu)
+                PinnedFaces(entries: faces, runtime: runtime, state: state, chosen: chosen, opening: isOpening, open: open, menu: menu)
                     .padding(.top, 6).padding(.bottom, 14)
                     .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
                     .listRowSeparator(.hidden).listRowBackground(Color.clear)
@@ -220,7 +222,7 @@ struct BotsList<Notices: View, BotMenu: View>: View {
                     .listRowInsets(EdgeInsets(top: 9, leading: 6, bottom: 9, trailing: 16))
                     // No line above the first one.
                     .listRowSeparator(entry.id == rows.first?.id ? .hidden : .automatic, edges: .top)
-                    .listRowBackground(Color.clear)
+                    .listRowBackground(entry.id == chosen ? Color.accentColor.opacity(0.16) : .clear)
             }
             if kept.driver == false, (faces + rows).contains(where: { if case .group = $0 { true } else { false } }) {
                 Text("The gateway's room driver isn't running, so bots won't answer in group chats.")
@@ -272,6 +274,7 @@ struct BotsList<Notices: View, BotMenu: View>: View {
             .buttonStyle(.plain)
             .accessibilityActions { menu(entry) }
             .accessibilityIdentifier(entry.rowID)
+            .accessibilityAddTraits(entry.id == chosen ? .isSelected : [])
             .modifier(BotsRowMenu(entry: entry, runtime: runtime) { menu(entry) })
             .swipeActions(edge: .leading, allowsFullSwipe: false) { pinButtons(entry, on: runtime, asked: $pinsAsked, inMenu: false).tint(.yellow) }
             // Only for a row in view, and only when something happened in the group since.

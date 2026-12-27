@@ -15,6 +15,8 @@ struct TabRoot: ViewModifier {
     @Environment(PullRefreshState.self) private var pullAround: PullRefreshState?
     @State private var pullBelow: PullRefreshState?
     var tab: AppModel.AppTab
+    /// The page is the list's column of a split view (Bots on the open Duo).
+    var inColumn = false
     private func publishPull() { guard !model.isDuo, !StockBars.enabled else { return }; model.pullStates[tab] = pullBelow ?? pullAround }
     func body(content: Content) -> some View {
         content
@@ -22,9 +24,9 @@ struct TabRoot: ViewModifier {
             .environment(\.barTab, tab)
             // Every root page shares the Chats page's heading (2026-10-12); the pull-to-
             // refresh wheel sits beside it on the pages that can refresh.
-            .pageHeading(tab.title(isDuo: model.isDuo), on: !model.wideLayout && !MorphTopBar.active(model))
+            .pageHeading(tab.title(isDuo: model.isDuo), on: (inColumn || !model.wideLayout) && !MorphTopBar.active(model), narrow: inColumn && !model.wideLayout)
             // On the Duo, every root tab carries the shared vertical strip items (Search, Bot, Compose) or upright Compose.
-            .duoRootToolbar(tab: tab)
+            .duoRootToolbar(tab: tab, includeLeadingBot: !inColumn, includeCompose: !inColumn || !model.wideLayout)
             // Out of the accessibility tree while another tab is up. RootView hides the whole
             // page, but that flag sits outside the navigation stack, a UIKit container the flag
             // does not pass through: Home's blocks, bots and chat rows stayed in the Chats
@@ -89,7 +91,7 @@ private struct HidesStockTabBar: ViewModifier {
 }
 
 extension View {
-    func tabRoot(_ tab: AppModel.AppTab) -> some View { modifier(TabRoot(tab: tab)) }
+    func tabRoot(_ tab: AppModel.AppTab, inColumn: Bool = false) -> some View { modifier(TabRoot(tab: tab, inColumn: inColumn)) }
     func hidesStockTabBar(alsoWide: Bool = false) -> some View { modifier(HidesStockTabBar(alsoWide: alsoWide)) }
 }
 

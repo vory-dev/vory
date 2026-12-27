@@ -31,9 +31,14 @@ struct BotsView: View {
 
     @Environment(\.wideLayout) private var wide
     #if os(iOS)
+    @Environment(\.chatsSplit) private var split
+    /// The columns where the list and its pages are two (`BotsSplit`).
+    @State private var columns = NavigationSplitViewVisibility.doubleColumn
+    /// By the model and not by the environment, since it's asked after a wait too.
+    private var inTwo: Bool { model.isDuo && model.chatsSplit }
     /// Answers to a pull that have come.
     @State private var pulls = 0
-    private var isInFront: Bool { model.selectedTab == .bots && stack.wrappedValue.isEmpty && DuoState.shared.composedPushByTab[.bots] == nil }
+    private var isInFront: Bool { model.selectedTab == .bots && (inTwo ? columns != .detailOnly : stack.wrappedValue.isEmpty && DuoState.shared.composedPushByTab[.bots] == nil) }
     #else
     /// The page's width as laid out, for the grid's column count.
     @State private var pageWidth: CGFloat = 0
@@ -82,7 +87,18 @@ struct BotsView: View {
         model.frontChanges += 1
         #if os(iOS)
         if model.isDuo {
-            DuoState.shared.pathBox(for: .bots).path.append(value)
+            let box = DuoState.shared.pathBox(for: .bots), chat = value as? ChatRoute
+            // The entry whose page it is, a new chat nobody's (`newAt`), and which page: each has one of a kind, but a bot has several chats.
+            let row = chat != nil && chat?.storedID == nil ? nil : (bot.map(BotsEntry.bot) ?? (value as? Room).map(BotsEntry.group))?.id
+            let page = chat.map(AnyHashable.init) ?? AnyHashable(ObjectIdentifier(V.self))
+            if inTwo {
+                // Beside the list a page takes the place of what's there. One that's there already stays, also if its bot or group has changed
+                // since (a group does with each message). It asks for its chat again, which changes nothing unless it couldn't open.
+                DuoState.shared.clearSheetChat(on: .bots)
+                let isOpen = row != nil && row == box.marked(on: gateway.connection.id) && box.first?.page == page && box.path.count == 1
+                if !isOpen { box.path = NavigationPath([value]) } else if let id = chat?.storedID { model.openTries[id, default: 0] += 1 }
+            } else { box.path.append(value) }
+            (box.first, box.newAt, box.taps) = (row.map { ($0, gateway.connection.id, page) }, nil, box.taps + 1)
             return
         }
         #endif
@@ -90,15 +106,33 @@ struct BotsView: View {
     }
 
     var body: some View {
-        DuoTabNavigationStack(tab: .bots, path: $path) { stackContent }
+        page
+            // Outside the shapes: a fold makes one of them anew, and what's typed here stays. A deleted bot's page goes also while the list is away.
+            .sheet(isPresented: $showNewBot) { if let rt = model.runtime { NewBotSheet(runtime: rt).sheetFrame().withAppModel() } }
+            .sheet(item: $editing) { a in NewBotSheet(runtime: a.runtime, editing: a.bot).sheetFrame().withAppModel() }
+            .sheet(item: $renaming) { a in BotRenameSheet(profileName: a.bot.name, runtime: a.runtime) { _ in renaming = nil }.sheetFrame().withAppModel() }
+            .sheet(item: $pinsAsked) { asked in if let rt = model.runtime { PinsSheet(runtime: rt, asked: asked).sheetFrame().withAppModel() } }
+            .emptiesStack(stack, withBot: openBot)
     }
 
-    @ViewBuilder private var stackContent: some View {
+    @ViewBuilder private var page: some View {
+        #if os(iOS)
+        if model.isDuo, split {
+            BotsSplit(path: stack, columns: $columns) { stackContent(inColumn: true) }
+        } else {
+            DuoTabNavigationStack(tab: .bots, path: $path) { stackContent() }
+        }
+        #else
+        DuoTabNavigationStack(tab: .bots, path: $path) { stackContent() }
+        #endif
+    }
+
+    @ViewBuilder private func stackContent(inColumn: Bool = false) -> some View {
             firstPage
             .modifier(DuoRootLiveScope(tab: .bots))
             .navigationTitle("Bots")
-            .pageSearchable(text: $searchText, isPresented: $searchPresented, prompt: "Search bots")
-            .tabRoot(.bots)
+            .pageSearchable(text: $searchText, isPresented: $searchPresented, prompt: "Search bots", always: inColumn)
+            .tabRoot(.bots, inColumn: inColumn)
             .background(InteractivePopEnabler())
             .overlay {
                 #if DEBUG
@@ -111,10 +145,6 @@ struct BotsView: View {
             .modifier(BotsNewBotToolbar(show: !MorphTopBar.active(model) && !model.isInDemo, isDuo: model.isDuo) {
                 showNewBot = true
             })
-            .sheet(isPresented: $showNewBot) { if let rt = model.runtime { NewBotSheet(runtime: rt).sheetFrame().withAppModel() } }
-            .sheet(item: $editing) { a in NewBotSheet(runtime: a.runtime, editing: a.bot).sheetFrame().withAppModel() }
-            .sheet(item: $renaming) { a in BotRenameSheet(profileName: a.bot.name, runtime: a.runtime) { _ in renaming = nil }.sheetFrame().withAppModel() }
-            .sheet(item: $pinsAsked) { asked in if let rt = model.runtime { PinsSheet(runtime: rt, asked: asked).sheetFrame().withAppModel() } }
             .confirmationDialog(BotDelete.question(deleting?.bot.label ?? "this bot"), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                                 titleVisibility: .visible, presenting: deleting) { d in
                 Button("Delete bot", role: .destructive) { Task { await delete(d) } }
@@ -123,12 +153,13 @@ struct BotsView: View {
             .onChange(of: deleting.map { $0.runtime !== model.runtime } ?? false) { _, left in if left { deleting = nil } }
             // What the last gateway said goes with it, also where the next one isn't connected.
             .onChange(of: model.runtime.map(ObjectIdentifier.init)) { _, _ in (error, renameSupported) = (nil, false) }
-            .emptiesStack(stack, withBot: openBot)
             .navigationDestination(for: BotSettingsRoute.self) { r in ProfileCardView(profileName: r.profile, runtime: r.gateway.runtime).untitledPage() }
             .navigationDestination(for: Room.self) { RoomView(room: $0).pushedPage() }
             .navigationDestination(for: ChatRoute.self) { ConversationView(route: $0).pushedPage() }
             #if os(iOS)
             .reloadable(ownWheel: !(model.isDuo && !wide)) { await load(); pulls += 1 }
+            // Search in the side strip: a list that's put away comes back for it.
+            .onChange(of: DuoState.shared.tabSearchRequest?.id) { _, id in if id != nil, inTwo, model.selectedTab == .bots { columns = .doubleColumn } }
             #else
             .reloadable { await load() }
             .task(id: model.runtime?.connection.id) { await load() }
@@ -147,7 +178,7 @@ struct BotsView: View {
     #if os(iOS)
     @ViewBuilder private var firstPage: some View {
         if let rt = model.runtime {
-            BotsList(runtime: rt, search: searchText, inFront: isInFront, pulls: pulls, load: load,
+            BotsList(runtime: rt, search: searchText, inFront: isInFront, chosen: inTwo ? DuoState.shared.pathBox(for: .bots).marked(on: rt.connection.id) : nil, pulls: pulls, load: load,
                      stillInFront: { model.runtime === rt && isInFront }, push: { push($0, on: rt) }, pinsAsked: $pinsAsked) { notices(rt) } botMenu: { botActions($0, rt) }
                 // Another gateway's list begins anew.
                 .id(ObjectIdentifier(rt))
@@ -745,8 +776,9 @@ struct RoomView: View {
     var room: Room
     /// The first message, when the chat was started from the compose sheet.
     var initialText: String? = nil
-    /// This room stands in the Chats split view's detail column (`ChatDetailStack`).
+    /// This room stands in a split view's detail column (`ChatDetailStack`), Chats' or, `onBots`, that of the Bots tab.
     var inDetailColumn = false
+    var onBots = false
     @State private var events: [RoomEvent] = []
     @State private var text = ""
     @State private var error: String?
@@ -758,6 +790,9 @@ struct RoomView: View {
     @Environment(\.dismiss) private var dismiss
     /// One thread per room composer; the gateway wants the same id on every message.
     private static let threadID = "main"
+
+    /// Its page is the open one beside the list, its gateway named all its groups, and this one isn't among them any more.
+    private var isGone: Bool { onBots && model.runtime.map { rt in rt.botsKept.hasAllGroups && DuoState.shared.pathBox(for: .bots).marked(on: rt.connection.id) == BotsEntry.group(room).id && rt.botsKept.groups?.contains { $0.roomId == room.roomId } == false } == true }
 
     /// Which rows draw: the human's messages as blue bubbles, the bots' as grey ones with the
     /// bot in front, room activity as a quiet line (typing becomes the bubble below instead, and
@@ -787,9 +822,12 @@ struct RoomView: View {
             .modifier(GroupChatBar(room: room, working: working, onSplitPage: inDetailColumn, onBack: { dismiss() }, onMembers: { showMembers = true }))
             // Off the Duo the bar is hidden, which switches off the edge swipe back; put it back.
             .background(InteractivePopEnabler())
+            // Deleted on another device while its page is open beside the list: it closes, but not over words that aren't sent (#1084). On the next
+            // turn, since Back can lead here to a group that's gone already, and the stack is still at it then.
+            .onChange(of: isGone) { _, gone in if gone { Task { @MainActor in if isGone, text.isEmpty { DuoState.shared.pathBox(for: .bots).path = NavigationPath() } } } }
             // The group chat's row, also when it was opened while the Duo was closed.
             .onAppear {
-                guard inDetailColumn, model.isDuo else { return }
+                guard inDetailColumn, !onBots, model.isDuo else { return }
                 let row = ChatNavigation.selectionID(ofRoom: room.roomId)
                 if model.chatSelectionID != row { model.chatSelectionID = row }
             }

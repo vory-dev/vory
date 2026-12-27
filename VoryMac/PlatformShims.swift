@@ -69,7 +69,7 @@ extension View {
 extension View {
     func hidesTabBar() -> some View { self }
     func hidesStockTabBar(alsoWide: Bool = false) -> some View { self }
-    func tabRoot(_ tab: AppModel.AppTab) -> some View { self }
+    func tabRoot(_ tab: AppModel.AppTab, inColumn: Bool = false) -> some View { self }
 }
 
 // MARK: - Text input

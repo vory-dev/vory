@@ -40,6 +40,8 @@ struct ConversationView: View {
     var inChats = false
     /// This page stands in the Chats split view's detail column (`ChatDetailStack`).
     var inDetailColumn = false
+    /// It lies over another page there: Back stands beside the button for the list.
+    var overAPage = false
 
     @State private var chat: ChatSession?
     @State private var loadError: String?
@@ -420,7 +422,7 @@ struct ConversationView: View {
                 if stockHorizontalChatBar, titleIsPill {
                     // After the bar's first button. The pill has its own glass, so Apple's isn't drawn behind it.
                     ToolbarItem(placement: .topBarLeading) {
-                        BesideTheButtons(window: windowGeometry.bounds.size, onPhone: phonePill) {
+                        BesideTheButtons(window: windowGeometry.bounds.size, onPhone: phonePill, less: overAPage ? PillPlace.listButton : 0) {
                             if let activeChat = resolvedChat {
                                 ChatTitlePill(chat: activeChat, show: pillShow, onPhone: phonePill, largeText: typeSize.isAccessibilitySize,
                                               onProfile: { showProfile = true }, onRename: { renaming = true })
@@ -477,7 +479,7 @@ struct ConversationView: View {
         .background(duoTabBarHider)
         // The open chat's row: a new chat's once it has an id, and the one opened while the Duo was closed.
         .onChange(of: resolvedChat?.storedID, initial: true) { _, id in
-            guard inDetailColumn, model.isDuo else { return }
+            guard inChats, inDetailColumn, model.isDuo else { return }
             let row = ChatNavigation.selection(shown: id, was: model.chatSelectionID)
             if model.chatSelectionID != row { model.chatSelectionID = row }
         }
@@ -651,7 +653,7 @@ struct ConversationView: View {
 
     /// Moves on when the chat is asked for again and this page couldn't open it (`AppModel.openAgain`).
     private var openTry: Int {
-        guard inChats, let id = route.storedID else { return 0 }
+        guard inChats || model.isDuo, let id = route.storedID else { return 0 }
         return model.openTries[id] ?? 0
     }
 
@@ -1907,10 +1909,12 @@ struct WidthLimit: Layout {
 private struct BesideTheButtons<Title: View>: View {
     var window: CGSize
     var onPhone: Bool
+    /// `PillPlace.listButton` where that button stands before Back.
+    var less: CGFloat
     @ViewBuilder var title: () -> Title
     @ScaledMetric(relativeTo: .body) private var pictures = PillPlace.phonePictures
 
-    var body: some View { WidthLimit(most: PillPlace.barRoom(in: window, onPhone: onPhone, pictures: pictures)) { title() } }
+    var body: some View { WidthLimit(most: PillPlace.barRoom(in: window, onPhone: onPhone, pictures: pictures) - less) { title() } }
 }
 
 /// In whole points and at least half a point wider than its view, where there is room: offered its own width again, the names

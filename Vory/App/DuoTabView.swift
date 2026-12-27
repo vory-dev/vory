@@ -276,8 +276,16 @@ struct DuoComposeSheetRequest: Identifiable, Equatable, Sendable {
     /// Per-tab `NavigationPath` container so mutating one tab's path never invalidates other tabs.
     @MainActor @Observable final class TabPathBox {
         var path = NavigationPath() {
-            didSet { ChatStarts.shared.path(of: self, is: path) }
+            didSet { ChatStarts.shared.path(of: self, is: path); if path.isEmpty { first = nil }; if path.count < newAt ?? 0 { newAt = nil } }
         }
+        /// The entry of Bots' list whose page the path begins with, the gateway it's on and which of its pages that is.
+        var first: (row: String, gateway: UUID, page: AnyHashable)?
+        /// Where the first new chat stands in the path.
+        var newAt: Int?
+        /// How often an entry was tapped.
+        var taps = 0
+        /// The row that's marked in the list of `gateway`: another one can have a bot of the same name. A new chat is nobody's.
+        func marked(on gateway: UUID) -> String? { newAt == nil && first?.gateway == gateway ? first?.row : nil }
         /// The bot whose pages the path holds, on Bots.
         var bot: BotOnGateway?
     }
@@ -308,7 +316,7 @@ struct DuoComposeSheetRequest: Identifiable, Equatable, Sendable {
     func appendComposed(_ destination: ComposedDestination, on tab: AppModel.AppTab) {
         let box = pathBox(for: tab)
         Self.append(destination, to: &box.path)
-        tabComposedDepth[tab] = box.path.count
+        (tabComposedDepth[tab], box.newAt) = (box.path.count, box.newAt ?? box.path.count)
     }
 
     static func append(_ destination: ComposedDestination, to path: inout NavigationPath) {
@@ -533,7 +541,7 @@ struct DuoTabNavigationStack<Content: View>: View {
 /// When `/new` is typed in a chat that came from the New Message sheet off the Duo, it takes that chat's place on that tab
 /// (`composedPushByTab[tab]`), so Back leads to the page before. A modifier of its own, so a request runs this and not the
 /// tab's page.
-private struct TabChatPushes: ViewModifier {
+struct TabChatPushes: ViewModifier {
     @Environment(AppModel.self) private var model
     var tab: AppModel.AppTab
     @Binding var path: NavigationPath
@@ -549,6 +557,7 @@ private struct TabChatPushes: ViewModifier {
                     DuoState.shared.composedPushByTab[tab] = .chat(route)
                 } else {
                     DuoState.append(.chat(route), to: &path)
+                    DuoState.shared.pathBox(for: tab).newAt = DuoState.shared.pathBox(for: tab).newAt ?? path.count
                 }
             }
     }
@@ -564,7 +573,7 @@ struct DuoRootLiveScope: ViewModifier {
 
     func body(content: Content) -> some View {
         #if os(iOS)
-        let rootLive = tabLive && (!model.isDuo || DuoState.shared.isAtRoot(tab: tab))
+        let rootLive = tabLive && (!model.isDuo || DuoState.shared.isAtRoot(tab: tab) || (tab == .bots && model.chatsSplit))
         #else
         let rootLive = tabLive
         #endif
@@ -1085,6 +1094,7 @@ private struct AddTaskToolbarButton: View {
 struct DuoRootToolbar: ViewModifier {
     @Environment(AppModel.self) private var model
     var tab: AppModel.AppTab
+    /// False on the list's column of a split view: the side strip has the other column's buttons then, Search and Compose too.
     var includeLeadingBot: Bool = true
     /// False where another bar on the page has Compose: the chat list's, standing over the empty detail column.
     var includeCompose: Bool = true
@@ -1106,7 +1116,7 @@ struct DuoRootToolbar: ViewModifier {
 
     @MainActor @ToolbarContentBuilder private func stripToolbarItems() -> some ToolbarContent {
         if model.isDuo {
-            if #available(iOS 27.1, *), model.tabBarVertical {
+            if #available(iOS 27.1, *), model.tabBarVertical, includeLeadingBot {
                 ToolbarItem(id: DuoStripItemID.search, placement: .topBarPinnedTrailing) {
                     DuoSearchToolbarButton {
                         model.duoTriggerSearch(from: tab)
@@ -1152,7 +1162,7 @@ struct DuoRootToolbar: ViewModifier {
     private var addsTask: Bool { tab == .cron && CronCreateSupport.shared.onActiveGateway }
 
     @ViewBuilder func body(content: Content) -> some View {
-        if tab == .chats {
+        if tab == .chats || !includeLeadingBot {
             content.toolbar { stripToolbarItems() }
         } else if model.isDuo {
             // Match ChatListView's exact modifier order: DuoChatsRootBarBridge, InteractivePopEnabler,

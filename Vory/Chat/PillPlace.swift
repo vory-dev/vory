@@ -30,6 +30,10 @@ enum PillPlace {
     /// More, the clock and the battery (from 239 pt before the end). Read off stills on iOS 27.1. After a six-letter name in
     /// Back (it ends at 124 pt) the pill begins at 136 pt, and the widest one ends 5 pt before the ring.
     static let barButtons: CGFloat = 380
+    /// What the pill gives up of that room where the button for the list stands before Back. Apple's bar has taken Back's word away
+    /// by then, so this doesn't go by the bot's name: the pill begins at 140 pt, or at 142 with larger text, and ends by 403 of 669.
+    /// The bar keeps the ring and More beside one that ends there, and puts them away beside one that ends at 412 (iOS 27.1).
+    static let listButton: CGFloat = 28
     /// The same on an iPhone: Back's arrow alone (it ends at 60 pt), and the context ring and More (from 114 pt before the end),
     /// with 13 pt on each side of the pill. The clock is above the bar there. Read off a recording on iOS 27.2, 402 pt wide.
     static let phoneButtons: CGFloat = 200

@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 import VoryCore
 
 // What a list does with a group chat.
@@ -71,6 +71,8 @@ extension GatewayRuntime {
         }
         if let lastError { throw lastError }
         BotPins.shared.remove(BotsEntry.group(room).pin, connection.id)
+        // Its page can be open beside the Bots list, wherever it was deleted from.
+        if DuoState.shared.pathBox(for: .bots).marked(on: connection.id) == BotsEntry.group(room).id { DuoState.shared.pathBox(for: .bots).path = .init() }
     }
 }
 

@@ -3,7 +3,8 @@ import XCTest
 
 /// New Chat in the iPhone Duo's side strip on a bot's page (`BotPageToolbar`), closed or open on its side: there once, with
 /// none outside the strip or in its overflow, after the page is pushed, after a swipe back let go early, and after Back from a
-/// chat. Its New Message is addressed to that page's bot alone, which isn't the selected one.
+/// chat. Its New Message is addressed to that page's bot alone, which isn't the selected one. Open on its side the page stands beside the
+/// list, with nothing under it: no Back there, and no swipe back to make.
 ///
 /// Controls: the same count gives one on the Bots tab's first page, where the button has always been; the swipe let go early
 /// counts only when the app's own readout (`debug.popprobe`) has a swipe back begun by it that moved the page; and at the end
@@ -43,16 +44,18 @@ final class DuoBotPageNewChatUITests: XCTestCase {
         guard once("after the push") else { return }
         if !drawn("after the push") { fault("after the push: New Chat stands in the strip with nothing drawn in it") }
 
-        let before = swipesBack()
-        swipeBack(to: 0.25)
-        let after = swipesBack()
-        guard onThePage(timeout: 5) else { throw nothing("the swipe let go early left the bot's page") }
-        say("swipes back read before \(before.map { "\($0)" } ?? "none"), after \(after.map { "\($0)" } ?? "none")")
-        if let before, let after, after.began > before.began, after.farthest > 0 {
-            say("a swipe back began and was let go at \(after.farthest)")
-            guard once("after the swipe let go") else { return }
-        } else {
-            untested.append("nothing shows that the swipe let go early began a swipe back")
+        if !isBesideTheList {
+            let before = swipesBack()
+            swipeBack(to: 0.25)
+            let after = swipesBack()
+            guard onThePage(timeout: 5) else { throw nothing("the swipe let go early left the bot's page") }
+            say("swipes back read before \(before.map { "\($0)" } ?? "none"), after \(after.map { "\($0)" } ?? "none")")
+            if let before, let after, after.began > before.began, after.farthest > 0 {
+                say("a swipe back began and was let go at \(after.farthest)")
+                guard once("after the swipe let go") else { return }
+            } else {
+                untested.append("nothing shows that the swipe let go early began a swipe back")
+            }
         }
 
         // Before any of this bot's chats is opened: that would make it the selected one.
@@ -82,6 +85,11 @@ final class DuoBotPageNewChatUITests: XCTestCase {
         guard onThePage(timeout: 8) else { return fault("Back from the chat didn't land on the bot's page") }
         guard once("after Back") else { return }
 
+        if isBesideTheList {
+            guard faults.isEmpty else { return }
+            guard untested.isEmpty else { throw nothing(untested.joined(separator: "; ")) }
+            return say("verdict=GREEN beside the list, without the swipes")
+        }
         swipeBack(to: 0.9)
         guard hittable(byID("bots.row.\(Self.pageBot)"), timeout: 8) != nil else { throw nothing("the same swipe carried through didn't go back") }
         say("the swipe carried through goes back")
@@ -112,7 +120,7 @@ final class DuoBotPageNewChatUITests: XCTestCase {
 
     /// The bot's chat among the page's rows, without an open chat's own controls.
     private var rows: XCUIElementQuery {
-        app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'chats.')", Self.botsChat))
+        app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'chats.') AND NOT (identifier BEGINSWITH 'bots.')", Self.botsChat))
     }
 
     /// The name the app shows for the bot `profile`, from its row: "<name>, <words>, <time>".
@@ -145,11 +153,15 @@ final class DuoBotPageNewChatUITests: XCTestCase {
         return (began, farthest)
     }
 
-    /// The bot's page in front: its chat and a Back in reach, with no bot's card and no open chat.
+    /// Open on its side: the list stands beside the page (#725).
+    private var isBesideTheList: Bool { DuoTestHelpers.isOpenDuo(app) }
+
+    /// The bot's page in front: its chat in reach and no open chat, and a Back with no bot's card, or beside the list its Profile row.
     private func onThePage(timeout: TimeInterval) -> Bool {
         let end = Date().addingTimeInterval(timeout)
         while true {
-            if hittable(rows, timeout: 0) != nil, app.appBack(timeout: 0) != nil, hittable(byID("bots.row.\(Self.pageBot)"), timeout: 0) == nil,
+            if hittable(rows, timeout: 0) != nil,
+               isBesideTheList ? app.staticTexts["Profile"].firstMatch.exists : app.appBack(timeout: 0) != nil && hittable(byID("bots.row.\(Self.pageBot)"), timeout: 0) == nil,
                hittable(byID("chat.more"), timeout: 0) == nil { return true }
             if Date() >= end { return false }
             pause(0.25)

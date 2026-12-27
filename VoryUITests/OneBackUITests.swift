@@ -2,8 +2,9 @@ import XCTest
 
 /// On the open iPhone Duo a chat has exactly one Back, whichever way it was opened, and that Back leads to the page before
 /// it (vory-dev/vory#1011: it had two, the system's and the app's own under it). The ways, each a test of its own: a row on
-/// a bot's page, New chat in a bot's menu, a row on Home, the New Message sheet and then `/new` in its chat, and a group
-/// chat's card on Bots. In the Chats page the list's Show Sidebar is the way back, so a chat has no Back there.
+/// a bot's page, a row on Home, and the New Message sheet and then `/new` in its chat. In the Chats page the list's Show Sidebar is
+/// the way back, so a chat has no Back there. The same on Bots for a page that's opened from the list: New chat in a bot's menu, and a
+/// group chat (#725).
 /// For a Duo that is open, in any pose; every Back found is printed with its frame (ONE-BACK). A way that can't be walked is
 /// NOT TESTED, by its name. Skipped unless HERMES_E2E_URL / TOKEN / BUNDLE are set; HERMES_E2E_LOOK=dark for dark, else light.
 @MainActor
@@ -125,6 +126,18 @@ final class OneBackUITests: XCTestCase {
         XCTAssertTrue(there, "\(way): Back didn't lead to \(place)")
     }
 
+    /// The only page beside the Bots tab's list: no Back, and the list there, or one tap on Show Sidebar away.
+    private func judgeBesideTheList(_ way: String, row: XCUIElement) throws {
+        let found = backs(way), shows = { row.exists && row.isHittable }, there = shows()
+        print("ONE-BACK \(way): \(found.count) in all, the list \(there ? "beside it" : "away")")
+        XCTAssertEqual(found.count, 0, "\(way): no Back belongs on the only page beside the list, found \(found.map { "\($0.id) \($0.frame)" })")
+        guard !there else { return }
+        let show = app.buttons["Show Sidebar"].firstMatch
+        guard show.exists, show.isHittable else { return XCTFail("\(way): no list and no way to it") }
+        show.tap()
+        XCTAssertTrue(wait(10, until: shows), "\(way): Show Sidebar doesn't bring the list")
+    }
+
     // MARK: The ways in
 
     private var chatGone: Bool { !element("chat.titlePill").exists }
@@ -147,10 +160,10 @@ final class OneBackUITests: XCTestCase {
         guard let row = reachable(diskCleanup) else { throw notTested(way, "no Disk cleanup row on the bot's page") }
         row.tap()
         try chatOpened(way)
-        judge(way, leadsTo: "the bot's page") { self.rowsPageInFront && !(card.exists && card.isHittable) }
+        judge(way, leadsTo: "the bot's page") { self.rowsPageInFront && profile.exists && profile.isHittable }
     }
 
-    func testANewChatFromABotsMenuHasOneBack() throws {
+    func testANewChatFromABotsMenuHasTheListAndNoBack() throws {
         let way = "a bot menu"
         try launch(on: "bots", way: way)
         let card = element("bots.row.default")
@@ -160,7 +173,7 @@ final class OneBackUITests: XCTestCase {
         guard new.waitForExistence(timeout: 8) else { throw notTested(way, "no New chat in the bot's menu") }
         new.tap()
         try chatOpened(way)
-        judge(way, leadsTo: "Bots") { self.chatGone && card.exists && card.isHittable }
+        try judgeBesideTheList(way, row: card)
     }
 
     func testAChatFromHomeHasOneBack() throws {
@@ -224,18 +237,18 @@ final class OneBackUITests: XCTestCase {
         }
     }
 
-    /// A group chat draws its header itself, with a Back of its own, so its result is its own too.
-    func testAGroupChatHasOneBack() throws {
+    /// A group chat has its own title, so its result is its own too.
+    func testAGroupChatHasTheListAndNoBack() throws {
         let way = "group chat"
         try makeGroup(way)
         try launch(on: "bots", way: way)
         guard element("bots.row.default").waitForExistence(timeout: 40) else { throw notTested(way, "no bots") }
-        let name = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", groupName))
-        let card = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", groupName))
-        guard let group = reachable(card) ?? reachable(name, scrolls: 0) else { throw notTested(way, "the group chat isn't listed on Bots") }
+        // By its id: the open group's title has the name too.
+        let card = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'bots.group.' AND label CONTAINS %@", groupName))
+        guard let group = reachable(card) else { throw notTested(way, "the group chat isn't listed on Bots") }
         group.tap()
         try chatOpened(way, header: "group.header")
-        judge(way, leadsTo: "Bots") { !self.element("group.header").exists && card.allElementsBoundByIndex.contains { $0.exists && $0.isHittable } }
+        try judgeBesideTheList(way, row: card.firstMatch)
     }
 
     /// The Chats page: no Back in a chat, with the list beside it or hidden, and one Show Sidebar once it is hidden.

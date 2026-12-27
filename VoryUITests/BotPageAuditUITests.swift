@@ -4,7 +4,8 @@ import XCTest
 /// The accessibility audit (performAccessibilityAudit, every type) on a bot's page, for its bar with New Chat in it
 /// (`BotPageToolbar`): on an iPhone, an upright iPad and the iPhone Duo, light or dark by HERMES_E2E_LOOK.
 ///
-/// Judged are the page's own bar controls and what is inside them: Back, the title and New Chat, and on a Duo with its bars at
+/// Judged are the page's own bar controls and what is inside them: Back (none on the open Duo, whose list stands beside the page or over
+/// it), the title and New Chat, and on a Duo with its bars at
 /// the side every button in that strip. Everything else is printed as OTHER. One finding is let through by name, printed as
 /// KNOWN: "partially unsupported" Dynamic Type on the bar's title, which Apple's own bar title has in a chat too.
 ///
@@ -22,8 +23,9 @@ final class BotPageAuditUITests: XCTestCase {
         defer { app.terminate() }
 
         let strip = app.sideStrip()
-        guard let new = hittable(app.buttons.matching(identifier: "chats.new"), timeout: 5), let back = app.appBack(timeout: 5) else { throw nothing("no New Chat or no Back in reach, so there's no bar to judge") }
-        var own = [("Back", back.frame), ("New Chat", new.frame)]
+        let back = app.appBack(timeout: 5)
+        guard let new = hittable(app.buttons.matching(identifier: "chats.new"), timeout: 5), back != nil || isBesideTheList else { throw nothing("no New Chat or no Back in reach, so there's no bar to judge") }
+        var own = [("New Chat", new.frame)] + (back.map { [("Back", $0.frame)] } ?? [])
         // At the side the Duo has no bar with a title of the page's own that this test knows; along the top it's required.
         var title: CGRect?
         if strip == nil {
@@ -84,12 +86,15 @@ final class BotPageAuditUITests: XCTestCase {
         }
     }
 
-    /// The bot's page in front: its chat and a Back in reach, with no bot's card.
+    /// Two columns, by `DuoTestHelpers`: the page has no Back, and the list may stand beside it.
+    private var isBesideTheList: Bool { DuoTestHelpers.isOpenDuo(app) }
+
+    /// The bot's page in front: its chat in reach, and a Back with no bot's card, or on the open Duo its Profile row.
     private func onThePage(timeout: TimeInterval) -> Bool {
-        let rows = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND NOT (identifier BEGINSWITH 'chat')", Self.botsChat))
+        let rows = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND NOT (identifier BEGINSWITH 'chat') AND NOT (identifier BEGINSWITH 'bots.')", Self.botsChat))
         let end = Date().addingTimeInterval(timeout)
         while true {
-            if hittable(rows, timeout: 0) != nil, app.appBack(timeout: 0) != nil, hittable(byID("bots.row.\(Self.bot)"), timeout: 0) == nil { return true }
+            if hittable(rows, timeout: 0) != nil, isBesideTheList ? app.staticTexts["Profile"].firstMatch.exists : app.appBack(timeout: 0) != nil && hittable(byID("bots.row.\(Self.bot)"), timeout: 0) == nil { return true }
             if Date() >= end { return false }
             pause(0.25)
         }

@@ -208,7 +208,7 @@ final class AppModel {
     }
 
     /// How often each stored chat was asked for again where it couldn't be opened: its page tries again at each change.
-    private(set) var openTries: [String: Int] = [:]
+    var openTries: [String: Int] = [:]
     /// A chat page that couldn't open its chat. Only one in the Chats path (`inChats`) can be asked to try again. With New
     /// Chat's in it (`isNewChats`) it isn't the chat `route` names that failed: that one gets a page anew. `bot` is New Chat's
     /// then, if it's known.

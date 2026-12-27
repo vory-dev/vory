@@ -82,6 +82,14 @@ import Testing
         #expect(PillPlace.barRoom(in: CGSize(width: 539, height: 951)) == 160)
     }
 
+    /// With the button for the list before Back it begins at 142 pt at the latest. Seen on iOS 27.1: the ring and More stay beside a
+    /// pill that ends at 403, and are gone beside one that ends at 412.
+    @Test func afterTheListButtonAndBackItEndsBeforeTheBarIsTooFull() {
+        let room = PillPlace.barRoom(in: CGSize(width: 669, height: 951)) - PillPlace.listButton
+        #expect(room == 261)
+        #expect(142 + room <= 403)
+    }
+
     /// Opened upright after it was last used on its side, the app starts with the window it remembers.
     @Test func inApplesBarTheWindowOnItsSideGivesNoMore() {
         #expect(PillPlace.barRoom(in: CGSize(width: 951, height: 669)) == 289)
