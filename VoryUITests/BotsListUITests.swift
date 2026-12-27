@@ -494,6 +494,91 @@ final class BotsListUITests: XCTestCase {
         say("STATE DONE")
     }
 
+    // MARK: A Bot Chat that isn't open here
+
+    /// What the mock has of work's Bot Chat. It's there only with its --bot-mode, where it tells of the bots as Hermes does.
+    private func stored(_ part: String) throws -> (words: String, chats: [String], made: [String]) {
+        guard let bots = try read("/api/_mock/bot-chats")?["bots"] as? [[String: Any]], let work = bots.first(where: { $0["bot"] as? String == "work" }),
+              let words = (work["canonical_session"] as? [String: Any])?["preview"] as? String, let chats = work["bot_chats"] as? [String], let made = work["made"] as? [String]
+        else { throw XCTSkip("NOT TESTED: \(part): the mock doesn't tell of its Bot Chats (--bot-mode)") }
+        // As a row shows them, and only their beginning: it drops the marks and cuts them.
+        return (String(words.replacingOccurrences(of: "**", with: "").prefix(40)), chats, made)
+    }
+    private func attaches(_ part: String) throws -> [String] {
+        guard let all = try read("/api/_mock/resumes")?["resumes"] as? [[String: Any]] else { throw XCTSkip("NOT TESTED: \(part): the mock didn't say what was opened") }
+        return all.map { "\($0["profile"] as? String ?? "") \($0["session_id"] as? String ?? "")" }
+    }
+
+    /// Starts a long reply in work's Bot Chat, with an approval in it if it `asks`, and starts the app again. The app knows of the chat only
+    /// what the gateway's list says then: each start has a gateway of its own, for which nothing is kept.
+    private func leaveAReplyRunning(_ part: String, asks card: String? = nil) throws -> Int {
+        DuoTestHelpers.declineNotificationsAtATouch(in: self)
+        try openTheTab(part, mock: true)
+        let work = any("bots.row.work"), words = try stored(part).words
+        XCTAssertTrue(wait(15) { work.label.contains(words) }, "the row doesn't have the gateway's last words, '\(words)': \(work.label)")
+        say("\(part) before | \(work.label)")
+        try tapWork(part)
+        try send("long 120", part)
+        guard wait(20, until: { (try? self.stored(part).words) == "long 120" }) else { throw XCTSkip("NOT TESTED: \(part): no reply runs at the mock") }
+        if let card {
+            guard try read("/mock/approval?session=\(Self.botChat)&id=\(card)&command=echo+made-up")?["id"] as? String == card else {
+                throw XCTSkip("NOT TESTED: \(part): the mock asked for no approval")
+            }
+            pause(2)
+        }
+        app.terminate()
+        let before = try attaches(part).count
+        try openTheTab("\(part), again", mock: true)
+        return before
+    }
+
+    /// The reply is over: the row is at rest and has the reply's words. Through all of it the chat wasn't opened here, and it's the bot's only one.
+    private func waitItOut(_ part: String, since before: Int) throws {
+        let work = any("bots.row.work")
+        XCTAssertTrue(wait(170) { !work.label.contains(", working,") && work.label.contains("Step 1.") }, "the reply should be over, and the row says: \(work.label)")
+        XCTAssertFalse(work.label.contains("needs you"), "nobody asks any more, and the row says: \(work.label)")
+        say("\(part) over | \(work.label)")
+        try stayedClosed(part, since: before)
+        let has = try stored(part)
+        XCTAssertEqual(has.chats, [Self.botChat], "the bot has another Bot Chat, or a second one")
+        XCTAssertEqual(has.made, [], "a chat was made for the bot")
+    }
+    private func stayedClosed(_ part: String, since before: Int) throws {
+        let opened = try attaches(part).dropFirst(before)
+        guard !opened.contains(where: { $0.hasSuffix(Self.botChat) }) else { throw XCTSkip("NOT TESTED: \(part): the chat was opened here after the second start: \(Array(opened))") }
+    }
+
+    func testAChatThatIsntOpenSaysWorking() throws {
+        let before = try leaveAReplyRunning("CLOSED-WORKS")
+        defer { app.terminate() }
+        let work = any("bots.row.work"), works = wait(25) { work.label.contains(", working,") }
+        say("CLOSED-WORKS while it runs | \(work.label)")
+        still("closed-works")
+        try stayedClosed("CLOSED-WORKS", since: before)
+        XCTAssertTrue(works, "a reply runs at the gateway, and the row said nothing of it in 25 s: \(work.label)")
+        // One answer counts for 30 s, so it has to be asked for again.
+        pause(35)
+        XCTAssertTrue(work.label.contains(", working,"), "the reply still runs, and the row says: \(work.label)")
+        try waitItOut("CLOSED-WORKS", since: before)
+        say("CLOSED-WORKS DONE")
+    }
+
+    /// The approval is the mock's own, asks for nothing real, and is settled there.
+    func testAChatThatIsntOpenSaysNeedsYou() throws {
+        let card = "store-\(UUID().uuidString.prefix(8))", before = try leaveAReplyRunning("CLOSED-ASKS", asks: card)
+        defer { app.terminate() }
+        let work = any("bots.row.work"), asks = wait(25) { work.label.contains(", needs you,") }
+        say("CLOSED-ASKS while it waits | \(work.label)")
+        still("closed-asks")
+        let settled = try read("/mock/settle?id=\(card)")?["told"] as? String
+        try stayedClosed("CLOSED-ASKS", since: before)
+        XCTAssertTrue(asks, "an approval waits at the gateway, and the row said nothing of it in 25 s: \(work.label)")
+        guard let settled else { throw XCTSkip("NOT TESTED: CLOSED-ASKS: the mock didn't settle its approval") }
+        XCTAssertTrue(wait(25) { work.label.contains(", working,") }, "the approval is over (\(settled)) and the reply runs on, and the row says: \(work.label)")
+        try waitItOut("CLOSED-ASKS", since: before)
+        say("CLOSED-ASKS DONE")
+    }
+
     // MARK: Groups
 
     private final class Answer: @unchecked Sendable { var isMade = false }
