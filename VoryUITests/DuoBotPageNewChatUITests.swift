@@ -78,10 +78,10 @@ final class DuoBotPageNewChatUITests: XCTestCase {
         guard once("after New Message") else { return }
 
         guard let row = hittable(rows, timeout: 5) else { throw nothing("the bot's chat can't be tapped") }
-        row.tap()
+        row.tap(); pause(1)  // While the chat slides in, asking whether its button can be hit fails the test.
         guard hittable(byID("chat.more"), timeout: 15) != nil, let back = app.appBack(timeout: 5) else { throw nothing("the bot's chat didn't open with its Back") }
         shot("chat")
-        back.tap()
+        back.tap(); pause(1)
         guard onThePage(timeout: 8) else { return fault("Back from the chat didn't land on the bot's page") }
         guard once("after Back") else { return }
 

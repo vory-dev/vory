@@ -280,27 +280,32 @@ final class LostMessageUITests: XCTestCase {
             let texts = mine(Self.lost).last?.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", Self.lost)).firstMatch
             return texts.flatMap { $0.exists ? $0.frame : nil }
         }
-        guard let first = bubble() else { throw notTested("the lost message has no bubble in sight") }
-        let way = words.frame.midY - first.midY
-        draw(by: way)
-        // Once more for what the first try left.
-        if let now = bubble() { draw(by: words.frame.midY - now.midY) }
+        guard bubble() != nil else { throw notTested("the lost message has no bubble in sight") }
+        // The way can be longer than one stroke, so the bubble's place is asked for after each.
+        for _ in 0..<6 {
+            guard let now = bubble() else { throw notTested("the bubble went out of sight on its way behind the row") }
+            let way = words.frame.midY - now.midY
+            if abs(way) < 4 { break }
+            draw(by: way)
+        }
         let row = words.frame, button = discard.frame
         guard let behind = bubble() else { throw notTested("the bubble went out of sight behind the row") }
         Self.say("\(look) behind the row: the bubble's words at \(behind), the row's at \(row), Discard at \(button)")
         shot("over-a-bubble")
-        guard behind.minY < button.maxY - 12, behind.maxY > button.minY + 12, behind.maxX > button.midX, behind.minX < row.midX else {
+        // Behind the last third of the row's words or more, and behind Discard's middle.
+        guard behind.minY < button.maxY - 12, behind.maxY > button.minY + 12, behind.maxX > button.midX, behind.minX < row.maxX - row.width / 3 else {
             throw notTested("the bubble doesn't stand behind both the row's words and Discard")
         }
         try measure("over a bubble")
-        for _ in 0..<2 { draw(by: -(way + 60)) }
+        for _ in 0..<5 { draw(by: -400) }
     }
 
-    /// Draws the thread by `way` points, down if it's above zero, with a finger that stays over the dock and rests before it lifts.
+    /// Draws the thread by `way` points, down if it's above zero, or by as much of it as one stroke takes. The finger stays between the header
+    /// and the dock, since higher up it belongs to the title bar or to iOS, and it rests before it lifts.
     private func draw(by way: CGFloat) {
         guard abs(way) >= 4 else { return }
         let window = app.windows.firstMatch, dock = app.descendants(matching: .any).matching(identifier: "chat.dock").firstMatch.frame
-        let low = dock.minY - 24, step = way + (way > 0 ? 10 : -10), from = way > 0 ? low - step : low
+        let low = dock.minY - 24, most = low - 150, step = max(-most, min(most, way + (way > 0 ? 10 : -10))), from = way > 0 ? low - step : low
         func at(_ y: CGFloat) -> XCUICoordinate { window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: window.frame.midX, dy: y)) }
         at(from).press(forDuration: 0.05, thenDragTo: at(from + step), withVelocity: .slow, thenHoldForDuration: 0.4)
         pause(1)

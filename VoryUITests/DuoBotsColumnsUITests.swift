@@ -1194,15 +1194,18 @@ final class DuoBotsColumnsUITests: XCTestCase {
             guard x > 390 else { throw nothing("soon \(time): Back isn't in the strip") }
             let place = window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
             XCTAssertTrue(profile.exists, "soon \(time): the page is gone after the fold")
-            var last = 0.0, taps = 0
+            var last = 0.0, landed = 0.0, first = 0.0, taps = 0
             while profile.exists, Date().timeIntervalSince(closed) < 2.5 {
                 (last, taps) = (Date().timeIntervalSince(closed), taps + 1)
                 place.tap()
+                // XCTest can wait a minute before the touch; the tap comes back about 0.65 s after it.
+                landed = Date().timeIntervalSince(closed) - 0.65; if taps == 1 { first = landed }
             }
             let isOut = wait(3) { listShows && !profile.exists }
-            say(String(format: "SOON \(time) | \(isOut ? "OUT" : "DEAD") after \(taps) taps at \(Int(x)),\(Int(y)), the last from %.2f s on", last))
+            guard first <= 2.5 else { throw nothing(String(format: "soon \(time): the first touch came only %.1f s after the fold", first)) }
+            say(String(format: "SOON \(time) | \(isOut ? "OUT" : "DEAD") after \(taps) taps at \(Int(x)),\(Int(y)), the first landed at about %.2f s, the last called at %.2f s, landed at about %.2f s", first, last, landed))
             sayStack("soon \(time)")
-            XCTAssertTrue(isOut, "closing \(time): no tap on Back takes within 2.5 s")
+            XCTAssertTrue(isOut && landed <= 2.5, "closing \(time): no tap on Back takes within 2.5 s")
             if time < 3 { try press("open", until: .side, "soon \(time)") }
         }
         say("SOON DONE")

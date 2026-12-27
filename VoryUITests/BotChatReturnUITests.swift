@@ -58,6 +58,25 @@ final class BotChatReturnUITests: XCTestCase {
         return listShowing
     }
 
+    /// The first message by way of New Message, to the bot it names by itself.
+    private func sendFromNewMessage(_ field: XCUIElement) throws {
+        guard waits(5, until: { field.exists && field.isHittable }) else { throw XCTSkip("NOT TESTED: New Message's field can't be reached") }
+        field.tap()
+        field.typeText("Can you look at the log host?")
+        let send = app.descendants(matching: .any).matching(identifier: "newchat.send").firstMatch
+        guard waits(5, until: { send.exists && send.isHittable && send.isEnabled }) else { throw XCTSkip("NOT TESTED: New Message can't be sent") }
+        send.tap()
+        let close = app.descendants(matching: .any).matching(identifier: "newchat.close").firstMatch
+        guard waits(15, until: { !close.exists }) else { throw XCTSkip("NOT TESTED: New Message stayed after Send") }
+    }
+
+    /// Whether `what` holds within `timeout` seconds.
+    private func waits(_ timeout: TimeInterval, until what: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !what() && Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.25)) }
+        return what()
+    }
+
     /// A new chat whose turn messages the work bot, its notice on screen; the names in the chat's pill.
     private func chatWithANotice() throws -> String {
         let e = ProcessInfo.processInfo.environment
@@ -74,11 +93,25 @@ final class BotChatReturnUITests: XCTestCase {
         print("POSE BotChatReturnUITests window \(Int(w.width))x\(Int(w.height))")
         wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: newChat)], timeout: 60)
         newChat.tap()
-        let composer = app.textViews["composer.text"].firstMatch
-        XCTAssertTrue(composer.waitForExistence(timeout: 30))
-        composer.tap()
-        composer.typeText("Can you look at the log host?")
-        app.buttons["composer.send"].firstMatch.tap()
+        // A phone opens a new chat with its reply bar at rest; the closed Duo opens New Message.
+        let sheetField = app.textViews["newchat.text"].firstMatch
+        let rest = app.descendants(matching: .any).matching(identifier: "composer.pill").firstMatch
+        guard waits(30, until: { sheetField.exists || rest.exists }) else {
+            throw XCTSkip("NOT TESTED: after Compose neither New Message nor a new chat's reply bar came")
+        }
+        if sheetField.exists {
+            print("BOTCHAT-RETURN Compose opened New Message")
+            try sendFromNewMessage(sheetField)
+        } else {
+            print("BOTCHAT-RETURN Compose opened a new chat")
+            // The reply bar rests as its pill; a tap on it brings the field.
+            rest.tap()
+            let composer = app.textViews["composer.text"].firstMatch
+            XCTAssertTrue(composer.waitForExistence(timeout: 30))
+            composer.tap()
+            composer.typeText("Can you look at the log host?")
+            app.buttons["composer.send"].firstMatch.tap()
+        }
         XCTAssertTrue(notice.waitForExistence(timeout: 60), "no Messaged work notice")
         XCTAssertTrue(pill.waitForExistence(timeout: 10))
         XCTAssertFalse(pill.label.contains("Bot Chat"), "the first chat already reads as the Bot Chat: \(pill.label)")

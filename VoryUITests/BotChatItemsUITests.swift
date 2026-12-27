@@ -185,7 +185,18 @@ final class BotChatItemsUITests: XCTestCase {
                     pause(0.8)
                 }
                 guard pressable(["Delete", "Archive", "Pin", "Unpin"]).isEmpty else { throw nothing("a swipe on '\(title)' stayed open") }
-                guard !any("chat.titlePill").exists else { throw nothing("a swipe on '\(title)' opened it") }
+                // With no swipe on its row, a drag that ends on it counts as a tap and opens the Bot Chat. The ordinary chat's never may.
+                let pill = any("chat.titlePill")
+                if pill.waitForExistence(timeout: 1) {
+                    guard title == Self.botChat, pill.label.contains(title) else {
+                        throw nothing("a swipe on '\(title)' opened a chat: \(pill.exists ? pill.label : "gone again")")
+                    }
+                    say("the swipe for \(label) (\(short)) opened the chat")
+                    guard let back = app.appBack(timeout: 5) else { throw nothing("no Back from the chat a swipe opened") }
+                    back.tap()
+                    guard pill.waitForNonExistence(timeout: 5) else { throw nothing("Back left the chat a swipe opened in front") }
+                    pause(1)
+                }
             }
             say("the row's swipes (\(short)): \(list(found))")
             swiped.append(found)

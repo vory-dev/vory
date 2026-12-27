@@ -323,7 +323,10 @@ final class GroupTitleUITests: XCTestCase {
         let place = title.frame, had = backs.map(\.identifier), before = inView()
         guard let mark = DuoTestHelpers.TitleMark(app, at: place) else { throw nothing("scroll: the title's words can't be told in the picture") }
         func tree() -> String { title.exists ? "\(f(title.frame)) hittable \(title.isHittable)" : "none" }
-        func tap(_ y: CGFloat) { app.windows.firstMatch.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: place.midX, dy: y)).tap() }
+        // On an iPhone and on the open Duo upright a bot's words end left of the title's middle, so the message is looked for and tapped 40 points
+        // further left there.
+        let overWords = place.midX - (pose == .upright || pose == .phone ? 40 : 0)
+        func tap(_ y: CGFloat, x: CGFloat) { app.windows.firstMatch.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y)).tap() }
         let members = app.staticTexts.matching(NSPredicate(format: "label ==[c] '2 bots'")).firstMatch
         guard !members.exists else { throw nothing("scroll: '2 bots' is there before the members are open") }
         say("SCROLL before | title \(tree())")
@@ -337,12 +340,14 @@ final class GroupTitleUITests: XCTestCase {
         guard let stays = DuoTestHelpers.TitleMark.stands(gone) else { throw nothing("scroll: the picture doesn't tell whether the title is gone") }
         XCTAssertFalse(stays, "the title stays while older messages are read")
         XCTAssertEqual(backs.map(\.identifier), had, "Back went with the title")
-        tap(place.midY)
+        tap(place.midY, x: place.midX)
         XCTAssertFalse(members.waitForExistence(timeout: 2), "a tap where the title stood opens the members")
-        func tapOpens(_ part: String, _ y: CGFloat) throws {
-            tap(y)
+        // Printed only: the system's own tap at the window's top sends the thread to its start.
+        say("SCROLL tapped | \(up) then \(inView())")
+        func tapOpens(_ part: String, _ y: CGFloat, x: CGFloat) throws {
+            tap(y, x: x)
             let opened = members.waitForExistence(timeout: 10)
-            say("SCROLL TAP \(part) | at \(String(format: "%.1f", y)) members \(opened ? "yes" : "no")")
+            say("SCROLL TAP \(part) | at \(String(format: "%.1f, %.1f", x, y)) members \(opened ? "yes" : "no")")
             still("\(pose.rawValue)-tap-\(part)")
             XCTAssertTrue(opened, "a tap on the title, on its \(part), doesn't open the members")
             guard opened else { return }
@@ -350,10 +355,10 @@ final class GroupTitleUITests: XCTestCase {
             guard members.waitForNonExistence(timeout: 8) else { throw nothing("scroll: the members don't close") }
             pause(1)
         }
-        // A little toward the newer messages, so far that one of them lies under the title's middle: the title takes the tap, not the message.
+        // A little toward the newer messages, so far that one of them lies under the title: the title takes the tap, not the message.
         func under() -> [(words: String, y: CGFloat)] {
             app.staticTexts.matching(NSPredicate(format: "label MATCHES 'Message [0-9]+'")).allElementsBoundByIndex
-                .filter { $0.exists && $0.frame.minX < place.midX && $0.frame.maxX > place.midX }.map { (words: $0.label, y: $0.frame.midY) }
+                .filter { $0.exists && $0.frame.minX < overWords && $0.frame.maxX > overWords }.map { (words: $0.label, y: $0.frame.midY) }
         }
         func onIt() -> (words: String, y: CGFloat)? { under().first { abs($0.y - place.midY) <= 10 } }
         for _ in 0..<3 where onIt() == nil {
@@ -364,17 +369,22 @@ final class GroupTitleUITests: XCTestCase {
         let shown = mark.part(app)
         say("SCROLL under | \(onIt().map { "\($0.words) at \(String(format: "%.1f", $0.y))" } ?? "no message") words \(shown.map { String(format: "%.2f", $0) } ?? "unread")")
         var missed: XCTSkip?
-        if let on = onIt(), DuoTestHelpers.TitleMark.stands(shown) == true { try tapOpens("message", on.y) }
-        else { missed = nothing("scroll: no message lies under the title's middle with the title there") }
-        for _ in 0..<4 { drag(down: false) }
-        let last = inView()
-        guard last.contains(60) else { throw nothing("scroll: the thread didn't come back to its end: \(last)") }
+        if let on = onIt(), DuoTestHelpers.TitleMark.stands(shown) == true { try tapOpens("message", on.y, x: overWords) }
+        else { missed = nothing("scroll: no message lies under the title with the title there") }
+        // From wherever that tap left the thread, its start too.
+        var last = inView(), drags = 0
+        while !last.contains(60), drags < 12 {
+            drag(down: false)
+            last = inView()
+            drags += 1
+        }
+        guard last.contains(60) else { throw nothing("scroll: the thread didn't come back to its end in \(drags) drags: \(last)") }
         let end = mark.part(app)
-        say("SCROLL end | title \(tree()), words \(end.map { String(format: "%.2f", $0) } ?? "unread")")
+        say("SCROLL end | after \(drags) drags, title \(tree()), words \(end.map { String(format: "%.2f", $0) } ?? "unread")")
         still("\(pose.rawValue)-end")
         guard let isBack = DuoTestHelpers.TitleMark.stands(end) else { throw nothing("scroll: the picture doesn't tell whether the title is back") }
         XCTAssertTrue(isBack, "the title doesn't come back at the end, at its old place")
-        try tapOpens("middle", place.midY)
+        try tapOpens("middle", place.midY, x: place.midX)
         say("SCROLL DONE | \(before) then \(up) then \(last)")
         // Printed only: how far down the system's own tap at the window's top edge reaches into the title.
         if pose == .closed {

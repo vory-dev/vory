@@ -24,7 +24,7 @@ enum DuoTestHelpers {
         row.press(forDuration: 1.2)
         guard app.buttons["Bot settings"].firstMatch.waitForExistence(timeout: 8) else { return nil }
         let isInUse = !app.buttons["Make active"].exists
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
         return app.buttons["Bot settings"].firstMatch.waitForNonExistence(timeout: 5) ? isInUse : nil
     }
 
