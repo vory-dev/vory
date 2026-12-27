@@ -64,6 +64,9 @@ struct PillReveal: Equatable {
         show()
     }
 
+    /// A tap where the hidden pill stood. It stays until the next scroll toward older messages.
+    mutating func back() { show() }
+
     /// Asked at each reading of the thread. `finger`: a finger moves it, or it glides on after one.
     mutating func read(_ now: Reading, finger: Bool) {
         let before = last
@@ -111,6 +114,7 @@ struct PillReveal: Equatable {
     func opened() { ask { $0.opened() } }
     func hold(_ on: Bool) { ask { $0.hold(on) } }
     func read(_ now: PillReveal.Reading, finger: Bool) { ask { $0.read(now, finger: finger) } }
+    func back() { ask { $0.back() } }
 
     private func ask(_ change: (inout PillReveal) -> Void) {
         change(&rule)

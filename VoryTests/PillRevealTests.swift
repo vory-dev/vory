@@ -335,6 +335,19 @@ import Testing
         #expect(!thread.pill.shown)
     }
 
+    @Test func aTapWhereItStoodShowsItAndCountsFromNothing() {
+        var thread = Thread()
+        thread.scroll(-300)
+        #expect(!thread.pill.shown)
+        // The thread stands still: no reading comes.
+        thread.pill.back()
+        #expect(thread.pill.shown)
+        thread.scroll(-11)
+        #expect(thread.pill.shown)
+        thread.scroll(-1)
+        #expect(!thread.pill.shown)
+    }
+
     @Test func anotherChatStartsWithIt() {
         var thread = Thread()
         thread.scroll(-300)
@@ -395,6 +408,16 @@ import Testing
         show.read(reading(5000), finger: false)
         show.read(reading(4900), finger: true)
         #expect(told(show) { show.opened() })
+        #expect(show.shown)
+    }
+
+    @Test func aTapWhereItStoodIsNewsOnlyWhileThePillIsHidden() {
+        let show = PillShow()
+        show.read(reading(5000), finger: false)
+        #expect(!told(show) { show.back() })
+        show.read(reading(4900), finger: true)
+        #expect(!show.shown)
+        #expect(told(show) { show.back() })
         #expect(show.shown)
     }
 }

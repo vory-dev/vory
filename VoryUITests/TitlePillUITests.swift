@@ -541,6 +541,11 @@ final class TitlePillUITests: XCTestCase {
         say("HIDE TAP \(part) \(look) | info \(info ? "yes" : "no")")
         XCTAssertFalse(info, "\(part): a tap where the hidden pill stood opens Bot info")
         guard !info else { return }
+        // In Apple's bar that tap brings the pill back. Away once more by the finger, or the next step would show nothing.
+        if inTheBar {
+            drag(-40); drag(60)
+            guard inSight("away again") == false else { still("unclear"); return XCTFail("NOT TESTED: \(part): the pill isn't out of sight again after the tap") }
+        }
 
         drag(-50)
         steps.append(("back", probe()))
@@ -1205,5 +1210,158 @@ final class TitlePillUITests: XCTestCase {
         guard let stays else { return XCTFail("NOT TESTED: waiting: the picture doesn't tell whether the pill is there") }
         XCTAssertTrue(stays, "the pill hides while the bot waits for an answer")
         say("WAITING DONE \(look)")
+    }
+
+    // MARK: Where a hidden pill stood
+
+    /// Whether the pill stands in Apple's own bar: on an iPhone, and with the Duo open upright. Else it's beside the Duo's strip.
+    private var inTheBar: Bool {
+        let window = app.windows.firstMatch.frame
+        return onPhone || (window.width >= 600 && window.width < 700 && window.height > window.width)
+    }
+
+    /// Where the thread stands: by the app's readout, and by the first words in view under the pill's place.
+    private struct Spot {
+        var start: Int, end: Int, words: String, y: CGFloat
+        var said: String { "start \(start) end \(end), first in view '\(words)' at \(String(format: "%.1f", y))" }
+    }
+
+    private func spot(under bar: CGRect) -> Spot? {
+        func texts(_ e: XCUIElementSnapshot) -> [XCUIElementSnapshot] { (e.elementType == .staticText ? [e] : []) + e.children.flatMap { texts($0) } }
+        let dock = any("chat.dock").frame
+        guard let now = probe(), let all = try? app.snapshot() else { return nil }
+        let first = texts(all).filter {
+            $0.identifier != "debug.thread" && $0.label.count > 3 && $0.frame.minY >= bar.maxY && $0.frame.maxY <= dock.minY
+                && $0.frame.midX > dock.minX && $0.frame.midX < dock.maxX
+        }.min { $0.frame.minY < $1.frame.minY }
+        return first.map { Spot(start: now.start, end: now.end, words: String($0.label.prefix(30)), y: $0.frame.minY) }
+    }
+
+    /// The packing chat with its pill scrolled out of sight and the thread some way from both ends. Whether the pill is gone is read off
+    /// the picture, by its words at their old place: the accessibility tree can still have it.
+    private func openWithThePillAway(_ part: String, inTheBar wanted: Bool? = nil, extra: [String] = []) throws -> (stood: CGRect, mark: DuoTestHelpers.TitleMark, before: Spot) {
+        try openChat(part, extra: ["-vory-thread-probe"] + extra)
+        if let wanted, wanted != inTheBar { throw XCTSkip("NOT TESTED: \(part): the pill \(wanted ? "isn't" : "is") in Apple's bar here") }
+        let stood = pill.frame
+        guard let mark = DuoTestHelpers.TitleMark(app, at: stood) else { throw XCTSkip("NOT TESTED: \(part): the pill's words can't be told in the picture") }
+        // Open upright the packing chat has some 155 pt to scroll: room for a drag of 60 and for the way back.
+        drag(70)
+        let seen = mark.part(app), now = spot(under: stood)
+        say("PLACE \(part) \(look) before | pill stood \(words(stood)), \(share(seen)) of its words there | \(now?.said ?? "unread")")
+        DuoTestHelpers.capturePicture(self, name: "titlepill-\(part)-before-\(look)", app: app, includeAllScreens: true)
+        guard DuoTestHelpers.TitleMark.stands(seen) == false else { throw XCTSkip("NOT TESTED: \(part): the pill isn't out of sight") }
+        guard let now, now.start >= 40, now.end >= 40 else { throw XCTSkip("NOT TESTED: \(part): the thread stands too near an end") }
+        return (stood, mark, now)
+    }
+
+    private func share(_ part: Double?) -> String { part.map { String(format: "%.2f", $0) } ?? "unread" }
+
+    /// One tap in the middle of the pill's old place, with everything read again and printed before it's judged.
+    private func tapThePlace(_ part: String, _ stood: CGRect, _ mark: DuoTestHelpers.TitleMark) -> (now: Spot, pill: Bool, opened: Bool)? {
+        window(at: CGPoint(x: stood.midX, y: stood.midY)).tap()
+        let opened = app.buttons["Close"].firstMatch.waitForExistence(timeout: 2), seen = mark.part(app), now = spot(under: stood)
+        say("PLACE \(part) \(look) after | \(share(seen)) of the pill's words there | \(now?.said ?? "unread") | \(opened ? "Bot info opened" : "nothing opened")")
+        DuoTestHelpers.capturePicture(self, name: "titlepill-\(part)-after-\(look)", app: app, includeAllScreens: true)
+        guard let now, let stands = DuoTestHelpers.TitleMark.stands(seen) else { return nil }
+        return (now, stands, opened)
+    }
+
+    private func checkItStayed(_ part: String, _ before: Spot, _ after: Spot) {
+        XCTAssertTrue(abs(after.start - before.start) <= 1 && abs(after.end - before.end) <= 1,
+                      "\(part): the tap moved the thread, from start \(before.start) end \(before.end) to start \(after.start) end \(after.end)")
+        XCTAssertTrue(after.words == before.words && abs(after.y - before.y) <= 1,
+                      "\(part): '\(before.words)' at \(before.y) was first in view, now it's '\(after.words)' at \(after.y)")
+    }
+
+    /// In Apple's bar a tap where the hidden pill stood brings the pill back and leaves the thread where it is. Left to the system that tap
+    /// sends the thread to its start. A second tap, on the pill now, opens Bot info.
+    func testInTheBarATapWhereTheHiddenPillStoodBringsItBack() throws {
+        defer { app?.terminate() }
+        let (stood, mark, before) = try openWithThePillAway("bar-tap", inTheBar: true)
+        guard let after = tapThePlace("bar-tap", stood, mark) else { return XCTFail("NOT TESTED: bar-tap: the thread's place or the picture can't be read after the tap") }
+        XCTAssertFalse(after.opened, "bar-tap: a tap where the hidden pill stood opens Bot info")
+        checkItStayed("bar-tap", before, after.now)
+        XCTAssertTrue(after.pill, "bar-tap: the pill doesn't come back")
+        guard after.pill, !after.opened else { return }
+        window(at: CGPoint(x: stood.midX, y: stood.midY)).tap()
+        let opens = app.buttons["Close"].firstMatch.waitForExistence(timeout: 10)
+        say("PLACE bar-tap \(look) again | \(opens ? "Bot info opened" : "nothing opened")")
+        XCTAssertTrue(opens, "bar-tap: a tap on the pill that came back doesn't open Bot info")
+        say("PLACE BAR TAP DONE \(look)")
+    }
+
+    /// Beside the Duo's strip nothing of the app's stands where the hidden pill stood, so what lies there can be pressed. A tap there leaves
+    /// the pill out of sight and the thread where it is.
+    func testBesideTheStripATapWhereTheHiddenPillStoodLeavesItAway() throws {
+        defer { app?.terminate() }
+        let (stood, mark, before) = try openWithThePillAway("strip-tap", inTheBar: false)
+        guard let after = tapThePlace("strip-tap", stood, mark) else { return XCTFail("NOT TESTED: strip-tap: the thread's place or the picture can't be read after the tap") }
+        XCTAssertFalse(after.opened, "strip-tap: a tap where the hidden pill stood opens Bot info")
+        checkItStayed("strip-tap", before, after.now)
+        XCTAssertFalse(after.pill, "strip-tap: a tap on the thread brings the pill back")
+        say("PLACE STRIP TAP DONE \(look)")
+    }
+
+    /// Out of sight the pill isn't among what VoiceOver would stop on. Back in sight it's there again, once and at its old place.
+    func testAHiddenPillIsNoStopForVoiceOver() throws {
+        defer { app?.terminate() }
+        let (stood, mark, _) = try openWithThePillAway("stops", extra: ["-vory-ax-oracle"])
+        func read() -> (pill: [CGRect], all: Int) {
+            let all = DuoTestHelpers.voiceOverStops(app)
+            return (all.filter { $0.label.hasPrefix(Self.spokenPrefix) }.map(\.frame), all.count)
+        }
+        // The walk can be a moment behind the picture.
+        let end = Date().addingTimeInterval(3)
+        var away = read()
+        while !away.pill.isEmpty, Date() < end { pause(0.5); away = read() }
+        drag(-40)
+        let seen = mark.part(app), back = read()
+        say("PLACE stops \(look) | away: \(away.pill.count) of \(away.all) stops \(away.pill.map(words)) | back: \(share(seen)) of its words, \(back.pill.count) of \(back.all) stops \(back.pill.map(words))")
+        guard away.all > 0, DuoTestHelpers.TitleMark.stands(seen) == true else { return XCTFail("NOT TESTED: stops: nothing was read, or the pill didn't come back into sight") }
+        XCTAssertEqual(away.pill.count, 0, "stops: out of sight the pill is still a stop, at \(away.pill.map(words))")
+        XCTAssertEqual(back.pill.count, 1, "stops: back in sight the pill is a stop \(back.pill.count) times")
+        if let now = back.pill.first {
+            XCTAssertTrue(abs(now.minX - stood.minX) <= 1 && abs(now.minY - stood.minY) <= 1, "stops: back in sight the pill is at \(words(now)), it stood at \(words(stood))")
+        }
+        say("PLACE STOPS DONE \(look)")
+    }
+
+    /// In Apple's bar a drag that begins where the hidden pill stood. How far the thread goes with it is printed, to be held against a build
+    /// from before something of the app's stood there.
+    func testInTheBarADragFromWhereTheHiddenPillStood() throws {
+        defer { app?.terminate() }
+        let (stood, _, before) = try openWithThePillAway("bar-drag", inTheBar: true)
+        window(at: CGPoint(x: stood.midX, y: stood.midY)).press(forDuration: 0.05, thenDragTo: window(at: CGPoint(x: stood.midX, y: stood.midY + 60)),
+                                                               withVelocity: .slow, thenHoldForDuration: 0.5)
+        pause(1)
+        guard let after = spot(under: stood) else { return XCTFail("NOT TESTED: bar-drag: the thread's place can't be read after the drag") }
+        say("PLACE bar-drag \(look) after | \(after.said)")
+        say("PLACE BAR DRAG \(look) moved \(before.start - after.start) of 60")
+        say("PLACE BAR DRAG DONE \(look)")
+    }
+
+    /// The bar with its pill out of sight passes the audit: nothing is found on the pill, or at its old place but the thread's own words.
+    func testInTheBarAHiddenPillPassesTheAudit() throws {
+        defer { app?.terminate() }
+        let (stood, _, _) = try openWithThePillAway("bar-audit", inTheBar: true)
+        let thread = Set(app.scrollViews.staticTexts.allElementsBoundByIndex.map(\.label)).filter { !$0.isEmpty }
+        // The thread's own button, only 15 points tall wherever it stands (#482).
+        func isShowReasoning(_ what: String, _ label: String, _ frame: CGRect) -> Bool {
+            guard what == "Hit area is too small", label == "Show reasoning" else { return false }
+            return app.scrollViews.buttons.matching(NSPredicate(format: "label == 'Show reasoning'")).allElementsBoundByIndex.contains { words($0.frame) == words(frame) }
+        }
+        var found = 0, onThePill: [String] = []
+        try app.performAccessibilityAudit { issue in
+            found += 1
+            let element = issue.element, frame = element?.frame ?? .null, id = element?.identifier ?? "", label = element?.label ?? ""
+            let line = "\(issue.compactDescription) id '\(id)' label '\(label)' frame \(frame.isNull ? "none" : self.words(frame))"
+            let its = id == "chat.titlePill" || (id.isEmpty && !frame.isEmpty && stood.intersects(frame) && !thread.contains(label) && !isShowReasoning(issue.compactDescription, label, frame))
+            self.say("PLACE bar-audit \(self.look) \(its ? "PILL" : "other") | \(line)")
+            if its { onThePill.append(line) }
+            return true
+        }
+        guard found > 0 else { throw XCTSkip("NOT TESTED: bar-audit: the audit found nothing at all, so nothing shows that it looked") }
+        XCTAssertEqual(onThePill, [], "bar-audit: the audit found something where the hidden pill stood")
+        say("PLACE BAR AUDIT DONE \(look) | \(found) findings, \(onThePill.count) where the pill stood")
     }
 }

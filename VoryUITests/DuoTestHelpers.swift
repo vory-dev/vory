@@ -107,6 +107,17 @@ enum DuoTestHelpers {
         return (spread <= flatThreshold, rawCG.width, rawCG.height, spread)
     }
 
+    /// What VoiceOver would stop on, by the app's own walk (`VoiceOverOracle`; the app needs `-vory-ax-oracle`). XCUITest's tree lists hidden
+    /// views as well. The places are in whole points.
+    static func voiceOverStops(_ app: XCUIApplication) -> [(label: String, frame: CGRect)] {
+        let value = app.descendants(matching: .any).matching(identifier: "debug.voiceover").firstMatch.value as? String ?? ""
+        return value.split(separator: "\n", omittingEmptySubsequences: false).compactMap { line in
+            guard let bar = line.lastIndex(of: "|") else { return nil }
+            let n = line[line.index(after: bar)...].split(separator: ",").compactMap { Double($0) }
+            return n.count == 4 ? (String(line[..<bar]), CGRect(x: n[0], y: n[1], width: n[2], height: n[3])) : nil
+        }
+    }
+
     /// A chat title's words as the window's picture has them, to see later whether they still stand there. The accessibility tree can keep a title
     /// that is out of sight, and call one that is back out of reach. Only the strokes count, by their own brightness: the thread may run under the
     /// glass around them. A picture can be upside down on a Duo held upright, so the way round that shows the title's faces counts.

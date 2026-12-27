@@ -331,7 +331,7 @@ struct GroupChatBar: ViewModifier {
 
     private var pill: some View {
         // Not while it is hidden, as in a single chat.
-        GroupTitlePill(room: room, working: working, onPhone: !model.isDuo, onMembers: { if pillShow.shown { onMembers() } }).modifier(PillComesAndGoes(show: pillShow))
+        GroupTitlePill(room: room, working: working, onPhone: !model.isDuo, onMembers: { if pillShow.shown { onMembers() } }).modifier(PillComesAndGoes(show: pillShow, inBar: !(model.isDuo && model.tabBarVertical)))
     }
 
     @ViewBuilder func body(content: Content) -> some View {

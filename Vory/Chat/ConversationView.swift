@@ -424,7 +424,7 @@ struct ConversationView: View {
                     ToolbarItem(placement: .topBarLeading) {
                         BesideTheButtons(window: windowGeometry.bounds.size, onPhone: phonePill, less: overAPage ? PillPlace.listButton : 0) {
                             if let activeChat = resolvedChat {
-                                ChatTitlePill(chat: activeChat, show: pillShow, onPhone: phonePill, largeText: typeSize.isAccessibilitySize,
+                                ChatTitlePill(chat: activeChat, show: pillShow, onPhone: phonePill, inBar: true, largeText: typeSize.isAccessibilitySize,
                                               onProfile: { showProfile = true }, onRename: { renaming = true })
                             } else {
                                 openingTitle.frame(minHeight: ChatTitlePill.height(onPhone: phonePill))
@@ -2013,6 +2013,8 @@ private struct PillHolds: ViewModifier {
 /// accessibility leaves it out: Bot info and Rename chat are in More as well.
 struct PillComesAndGoes: ViewModifier {
     var show: PillShow
+    /// Apple's bar: a tap in it that hits nothing sends the thread to its start.
+    var inBar: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
@@ -2026,6 +2028,8 @@ struct PillComesAndGoes: ViewModifier {
             }
             .allowsHitTesting(shown)
             .accessibilityHidden(!shown)
+            // Where it stood a tap brings it back, and the thread stays.
+            .overlay { if inBar, !shown { Color.clear.contentShape(.rect).onTapGesture { show.back() }.accessibilityHidden(true) } }
     }
 }
 
@@ -2044,6 +2048,8 @@ private struct ChatTitlePill: View {
     var show: PillShow
     /// In an iPhone's bar.
     var onPhone = false
+    /// In Apple's bar, an iPhone's or the open Duo's upright.
+    var inBar = false
     /// The text is at an accessibility size around a bar that keeps the pill's own smaller: a long press is the Large Content
     /// Viewer's alone there too.
     var largeText = false
@@ -2105,7 +2111,7 @@ private struct ChatTitlePill: View {
             .accessibilityAction { open() }
             .modifier(ChatInfoActions(on: true, renames: !chat.isKnownBotChat, onRename: { if show.shown { onRename() } }, onProfile: { if show.shown { onProfile() } }))
             .accessibilityIdentifier("chat.titlePill")
-            .modifier(PillComesAndGoes(show: show))
+            .modifier(PillComesAndGoes(show: show, inBar: inBar))
     }
 
     private var label: some View {

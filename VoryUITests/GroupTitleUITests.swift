@@ -96,15 +96,16 @@ final class GroupTitleUITests: XCTestCase {
     }
 
     /// The mock's messages in view, "Message 12" as 12, from top to bottom: under the title and over the field.
-    private func inView() -> [Int] {
+    private func inView() -> [Int] { placed().map(\.n) }
+    private func placed() -> [(n: Int, y: CGFloat)] {
         let place = field.frame
         let all = app.staticTexts.matching(NSPredicate(format: "label MATCHES 'Message [0-9]+'")).allElementsBoundByIndex
             + app.textViews.matching(NSPredicate(format: "value MATCHES 'Message [0-9]+'")).allElementsBoundByIndex
-        return all.filter { $0.exists }.compactMap { e -> (Int, CGFloat)? in
+        return all.filter { $0.exists }.compactMap { e -> (n: Int, y: CGFloat)? in
             let words = e.label.isEmpty ? e.value as? String ?? "" : e.label, r = e.frame
             guard let n = Int(words.dropFirst("Message ".count)), r.minY >= 60, r.maxY <= place.minY, r.midX > place.minX - 60 else { return nil }
             return (n, r.minY)
-        }.sorted { $0.1 < $1.1 }.map(\.0)
+        }.sorted { $0.y < $1.y }
     }
 
     // MARK: Where it stands
@@ -343,8 +344,13 @@ final class GroupTitleUITests: XCTestCase {
         XCTAssertEqual(backs.map(\.identifier), had, "Back went with the title")
         tap(place.midY, x: place.midX)
         XCTAssertFalse(members.waitForExistence(timeout: 2), "a tap where the title stood opens the members")
-        // Printed only: the system's own tap at the window's top sends the thread to its start.
+        // Printed only: whether that tap moved the thread.
         say("SCROLL tapped | \(up) then \(inView())")
+        // In Apple's bar that tap brings the title back. Away once more by the finger, or the next steps would show nothing.
+        if pose == .phone || pose == .upright {
+            drag(down: false, by: 40); drag(down: true, by: 60)
+            guard DuoTestHelpers.TitleMark.stands(mark.part(app)) == false else { throw nothing("scroll: the title isn't out of sight again after the tap") }
+        }
         func tapOpens(_ part: String, _ y: CGFloat, x: CGFloat) throws {
             tap(y, x: x)
             let opened = members.waitForExistence(timeout: 10)
@@ -425,6 +431,133 @@ final class GroupTitleUITests: XCTestCase {
             XCTAssertTrue(now.contains(middle), "\(what): message \(middle) isn't in view any more, \(now) are")
         }
         say("TURN DONE")
+    }
+
+    // MARK: Where a hidden title stood
+
+    /// A group of 60 messages at the mock with its title scrolled out of sight, far from both ends. Whether the title is gone is read off
+    /// the picture, by its words at their old place: the accessibility tree can still have it.
+    private func openWithTheTitleAway(_ part: String, for poses: [Pose], extra: [String] = []) throws -> (place: CGRect, mark: DuoTestHelpers.TitleMark, before: [(n: Int, y: CGFloat)]) {
+        let name = "Place \(UUID().uuidString.prefix(4))"
+        try makeGroup(name, bots: ["default", "work"], events: 60)
+        try openGroup(part, name, for: poses, mock: true, extra: extra)
+        guard wait(15, until: { inView().contains(60) }) else { throw nothing("\(part): the group's end isn't in view: \(inView())") }
+        let place = title.frame
+        guard let mark = DuoTestHelpers.TitleMark(app, at: place) else { throw nothing("\(part): the title's words can't be told in the picture") }
+        drag(down: true); drag(down: true)
+        let now = placed(), seen = mark.part(app)
+        say("PLACE \(part) before | title stood \(f(place)), \(share(seen)) of its words there | \(said(now))")
+        still("\(part)-\(pose.rawValue)-before")
+        guard DuoTestHelpers.TitleMark.stands(seen) == false else { throw nothing("\(part): the title isn't out of sight") }
+        guard let first = now.first, let last = now.last, first.n >= 10, last.n < 60 else { throw nothing("\(part): the thread stands too near an end: \(now.map(\.n))") }
+        return (place, mark, now)
+    }
+
+    private func share(_ part: Double?) -> String { part.map { String(format: "%.2f", $0) } ?? "unread" }
+    private func said(_ rows: [(n: Int, y: CGFloat)]) -> String {
+        rows.first.map { "first in view \($0.n) at \(String(format: "%.1f", $0.y)), last \(rows.last?.n ?? 0)" } ?? "no message in view"
+    }
+    private func press(_ place: CGRect) {
+        app.windows.firstMatch.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: place.midX, dy: place.midY)).tap()
+    }
+    private var members: XCUIElement { app.staticTexts.matching(NSPredicate(format: "label ==[c] '2 bots'")).firstMatch }
+
+    /// One tap in the middle of the title's old place, with everything read again and printed before it's judged. What is wrong with the
+    /// thread's place or the members, and whether the title stands there now.
+    private func tapThePlace(_ part: String, _ place: CGRect, _ mark: DuoTestHelpers.TitleMark, _ before: [(n: Int, y: CGFloat)]) throws -> (faults: [String], stands: Bool) {
+        guard !members.exists else { throw nothing("\(part): '2 bots' is there before the members are open") }
+        press(place)
+        let opened = members.waitForExistence(timeout: 2), now = placed(), seen = mark.part(app)
+        say("PLACE \(part) after | \(share(seen)) of the title's words there | \(said(now)) | \(opened ? "the members opened" : "nothing opened")")
+        still("\(part)-\(pose.rawValue)-after")
+        guard let stands = DuoTestHelpers.TitleMark.stands(seen) else { throw nothing("\(part): the picture doesn't tell whether the title is there after the tap") }
+        guard let was = before.first, let first = now.first else { throw nothing("\(part): no message in view after the tap") }
+        var faults = opened ? ["the tap opened the members"] : []
+        if first.n != was.n || abs(first.y - was.y) > 1 { faults.append("the thread moved, from message \(was.n) at the top to \(first.n)") }
+        return (faults, stands)
+    }
+
+    /// In Apple's bar a tap where the hidden title stood brings the title back and leaves the thread where it is. Left to the system that tap
+    /// sends the thread to its start. A second tap, on the title now, opens the members.
+    func testInTheBarATapWhereTheHiddenTitleStoodBringsItBack() throws {
+        defer { app?.terminate() }
+        let (place, mark, before) = try openWithTheTitleAway("bar-tap", for: [.phone, .upright])
+        let (faults, stands) = try tapThePlace("bar-tap", place, mark, before)
+        XCTAssertEqual(faults + (stands ? [] : ["the title doesn't come back"]), [], "a tap where the hidden title stood")
+        press(place)
+        let opens = members.waitForExistence(timeout: 10)
+        say("PLACE bar-tap again | \(opens ? "the members opened" : "nothing opened")")
+        XCTAssertTrue(opens, "a tap on the title that came back doesn't open the members")
+        say("PLACE BAR TAP DONE")
+    }
+
+    /// Beside the Duo's strip nothing of the app's stands where the hidden title stood, so what lies there can be pressed. A tap there
+    /// leaves the title out of sight and the thread where it is.
+    func testBesideTheStripATapWhereTheHiddenTitleStoodLeavesItAway() throws {
+        defer { app?.terminate() }
+        let (place, mark, before) = try openWithTheTitleAway("strip-tap", for: [.closed, .side])
+        let (faults, stands) = try tapThePlace("strip-tap", place, mark, before)
+        XCTAssertEqual(faults + (stands ? ["the title comes back"] : []), [], "a tap on the thread where the hidden title stood")
+        say("PLACE STRIP TAP DONE")
+    }
+
+    /// Out of sight the title isn't among what VoiceOver would stop on. Back in sight it's there again, once and at its old place.
+    func testAHiddenTitleIsNoStopForVoiceOver() throws {
+        defer { app?.terminate() }
+        let (place, mark, _) = try openWithTheTitleAway("stops", for: [.closed, .side, .upright, .phone], extra: ["-vory-ax-oracle"])
+        let name = title.label
+        func read() -> (title: [CGRect], all: Int) {
+            let all = DuoTestHelpers.voiceOverStops(app)
+            return (all.filter { $0.label == name }.map(\.frame), all.count)
+        }
+        // The walk can be a moment behind the picture.
+        _ = wait(3) { read().title.isEmpty }
+        let away = read()
+        drag(down: false, by: 60)
+        let seen = mark.part(app), back = read()
+        say("PLACE stops | '\(name)' away: \(away.title.count) of \(away.all) stops \(away.title.map(f)) | back: \(share(seen)) of its words, \(back.title.count) of \(back.all) stops \(back.title.map(f))")
+        guard away.all > 0, DuoTestHelpers.TitleMark.stands(seen) == true else { throw nothing("stops: nothing was read, or the title didn't come back into sight") }
+        var faults = away.title.isEmpty ? [] : ["out of sight it is still a stop, at \(away.title.map(f))"]
+        if back.title.count != 1 { faults.append("back in sight it's a stop \(back.title.count) times") }
+        if let now = back.title.first, abs(now.minX - place.minX) > 1 || abs(now.minY - place.minY) > 1 { faults.append("back in sight it's at \(f(now)), it stood at \(f(place))") }
+        XCTAssertEqual(faults, [], "the title among VoiceOver's stops")
+        say("PLACE STOPS DONE")
+    }
+
+    /// In Apple's bar a drag that begins where the hidden title stood. How far the thread goes with it is printed, to be held against a build
+    /// from before something of the app's stood there.
+    func testInTheBarADragFromWhereTheHiddenTitleStood() throws {
+        defer { app?.terminate() }
+        let (place, _, before) = try openWithTheTitleAway("bar-drag", for: [.phone, .upright])
+        let window = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
+        window.withOffset(CGVector(dx: place.midX, dy: place.midY)).press(forDuration: 0.05, thenDragTo: window.withOffset(CGVector(dx: place.midX, dy: place.midY + 60)),
+                                                                          withVelocity: .slow, thenHoldForDuration: 0.5)
+        pause(1)
+        let now = placed()
+        say("PLACE bar-drag after | \(said(now))")
+        // By a message in the middle that's in view before and after.
+        guard let was = before.dropFirst(before.count / 2).first, let same = now.first(where: { $0.n == was.n }) else { throw nothing("bar-drag: no message is in view before and after") }
+        say("PLACE BAR DRAG moved \(Int((same.y - was.y).rounded())) of 60")
+        say("PLACE BAR DRAG DONE")
+    }
+
+    /// The bar with its title out of sight passes the audit: nothing is found on the title, or at its old place but the thread's own messages.
+    func testInTheBarAHiddenTitlePassesTheAudit() throws {
+        defer { app?.terminate() }
+        let (place, _, _) = try openWithTheTitleAway("bar-audit", for: [.phone, .upright])
+        var total = 0, found: [String] = []
+        try app.performAccessibilityAudit { issue in
+            total += 1
+            let frame = issue.element?.frame ?? .zero, id = issue.element?.identifier ?? "", label = issue.element?.label ?? ""
+            let line = "\(issue.auditType) '\(issue.compactDescription)' id '\(id)' label '\(label)' \(self.f(frame))"
+            let its = id == "group.header" || (!frame.isEmpty && place.insetBy(dx: -4, dy: -4).contains(frame) && !label.hasPrefix("Message "))
+            self.say("PLACE bar-audit \(its ? "TITLE" : "other") | \(line)")
+            if its { found.append(line) }
+            return true
+        }
+        guard total > 0 else { throw nothing("bar-audit: the audit found nothing at all, so nothing shows that it looked") }
+        XCTAssertEqual(found, [], "the audit found something where the hidden title stood")
+        say("PLACE BAR AUDIT DONE | \(total) findings, none where the title stood")
     }
 
     // MARK: The mock
