@@ -38,7 +38,7 @@ final class ReopenedChatUITests: XCTestCase {
         app.launchArguments = ["-vory-demo", "-companionPromptShown", "YES", "-restore.openChat", "none", "-launchTab", "bots",
                                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategory\(size)", "-vory-geometry"]
         app.launch()
-        let card = any("bots.card.default")
+        let card = any("bots.row.default")
         guard card.waitForExistence(timeout: 30) else { throw XCTSkip("NOT TESTED: \(size): no card of the bot") }
         pause(1)
         card.tap()
@@ -53,7 +53,7 @@ final class ReopenedChatUITests: XCTestCase {
     /// Opens the chat by its row, which a drag or a few bring into reach. False when it has none. `atOnce` doesn't wait for the chat:
     /// each wait for an element takes a second or more here, and the app has looked at the thread's place for the last time by then.
     private func open(_ chat: Chat, atOnce: Bool = false) -> Bool {
-        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'bots.card')", chat.name)).firstMatch
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'bots.row')", chat.name)).firstMatch
         let height = app.windows.firstMatch.frame.height
         // In the page's middle: clear of a tab bar, under which a row reads as hittable too.
         func reachable() -> Bool { row.exists && row.isHittable && row.frame.midY > height * 0.12 && row.frame.midY < height * 0.82 }

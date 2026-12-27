@@ -494,7 +494,7 @@ final class TitlePillUITests: XCTestCase {
         any("profile.close").tap()
         pause(2)
         // Back to all the bots and in again: the bot's page keeps the title it was opened with, and that is Back's name.
-        let card = any("bots.card.default")
+        let card = any("bots.row.default")
         for _ in 0..<2 where !(card.exists && card.isHittable) { app.buttons["BackButton"].firstMatch.tap(); pause(1.5) }
         guard card.waitForExistence(timeout: 10), card.isHittable else { throw XCTSkip("NOT TESTED: \(part): no way back to the bots") }
         card.tap()
@@ -502,7 +502,7 @@ final class TitlePillUITests: XCTestCase {
               app.navigationBars.staticTexts[longName].firstMatch.waitForExistence(timeout: 5) else {
             throw XCTSkip("NOT TESTED: \(part): the bot's page hasn't the new name, so Back won't either")
         }
-        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Packing list' AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'bots.card')")).firstMatch
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Packing list' AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'bots.row')")).firstMatch
         guard row.waitForExistence(timeout: 15) else { throw XCTSkip("NOT TESTED: \(part): no way back to the chat") }
         pause(1)
         row.tap()

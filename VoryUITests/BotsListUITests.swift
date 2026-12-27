@@ -15,12 +15,8 @@ final class BotsListUITests: XCTestCase {
     private func pause(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
     private func any(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
     private func say(_ words: String) { print("BOTSLIST \(look) \(words)") }
-    private func still(_ name: String) {
-        let a = XCTAttachment(screenshot: app.screenshot())
-        a.name = "botslist-\(look)-\(name)"
-        a.lifetime = .keepAlways
-        add(a)
-    }
+    /// The window's picture, and on the open Duo every screen's too. `app.screenshot()` is black there.
+    private func still(_ name: String) { DuoTestHelpers.capturePicture(self, name: "botslist-\(look)-\(name)", app: app) }
     private func f(_ r: CGRect) -> String { String(format: "%.1f..%.1f x %.1f..%.1f", r.minX, r.maxX, r.minY, r.maxY) }
 
     private func openTheTab(_ part: String, mock: Bool = false, extra: [String] = []) throws {
@@ -54,7 +50,9 @@ final class BotsListUITests: XCTestCase {
     // MARK: Where it stands
 
     /// No row reaches under the open Duo's strip, and the room left and right of them is the same, measured to the search field's edges where
-    /// there's one across the page, else to the free part of the window. The closed Duo is measured in the picture, see below.
+    /// there's one across the page, else to the free part of the window. The closed Duo is measured in the picture, see below. On the open Duo on
+    /// its side the search field begins 20 points in and ends at the strip, so its middle isn't the page's. The rows stand in the page's middle
+    /// there, and are measured to its edges; the search field's middle comes with the two columns.
     func testTheRowsStandInTheMiddleAndOffTheStrip() throws {
         try openTheTab("place")
         defer { app.terminate() }
@@ -74,10 +72,11 @@ final class BotsListUITests: XCTestCase {
             XCTAssertEqual(p.maxX, first.maxX, accuracy: 0.5, "the rows don't end at one place")
         }
         let field = app.searchFields.firstMatch, isAcross = field.exists && field.isHittable && field.frame.width > first.width * 0.6
-        let edges = isAcross ? (left: field.frame.minX, right: field.frame.maxX) : free
+        let byThePage = isAcross && strip?.edge == "trailing" && window.width > window.height
+        let edges = isAcross ? (left: byThePage ? window.minX : field.frame.minX, right: field.frame.maxX) : free
         let left = first.minX - edges.left, right = edges.right - first.maxX
         XCTAssertEqual(left, right, accuracy: 1, "\(left) points at the left of the rows, \(right) at the right, field \(isAcross ? f(field.frame) : "none across the page")")
-        say("PLACE DONE by the \(isAcross ? "search field" : "page") | \(left) left, \(right) right of the rows")
+        say("PLACE DONE by the \(byThePage ? "page beside the strip" : isAcross ? "search field" : "page") | \(left) left, \(right) right of the rows")
     }
 
     /// The closed Duo. iOS runs a list's cells across the whole window there and moves only what's in them, and a row says nothing of its parts. So

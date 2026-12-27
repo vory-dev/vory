@@ -23,7 +23,7 @@ final class BackLabelUITests: XCTestCase {
     private var saysOnlyBack: Bool { Int(window.width) == 669 && window.height > window.width }
 
     private func row(_ name: String) -> XCUIElement {
-        app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'bots.card')", name)).firstMatch
+        app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'bots.row')", name)).firstMatch
     }
 
     /// Between the bar at the top and the tab bar, under which a row reads as hittable too.
@@ -33,8 +33,9 @@ final class BackLabelUITests: XCTestCase {
         if bar.exists, !bar.frame.isEmpty, bar.frame.minY > frame.midY { bottom = bar.frame.minY }
         func there() -> Bool { e.exists && e.isHittable && e.frame.minY > frame.minY + 100 && e.frame.maxY < bottom }
         _ = e.waitForExistence(timeout: 10)
-        for _ in 0..<12 where !there() {
-            let up = !e.exists || e.frame.midY > frame.midY
+        // A row far from the screen isn't in the tree, below or above: down the list first, then back up.
+        for turn in 0..<18 where !there() {
+            let up = e.exists ? e.frame.midY > frame.midY : turn < 6
             app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: up ? 0.7 : 0.4))
                 .press(forDuration: 0.05, thenDragTo: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: up ? 0.4 : 0.7)),
                        withVelocity: .slow, thenHoldForDuration: 0.3)
@@ -43,9 +44,9 @@ final class BackLabelUITests: XCTestCase {
         return there()
     }
 
-    /// Opens a page by its row and holds Back's name to `name`. False when the page has no Back of Apple's.
-    private func open(_ page: String, _ e: XCUIElement, back name: String, onlyPrinted: Bool = false) -> Bool {
-        guard reach(e) else { XCTFail("NOT TESTED: \(page): no row in reach"); return false }
+    /// Opens a page by its row, or by a button `inTheBar`, and holds Back's name to `name`. False when the page has no Back of Apple's.
+    private func open(_ page: String, _ e: XCUIElement, back name: String, onlyPrinted: Bool = false, inTheBar: Bool = false) -> Bool {
+        guard inTheBar ? e.waitForExistence(timeout: 5) && e.isHittable : reach(e) else { XCTFail("NOT TESTED: \(page): no row in reach"); return false }
         pause(1.5)
         say("TAP \(page) at \(now)")
         e.tap()
@@ -86,10 +87,23 @@ final class BackLabelUITests: XCTestCase {
             }
         }
         // A wide iPad's bar has room for the words: there the width is only printed.
-        if !isDuo, window.width < 600 { XCTAssertLessThanOrEqual(f.width, 60, "\(page): Back isn't the arrow alone") }
+        if !onlyPrinted, !isDuo, window.width < 600 { XCTAssertLessThanOrEqual(f.width, 60, "\(page): Back isn't the arrow alone") }
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         shot.name = "backlabel-\(page)"; shot.lifetime = .keepAlways; add(shot)
         opened.append(page)
+        return true
+    }
+
+    /// The page of the bot Sprout. `besideBots`: it's the only page beside the list of bots, so a Back there is a fault.
+    private func openTheBotsPage(_ page: String, _ besideBots: Bool) -> Bool {
+        guard besideBots else { return open(page, any("bots.row.default"), back: "Bots") }
+        guard reach(any("bots.row.default")) else { XCTFail("NOT TESTED: \(page): no row in reach"); return false }
+        any("bots.row.default").tap()
+        guard app.staticTexts["Profile"].firstMatch.waitForExistence(timeout: 10) else { XCTFail("NOT TESTED: \(page): the bot's page didn't open"); return false }
+        pause(2)
+        let back = app.appBack(ids: ["BackButton"], timeout: 1)
+        say("BACK \(page): \(back.map { "'\($0.label)'" } ?? "none, beside the list of bots")")
+        XCTAssertNil(back, "\(page): the only page beside the list has a Back")
         return true
     }
 
@@ -157,30 +171,39 @@ final class BackLabelUITests: XCTestCase {
         if !wide {
             for (page, name) in [("bot-chat", "Bot Chat"), ("packing", "Packing list for the lake weekend"), ("nas", "Why is the NAS slow tonight")]
             where open(page, row(name), back: "Chats") {
-                if page == "bot-chat" { try audit(page) }
+                if page == "bot-chat" {
+                    try audit(page)
+                    // The bot's page over its Bot Chat, by the bar's button or by More: its Back is only printed.
+                    let button = any("chat.botPage"), inMore = app.buttons["Bot page"].firstMatch
+                    if !button.exists { any("chat.more").tap(); pause(1) }
+                    if open("page-over-bot-chat", button.exists ? button : inMore, back: "", onlyPrinted: true, inTheBar: true) { leave("page-over-bot-chat") }
+                }
                 leave(page)
             }
         }
-        if show("bots", "Bots"), open("bots-page", any("bots.card.default"), back: "Bots") {
+        // On the open Duo the bot's page stands beside the list of bots, or under it: the only page there has no Back.
+        let besideBots = isDuo && wide
+        if show("bots", "Bots"), openTheBotsPage("bots-page", besideBots) {
             try audit("bots-page")
             // Twice: at the second opening everything that a first one sets on the bot's page is there already.
             for page in ["chat-over-bots-page", "chat-over-bots-page-again"] {
                 _ = open(page, row("Packing list for the lake weekend"), back: "Sprout")
                 leave(page)
             }
-            leave("bots-page")
+            if !besideBots { leave("bots-page") }
         }
         if show("settings", "More"), open("gateways", any("more.row.gateways"), back: "More") { leave("gateways") }
         // Home has no title of its own, so Back has none to name.
         if show("dashboard", "Home"), open("home-settings", app.buttons["Settings"].firstMatch, back: "Back") { leave("home-settings") }
         say("DONE, \(opened.count) pages with a Back: \(opened.joined(separator: ", "))")
-        let wanted = wide ? ["bots-page", "gateways", "home-settings"]
+        let wanted = besideBots ? ["chat-over-bots-page", "chat-over-bots-page-again", "gateways", "home-settings"]
+            : wide ? ["bots-page", "gateways", "home-settings"]
             : ["bot-chat", "packing", "nas", "bots-page", "chat-over-bots-page", "chat-over-bots-page-again", "gateways", "home-settings"]
         XCTAssertEqual(wanted.filter { !opened.contains($0) }, [], "NOT TESTED: pages without a Back of Apple's")
         guard isDuo, wide, window.height > window.width else { return }
         // Open upright, with the chat's own long name first beside Back.
         try launch("light", extra: ["-chatHeaderShowsTitle", "YES"])
-        let beside = show("bots", "Bots") && open("bots-page-again", any("bots.card.default"), back: "Bots", onlyPrinted: true)
+        let beside = show("bots", "Bots") && openTheBotsPage("bots-page-again", true)
             && open("chat-beside-a-long-name", row("Packing list for the lake weekend"), back: "Sprout", onlyPrinted: true)
         say("LONG NAME \(beside ? "DONE" : "NOT TESTED")")
     }
