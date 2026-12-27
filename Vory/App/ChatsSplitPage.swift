@@ -157,7 +157,7 @@ struct ChatsSplitPage: View {
             // chat's Back, instead of the list. The open chat is `AppModel.chatPath`, the draft
             // `ComposerDrafts` and the cursor and scroll place `ChatViewMemory`, so the switch
             // between the two roots loses nothing the person had.
-            NavigationStack(path: chatPath("stack")) {
+            FoldedStack(path: chatPath("stack"), tab: .chats, folded: splitMade) {
                 ChatListView(inModelStack: true)
                     // The bar starts coming back the instant a pop begins (the path empties at
                     // the start of the transition), reported for the list and the bar.

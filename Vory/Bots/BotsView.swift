@@ -34,6 +34,8 @@ struct BotsView: View {
     @Environment(\.chatsSplit) private var split
     /// The columns where the list and its pages are two (`BotsSplit`).
     @State private var columns = NavigationSplitViewVisibility.doubleColumn
+    /// They have been there, so the one-column stack comes out of a fold.
+    @State private var hadTwo = false
     /// By the model and not by the environment, since it's asked after a wait too.
     private var inTwo: Bool { model.isDuo && model.chatsSplit }
     /// Answers to a pull that have come.
@@ -118,9 +120,9 @@ struct BotsView: View {
     @ViewBuilder private var page: some View {
         #if os(iOS)
         if model.isDuo, split {
-            BotsSplit(path: stack, columns: $columns) { stackContent(inColumn: true) }
+            BotsSplit(path: stack, columns: $columns) { stackContent(inColumn: true) }.onAppear { hadTwo = true }
         } else {
-            DuoTabNavigationStack(tab: .bots, path: $path) { stackContent() }
+            DuoTabNavigationStack(tab: .bots, path: $path, folded: hadTwo) { stackContent() }
         }
         #else
         DuoTabNavigationStack(tab: .bots, path: $path) { stackContent() }

@@ -496,13 +496,15 @@ struct DuoTabNavigationStack<Content: View>: View {
     var tab: AppModel.AppTab
     /// The path of a page that pushes on it itself (Bots), everywhere but on the Duo.
     var path: Binding<NavigationPath>? = nil
+    /// The tab had two columns before this stack (Bots, `FoldedStack`).
+    var folded = false
     @ViewBuilder var content: () -> Content
     @State private var ownPath = NavigationPath()
 
     var body: some View {
         #if os(iOS)
         if model.isDuo {
-            NavigationStack(path: DuoState.shared.pathBinding(for: tab)) {
+            FoldedStack(path: DuoState.shared.pathBinding(for: tab), tab: tab, folded: folded) {
                 content()
                     // A bot's page, over a card on the Bots tab or over its Bot Chat in any tab. Chats has it on its own stacks.
                     .navigationDestination(for: BotsView.BotRoute.self) { r in BotDetailView(profile: r.bot, runtime: r.gateway.runtime).pushedPage() }
