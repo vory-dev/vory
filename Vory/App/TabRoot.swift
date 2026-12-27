@@ -1,6 +1,7 @@
 #if os(iOS)
 import SwiftUI
 import UIKit
+import VoryCore
 
 /// Marks a tab's root page: on screen means the tab is at its root. Chats reports through its
 /// navigation path instead (a pushed chat keeps the list alive underneath). A tap on the tab
@@ -119,12 +120,20 @@ extension AppModel {
 extension AppModel.AppTab {
     /// The number on the tab in Apple's tab bar: Chats counts waiting cards; Settings counts the reasons listed at the top of
     /// its page (#824), as Vory's own tab bar does.
-    func badgeCount(chatsWaiting: Int, settingsReasons: [SettingsAttention.Reason]) -> Int {
+    func badgeCount(chatsWaiting: Int, botsWaiting: Int = 0, settingsReasons: [SettingsAttention.Reason]) -> Int {
         switch self {
         case .chats: return chatsWaiting
+        case .bots: return botsWaiting
         case .settings: return settingsReasons.count
         default: return 0
         }
+    }
+
+    /// The same in a bar with these `tabs`. A Bot Chat that waits counts on Bots, whose row says so, and on Chats where the bar has no Bots.
+    @MainActor func badgeCount(of runtime: GatewayRuntime?, in tabs: [Self], settingsReasons: [SettingsAttention.Reason]) -> Int {
+        let kept = tabs.contains(.bots) ? runtime?.botsKept : nil
+        let chats = runtime?.chatsWaiting.count(where: { kept?.hasRow(for: $0) != true }) ?? 0
+        return badgeCount(chatsWaiting: chats, botsWaiting: kept?.waiting ?? 0, settingsReasons: settingsReasons)
     }
 }
 #endif

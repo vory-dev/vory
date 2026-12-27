@@ -88,6 +88,13 @@ public final class BotsKept {
         return chats.needsYou(bot) ? .needsYou : chats.isWorking(bot) ? .working : .rest
     }
 
+    /// How many bots' rows say "Needs you", for the number on the Bots tab.
+    public var waiting: Int { bots.count(where: { doing($0.name) == .needsYou }) }
+    /// Whether a bot's row speaks for `chat`. Not for a former Bot Chat's, nor where its bot isn't known yet or isn't in the list.
+    public func hasRow(for chat: ChatSession) -> Bool {
+        bots.contains { $0.name == chat.knownBot && runtime?.botChats.ids(of: $0.name).contains(chat.storedID) == true }
+    }
+
     /// Not another chat's, once this one was replaced.
     private func saidHere(_ bot: String) -> Mine? { mine[bot].flatMap { runtime?.botChats.ids(of: bot).contains($0.chat) == true ? $0 : nil } }
 

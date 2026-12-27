@@ -833,7 +833,7 @@ struct DuoTabView<Content: View>: View {
     }
 
     private func badgeCount(for tab: AppModel.AppTab) -> Int {
-        tab.badgeCount(chatsWaiting: model.runtime?.chatsWaiting.count ?? 0, settingsReasons: SettingsAttention.reasons(for: model))
+        tab.badgeCount(of: model.runtime, in: tabs, settingsReasons: SettingsAttention.reasons(for: model))
     }
 }
 

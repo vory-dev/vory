@@ -54,12 +54,14 @@ final class BotsListUITests: XCTestCase {
     // MARK: Where it stands
 
     /// No row reaches under the open Duo's strip, and the room left and right of them is the same, measured to the search field's edges where
-    /// there's one across the page, else to the free part of the window.
+    /// there's one across the page, else to the free part of the window. The closed Duo is measured in the picture, see below.
     func testTheRowsStandInTheMiddleAndOffTheStrip() throws {
         try openTheTab("place")
         defer { app.terminate() }
         still("place")
-        let window = app.windows.firstMatch.frame, strip = app.sideStrip()
+        let window = app.windows.firstMatch.frame
+        if window.width < 500, window.height < window.width * 1.6 { return try expectTheRowsDrawnOffTheStrip(window) }
+        let strip = app.sideStrip()
         let places = cells.allElementsBoundByIndex.filter { $0.exists && $0.frame.height > 0 }.map(\.frame)
         guard let first = places.first else { throw XCTSkip("NOT TESTED: place: no cell with a row in it") }
         var free = (left: window.minX, right: window.maxX)
@@ -76,6 +78,55 @@ final class BotsListUITests: XCTestCase {
         let left = first.minX - edges.left, right = edges.right - first.maxX
         XCTAssertEqual(left, right, accuracy: 1, "\(left) points at the left of the rows, \(right) at the right, field \(isAcross ? f(field.frame) : "none across the page")")
         say("PLACE DONE by the \(isAcross ? "search field" : "page") | \(left) left, \(right) right of the rows")
+    }
+
+    /// The closed Duo. iOS runs a list's cells across the whole window there and moves only what's in them, and a row says nothing of its parts. So
+    /// the picture is measured: what's drawn of a row ends before the strip, no later than the search field, and at one place in every row.
+    private func expectTheRowsDrawnOffTheStrip(_ window: CGRect) throws {
+        guard let strip = app.sideStrip(), strip.edge == "trailing" else { return XCTFail("the closed Duo, and no strip at its trailing edge") }
+        let field = app.searchFields.firstMatch
+        guard field.exists, field.frame.width > 200 else { return XCTFail("the closed Duo, and no search field across the page") }
+        // The strip's glass begins two points before its buttons.
+        let limit = field.frame.maxX, reach = strip.frame.minX - 4
+        guard limit < reach else { return XCTFail("the search field ends at \(limit), and the picture is read up to \(reach)") }
+        let all = seen.map { (id: $0.identifier, frame: $0.frame, hasTime: $0.label.range(of: "\\d{4} at \\d", options: .regularExpression) != nil) }
+        let picture = try XCTUnwrap(app.screenshot().image.cgImage, "no picture of the screen")
+        var ends: [CGFloat] = [], times: [CGFloat] = []
+        for row in all {
+            let whole = CGRect(x: window.minX + 2, y: row.frame.minY, width: reach - window.minX - 2, height: row.frame.height)
+            guard let end = lastDrawn(in: whole, of: picture, window) else { return XCTFail("nothing is drawn of \(row.id) in \(f(whole))") }
+            ends.append(end)
+            guard row.hasTime else { continue }
+            // The upper line, right of the page's middle: a time stands at its end.
+            let line = CGRect(x: window.midX, y: row.frame.minY + 9, width: reach - window.midX, height: 22)
+            guard let time = lastDrawn(in: line, of: picture, window) else { return XCTFail("no time is drawn of \(row.id) in \(f(line))") }
+            times.append(time)
+        }
+        say("PLACE drawn \(all.count) rows up to \(ends), \(times.count) times up to \(times), field \(f(field.frame)) strip \(strip.edge) \(f(strip.frame)) read to \(reach)")
+        XCTAssertFalse(ends.isEmpty, "no row was measured")
+        XCTAssertFalse(times.isEmpty, "no time was measured")
+        for end in ends + times { XCTAssertLessThanOrEqual(end, limit + 0.5, "a row is drawn past the search field's edge, towards the strip") }
+        XCTAssertLessThanOrEqual((ends.max() ?? 0) - (ends.min() ?? 0), 1, "the rows aren't drawn up to one place: \(ends)")
+        XCTAssertLessThanOrEqual((times.max() ?? 0) - (times.min() ?? 0), 1.5, "the times don't end at one place: \(times)")
+        say("PLACE DONE by the picture | \(ends.count) rows, \(times.count) times")
+    }
+
+    /// Where the last thing drawn in `part` ends, in the window's points; nil where all of it is like its first pixel.
+    private func lastDrawn(in part: CGRect, of picture: CGImage, _ window: CGRect) -> CGFloat? {
+        let scale = CGFloat(picture.width) / window.width
+        let pixels = CGRect(x: part.minX * scale, y: part.minY * scale, width: part.width * scale, height: part.height * scale).integral
+        guard let cut = picture.cropping(to: pixels) else { return nil }
+        let width = cut.width, height = cut.height
+        var gray = [UInt8](repeating: 0, count: width * height)
+        let isDrawn = gray.withUnsafeMutableBytes { bytes in
+            guard let context = CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+                                          space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            context.draw(cut, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard isDrawn, let ground = gray.first else { return nil }
+        let last = (0..<width).last { x in (0..<height).contains { y in abs(Int(gray[y * width + x]) - Int(ground)) > 12 } }
+        return last.map { (pixels.minX + CGFloat($0) + 1) / scale }
     }
 
     /// At the usual size every row with words is as tall as the next one, whether they take one line or more: two groups of the mock's.
@@ -392,6 +443,19 @@ final class BotsListUITests: XCTestCase {
         say("BELOW DONE")
     }
 
+    /// The numbers on the tabs Chats and Bots, as VoiceOver reads them ("1 item"); 0 where there's none. Nil: one of the tabs isn't there.
+    private func numbers(_ part: String) -> [Int]? {
+        var all: [Int] = []
+        for (id, title) in [("chats", "Chats"), ("bots", "Bots")] {
+            guard let tab = app.appTab(id, title: title, timeout: 5) else { say("NUMBERS \(part) | no tab \(title)"); return nil }
+            let value = tab.value as? String ?? "", label = tab.label
+            let read = [value, label].lazy.map { $0.split { !$0.isNumber }.compactMap { Int($0) } }.first { !$0.isEmpty } ?? []
+            say("NUMBERS \(part) | \(title): value '\(value)', label '\(label)'")
+            all.append(read.first ?? 0)
+        }
+        return all
+    }
+
     /// The row while the bot works, while it waits for an answer, and after both. The approval is the mock's own and asks for nothing real; it's
     /// settled at the mock, so nobody approves anything here.
     func testTheRowSaysWorkingAndNeedsYou() throws {
@@ -405,6 +469,7 @@ final class BotsListUITests: XCTestCase {
         try backToTheList("state")
         XCTAssertTrue(wait(5) { work.label.contains(", working,") }, "a reply runs, and the row says: \(work.label)")
         say("STATE working | \(work.label)")
+        let atWork = numbers("working")
         still("state-working")
 
         guard try read("/mock/approval?session=\(Self.botChat)&id=\(card)&command=echo+made-up")?["id"] as? String == card else {
@@ -412,11 +477,16 @@ final class BotsListUITests: XCTestCase {
         }
         let asks = wait(10) { work.label.contains(", needs you,") }
         say("STATE asked | \(work.label)")
+        let asked = numbers("asked")
         still("state-needs-you")
         let settled = try read("/mock/settle?id=\(card)")?["told"] as? String
         XCTAssertTrue(asks, "an approval waits, and the row said nothing of it in 10 s")
         guard let settled else { throw XCTSkip("NOT TESTED: state: the mock didn't settle its approval") }
         XCTAssertTrue(wait(10) { !work.label.contains("needs you") }, "the approval is over (\(settled)), and the row says: \(work.label)")
+        guard let atWork, let asked else { throw XCTSkip("NOT TESTED: state: the bar has no Chats or no Bots") }
+        XCTAssertEqual(atWork, [0, 0], "nobody waits, and the numbers on Chats and Bots say so")
+        XCTAssertEqual(asked, [0, 1], "the bot waits in its Bot Chat, and the numbers on Chats and Bots say so")
+        XCTAssertTrue(wait(5) { numbers("settled") == [0, 0] }, "the approval is over, and a tab still has a number")
 
         XCTAssertTrue(wait(75) { !work.label.contains(", working,") }, "the reply should be over, and the row says: \(work.label)")
         XCTAssertTrue(wait(5) { work.label.contains("Step 1.") }, "the row doesn't have the reply's words: \(work.label)")
