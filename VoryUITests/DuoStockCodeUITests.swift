@@ -653,8 +653,21 @@ final class DuoStockCodeUITests: XCTestCase {
                 return (winFrame.minX, maxX)
             }
         }()
-        // The Duo's title pill counts too (the standard iPhone's morph bar title is separate), and anything inside its frame.
+        // The Duo's title pill counts too (the standard iPhone's morph bar title is separate), with what belongs to it: its own children in the
+        // tree, and the words it says. The thread runs up behind it, so a message's line inside its frame isn't the pill's. What has no words
+        // there can't be told and counts.
+        // The audit gives a fault in the pill's own words no place, if it sees one at all: words too pale come without a place, a line that
+        // doesn't grow doesn't come. Neither is judged here.
         let pillFrame: CGRect? = pose != .phone && pill.exists ? pill.frame : nil
+        let pillWords = ", " + (pillFrame == nil ? "" : String(pill.label.dropFirst("Chat info: ".count))) + ","
+        var pillNodes: [(node: any XCUIElementSnapshot, keyboard: Bool)] = []
+        if pillFrame != nil, let own = try? pill.snapshot() { walk(own, inKeyboard: false, into: &pillNodes) }
+        let pillParts = pillNodes.dropFirst().map { (label: $0.node.label, frame: $0.node.frame) }
+        print("DUOSTOCK_CODE AUDIT-PILL \(deviceTag)-\(look)\(sizeTag) | \(pillFrame.map { formatRect($0) } ?? "-") says '\(pillWords)', \(pillParts.count) children")
+        func isOfThePill(_ label: String, _ f: CGRect) -> Bool {
+            guard let pillFrame, pillFrame.insetBy(dx: -2, dy: -2).contains(f) else { return false }
+            return label.isEmpty || pillWords.contains(", " + label + ",") || pillParts.contains { $0.label == label && nearFrame(f, $0.frame) }
+        }
         let addedIDs = Set(["BackButton", "chat.back", "chat.context", "chat.more", "debug.liveactivity.count"])
             .union(pose == .phone ? [] : ["chat.titlePill"])
         let buttonTypes: Set<XCUIElement.ElementType> = [.button, .menuButton, .popUpButton]
@@ -673,7 +686,7 @@ final class DuoStockCodeUITests: XCTestCase {
                 if let bf = backFrame, nearFrame(f, bf) || (isButton && bf.insetBy(dx: -2, dy: -2).contains(f)) { return true }
                 if let cf = contextFrame, nearFrame(f, cf) || (isButton && cf.insetBy(dx: -2, dy: -2).contains(f)) { return true }
                 if let mf = moreFrame, nearFrame(f, mf) || (isButton && mf.insetBy(dx: -2, dy: -2).contains(f)) { return true }
-                if let pf = pillFrame, nearFrame(f, pf) || pf.insetBy(dx: -2, dy: -2).contains(f) { return true }
+                if let pf = pillFrame, nearFrame(f, pf) || isOfThePill(label, f) { return true }
             }
             return false
         }

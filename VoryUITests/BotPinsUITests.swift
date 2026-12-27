@@ -250,9 +250,11 @@ final class BotPinsUITests: XCTestCase {
         // The list can move by some points for the audit, so the boxes count that stand after it.
         let after = boxes("AUDIT after")
         // Contrast: a reading. The names are black on white in the picture; that the audit means the face's color isn't shown.
-        let byDesign: Set<String> = ["contrast | Gizmo", "contrast | Weekend projects", "contrast | Quill",
+        var byDesign: Set<String> = ["contrast | Gizmo", "contrast | Weekend projects", "contrast | Quill",
                                      "grows partly | Gizmo", "grows partly | Weekend projects", "grows partly | Quill", "grows partly | Sprout",
                                      "clipped | Weekend projects"]
+        // On the Duo it says the same of Sprout's face.
+        if [466, 669, 951].contains(Int(app.windows.firstMatch.frame.width)) { byDesign.insert("contrast | Sprout") }
         let known: Set<String> = ["clipped | Search bots", "grows partly | Bots"]
         var seen: Set<String> = [], red: [String] = []
         for issue in issues {
