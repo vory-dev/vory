@@ -379,6 +379,153 @@ import Testing
         }
     }
 
+    // MARK: The gateway's word that groups moved
+
+    /// What the gateway has of its groups, and when it was asked.
+    @MainActor private final class Listing {
+        var rooms: [Room] = [], fails = false
+        private(set) var asked: [ContinuousClock.Instant] = []
+        func list() async throws -> [Room] {
+            asked.append(.now)
+            let now = rooms
+            try await Task.sleep(for: .milliseconds(20))
+            if fails { throw RPCError(code: 5000, message: "It failed") }
+            return now
+        }
+        func forget() { asked = [] }
+        /// The shortest time between two reads.
+        var apart: Duration? { zip(asked, asked.dropFirst()).map { $0.duration(to: $1) }.min() }
+    }
+
+    /// A list that follows, and has heard one word already. Nothing of that one is left.
+    private func follow(_ p: TwoBots, _ listing: Listing, apart: Duration = .milliseconds(100), while isWanted: @escaping @MainActor () -> Bool = { true }) async throws -> Task<Void, Never> {
+        let kept = p.rt.botsKept
+        kept.attach(p.rt)
+        let task = Task { await kept.followGroups(apart: apart, while: { isWanted() }) { try await listing.list() } }
+        for _ in 0..<200 where listing.asked.isEmpty {
+            p.rt.groupsMoved += 1
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(!listing.asked.isEmpty, "NOT TESTED: no word was heard in 4 s")
+        try await Task.sleep(for: apart * 3 + .milliseconds(200))
+        listing.forget()
+        return task
+    }
+
+    /// With the ids of the groups or without. A type nobody knows says nothing.
+    @Test func theGatewaysWordCounts() throws {
+        let p = try TwoBots()
+        for (type, payload) in [("groups.changed", ["room_ids": ["r1"], "broadcast_id": "e:1"]), ("groups.changed", [:]), ("platforms.changed", [:])] as [(String, JSONValue)] {
+            p.rt.handle(batch: [GatewayEvent(type: type, sessionID: "", payload: payload)])
+        }
+        #expect(p.rt.groupsMoved == 2)
+    }
+
+    /// Away nothing is read. Back again the groups are, once, also when no word came meanwhile.
+    @Test(arguments: [false, true]) func theWayBackReadsTheGroups(aWordCame: Bool) async throws {
+        let p = try TwoBots(), listing = Listing()
+        let task = try await follow(p, listing) { !p.rt.isAway }
+        defer { task.cancel() }
+        p.rt.isAway = true
+        if aWordCame { p.rt.groupsMoved += 1 }
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(listing.asked.isEmpty, "read while away")
+        listing.rooms = [room("r1", seq: 9)]
+        p.rt.isAway = false
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(listing.asked.count == 1, "reads after the return: \(listing.asked.count)")
+        #expect(p.rt.botsKept.groups?.first?.latestSeq == 9, "shown: \(p.rt.botsKept.groups?.first?.latestSeq ?? -1)")
+    }
+
+    /// What changed while the connection was gone wasn't heard. A first connection has missed nothing.
+    @Test func aConnectionThatDropsCountsOnce() async throws {
+        let lines = LostAnswerTests.Lines(), p = try TwoBots(lines: lines)
+        await p.rt.socket.connect()
+        await p.until { p.rt.socketState.isOpen }
+        try #require(p.rt.socketState.isOpen, "NOT TESTED: never connected")
+        #expect(p.rt.groupsMoved == 0)
+        try #require(lines.all.last).close()
+        await p.until { lines.all.count > 1 && p.rt.socketState.isOpen }
+        try #require(lines.all.count > 1, "NOT TESTED: no second connection")
+        #expect(p.rt.groupsMoved == 1)
+        await p.rt.socket.disconnect()
+    }
+
+    /// A busy group: twenty words in a second. The reads keep their distance, and what's shown in the end is what the gateway had after the last.
+    @Test func manyWordsFewReads() async throws {
+        let p = try TwoBots(), listing = Listing()
+        let task = try await follow(p, listing, apart: .milliseconds(300))
+        defer { task.cancel() }
+        for seq in 1...20 {
+            listing.rooms = [room("r1", seq: seq)]
+            p.rt.groupsMoved += 1
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        for _ in 0..<300 where p.rt.botsKept.groups?.first?.latestSeq != 20 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(p.rt.botsKept.groups?.first?.latestSeq == 20, "the last word was lost; shown: \(p.rt.botsKept.groups?.first?.latestSeq ?? -1)")
+        let apart = try #require(listing.apart, "NOT TESTED: \(listing.asked.count) reads")
+        #expect(apart >= .milliseconds(300), "\(listing.asked.count) reads, two of them \(apart) apart")
+    }
+
+    /// Two reads overlap: the one that began last counts, whichever is answered first. The earlier one brings no deleted group back and
+    /// takes no new one away. Whether the driver runs is known from it alone.
+    @Test(arguments: [false, true]) func theReadThatBeganLastCounts(isAnsweredFirst: Bool) throws {
+        let p = try TwoBots(), kept = p.rt.botsKept, earlier = kept.ask(), later = kept.ask()
+        if isAnsweredFirst { kept.take(groups: [room("r1"), room("new")], driver: nil, asked: later) }
+        kept.take(groups: [room("r1"), room("deleted")], driver: false, asked: earlier)
+        if !isAnsweredFirst { kept.take(groups: [room("r1"), room("new")], driver: kept.driver, asked: later) }
+        #expect(kept.groups?.map(\.roomId) == ["r1", "new"], "shown: \(kept.groups?.map(\.roomId) ?? [])")
+        #expect(kept.driver == false)
+    }
+
+    /// Its answer is from before the deletion. The next read counts again.
+    @Test func aReadThatWasOutAsAGroupIsDeletedHere() throws {
+        let p = try TwoBots(), kept = p.rt.botsKept
+        kept.take(groups: [room("r1"), room("r2")], driver: true, asked: kept.ask())
+        let out = kept.ask()
+        kept.remove(room("r2"))
+        kept.take(groups: [room("r1"), room("r2")], driver: true, asked: out)
+        #expect(kept.groups?.map(\.roomId) == ["r1"], "shown: \(kept.groups?.map(\.roomId) ?? [])")
+        kept.take(groups: [room("r3")], driver: true, asked: kept.ask())
+        #expect(kept.groups?.map(\.roomId) == ["r3"])
+    }
+
+    /// It changes nothing and isn't tried again by itself. The next word asks.
+    @Test func aFailedReadWaitsForTheNextWord() async throws {
+        let p = try TwoBots(), listing = Listing()
+        listing.rooms = [room("r1", seq: 7)]
+        let task = try await follow(p, listing)
+        defer { task.cancel() }
+        (listing.fails, listing.rooms) = (true, [])
+        p.rt.groupsMoved += 1
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(listing.asked.count == 1, "reads: \(listing.asked.count)")
+        #expect(p.rt.botsKept.groups?.map(\.roomId) == ["r1"])
+        listing.fails = false
+        p.rt.groupsMoved += 1
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(listing.asked.count == 2 && p.rt.botsKept.groups?.isEmpty == true, "reads: \(listing.asked.count)")
+    }
+
+    /// The list isn't what the person sees. Nor is anything read for a word that a visit's own read has heard.
+    @Test func noReadForAWordThatNobodyNeeds() async throws {
+        let p = try TwoBots(), listing = Listing(), kept = p.rt.botsKept, front = Way()
+        let task = try await follow(p, listing) { front.isUp }
+        defer { task.cancel() }
+        front.isUp = false
+        p.rt.groupsMoved += 1
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(listing.asked.isEmpty, "read behind another page")
+        front.isUp = true
+        p.rt.groupsMoved += 1
+        kept.take(groups: [room("r1")], driver: nil, asked: kept.ask())
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(listing.asked.isEmpty, "read a second time")
+        p.rt.groupsMoved += 1
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(listing.asked.count == 1, "NOT TESTED: it had stopped listening; reads: \(listing.asked.count)")
+    }
+
     /// The rounds of the list bring the same answer again and again. It's written once, and once more after the chats' copies were cleared.
     @Test func theSameAnswerIsWrittenOnce() async throws {
         try await inOwnRoot {

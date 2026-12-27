@@ -81,6 +81,9 @@ public final class GatewayRuntime {
     private let log = Logger(subsystem: "Vory", category: "runtime")
 
     public var socketState: SocketState = .idle
+    /// Goes up when groups may have moved: with each word of the gateway, and as words can have been missed. Whoever shows groups reads them
+    /// again when it's another number than their last read began with (`BotsKept.followGroups`).
+    public internal(set) var groupsMoved = 0
     /// The app is out of sight (the phone's app in the background): streaming replies gather
     /// their text without being redrawn, and are drawn once when it comes back.
     public var isAway = false {
@@ -99,6 +102,7 @@ public final class GatewayRuntime {
             awaySince = nil
             // Suspension can miss sessions.changed even without a socket-state change.
             botChats.noteChange()
+            groupsMoved += 1
             owedListRefresh = true
             // The chats' views catch up once, when the app says (`scheduleCatchUp`); they stay
             // held until then, so a live change meanwhile does not have them catch up early.
@@ -248,7 +252,7 @@ public final class GatewayRuntime {
                 self.socketState = s
                 if !wasOpen, s.isOpen { self.rememberAddress() }
                 // What changes from here on isn't heard, and what this connection said is over.
-                if wasOpen, !s.isOpen { self.botChats.noteDropped() }
+                if wasOpen, !s.isOpen { self.botChats.noteDropped(); self.groupsMoved += 1 }
                 // The chats lost their live attach with it: each waits for the socket (#641).
                 if wasOpen, !s.isOpen { for chat in self.registry.all { chat.socketWent() } }
                 // The status widget shows whether the gateway is reachable: tell it on every flip.
@@ -1174,6 +1178,8 @@ public final class GatewayRuntime {
             projects.requestTree()
             projects.requestRefresh()
             projects.requestOthersAgain()
+        case "groups.changed":
+            groupsMoved += 1
         case "cron.changed":
             NotificationCenter.default.post(name: .hermesCronChanged, object: nil)
         default:

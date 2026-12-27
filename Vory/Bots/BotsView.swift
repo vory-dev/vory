@@ -285,11 +285,12 @@ struct BotsView: View {
         #endif
         await rt.loadProfiles()
         var answered = false
+        let asked = rt.botsKept.ask()
         await Self.read(canRename: { await BotRename.supported(on: rt.api) }, call: { try await rt.rpc($0, $1) }, inUse: { model.runtime === rt }) { part in
             switch part {
             case .canRename(let can): renameSupported = can
             case .groups(let rooms, let driver):
-                rt.botsKept.take(groups: rooms, driver: driver)
+                rt.botsKept.take(groups: rooms, driver: driver, asked: asked)
                 answered = true
             case .error(let words): error = words
             }

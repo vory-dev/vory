@@ -1,7 +1,7 @@
 import XCTest
 
 /// The Bots tab's list on the iPhone, the iPad and the Duo: where its rows stand, how tall they are, what a tap opens, and a group's row with
-/// its menu (#725). Two tests send to the mock; the others send nothing.
+/// its menu (#725). Three tests send to the mock; the others send nothing.
 ///
 /// Place, fold, audit and tap run in the demo, whose Hermes is new enough for a Bot Chat. The others need the mock (HERMES_E2E_URL / TOKEN / BUNDLE,
 /// r10 or newer: a log that begins where it's asked to). HERMES_E2E_LOOK: light (default) or dark.
@@ -492,6 +492,99 @@ final class BotsListUITests: XCTestCase {
             if answer == "Cancel" { XCTAssertTrue(plans.waitForExistence(timeout: 5), "Cancel deletes the group") }
         }
         XCTAssertTrue(plans.waitForNonExistence(timeout: 8), "a deleted group stays in the list")
+        // The list hears of it from the gateway too, and a pull asks once more: it stays away.
+        let list = app.descendants(matching: .any)["bots.list"].firstMatch
+        pause(2)
+        XCTAssertFalse(plans.exists, "a deleted group came back by itself")
+        list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).press(forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)))
+        pause(3)
+        still("group-gone")
+        XCTAssertFalse(plans.exists, "a deleted group came back with the next list")
         say("GROUP DONE")
+    }
+
+    /// The rows' ids from top to bottom, as far as they're in view.
+    private func ids() -> [String] { rows.allElementsBoundByIndex.filter(\.exists).map { ($0.identifier, $0.frame.minY) }.sorted { $0.1 < $1.1 }.map(\.0) }
+    /// Those that were there before stand as they stood. Gives the new ones, with their places.
+    private func newOnes(since before: [String], _ part: String) -> [(id: String, place: Int)] {
+        let now = ids()
+        XCTAssertEqual(now.filter(before.contains), before.filter(now.contains), "\(part): a row moved while the list is in front")
+        return now.enumerated().filter { !before.contains($0.element) }.map { ($0.element, $0.offset) }
+    }
+
+    /// The list hears of its groups while it's in front: new words, a new group, one that another device deletes, and several at once. Nobody pulls and
+    /// no page is left meanwhile. Needs a mock that says so (r11d or newer), and stands alone in its list: it leaves ten groups there. How often the list
+    /// was read is in the mock's log.
+    func testTheListHearsItsGroups() throws {
+        DuoTestHelpers.declineNotificationsAtATouch(in: self)
+        try makeGroup("Shelf plans", events: 3)
+        try makeGroup("Lake trip", events: 3)
+        try openTheTab("live", mock: true)
+        defer { app.terminate() }
+        let plans = group("Shelf plans"), lake = group("Lake trip"), shift = group("Night shift")
+        guard wait(20, until: { plans.label.contains("Message 3,") && lake.label.contains("Message 3,") }) else { throw XCTSkip("NOT TESTED: live: the groups aren't in view with their words") }
+
+        // The bots answer 9 s and 12 s after the message, so the list is in front by then.
+        lake.tap()
+        let field = app.descendants(matching: .any).matching(NSPredicate(format: "placeholderValue == 'Message the group' OR value == 'Message the group'")).firstMatch
+        guard field.waitForExistence(timeout: 10) else { throw XCTSkip("NOT TESTED: live: no message field in the group") }
+        field.tap()
+        let words = "@all Pack the tent"
+        field.typeText(words)
+        let typed = NSPredicate(format: "value == %@", words)
+        guard let box = [app.textViews, app.textFields].map({ $0.matching(typed).firstMatch }).first(where: \.exists) else { throw XCTSkip("NOT TESTED: live: the field doesn't have the message") }
+        // The button has a symbol and no words of its own. Without a name that's known it's the one right beside the field.
+        let named = app.buttons.matching(NSPredicate(format: "label IN {'Arrow Up', 'Up'}")).firstMatch, place = box.frame
+        let beside = named.waitForExistence(timeout: 5) ? [named] : app.buttons.allElementsBoundByIndex.filter { $0.exists && $0.frame.minX >= place.maxX - 1 && abs($0.frame.midY - place.midY) < 12 }
+        say("LIVE send button | \(named.exists ? "by its name" : "by its place") | \(beside.map { "'\($0.label)'" })")
+        guard beside.count == 1, let button = beside.first, button.isEnabled else { throw XCTSkip("NOT TESTED: live: \(beside.count) buttons to send with, or it's off") }
+        button.tap()
+        let sent = Date()
+        DuoTestHelpers.declineNotificationsIfAsked("botslist live, after the send")
+        try XCTUnwrap(app.appBack(ids: ["group.back", "BackButton", "chat.back", "page.back"]), "live: no Back").tap()
+        guard wait(10, until: { lake.exists && lake.isHittable }) else { throw XCTSkip("NOT TESTED: live: Back doesn't lead to the list") }
+        // The list reads and sorts once as it comes to the front.
+        pause(2)
+        let back = Date().timeIntervalSince(sent), was = lake.label, before = ids()
+        guard back < 8, !was.contains("the first half") else { throw XCTSkip("NOT TESTED: live: the list was in front \(back) s after the message, and the row says: \(was)") }
+        say("LIVE before | \(back) s after the message | \(was)")
+        XCTAssertTrue(wait(12) { lake.label.contains("the first half") }, "the first bot has answered, and the row says: \(lake.label)")
+        say("LIVE words 1 | \(Date().timeIntervalSince(sent)) s | \(lake.label)")
+        XCTAssertTrue(wait(8) { lake.label.contains("the rest") }, "the second bot has answered, and the row says: \(lake.label)")
+        say("LIVE words 2 | \(Date().timeIntervalSince(sent)) s | \(lake.label)")
+        still("live-words")
+        XCTAssertEqual(newOnes(since: before, "words").count, 0)
+
+        pause(3)
+        var made = Date()
+        try makeGroup("Night shift", events: 2)
+        XCTAssertTrue(wait(8) { shift.exists }, "a new group isn't in the list")
+        say("LIVE new | \(Date().timeIntervalSince(made)) s | \(shift.exists ? shift.label : "none")")
+        still("live-new")
+        let one = newOnes(since: before, "new group"), all = ids()
+        XCTAssertEqual(one.map(\.id), [shift.identifier])
+        XCTAssertEqual(one.first?.place, all.count - 1, "the new group doesn't stand under the others")
+
+        pause(3)
+        made = Date()
+        guard ask(try mockAddress().url + "/mock/disband-room?room=Shelf%20plans") else { throw XCTSkip("NOT TESTED: live: the mock deleted no group") }
+        XCTAssertTrue(wait(8) { !plans.exists }, "a group that another device deleted stays in the list")
+        say("LIVE gone | \(Date().timeIntervalSince(made)) s")
+        still("live-gone")
+        XCTAssertEqual(newOnes(since: all, "deletion").count, 0)
+        XCTAssertTrue(lake.exists && shift.exists, "another group went with it")
+
+        // Eight changes in about four seconds. The last one counts too.
+        pause(3)
+        let rest = ids()
+        made = Date()
+        for i in 1...8 { try makeGroup("Burst \(i)", events: 1); pause(0.4) }
+        say("LIVE burst made in \(Date().timeIntervalSince(made)) s")
+        pause(5)
+        for _ in 0..<4 where !group("Burst 8").exists { DuoTestHelpers.swipeWindow(app, up: true, tag: "botslist"); pause(0.8) }
+        XCTAssertTrue(group("Burst 8").exists, "the last of eight changes was lost")
+        _ = newOnes(since: rest, "burst")
+        still("live-burst")
+        say("LIVE DONE")
     }
 }

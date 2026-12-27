@@ -56,6 +56,8 @@ public final class BotsKept {
     private var mine: [String: Mine] = [:]
     @ObservationIgnored private weak var runtime: GatewayRuntime?
     @ObservationIgnored private var watches = 0
+    /// The reads of the groups that have begun, the last one of them whose answer counts, and the `groupsMoved` that one began with.
+    @ObservationIgnored private var reads = (asked: 0, taken: 0, heard: 0)
 
     /// The gateway's bots, or those of the run before until it has named them.
     public var bots: [ProfileInfo] { runtime.flatMap { $0.profilesLoaded ? $0.profiles : nil } ?? remembered }
@@ -108,8 +110,14 @@ public final class BotsKept {
 
     // MARK: Groups
 
-    /// The gateway's answer about its groups. What was said in one that's gone goes with it.
-    public func take(groups: [Room], driver: Bool?) {
+    /// A read of the groups begins. Its answer comes with what this gave.
+    public func ask() -> (number: Int, heard: Int) { reads.asked += 1; return (reads.asked, runtime?.groupsMoved ?? 0) }
+
+    /// The gateway's answer about its groups. What was said in one that's gone goes with it. The read that began last counts, whichever is
+    /// answered first; only `driver` is taken from any, since few ask for it. Without a read it's newer than all that are out.
+    public func take(groups: [Room], driver: Bool?, asked by: (number: Int, heard: Int)? = nil) {
+        guard by?.number ?? .max > reads.taken else { self.driver = driver ?? self.driver; return }
+        reads = (reads.asked, by?.number ?? reads.asked, max(reads.heard, by?.heard ?? 0))
         (self.groups, self.driver) = (groups, driver)
         groupSaid = groupSaid.filter { said in groups.contains { $0.roomId == said.key } }
     }
@@ -118,6 +126,17 @@ public final class BotsKept {
 
     /// Deleted from here.
     public func remove(_ room: Room) { if let groups { take(groups: groups.filter { $0.roomId != room.roomId }, driver: driver) } }
+
+    /// Reads the groups again as they move: at once, then every `apart` at most, and always after the last word. What moved before this began
+    /// is for the read that the list begins with. A read that fails changes nothing, and the next word asks again.
+    public func followGroups(apart: Duration = .seconds(2), while isWanted: () -> Bool, list: () async throws -> [Room]) async {
+        guard let runtime else { return }
+        for await now in Observations({ runtime.groupsMoved }).dropFirst() where reads.heard < now && isWanted() {
+            let read = ask()
+            if let rooms = try? await list() { take(groups: rooms, driver: driver, asked: read) }
+            try? await Task.sleep(for: apart)
+        }
+    }
 
     // MARK: With the runtime
 

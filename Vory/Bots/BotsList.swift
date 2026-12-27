@@ -239,6 +239,12 @@ struct BotsList<Notices: View, BotMenu: View>: View {
         .onChange(of: pulls) { _, _ in arrange { $0.answered($1, byPull: true, isCalm: atTop && !touched) } }
         .onReceive(NotificationCenter.default.publisher(for: .hermesSessionsChanged)) { _ in changed = true }
         .task(id: Watch(inFront: inFront, connected: runtime.socketState.isOpen)) { if inFront, runtime.socketState.isOpen { await watch() } }
+        // Not read in `body`: every word would draw the whole list again.
+        .task(id: Watch(inFront: inFront, connected: runtime.socketState.isOpen)) {
+            await kept.followGroups(while: { stillInFront() && runtime.socketState.isOpen && !runtime.isAway }) {
+                (try await runtime.rpc("groups.list", ["limit": 50], timeout: 10).decode() as GroupsListResult).rooms.filter { $0.disbandedAt == nil }
+            }
+        }
         .task(id: runtime.botChats.workingUntil) {
             guard let until = runtime.botChats.workingUntil, (try? await Task.sleep(until: until, clock: .continuous)) != nil else { return }
             ranOut += 1

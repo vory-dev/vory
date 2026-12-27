@@ -114,6 +114,25 @@ final class BotChatBarUITests: XCTestCase {
         return last
     }
 
+    /// Scrolls the bot's page until what `find` gives stands clear of the bars, and ends once nothing moves any more. The page's list makes only
+    /// the rows in view, and the demo's ten chats are more than an iPhone shows. `x`: across the page, for a list beside it.
+    private func scroll(_ part: String, up: Bool, at x: CGFloat, to find: () -> XCUIElement?) -> XCUIElement? {
+        let window = app.windows.firstMatch.frame
+        func places() -> [String] { app.buttons.allElementsBoundByIndex.filter(\.exists).map { "\($0.label) \($0.frame.minY.rounded())" } }
+        for _ in 0..<6 {
+            if let one = find(), one.exists, one.isHittable, one.frame.minY > window.height * 0.12, one.frame.maxY < window.height * 0.88 { return one }
+            let before = places()
+            DuoTestHelpers.swipeWindow(app, up: up, tag: "botchatbar-\(part)", xNormalized: (x - window.minX) / window.width)
+            if places() == before { break }
+        }
+        return find().flatMap { $0.exists && $0.isHittable ? $0 : nil }
+    }
+    /// The bot's page has its chats.
+    private func waitForItsChats() {
+        _ = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Packing list for the lake'")).firstMatch.waitForExistence(timeout: 15)
+        pause(1)
+    }
+
     /// The bot's page opened in Chats leads on to the bot's other chats, and the result says which way leads back: a chat
     /// beside the list has no Back.
     func testAChatOpensFromTheBotsPageInChats() throws {
@@ -122,22 +141,18 @@ final class BotChatBarUITests: XCTestCase {
         guard let way = try goToTheBotsPage("row") else { return }
         guard profile.waitForExistence(timeout: 10) else { return XCTFail("the bot's page didn't open from the \(way)") }
         // The list beside the page can have the same chat: the page's row is the one that reaches past the page's own words.
-        let left = profile.frame.minX
+        let left = profile.frame.minX, x = profile.frame.midX
         let rows = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Rename the lake trip photos'"))
-        var row: XCUIElement?
-        let end = Date().addingTimeInterval(15)
-        while row == nil, Date() < end {
-            row = rows.allElementsBoundByIndex.first { $0.exists && $0.isHittable && $0.frame.maxX > left }
-            if row == nil { pause(0.25) }
-        }
-        guard let row else { throw XCTSkip("NOT TESTED: row: the bot's page has no row of its other chat") }
+        waitForItsChats()
+        guard let row = scroll("row", up: true, at: x, to: { rows.allElementsBoundByIndex.first { $0.exists && $0.isHittable && $0.frame.maxX > left } }) else { return XCTFail("the bot's page has no row of its other chat") }
         row.tap()
         let title = label { $0.hasPrefix("Chat info: ") && !$0.contains("Bot Chat") }
         still("row-chat")
         guard title.hasPrefix("Chat info: "), !title.contains("Bot Chat") else { return XCTFail("the chat didn't open from the bot's page: the bar says '\(title)'") }
         if let back = app.appBack(timeout: 3) {
             back.tap()
-            XCTAssertTrue(profile.waitForExistence(timeout: 10), "Back from the chat doesn't return to the bot's page")
+            pause(1)
+            XCTAssertNotNil(scroll("row-back", up: false, at: x, to: { profile.exists ? profile : nil }), "Back from the chat doesn't return to the bot's page")
             say("ROW \(look) | '\(title)' by the \(way), back by Back to the bot's page")
         } else {
             let list = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Bot Chat' AND NOT (identifier BEGINSWITH 'chat.')")).firstMatch
@@ -162,8 +177,9 @@ final class BotChatBarUITests: XCTestCase {
         guard DuoTestHelpers.openBotPage(app, from: card) else { throw XCTSkip("NOT TESTED: tab: no Bot page in the row's menu") }
         guard profile.waitForExistence(timeout: 10) else { return XCTFail("the menu's Bot page doesn't open it") }
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Bot Chat' AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'bots.row')")).firstMatch
-        guard row.waitForExistence(timeout: 15) else { throw XCTSkip("NOT TESTED: tab: the bot's page has no row of its Bot Chat") }
-        row.tap()
+        waitForItsChats()
+        guard let there = scroll("tab", up: true, at: profile.frame.midX, to: { row }) else { return XCTFail("the bot's page has no row of its Bot Chat") }
+        there.tap()
         guard pill.waitForExistence(timeout: 20), profile.waitForNonExistence(timeout: 10) else { throw XCTSkip("NOT TESTED: tab: the Bot Chat didn't open") }
         pause(1)
         guard let way = try goToTheBotsPage("tab") else { return }
