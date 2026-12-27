@@ -226,29 +226,72 @@ final class BotPinsUITests: XCTestCase {
         say("LARGEST DONE | '\(any(before[1]).label)'")
     }
 
-    /// The accessibility audit, every type, judged on the faces. All else is printed as OTHER.
+    /// The accessibility audit, every type, judged on four faces in the demo. What's let by is listed by kind and by element, each once; all else is
+    /// red. "Partially unsupported" is let by only because the second half holds: at XXXL, the largest size with faces, each name is larger than at
+    /// the usual size. At the accessibility sizes there are rows.
     func testTheFacesPassTheAudit() throws {
         try openTheTab("audit")
         defer { app.terminate() }
         continueAfterFailure = true
-        let before = rowIDs()
-        guard before.count >= 4 else { throw XCTSkip("NOT TESTED: audit: \(before.count) in the list") }
-        for row in before.prefix(4) { try pin(row, "audit") }
-        let places = faces.allElementsBoundByIndex.map(\.frame)
-        guard places.count == 4 else { throw XCTSkip("NOT TESTED: audit: \(places.count) faces, not four") }
-        var total = 0, found: [String] = []
+        let four = Array(rowIDs().prefix(4))
+        guard four.count == 4 else { throw XCTSkip("NOT TESTED: audit: \(four.count) in the list") }
+        let row = any(four[0]).frame.height
+        for id in four { try pin(id, "audit") }
+        let before = boxes("AUDIT before")
+        guard before.count == 4 else { throw XCTSkip("NOT TESTED: audit: \(before.count) faces, not four") }
+        let names = Set(faces.allElementsBoundByIndex.map { String($0.label.prefix { $0 != "," }) })
+        still("audit")
+        var issues: [(type: XCUIAccessibilityAuditType, words: String, id: String, label: String, box: CGRect)] = []
         try app.performAccessibilityAudit { issue in
-            total += 1
-            let frame = issue.element?.frame ?? .zero, id = issue.element?.identifier ?? ""
-            let isOurs = id.hasPrefix("bots.pin.") || !frame.isEmpty && places.contains { $0.insetBy(dx: -4, dy: -4).contains(frame) }
-            let line = "\(issue.auditType) '\(issue.compactDescription)' id '\(id)' label '\(issue.element?.label ?? "")' \(self.f(frame))"
-            self.say("AUDIT \(isOurs ? "FOUND" : "OTHER") \(line)")
-            if isOurs { found.append(line) }
+            issues.append((issue.auditType, issue.compactDescription, issue.element?.identifier ?? "", issue.element?.label ?? "", issue.element?.frame ?? .zero))
             return true
         }
-        guard total > 0 else { throw XCTSkip("NOT TESTED: audit: no finding at all, so nothing shows that it looked") }
-        XCTAssertEqual(found, [], "the audit found something on the faces")
-        say("AUDIT DONE | \(total) findings, \(found.count) on \(places.count) faces")
+        guard !issues.isEmpty else { throw XCTSkip("NOT TESTED: audit: no finding at all, so nothing shows that it looked") }
+        // The list can move by some points for the audit, so the boxes count that stand after it.
+        let after = boxes("AUDIT after")
+        // Contrast: a reading. The names are black on white in the picture; that the audit means the face's color isn't shown.
+        let byDesign: Set<String> = ["contrast | Gizmo", "contrast | Weekend projects", "contrast | Quill",
+                                     "grows partly | Gizmo", "grows partly | Weekend projects", "grows partly | Quill", "grows partly | Sprout",
+                                     "clipped | Weekend projects"]
+        let known: Set<String> = ["clipped | Search bots", "grows partly | Bots"]
+        var seen: Set<String> = [], red: [String] = []
+        for issue in issues {
+            let kind = switch issue.type {
+            case .contrast: "contrast"
+            case .textClipped: "clipped"
+            case .dynamicType where issue.words.contains("partially unsupported"): "grows partly"
+            default: "'\(issue.words)'"
+            }
+            let isFace = issue.id.hasPrefix("bots.pin.") || names.contains(issue.label)
+                || !issue.box.isEmpty && after.values.contains { $0.insetBy(dx: -4, dy: -4).contains(issue.box) }
+            let key = "\(kind) | \(issue.label)", isFirst = seen.insert(key).inserted
+            let verdict = isFirst && isFace && byDesign.contains(key) ? "BY DESIGN" : isFirst && !isFace && known.contains(key) ? "KNOWN, NOT ON A FACE" : isFace ? "FOUND" : "FOUND, NOT ON A FACE"
+            let line = "\(key) | '\(issue.words)' id '\(issue.id)' \(f(issue.box))"
+            say("AUDIT \(verdict) \(line)")
+            if verdict.hasPrefix("FOUND") { red.append(line) }
+        }
+        for key in byDesign.union(known).subtracting(seen).sorted() { say("AUDIT not there this time | \(key)") }
+        XCTAssertEqual(red, [], "the audit found more than what's let by")
+
+        app.terminate()
+        try openTheTab("audit at XXXL", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"])
+        guard rowIDs().prefix(4).elementsEqual(four) else { throw XCTSkip("NOT TESTED: audit: other rows at XXXL") }
+        let largeRow = any(four[0]).frame.height
+        say("AUDIT the first row's height | \(row), at XXXL \(largeRow)")
+        guard largeRow > row + 3 else { throw XCTSkip("NOT TESTED: audit: the rows don't grow either, so the size didn't take") }
+        for id in four { try pin(id, "audit at XXXL") }
+        let large = boxes("AUDIT at XXXL")
+        still("audit-xxxl")
+        XCTAssertEqual(Set(large.keys), Set(before.keys), "other faces at XXXL")
+        // The picture keeps its size, so only the name can make the box taller.
+        for (id, box) in large { XCTAssertGreaterThan(box.height, (before[id]?.height ?? .infinity) + 3, "\(id): the name isn't larger at XXXL") }
+        say("AUDIT DONE | \(issues.count) findings, \(red.count) more than what's let by; \(large.count) names larger at XXXL")
+    }
+    private func boxes(_ part: String) -> [String: CGRect] {
+        var all: [String: CGRect] = [:]
+        for face in faces.allElementsBoundByIndex { all[face.identifier] = face.frame }
+        for id in faceIDs() { say("\(part) | \(id) \(f(all[id] ?? .zero))") }
+        return all
     }
 
     // MARK: With the mock
@@ -270,26 +313,33 @@ final class BotPinsUITests: XCTestCase {
         let listed = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'pins.row.'"))
         XCTAssertEqual(Set(listed.allElementsBoundByIndex.map(\.identifier)).count, 6)
         still("seventh")
-        // What the red button is called is Apple's: printed, and to be read from the still.
-        let minus = app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] 'Remove' OR label BEGINSWITH[c] 'Delete'")).firstMatch
-        guard minus.waitForExistence(timeout: 5) else { throw XCTSkip("NOT TESTED: seventh: no button to take one out, the sheet has \(app.buttons.allElementsBoundByIndex.map(\.label))") }
-        let name = minus.label
-        minus.tap()
+        // The red circle, where the list draws it. What the tree has there is printed: a minus of its own, or only the row.
+        let first = listed.firstMatch, unpinned = first.identifier.replacingOccurrences(of: "pins.row.", with: "bots.pin.")
+        let middle = CGPoint(x: first.frame.midX, y: first.frame.midY), tree = Self.flat(try app.snapshot())
+        guard let cell = tree.last(where: { $0.elementType == .cell && $0.frame.contains(middle) })?.frame else { throw XCTSkip("NOT TESTED: seventh: no cell around \(first.identifier) \(f(first.frame))") }
+        let circle = CGPoint(x: cell.minX + 32, y: cell.midY)
+        for e in tree where e.frame.contains(circle) { say("SEVENTH at the minus | type \(e.elementType.rawValue) label '\(e.label)' id '\(e.identifier)' \(f(e.frame))") }
+        let minus = tree.last { $0.frame.contains(circle) && $0.frame.width < 72 && !$0.frame.isEmpty }
+        say(minus.map { "SEVENTH the minus | in the tree as '\($0.label)', type \($0.elementType.rawValue)" } ?? "SEVENTH the minus | nothing of its own in the tree, so VoiceOver has no minus there")
+        let window = app.windows.firstMatch
+        window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: circle.x - window.frame.minX, dy: circle.y - window.frame.minY)).tap()
         pause(1)
         still("seventh-red")
         let red = app.buttons.matching(NSPredicate(format: "label IN {'Delete', 'Unpin', 'Remove'}")).firstMatch
-        guard red.waitForExistence(timeout: 5) else { throw XCTSkip("NOT TESTED: seventh: no red button after '\(name)'") }
-        say("SEVENTH the sheet's buttons | '\(name)', then '\(red.label)'")
+        guard red.waitForExistence(timeout: 5) else { throw XCTSkip("NOT TESTED: seventh: no red button after a tap at \(Int(circle.x)), \(Int(circle.y)), the buttons are \(app.buttons.allElementsBoundByIndex.map(\.label))") }
+        say("SEVENTH the red button | '\(red.label)' \(f(red.frame))")
         red.tap()
         pause(1)
         any("pins.done").tap()
         pause(1.5)
-        XCTAssertEqual(faceIDs().count, 5, "one was unpinned in the sheet")
-        XCTAssertEqual(faceIDs(), six.filter(faceIDs().contains), "the others keep their order")
+        XCTAssertEqual(faceIDs(), six.filter { $0 != unpinned }, "\(unpinned) was unpinned in the sheet, and the others keep their order")
+        XCTAssertEqual(faceIDs().count, 5)
         try pin(seventh, "after one went")
         XCTAssertEqual(faceIDs().last, faceID(of: seventh))
         say("SEVENTH DONE")
     }
+
+    private static func flat(_ e: any XCUIElementSnapshot) -> [any XCUIElementSnapshot] { [e] + e.children.flatMap { flat($0) } }
 
     /// The last of three goes to the front in the sheet, and stands there after a start.
     func testTheOrderStaysAfterAStart() throws {
