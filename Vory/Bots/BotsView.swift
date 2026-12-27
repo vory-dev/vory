@@ -789,6 +789,10 @@ struct RoomView: View {
     @State private var lastSendAt: Date = .distantPast
     @State private var first: Task<Void, Never>?
     @State private var showMembers = false
+    /// The messages in view, whether somebody stands at the end, and the scroll under way: where it began.
+    @State private var inView: [String] = []
+    @State private var atEnd = true
+    @State private var scroll = (phase: ScrollPhase.idle, began: (y: CGFloat(0), low: CGFloat(0)))
     @Environment(\.dismiss) private var dismiss
     /// One thread per room composer; the gateway wants the same id on every message.
     private static let threadID = "main"
@@ -893,6 +897,7 @@ struct RoomView: View {
                     if let error { Text(error).foregroundStyle(.red).font(.footnote) }
                     Color.clear.frame(height: 0).id("bottom")
                 }
+                .scrollTargetLayout()
                 .padding()
                 // The same reading column as a single chat on a wide layout.
                 .readingColumn(ChatStyle.readingColumn)
@@ -942,7 +947,28 @@ struct RoomView: View {
                 .onSubmit { Task { await send() } }
                 #endif
             }
-            .onChange(of: events.count) { _, _ in withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo("bottom", anchor: .bottom) } }
+            // A long message is in view with any part of it.
+            .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { inView = $0 }
+            .onScrollPhaseChange { was, now, context in
+                let g = context.geometry, stands = (y: g.contentOffset.y, low: g.visibleRect.maxY - g.contentInsets.bottom), left = g.contentSize.height - stands.low
+                if was == .idle { scroll.began = stands }
+                scroll.phase = now
+                guard now == .idle else { return }
+                let moved = (y: stands.y - scroll.began.y, low: stands.low - scroll.began.low)
+                atEnd = Self.isAtEnd(atEnd, after: was, moved: moved, left: left)
+                if atEnd, left >= 24, was != .animating, !DeviceWords.isMac { slideToEnd(proxy) }
+                keepPlace()
+            }
+            .onChange(of: events.count) { was, _ in
+                // A page made anew, as by a turn or a fold: back to the old place, unless something new came meanwhile.
+                if was == 0, let place = ChatViewMemory.place(in: room, on: model.runtime), place.last == shown.last?.id {
+                    atEnd = false
+                    return proxy.scrollTo(place.message, anchor: .center)
+                }
+                // Somebody who reads further up, or whose finger is on the thread, stays there. Not on the Mac: whether its wheel gives phases isn't measured.
+                if DeviceWords.isMac || (atEnd && (scroll.phase == .idle || scroll.phase == .animating)) { atEnd = true; slideToEnd(proxy) }
+                keepPlace()
+            }
         }
         #if os(iOS)
         // The name stands in the pill or in the group's own header, never in Apple's bar.
@@ -1026,9 +1052,20 @@ struct RoomView: View {
         }
     }
 
+    /// Whether somebody still stands at the end once a scroll rests. Only a finger leaves it here, never the page's own slide. Two numbers, the offset and the thread's lower edge, since the keyboard moves one without the other.
+    nonisolated static func isAtEnd(_ was: Bool, after phase: ScrollPhase, moved: (y: CGFloat, low: CGFloat), left: CGFloat) -> Bool {
+        left < 24 || (was && (phase == .animating || (max(moved.y, moved.low) >= -1 && min(moved.y, moved.low) <= 1)))
+    }
+    private func slideToEnd(_ proxy: ScrollViewProxy) { withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo("bottom", anchor: .bottom) } }
+    /// Not while the thread moves. Nothing in view, as on a page that goes away, says nothing.
+    private func keepPlace() {
+        guard scroll.phase == .idle, let last = shown.last?.id, case let seen = shown.filter({ inView.contains($0.id) }), atEnd || !seen.isEmpty else { return }
+        ChatViewMemory.setPlace(atEnd ? nil : .init(message: seen[seen.count / 2].id, last: last), in: room, on: model.runtime)
+    }
+
     private func send() async {
         guard let rt = model.runtime else { return }
-        let t = text; text = ""; lastSendAt = Date()
+        let t = text; text = ""; lastSendAt = Date(); atEnd = true
         if let why = await Self.post(t, to: room, on: rt) { error = why; return }
         // Why the one before didn't go is settled once one has.
         error = nil

@@ -2543,6 +2543,12 @@ final class FullScreenPop: NSObject, UIGestureRecognizerDelegate {
     static func words(for room: Room, on runtime: GatewayRuntime?) -> String { groupWords[key(for: room, on: runtime)] ?? "" }
     static func setWords(_ t: String, for room: Room, on runtime: GatewayRuntime?) { groupWords[key(for: room, on: runtime)] = t.isEmpty ? nil : t }
 
+    /// Where somebody read further up in a group: the message in the middle, and the group's last one then. None at its end.
+    struct GroupPlace: Equatable { let message: String, last: String }
+    private static var groupPlaces: [String: GroupPlace] = [:]
+    static func place(in room: Room, on runtime: GatewayRuntime?) -> GroupPlace? { groupPlaces[key(for: room, on: runtime)] }
+    static func setPlace(_ p: GroupPlace?, in room: Room, on runtime: GatewayRuntime?) { groupPlaces[key(for: room, on: runtime)] = p }
+
     /// A group's first message that didn't go, and why, until a page of the group takes it.
     struct CameBack { let words: String, why: String }
     private static var groupsCameBack: [String: CameBack] = [:]
@@ -2560,10 +2566,10 @@ final class FullScreenPop: NSObject, UIGestureRecognizerDelegate {
     }
 
     /// What was written goes with the demo, and with a reset.
-    static func forgetWords() { quotes = [:]; groupWords = [:]; groupsCameBack = [:] }
-    /// A gateway that's removed takes along what was typed in its groups.
+    static func forgetWords() { quotes = [:]; groupWords = [:]; groupsCameBack = [:]; groupPlaces = [:] }
+    /// A gateway that's removed takes along what was typed in its groups, and the places in them.
     static func forgetGroups(of connection: UUID) {
-        for k in Set(groupWords.keys).union(groupsCameBack.keys) where k.hasPrefix(connection.uuidString) { (groupWords[k], groupsCameBack[k]) = (nil, nil) }
+        for k in Set(groupWords.keys).union(groupsCameBack.keys).union(groupPlaces.keys) where k.hasPrefix(connection.uuidString) { (groupWords[k], groupsCameBack[k], groupPlaces[k]) = (nil, nil, nil) }
     }
 }
 
