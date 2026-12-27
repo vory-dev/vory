@@ -52,6 +52,8 @@ struct ConversationView: View {
     /// Flips true only after the vertical strip's push or pop-back transition completes (`transitionCoordinator` gone).
     @State private var duoStripSettled = false
     @Environment(\.dynamicTypeSize) private var typeSize
+    /// Whether the Duo's title pill shows as the thread scrolls. Not read here: only the pill draws again.
+    @State private var pillShow = PillShow()
     #endif
     @State private var showProfile = false
     /// The whole model list, searchable (#401): "All Models…" in a model menu.
@@ -415,7 +417,7 @@ struct ConversationView: View {
                     ToolbarItem(placement: .topBarLeading) {
                         WidthLimit(most: PillPlace.barRoom(in: windowGeometry.bounds.size)) {
                             if let activeChat = resolvedChat {
-                                ChatTitlePill(chat: activeChat, largeText: typeSize.isAccessibilitySize,
+                                ChatTitlePill(chat: activeChat, show: pillShow, largeText: typeSize.isAccessibilitySize,
                                               onProfile: { showProfile = true }, onRename: { renaming = true })
                             } else {
                                 openingTitle.frame(minHeight: ChatTitlePill.height)
@@ -599,6 +601,7 @@ struct ConversationView: View {
             dockPlace(chat)
         }
             .modifier(DuoOpenPillTopBar(active: duoOpenPillBar) { duoStripTitleBar(chat) })
+            .modifier(PillHolds(chat: chat, show: pillShow))
             // On a non-Duo one-column layout MorphTopBar draws the chat's controls; on open Duo upright the stock horizontal
             // navigation bar carries them; with the Duo's bars in the side strip (closed, on its side or as a book) the pill's
             // bar above. Elsewhere (iPad) this header draws over the thread. With `nonDuoStockChatBar` it is as upright.
@@ -620,7 +623,7 @@ struct ConversationView: View {
     /// The pill's bar on the Duo with its bars in the side strip: its height and bottom edge are the header's here (the
     /// attach panel's cap, the Voice Mode pill).
     private func duoStripTitleBar(_ chat: ChatSession) -> some View {
-        DuoStripTitlePill(chat: chat, onSplitPage: inDetailColumn, onProfile: { showProfile = true }, onRename: { renaming = true })
+        DuoStripTitlePill(chat: chat, show: pillShow, onSplitPage: inDetailColumn, onProfile: { showProfile = true }, onRename: { renaming = true })
             // Kept as the dock's height is: a fixed cap would be passed at the largest text sizes.
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
                 if Self.keepsDockHeight($0, window: windowGeometry.bounds.height) { headerHeight = $0 }
@@ -776,12 +779,14 @@ struct ConversationView: View {
         let (dockTopArg, fallback, top, fade, hdrBottom): (CGFloat, CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0, 0)
         let stockTopBar = false
         let barBelow: CGFloat = 0
+        let duoPill: PillShow? = nil
         #else
         let barBelow = stockBarInset
         // On the Duo a bar insets the thread natively: open upright the stock horizontal navigation bar; with its bars in
         // the side strip (closed, on its side or as a book) the pill's. With `nonDuoStockChatBar` it is as upright.
         // Everywhere else, reserve space for the floating header until measured.
         let stockTopBar = stockHorizontalChatBar || duoOpenPillBar
+        let duoPill = model.isDuo ? pillShow : nil
         let (dockTopArg, fallback, top, fade, hdrBottom) = (
             dockTop,
             dockHeight + windowGeometry.keyboardOverlap,
@@ -793,7 +798,8 @@ struct ConversationView: View {
         // A notice in a Bot Chat opens no further one (#347). One opened read-only came from such a notice.
         return TranscriptView(chat: chat, onEditMessage: editMessage, onOpenBot: { openBot($0, from: chat) },
                        noticesOpen: !route.readOnly && !chat.isKnownBotChat, onReply: reply,
-                       dockTop: dockTopArg, fallbackInset: fallback, barBelow: barBelow, topInset: top, keepsTopSafeArea: stockTopBar, headerBottom: hdrBottom, bandFade: fade)
+                       dockTop: dockTopArg, fallbackInset: fallback, barBelow: barBelow, topInset: top, keepsTopSafeArea: stockTopBar, headerBottom: hdrBottom, bandFade: fade,
+                       pillShow: duoPill)
             #if os(iOS)
             // The thread's margins (header above, dock and keyboard below) add up to a minimum
             // height. On a small phone with the keyboard up, or any phone with a tall card in
@@ -1828,6 +1834,7 @@ private struct DuoOpenPillTopBar<Bar: View>: ViewModifier {
 /// (`ChatTitlePill`) at the thread's leading edge, off the fold of a Duo held as a book (`PillPlace`).
 private struct DuoStripTitlePill: View {
     @Bindable var chat: ChatSession
+    var show: PillShow
     /// On the Chats split page the pill stands level with the list's header, 48 pt down to their middles. With the list hidden
     /// too, so the title keeps its place as the list comes and goes.
     var onSplitPage: Bool
@@ -1854,7 +1861,7 @@ private struct DuoStripTitlePill: View {
 
     var body: some View {
         OfferedWidth {
-            ChatTitlePill(chat: chat, onProfile: onProfile, onRename: onRename)
+            ChatTitlePill(chat: chat, show: show, onProfile: onProfile, onRename: onRename)
                 .accessibilitySortPriority(2)
                 .accessibilityFocused($infoFocused)
                 .frame(maxWidth: span.room, alignment: .leading)
@@ -1904,6 +1911,46 @@ private struct WholeWidth: Layout {
     }
 }
 
+/// Tells `PillShow` which chat the page has and when the pill has to stay: while a card waits for an answer, and under
+/// VoiceOver or Switch Control. On the page and not on the pill, which is made anew when the Duo is turned upright.
+private struct PillHolds: ViewModifier {
+    var chat: ChatSession
+    var show: PillShow
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
+
+    private var held: Bool { PillReveal.holds(card: !chat.cards.isEmpty, voiceOver: voiceOver, switchControl: switchControl) }
+
+    func body(content: Content) -> some View {
+        content
+            // Each time the page comes: back from one opened over it, or from another tab, the chat says which one it is.
+            .onAppear { show.opened() }
+            .onChange(of: ObjectIdentifier(chat)) { show.opened() }
+            .onChange(of: held, initial: true) { _, on in show.hold(on) }
+    }
+}
+
+/// The title pill's way out and in (`PillShow`): it fades, blurs and moves up, and with Reduce Motion it only fades. It keeps
+/// its place in the layout, so the thread doesn't move and the face goes on where it was. Hidden, it takes no taps and
+/// accessibility leaves it out: Bot info and Rename chat are in More as well.
+private struct PillComesAndGoes: ViewModifier {
+    var show: PillShow
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        let shown = show.shown, moved = !shown && !reduceMotion
+        content
+            // These three alone: a new status in the same update isn't animated with them.
+            .animation(.easeOut(duration: 0.12)) {
+                $0.opacity(shown ? 1 : 0)
+                    .blur(radius: moved ? 8 : 0)
+                    .offset(y: moved ? -PillPlace.away : 0)
+            }
+            .allowsHitTesting(shown)
+            .accessibilityHidden(!shown)
+    }
+}
+
 /// The chat's name on the Duo in a glass pill with the bot's face in it, one Chat info button like the other headers' names:
 /// in a bar of its own beside the side strip (`DuoStripTitlePill`), and in Apple's bar with the Duo open upright. The bot's
 /// name and the chat's under it, or the other way around (Settings, Appearance); a Bot Chat has the bot's name alone. A tap
@@ -1914,6 +1961,7 @@ private struct ChatTitlePill: View {
     static let height: CGFloat = 48
 
     @Bindable var chat: ChatSession
+    var show: PillShow
     /// The text is at an accessibility size around a bar that keeps the pill's own smaller: a long press is the Large Content
     /// Viewer's alone there too.
     var largeText = false
@@ -1974,6 +2022,7 @@ private struct ChatTitlePill: View {
             .accessibilityAction { open() }
             .modifier(ChatInfoActions(on: true, renames: !chat.isKnownBotChat, onRename: onRename, onProfile: onProfile))
             .accessibilityIdentifier("chat.titlePill")
+            .modifier(PillComesAndGoes(show: show))
     }
 
     private var label: some View {

@@ -295,10 +295,11 @@ final class TitlePillUITests: XCTestCase {
             pause(1.5)
         }
         let top = first.exists ? first.frame : .zero
-        say("LEVEL top \(look) | first message \(words(top)) pill bottom \(String(format: "%.1f", pill.frame.maxY)) after \(drags) drags")
+        // The pill hides on the way up, and its bar keeps its height: its place from before.
+        say("LEVEL top \(look) | first message \(words(top)) pill bottom \(String(format: "%.1f", alone.maxY)) after \(drags) drags, pill \(pill.exists ? "in sight" : "hidden")")
         DuoTestHelpers.capturePicture(self, name: "titlepill-level-top-\(look)", app: app, includeAllScreens: true)
         guard !top.isEmpty, top.minY == last else { return XCTFail("NOT TESTED: level: the first message didn't come to rest") }
-        XCTAssertGreaterThanOrEqual(top.minY, pill.frame.maxY, "the first message stays under the pill at the chat's top")
+        XCTAssertGreaterThanOrEqual(top.minY, alone.maxY, "the first message stays under the pill at the chat's top")
         say("LEVEL DONE \(look)")
     }
 
@@ -347,6 +348,8 @@ final class TitlePillUITests: XCTestCase {
         let moved = lastMessage.exists ? lastMessage.frame.minY - before : .infinity
         say("SCROLLED \(look) | moved down \(String(format: "%.1f", moved))")
         XCTAssertGreaterThan(moved, 20, "NOT TESTED: the thread didn't scroll")
+        // The way toward older messages hid the pill.
+        XCTAssertTrue(DuoTestHelpers.showTitlePill(app, tag: "rest"), "NOT TESTED: no pill over the scrolled thread")
         still("scrolled")
         say("REST DONE \(look)")
     }
@@ -390,8 +393,10 @@ final class TitlePillUITests: XCTestCase {
                 continue
             }
             let behind = message(text)
-            // The words' own place in the pill, past the face.
-            var words: CGRect { let f = pill.frame; return CGRect(x: f.minX + 50, y: f.minY, width: f.width - 64, height: f.height) }
+            // The words' own place in the pill, past the face. Read once: the pill hides on the way toward older messages, and
+            // comes back at the same place.
+            let stands = pill.frame
+            let words = CGRect(x: stands.minX + 50, y: stands.minY, width: stands.width - 64, height: stands.height)
             // How far the thread has to move for the message to stand behind the middle of the words. Toward older messages
             // while it isn't loaded.
             func off() -> CGFloat {
@@ -400,8 +405,13 @@ final class TitlePillUITests: XCTestCase {
                 return mid - min(max(mid, f.minY + inset), f.maxY - inset)
             }
             var tries = 0
-            while abs(off()) > 4, tries < 24 {
+            while abs(off()) > 4 || !pill.exists, tries < 24 {
                 tries += 1
+                // In place, but the last way there hid the pill.
+                if abs(off()) <= 4 {
+                    guard DuoTestHelpers.showTitlePill(app, tag: "over \(part)") else { break }
+                    continue
+                }
                 let window = app.windows.firstMatch.frame, by = off()
                 // Through the thread between the pill and the message bar. A drag starts with some 10 pt that don't scroll.
                 let step = min(max(by, -180), 180) + (by > 0 ? 10 : -10)
@@ -411,12 +421,156 @@ final class TitlePillUITests: XCTestCase {
                 pause(1)
             }
             let shared = behind.exists ? words.intersection(behind.frame) : .null
-            say("OVER \(part) \(look) | pill \(self.words(pill.frame)) message \(behind.exists ? self.words(behind.frame) : "gone") shared \(shared.isNull ? "none" : self.words(shared)) after \(tries) drags")
+            let stood = pill.exists ? pill.frame : .null
+            say("OVER \(part) \(look) | pill \(stood.isNull ? "hidden" : self.words(stood)) message \(behind.exists ? self.words(behind.frame) : "gone") shared \(shared.isNull ? "none" : self.words(shared)) after \(tries) drags")
             still("over-\(part)")
+            XCTAssertFalse(stood.isNull, "NOT TESTED: \(part): no pill over the message")
             XCTAssertTrue(!shared.isNull && shared.width >= 40 && shared.height >= 16, "NOT TESTED: \(part): the message doesn't stand behind the pill's words")
             app.terminate()
         }
         say("OVER DONE \(look)")
+    }
+
+    /// A slow drag in the thread's own column, held at its end so the thread doesn't glide on. Above zero the finger moves
+    /// down, toward older messages. Its first 10 pt or so don't scroll.
+    private func drag(_ by: CGFloat) {
+        let dock = any("chat.dock").frame
+        let from = CGPoint(x: dock.midX, y: (dock.minY - by) / 2)
+        window(at: from).press(forDuration: 0.05, thenDragTo: window(at: CGPoint(x: from.x, y: from.y + by)),
+                               withVelocity: .slow, thenHoldForDuration: 0.5)
+        pause(1)
+    }
+
+    /// The app's own readout (`-vory-thread-probe`): the runs of the thread's body, the changes of the room it scrolls in, the
+    /// bar's height, and how far the thread stands from its end and from its start.
+    private func probe() -> (runs: Int, rooms: Int, top: Double, end: Int, start: Int)? {
+        let text = any("debug.thread")
+        guard text.exists, let m = text.label.firstMatch(of: /runs (\d+) rooms (\d+) top (-?[\d.]+) end (-?\d+) start (-?\d+)/),
+              let runs = Int(m.1), let rooms = Int(m.2), let top = Double(m.3), let end = Int(m.4), let start = Int(m.5) else { return nil }
+        return (runs, rooms, top, end, start)
+    }
+
+    /// A scroll toward older messages hides the pill; Back or Show Sidebar, the ring and More stay, and where the pill stood a
+    /// tap doesn't open Bot info. A little way toward newer messages it is back where it was, still far from the end. Hidden
+    /// once more, the button to the newest message brings it back with no finger on the thread. There the thread rests where
+    /// it did, and the room it scrolls in never changed.
+    private func hideAndShow(_ part: String) throws {
+        func still(_ name: String) {
+            DuoTestHelpers.capturePicture(self, name: "titlepill-\(part)-\(name)-\(look)", app: app, includeAllScreens: true)
+        }
+        let stood = pill.frame, rest = lastMessage.frame.minY, before = probe()
+        // Down from its place at the end. Out of the tree it is far down.
+        func gone() -> CGFloat { lastMessage.exists ? lastMessage.frame.minY - rest : .infinity }
+        let bar = [("Back", any("BackButton")), ("Show Sidebar", app.buttons["Show Sidebar"].firstMatch), ("the ring", any("chat.context")), ("More", any("chat.more"))]
+        func standing() -> [String] { bar.filter { $0.1.exists && $0.1.isHittable }.map(\.0) }
+        let buttons = standing()
+        XCTAssertTrue(buttons.contains("More"), "NOT TESTED: \(part): no More beside the pill")
+        XCTAssertTrue(buttons.contains("Back") || buttons.contains("Show Sidebar") || app.windows.firstMatch.frame.width > 700,
+                      "NOT TESTED: \(part): no first button in the bar")
+
+        // Past the 120 pt from which the button to the newest message shows, with room for the way back.
+        drag(190)
+        let hidden = !pill.exists, up = gone(), left = standing()
+        say("HIDE \(part) \(look) | pill stood \(words(stood)) hidden \(hidden) thread down \(String(format: "%.1f", up)) buttons \(left) of \(buttons)")
+        still("hidden")
+        guard up > 60 else { throw XCTSkip("NOT TESTED: \(part): the thread is too short here for these drags (it moved \(Int(up)) pt)") }
+        XCTAssertTrue(hidden, "\(part): the pill stays while the thread scrolls toward older messages")
+        XCTAssertEqual(left, buttons, "\(part): a button of the bar goes with the pill")
+        guard hidden else { return }
+
+        window(at: CGPoint(x: stood.midX, y: stood.midY)).tap()
+        let info = app.buttons["Close"].firstMatch.waitForExistence(timeout: 2)
+        say("HIDE TAP \(part) \(look) | info \(info ? "yes" : "no")")
+        XCTAssertFalse(info, "\(part): a tap where the hidden pill stood opens Bot info")
+        guard !info else { return }
+
+        drag(-50)
+        let back = pill.exists ? pill.frame : .null, down = gone()
+        say("SHOW \(part) \(look) | pill \(back.isNull ? "hidden" : words(back)) thread down \(String(format: "%.1f", down))")
+        still("back")
+        XCTAssertGreaterThan(down, 20, "NOT TESTED: \(part): back at the end, where the pill always shows")
+        XCTAssertFalse(back.isNull, "\(part): the pill doesn't come back as the thread scrolls toward newer messages")
+        if !back.isNull {
+            let off = max(abs(back.minX - stood.minX), abs(back.minY - stood.minY), abs(back.maxX - stood.maxX), abs(back.maxY - stood.maxY))
+            XCTAssertLessThanOrEqual(off, 0.5, "\(part): the pill comes back at another place")
+        }
+
+        // Hidden once more, then to the end by the button. A drag there would show the pill by its direction alone.
+        drag(60)
+        let again = !pill.exists, jump = app.buttons["Jump to latest"].firstMatch
+        XCTAssertTrue(again, "NOT TESTED: \(part): the pill wasn't hidden on the way to the end")
+        guard jump.waitForExistence(timeout: 3), jump.isHittable else {
+            return XCTFail("NOT TESTED: \(part): no button to the newest message, \(probe()?.end ?? -1) pt from the end")
+        }
+        jump.tap()
+        pause(2)
+        let end = gone(), after = probe()
+        say("END \(part) \(look) | hidden before \(again) by the button, thread down \(String(format: "%.1f", end)) pill \(pill.exists) probe \(before.map { "\($0)" } ?? "none") then \(after.map { "\($0)" } ?? "none")")
+        still("end")
+        XCTAssertTrue(pill.exists, "\(part): no pill at the newest message")
+        XCTAssertEqual(end, 0, accuracy: 1, "\(part): the thread rests at another place than before the pill hid")
+        guard let before, let after else { return XCTFail("NOT TESTED: \(part): no readout of the thread's room") }
+        XCTAssertEqual(after.rooms, before.rooms, "\(part): the thread's room changed while the pill came and went")
+        XCTAssertEqual(after.top, before.top, accuracy: 0.01, "\(part): the bar has another height")
+    }
+
+    /// Beside the strip: the Duo closed, open on its side or half open like a book.
+    func testThePillHidesOnTheWayToOlderMessages() throws {
+        try openChat("hide", extra: ["-vory-thread-probe"])
+        defer { app.terminate() }
+        try hideAndShow("hide")
+        say("HIDE DONE \(look)")
+    }
+
+    /// The same in Apple's bar, with the Duo open upright.
+    func testUprightThePillHidesOnTheWayToOlderMessages() throws {
+        try openChat("upright-hide", extra: ["-vory-thread-probe"])
+        defer { app.terminate() }
+        let window = app.windows.firstMatch.frame
+        guard window.width >= 600, window.width < 700, window.height > window.width else {
+            throw XCTSkip("NOT TESTED: upright-hide: the Duo isn't open upright (window \(Int(window.width))x\(Int(window.height)))")
+        }
+        try hideAndShow("upright-hide")
+        say("UPRIGHT HIDE DONE \(look)")
+    }
+
+    /// The pill comes and goes without the thread's body running for it: a drag that hides or shows the pill runs it no more
+    /// often than the same drag right after, where the pill stays as it is. The fewest runs of four rounds count, so
+    /// something else that draws the thread in one of them doesn't. It says something only while the plain drag costs next to
+    /// nothing, and only away from both ends and from where the button to the newest message comes and goes (120 and 60 pt).
+    func testTheThreadIsNotDrawnAgainForThePill() throws {
+        try openChat("runs", extra: ["-vory-thread-probe"])
+        defer { app.terminate() }
+        // Away from the end first, with the pill in sight. A round moves the thread up by some 80 pt and back.
+        drag(190)
+        drag(190)
+        drag(-50)
+        guard pill.exists else { return XCTFail("NOT TESTED: runs: no pill to begin with") }
+        func clear(_ p: (runs: Int, rooms: Int, top: Double, end: Int, start: Int)) -> Bool { p.end >= 160 && p.start >= 40 }
+        let steps: [(name: String, by: CGFloat, flips: Bool)] = [("hides", 50, true), ("older", 50, false), ("shows", -50, true), ("newer", -50, false)]
+        var counts: [String: [Int]] = [:], places: [String] = []
+        for round in 1...4 {
+            for step in steps {
+                guard let before = probe() else { return XCTFail("NOT TESTED: runs: no readout of the thread's runs") }
+                let was = pill.exists
+                drag(step.by)
+                guard let after = probe() else { return XCTFail("NOT TESTED: runs: no readout of the thread's runs") }
+                places.append("\(after.end)/\(after.start)")
+                guard clear(before), clear(after) else {
+                    say("RUNS \(look) | too near an end in round \(round), '\(step.name)': end/start \(before.end)/\(before.start) then \(after.end)/\(after.start)")
+                    throw XCTSkip("NOT TESTED: runs: the thread is too short here to stay clear of its ends and of the button")
+                }
+                XCTAssertEqual(pill.exists != was, step.flips, "NOT TESTED: runs: round \(round), '\(step.name)' \(step.flips ? "didn't change" : "changed") the pill")
+                counts[step.name, default: []].append(after.runs - before.runs)
+            }
+        }
+        say("RUNS \(look) | " + steps.map { "\($0.name) \(counts[$0.name] ?? [])" }.joined(separator: " ") + " end/start \(places.joined(separator: " "))")
+        for (flip, plain) in [("hides", "older"), ("shows", "newer")] {
+            guard let a = counts[flip]?.min(), let b = counts[plain]?.min() else { continue }
+            XCTAssertLessThanOrEqual(b, 2, "NOT TESTED: runs: a plain drag runs the thread's body \(b) times at best, so the count says nothing")
+            XCTAssertLessThanOrEqual(a, b, "the thread's body runs \(a) times in a drag that \(flip) the pill, and \(b) in the same drag without")
+        }
+        say("RUNS DONE \(look)")
     }
 
     /// The names set the pill's width, in every pose the same: with a long chat name, a short one, from the bot's page and in a
@@ -711,7 +865,16 @@ final class TitlePillUITests: XCTestCase {
         XCTAssertTrue(label.hasPrefix(Self.spokenPrefix) && label.hasSuffix(", \(Self.title), Waiting for you"),
                       "the pill doesn't say both names, then that a card waits: '\(label)'")
         still("waiting")
-        hold("waiting", thread: app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Your logs folder'")).firstMatch)
+        let asked = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Your logs folder'")).firstMatch
+        hold("waiting", thread: asked)
+
+        // The card keeps the pill in sight on the way to older messages, which hides it otherwise.
+        let before = asked.exists ? asked.frame.minY : 0
+        drag(120)
+        let moved = asked.exists ? asked.frame.minY - before : .infinity
+        say("WAITING SCROLLED \(look) | thread down \(String(format: "%.1f", moved)) pill \(pill.exists)")
+        XCTAssertGreaterThan(moved, 40, "NOT TESTED: waiting: the thread didn't scroll")
+        XCTAssertTrue(pill.exists, "the pill hides while the bot waits for an answer")
         say("WAITING DONE \(look)")
     }
 }

@@ -17,6 +17,8 @@ enum PillPlace {
     static let margin: CGFloat = 16
     /// Room for the face and a short name.
     static let least: CGFloat = 160
+    /// How far up the pill moves as it goes, and down as it comes.
+    static let away: CGFloat = 40
     /// The least room for the words of a pill with a second line, at the default text size: the longest fixed status,
     /// "Checking this chat…", fits whole under a short name.
     static let leastWords: CGFloat = 120

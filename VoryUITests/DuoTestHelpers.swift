@@ -244,6 +244,38 @@ enum DuoTestHelpers {
         return SwipeResult(moved: moved, dy: dy)
     }
 
+    /// The open chat's title pill, in sight. On a Duo it hides as the thread scrolls toward older messages, and hidden it isn't
+    /// in the tree. A short drag toward newer messages brings it back; the same drag toward older ones before it leaves the
+    /// thread about where it was. Nothing is dragged while the pill shows. Never on a test's way to judging the hiding itself.
+    ///
+    /// At the newest message the pill always shows. Hidden there it is a fault, which fails here and isn't mended by a drag.
+    static func showTitlePill(_ app: XCUIApplication, tag: String) -> Bool {
+        let pill = app.descendants(matching: .any).matching(identifier: "chat.titlePill").firstMatch
+        guard !pill.exists else { return true }
+        let win = app.windows.firstMatch, frame = win.frame
+        let dock = app.descendants(matching: .any).matching(identifier: "chat.dock").firstMatch
+        // The thread's last row ends above the message bar only at the newest message: further up, rows go on under the bar.
+        let last = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'thread.'")).allElementsBoundByIndex
+            .compactMap { $0.exists ? $0.frame.maxY : nil }.max()
+        if dock.exists, let last, last <= dock.frame.minY + 1, !pill.waitForExistence(timeout: 1) {
+            print("TITLEPILL-BACK \(tag) hidden at the newest message: last row ends at \(last), message bar at \(dock.frame.minY)")
+            XCTFail("\(tag): the title pill is hidden at the newest message")
+            return false
+        }
+        // The thread's own column: a list may stand beside it. Half way to the message bar.
+        let column = dock.exists ? dock.frame : CGRect(x: frame.minX, y: frame.maxY, width: frame.width, height: 0)
+        let high = win.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: column.midX - frame.minX, dy: (column.minY - frame.minY) / 2))
+        let low = high.withOffset(CGVector(dx: 0, dy: 44))
+        for (from, to) in [(high, low), (low, high)] {
+            from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.3)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        }
+        let shown = pill.waitForExistence(timeout: 2)
+        print("TITLEPILL-BACK \(tag) \(shown ? "in sight" : "still hidden")")
+        return shown
+    }
+
     /// Reads any active app or SpringBoard alert (label + button titles).
     static func activeAlerts(app: XCUIApplication) -> [(source: String, label: String, buttons: [String], alert: XCUIElement)] {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")

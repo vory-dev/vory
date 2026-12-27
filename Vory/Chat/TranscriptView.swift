@@ -82,6 +82,9 @@ struct TranscriptView: View {
     /// thread shows through the field's glass, 2026-10-10): the last row ends 8 pt above
     /// the dock, as before.
     var bandFade: CGFloat = 0
+    /// The Duo's title pill, which hides as the thread scrolls toward older messages. Written here and never read, so the
+    /// pill's coming and going never evaluates this body.
+    var pillShow: PillShow?
     /// `scrollTop` is 0 when the thread starts at the window's top edge (it runs under the status
     /// bar), which is the usual case, so only the header's measurement gates this.
     private var effectiveTopInset: CGFloat { headerBottom > 0 ? max(0, headerBottom - scrollTop) : topInset }
@@ -268,6 +271,9 @@ struct TranscriptView: View {
 
     var body: some View {
         let _ = Perf.tick("transcript")
+        #if DEBUG && os(iOS)
+        let _ = ThreadProbe.ran()
+        #endif
         return Group {
             ScrollView {
                 TimeRevealColumn {
@@ -419,13 +425,19 @@ struct TranscriptView: View {
             .onScrollGeometryChange(for: ThreadGeometry.self) { g in
                 ThreadGeometry(height: g.contentSize.height, container: g.containerSize.height,
                                distance: g.contentSize.height + g.contentInsets.bottom - g.visibleRect.maxY,
-                               offset: g.contentOffset.y)
+                               offset: g.contentOffset.y, topInset: g.contentInsets.top, bottomInset: g.contentInsets.bottom)
             } action: { old, now in
                 metrics.contentHeight = now.height; metrics.containerHeight = now.container
                 metrics.distanceFromBottom = now.distance
                 #if os(iOS)
                 // #713: in the background the reading is kept and nothing is decided from it (`resyncAfterBackground`).
                 if metrics.sceneInBackground { metrics.skippedInBackground = true; return }
+                // Before the return below: a turn or a fold can leave the thread too short to scroll at the same distance.
+                pillShow?.read(PillReveal.Reading(offset: now.offset, distance: now.distance, container: now.container,
+                                                  topInset: now.topInset, bottomInset: now.bottomInset), finger: metrics.userScrolling)
+                #if DEBUG
+                ThreadProbe.read(now)
+                #endif
                 #endif
                 // Out of sight while a history lands: the lazy stack is still measuring its rows, so the quiet time
                 // before the thread is shown starts again (#449).
@@ -523,6 +535,7 @@ struct TranscriptView: View {
                     Text("dockTop \(Int(dockTop)) scrollBottom \(Int(scrollBottom)) inset \(Int(bottomInset)) dist \(Int(metrics.distanceFromBottom)) top \(Int(topInset)) sv \(Int(metrics.scrollView?.convert(metrics.scrollView?.bounds ?? .zero, to: nil).minY ?? -1))/\(Int(metrics.scrollView?.bounds.height ?? -1)) adj \(Int(metrics.scrollView?.adjustedContentInset.top ?? -1))/\(Int(metrics.scrollView?.adjustedContentInset.bottom ?? -1)) rep \(Int(metrics.reportedInsetBottom))")
                         .font(.caption2.monospacedDigit()).padding(4).background(.yellow).foregroundStyle(.black).padding(.top, 120)
                 }
+                if ThreadProbe.on { ThreadProbe.Readout() }
                 #endif
             }
             #if DEBUG
@@ -1521,6 +1534,14 @@ extension TranscriptView {
             metrics.distanceFromBottom = 0
         }
         awayChanged(metrics.distanceFromBottom)
+        tellPill(sv)
+    }
+
+    /// The title pill, from where UIKit has the thread now: no finger moved it there.
+    private func tellPill(_ sv: UIScrollView) {
+        let offset = sv.contentOffset.y, insets = sv.adjustedContentInset
+        pillShow?.read(PillReveal.Reading(offset: offset, distance: sv.contentSize.height + insets.bottom - (offset + sv.bounds.height),
+                                          container: sv.bounds.height, topInset: insets.top, bottomInset: insets.bottom), finger: false)
     }
     #endif
 
@@ -1669,6 +1690,7 @@ extension TranscriptView {
         metrics.offsetY = sv.contentOffset.y
         metrics.distanceFromBottom = d
         decideAway()
+        tellPill(sv)
     }
     #endif
 
@@ -2087,14 +2109,57 @@ struct ThreadGeometry: Equatable {
     var distance: CGFloat
     /// The offset the distance was read at, for the past-end landing in the same update (`LandBeforeCommit.now`).
     var offset: CGFloat
+    /// The insets it was read at, for the Duo's title pill (`PillReveal.Reading`).
+    var topInset: CGFloat
+    var bottomInset: CGFloat
 
     /// Equal on the height, the window's height and the distance only, as before the offset was carried: a reading whose
     /// offset alone moved (the bottom inset and the offset moving in step, as at the dock's settle) is no change, so the
-    /// action runs exactly when it did, on both platforms. The offset rides along on the readings that are.
+    /// action runs exactly when it did, on both platforms. The offset and the insets ride along on the readings that are.
     static func == (a: ThreadGeometry, b: ThreadGeometry) -> Bool {
         a.height == b.height && a.container == b.container && a.distance == b.distance
     }
 }
+
+#if DEBUG && os(iOS)
+/// For a UI test (`-vory-thread-probe`): how often the thread's body has run, and how often the room it scrolls in (its
+/// insets and its window's height) has changed. The Duo's title pill has to come and go without adding to either. Neither is
+/// observed: the readout looks at them itself, four times a second, so reading them runs no body but its own.
+@MainActor enum ThreadProbe {
+    static let on = ProcessInfo.processInfo.arguments.contains("-vory-thread-probe")
+    private static var runs = 0
+    private static var rooms = 0
+    private static var last: ThreadGeometry?
+
+    static func ran() {
+        if on { runs += 1 }
+    }
+
+    static func read(_ now: ThreadGeometry) {
+        guard on else { return }
+        func apart(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) > 0.01 }
+        if let last, apart(last.topInset, now.topInset) || apart(last.bottomInset, now.bottomInset) || apart(last.container, now.container) {
+            rooms += 1
+        }
+        last = now
+    }
+
+    struct Readout: View {
+        var body: some View {
+            TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                // How far it stands from its end and from its start, in whole points.
+                let last = ThreadProbe.last
+                let end = Int((last?.distance ?? -1).rounded()), start = Int((last.map { $0.offset + $0.topInset } ?? -1).rounded())
+                // Verbatim: a test reads the numbers, and from 1,000 on a localized text would group them.
+                Text(verbatim: "runs \(ThreadProbe.runs) rooms \(ThreadProbe.rooms) top \(Double(last?.topInset ?? -1)) end \(end) start \(start)")
+                    .font(.system(size: 8)).accessibilityIdentifier("debug.thread")
+            }
+            .padding(.top, 140)
+            .allowsHitTesting(false)
+        }
+    }
+}
+#endif
 
 final class ScrollMetrics {
     #if os(iOS)

@@ -7,6 +7,8 @@ import XCTest
 @MainActor
 final class BotChatReturnUITests: XCTestCase {
     private var app: XCUIApplication!
+    /// iOS asks about notifications when the first message is sent.
+    override func setUp() async throws { DuoTestHelpers.declineNotificationsAtATouch(in: self) }
     private var pill: XCUIElement { app.descendants(matching: .any).matching(identifier: "chat.titlePill").firstMatch }
     private var back: XCUIElement { app.appBack(timeout: 0) ?? app.buttons["BackButton"].firstMatch }
     private var more: XCUIElement { app.descendants(matching: .any).matching(identifier: "chat.more").firstMatch }
@@ -65,6 +67,8 @@ final class BotChatReturnUITests: XCTestCase {
         app.launch()
         let newChat = app.buttons["chats.new"].firstMatch
         XCTAssertTrue(newChat.waitForExistence(timeout: 40))
+        let w = app.windows.firstMatch.frame
+        print("POSE BotChatReturnUITests window \(Int(w.width))x\(Int(w.height))")
         wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: newChat)], timeout: 60)
         newChat.tap()
         let composer = app.textViews["composer.text"].firstMatch
@@ -85,8 +89,18 @@ final class BotChatReturnUITests: XCTestCase {
         for _ in 0..<8 where !notice.isHittable { app.swipeUp(velocity: .slow) }
         print("BOTCHAT-NOTICE \(step): exists=\(notice.exists) hittable=\(notice.isHittable)")
         guard notice.exists else { XCTFail("\(step): no notice in the chat to tap"); return false }
+        // A little further toward older messages, where the notice stays in sight for it: on a Duo that hides the pill, which
+        // has to be there again by itself once the chat comes back.
+        let dock = app.descendants(matching: .any).matching(identifier: "chat.dock").firstMatch
+        if pill.exists, dock.exists, notice.isHittable, notice.frame.maxY + 70 < dock.frame.minY {
+            let window = app.windows.firstMatch
+            let from = window.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: dock.frame.midX - window.frame.minX, dy: dock.frame.minY * 0.4))
+            from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 60)), withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
         // Settled first: a tap on a thread still moving from the swipes only stops it.
         sleep(1)
+        print("BOTCHAT-NOTICE \(step): pill \(pill.exists ? "in sight" : "hidden") before the tap")
         let onBotChat = NSPredicate(format: "label CONTAINS %@", "Bot Chat")
         notice.tap()
         var ok = XCTWaiter.wait(for: [expectation(for: onBotChat, evaluatedWith: pill)], timeout: 6) == .completed

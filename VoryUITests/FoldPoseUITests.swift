@@ -236,6 +236,8 @@ final class FoldPoseUITests: XCTestCase {
                 .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: end)))
             for _ in 0..<6 where keyboardOnScreen { pause(0.5) }
         }
+        // The drag hides the title pill, whose place is checked against the fold with the rest of the bar.
+        XCTAssertTrue(DuoTestHelpers.showTitlePill(app, tag: "fold pose"), "no title pill to check against the fold")
         pause(1)
     }
 
@@ -351,7 +353,8 @@ final class FoldPoseUITests: XCTestCase {
 
         // Stop, with the keyboard down and up. A send may leave the keyboard either way.
         keyboardDown()
-        bothSides("\(name) reply running, keyboard down", picture: "botchat-8-stop", keyboard: false, needs: [("Stop", stopReply)], fold: fold)
+        bothSides("\(name) reply running, keyboard down", picture: "botchat-8-stop", keyboard: false,
+                  needs: [("Stop", stopReply), ("the title pill", element("chat.titlePill"))], fold: fold)
         _ = keyboardUp()
         bothSides("\(name) reply running, keyboard up", picture: "botchat-9-stop-keyboard", keyboard: true, needs: [("Stop", stopReply)], fold: fold)
         if stopReply.exists { stopReply.tap() }
