@@ -296,6 +296,46 @@ final class BotPinsUITests: XCTestCase {
         return all
     }
 
+    /// The audit of the sheet as it stands, then the button behind the minus: its word, its kind and its size, and a press takes its pin away. The
+    /// audit doesn't see a swipe button that's out, it says nothing even about white on yellow. So nothing here speaks for the button's color.
+    func testTheSheetPassesTheAuditAndItsMinusUnpins() throws {
+        try openTheTab("sheet")
+        defer { app.terminate() }
+        let three = Array(rowIDs().prefix(3))
+        guard three.count == 3 else { throw XCTSkip("NOT TESTED: sheet: \(three.count) in the list") }
+        for id in three { try pin(id, "sheet") }
+        try choose("Edit Pins…", from: any(faceID(of: three[0])), "sheet")
+        guard any("pins.done").waitForExistence(timeout: 8) else { return XCTFail("Edit Pins… opens no sheet") }
+        let listed = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'pins.row.'"))
+        var issues: [(words: String, id: String, label: String, box: CGRect)] = [], red: [String] = []
+        try app.performAccessibilityAudit(for: [.contrast, .hitRegion, .sufficientElementDescription, .trait]) { issue in
+            issues.append((issue.compactDescription, issue.element?.identifier ?? "", issue.element?.label ?? "", issue.element?.frame ?? .zero))
+            return true
+        }
+        for issue in issues {
+            // Apple's Done has the app's accent color on glass. Our blue is the same in light and dark, so it stands out less in dark (vory-dev/vory#1107).
+            let isKnown = issue.id == "pins.done" && (issue.words == "Contrast nearly passed" || look == "dark" && issue.words == "Contrast failed")
+            let line = "'\(issue.words)' label '\(issue.label)' id '\(issue.id)' \(f(issue.box))"
+            say("SHEET AUDIT \(isKnown ? "KNOWN" : "FOUND") \(line)")
+            if !isKnown { red.append(line) }
+        }
+
+        let (row, button) = try tapTheMinus("SHEET", in: listed)
+        still("sheet-button")
+        XCTAssertEqual(button.label, "Unpin", "the minus takes a pin away and deletes nothing")
+        XCTAssertEqual(button.elementType, .button)
+        XCTAssertGreaterThanOrEqual(button.frame.height, 44, "too low for a finger")
+        XCTAssertGreaterThanOrEqual(button.frame.width, 44, "too narrow for a finger")
+        button.tap()
+        XCTAssertTrue(wait(5) { !self.any(row).exists }, "\(row) is still there after Unpin")
+        XCTAssertEqual(Set(listed.allElementsBoundByIndex.map(\.identifier)).count, 2, "Unpin took more than its own pin")
+        say("SHEET UNPINNED | \(row)")
+
+        guard !issues.isEmpty else { throw XCTSkip("NOT TESTED: sheet: the audit found nothing at all, so nothing shows that it looked") }
+        XCTAssertEqual(red, [], "the audit found something in Edit Pins")
+        say("SHEET DONE | \(issues.count) findings, \(red.count) of them red")
+    }
+
     // MARK: With the mock
 
     /// The seventh isn't pinned: the sheet says why and has the six. After one is unpinned there it can be.
@@ -315,22 +355,10 @@ final class BotPinsUITests: XCTestCase {
         let listed = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'pins.row.'"))
         XCTAssertEqual(Set(listed.allElementsBoundByIndex.map(\.identifier)).count, 6)
         still("seventh")
-        // The red circle, where the list draws it. What the tree has there is printed: a minus of its own, or only the row.
-        let first = listed.firstMatch, unpinned = first.identifier.replacingOccurrences(of: "pins.row.", with: "bots.pin.")
-        let middle = CGPoint(x: first.frame.midX, y: first.frame.midY), tree = Self.flat(try app.snapshot())
-        guard let cell = tree.last(where: { $0.elementType == .cell && $0.frame.contains(middle) })?.frame else { throw XCTSkip("NOT TESTED: seventh: no cell around \(first.identifier) \(f(first.frame))") }
-        let circle = CGPoint(x: cell.minX + 32, y: cell.midY)
-        for e in tree where e.frame.contains(circle) { say("SEVENTH at the minus | type \(e.elementType.rawValue) label '\(e.label)' id '\(e.identifier)' \(f(e.frame))") }
-        let minus = tree.last { $0.frame.contains(circle) && $0.frame.width < 72 && !$0.frame.isEmpty }
-        say(minus.map { "SEVENTH the minus | in the tree as '\($0.label)', type \($0.elementType.rawValue)" } ?? "SEVENTH the minus | nothing of its own in the tree, so VoiceOver has no minus there")
-        let window = app.windows.firstMatch
-        window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: circle.x - window.frame.minX, dy: circle.y - window.frame.minY)).tap()
-        pause(1)
-        still("seventh-red")
-        let red = app.buttons.matching(NSPredicate(format: "label IN {'Delete', 'Unpin', 'Remove'}")).firstMatch
-        guard red.waitForExistence(timeout: 5) else { throw XCTSkip("NOT TESTED: seventh: no red button after a tap at \(Int(circle.x)), \(Int(circle.y)), the buttons are \(app.buttons.allElementsBoundByIndex.map(\.label))") }
-        say("SEVENTH the red button | '\(red.label)' \(f(red.frame))")
-        red.tap()
+        let (first, button) = try tapTheMinus("SEVENTH", in: listed), unpinned = first.replacingOccurrences(of: "pins.row.", with: "bots.pin.")
+        still("seventh-button")
+        XCTAssertEqual(button.label, "Unpin", "the minus takes a pin away and deletes nothing")
+        button.tap()
         pause(1)
         any("pins.done").tap()
         pause(1.5)
@@ -339,6 +367,27 @@ final class BotPinsUITests: XCTestCase {
         try pin(seventh, "after one went")
         XCTAssertEqual(faceIDs().last, faceID(of: seventh))
         say("SEVENTH DONE")
+    }
+
+    /// Taps the red minus of the sheet's first row, where the list draws it: the row's name and the button that the tap brings. What the tree has
+    /// at that place is printed: a minus of its own, or only the row.
+    private func tapTheMinus(_ part: String, in listed: XCUIElementQuery) throws -> (row: String, button: XCUIElement) {
+        let first = listed.firstMatch, middle = CGPoint(x: first.frame.midX, y: first.frame.midY), tree = Self.flat(try app.snapshot())
+        guard let cell = tree.last(where: { $0.elementType == .cell && $0.frame.contains(middle) })?.frame else { throw XCTSkip("NOT TESTED: \(part): no cell around \(first.identifier) \(f(first.frame))") }
+        let circle = CGPoint(x: cell.minX + 32, y: cell.midY)
+        for e in tree where e.frame.contains(circle) { say("\(part) at the minus | type \(e.elementType.rawValue) label '\(e.label)' id '\(e.identifier)' \(f(e.frame))") }
+        let minus = tree.last { $0.frame.contains(circle) && $0.frame.width < 72 && !$0.frame.isEmpty }
+        say(minus.map { "\(part) the minus | in the tree as '\($0.label)', type \($0.elementType.rawValue)" } ?? "\(part) the minus | nothing of its own in the tree, so VoiceOver has no minus there")
+        let row = first.identifier, window = app.windows.firstMatch
+        window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: circle.x - window.frame.minX, dy: circle.y - window.frame.minY)).tap()
+        pause(1)
+        let button = app.buttons.matching(NSPredicate(format: "label IN {'Delete', 'Unpin', 'Remove'}")).firstMatch
+        guard button.waitForExistence(timeout: 5) else {
+            still("\(part.lowercased())-no-button")
+            throw XCTSkip("NOT TESTED: \(part): no button after a tap at \(Int(circle.x)), \(Int(circle.y)), the buttons are \(app.buttons.allElementsBoundByIndex.map(\.label))")
+        }
+        say("\(part) the button | '\(button.label)' \(f(button.frame))")
+        return (row, button)
     }
 
     private static func flat(_ e: any XCUIElementSnapshot) -> [any XCUIElementSnapshot] { [e] + e.children.flatMap { flat($0) } }

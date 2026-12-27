@@ -31,7 +31,8 @@ struct PinsSheet: View {
             List {
                 if let words = Self.words(asked, count: now.count) { Text(words).foregroundStyle(.secondary).accessibilityIdentifier("pins.most") }
                 ForEach(now.pins, id: \.pin) { pin, place in
-                    row(pin, place).contextMenu { Button { BotPins.shared.remove(pin, gateway) } label: { Label("Unpin", systemImage: "pin.slash") } }
+                    // Its own button behind the minus and the swipe, or the list would write "Delete" there. Nothing is deleted, so it has no role.
+                    row(pin, place).contextMenu { unpin(pin) }.swipeActions(allowsFullSwipe: false) { unpin(pin) }
                 }
                 .onMove { BotPins.shared.move(gateway, from: $0, to: $1) }
                 .onDelete { for i in $0 { BotPins.shared.remove(now.pins[i].pin, gateway) } }
@@ -50,6 +51,10 @@ struct PinsSheet: View {
     static func words(_ asked: PinsAsked, count: Int) -> String? {
         if count > BotPins.most { return "Six at most. Unpin \(count - BotPins.most) of these." }
         return asked == .full && count == BotPins.most ? "Six at most. Unpin one first." : nil
+    }
+
+    private func unpin(_ pin: BotPin) -> some View {
+        Button { withAnimation { BotPins.shared.remove(pin, gateway) } } label: { Label("Unpin", systemImage: "pin.slash") }
     }
 
     private func row(_ pin: BotPin, _ place: PinnedNow.Place) -> some View {
