@@ -645,6 +645,8 @@ final class AppModel {
     /// The bot whose page is open on Bots, if any; that page sets and clears it. It can stay open behind another tab, so ask
     /// `botInFront` (#937).
     var composeProfile: String?
+    /// The bots' pages that are up, in the order they appeared: across a fold the new one comes before the old one goes (#1098).
+    @ObservationIgnored var botPages: [(page: UUID, bot: String)] = [] { didSet { composeProfile = botPages.last?.bot } }
     /// The bot whose page is in front, if any, so compose there starts a chat with that bot.
     var botInFront: String? { selectedTab == .bots ? composeProfile : nil }
     /// The custom tab bar hides while a chat is open on the Chats tab (path-driven, instant)…

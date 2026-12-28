@@ -693,6 +693,9 @@ struct BotDetailView: View {
     @State private var loaded = false
     @State private var error: String?
     @State private var pendingDelete: StoredSession?
+    @State private var pageID = UUID()
+    /// None under Apple's tab bar, which takes a page down with its tab.
+    @Environment(\.pageTab) private var pageTab
     /// Read so that the title follows a name given on this device.
     @AppStorage(BotNames.storageKey) private var namesRaw = ""
 
@@ -728,8 +731,8 @@ struct BotDetailView: View {
         .botPageToolbar(bot: profile.name)
         // New Chat while this page is in front is a chat with this bot, on top of the page (`TabChatPushes`). The page's own
         // button names the bot itself; this is for the rest (Command-N, the old bars' circle).
-        .onAppear { model.composeProfile = profile.name }
-        .onDisappear { if model.composeProfile == profile.name { model.composeProfile = nil } }
+        .onAppear { if (pageTab ?? .bots) == .bots { model.botPages = model.botPages.filter { $0.page != pageID } + [(page: pageID, bot: profile.name)] } }
+        .onDisappear { model.botPages.removeAll { $0.page == pageID } }
         .reloadable { await load() }
         .task { await load() }
         .alert("Delete chat?", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } })) {
