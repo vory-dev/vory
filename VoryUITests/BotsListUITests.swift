@@ -90,12 +90,12 @@ final class BotsListUITests: XCTestCase {
         var ends: [CGFloat] = [], times: [CGFloat] = []
         for row in all {
             let whole = CGRect(x: window.minX + 2, y: row.frame.minY, width: reach - window.minX - 2, height: row.frame.height)
-            guard let end = lastDrawn(in: whole, of: picture, window) else { return XCTFail("nothing is drawn of \(row.id) in \(f(whole))") }
+            guard let end = Self.lastDrawn(in: whole, of: picture, window) else { return XCTFail("nothing is drawn of \(row.id) in \(f(whole))") }
             ends.append(end)
             guard row.hasTime else { continue }
             // The upper line, right of the page's middle: a time stands at its end.
             let line = CGRect(x: window.midX, y: row.frame.minY + 9, width: reach - window.midX, height: 22)
-            guard let time = lastDrawn(in: line, of: picture, window) else { return XCTFail("no time is drawn of \(row.id) in \(f(line))") }
+            guard let time = Self.lastDrawn(in: line, of: picture, window) else { return XCTFail("no time is drawn of \(row.id) in \(f(line))") }
             times.append(time)
         }
         say("PLACE drawn \(all.count) rows up to \(ends), \(times.count) times up to \(times), field \(f(field.frame)) strip \(strip.edge) \(f(strip.frame)) read to \(reach)")
@@ -108,7 +108,7 @@ final class BotsListUITests: XCTestCase {
     }
 
     /// Where the last thing drawn in `part` ends, in the window's points; nil where all of it is like its first pixel.
-    private func lastDrawn(in part: CGRect, of picture: CGImage, _ window: CGRect) -> CGFloat? {
+    static func lastDrawn(in part: CGRect, of picture: CGImage, _ window: CGRect) -> CGFloat? {
         let scale = CGFloat(picture.width) / window.width
         let pixels = CGRect(x: part.minX * scale, y: part.minY * scale, width: part.width * scale, height: part.height * scale).integral
         guard let cut = picture.cropping(to: pixels) else { return nil }

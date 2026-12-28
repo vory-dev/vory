@@ -161,20 +161,37 @@ final class BotPinsUITests: XCTestCase {
     }
 
     /// With none pinned, three and six: every face and row is clear of the open Duo's strip and of the window's edges, and no face stands on another one.
+    /// On the closed Duo iOS runs a list's cells under the strip and moves only what's in them. There a row counts by what the picture shows of it: it
+    /// ends no later than the search field.
     func testNothingReachesIntoTheStrip() throws {
         try openTheTab("strip")
         defer { app.terminate() }
-        let before = rowIDs(), window = app.windows.firstMatch.frame, strip = app.sideStrip()
+        let before = rowIDs(), window = app.windows.firstMatch.frame, strip = app.sideStrip(), field = app.searchFields.firstMatch
         guard before.count == 6 else { throw XCTSkip("NOT TESTED: strip: \(before.count) in the demo, not six") }
         var free = (left: window.minX, right: window.maxX)
         if let strip, !strip.frame.isEmpty { if strip.edge == "leading" { free.left = strip.frame.maxX } else { free.right = strip.frame.minX } }
         say("STRIP \(strip.map { "\($0.edge) \(f($0.frame))" } ?? "none") free \(free.left)..\(free.right)")
-        func check(_ count: Int) {
+        // The strip's glass begins two points before its buttons, so the picture is read up to four before them.
+        let isClosed = window.width < 500 && window.height < window.width * 1.6, reach = free.right - 4
+        if isClosed {
+            guard strip?.edge == "trailing", field.exists, field.frame.width > 200, field.frame.maxX < reach else { throw XCTSkip("NOT TESTED: strip: the closed Duo without a strip or a search field to measure by") }
+        }
+        var measured = 0
+        func check(_ count: Int) throws {
             let all = (faces.allElementsBoundByIndex + rows.allElementsBoundByIndex).filter(\.exists).map { ($0.identifier, $0.frame) }
             XCTAssertEqual(all.count, 6, "\(count) pinned: not everybody is there")
+            let picture = try isClosed ? XCTUnwrap(app.screenshot().image.cgImage, "no picture of the screen") : nil
             for (id, frame) in all {
-                say("PLACE \(count) \(id) \(f(frame))")
-                XCTAssertTrue(frame.minX >= free.left - 0.5 && frame.maxX <= free.right + 0.5, "\(count) pinned: \(id) \(f(frame)) reaches out of \(free)")
+                if let picture, !id.hasPrefix("bots.pin.") {
+                    let part = CGRect(x: window.minX + 2, y: frame.minY, width: reach - window.minX - 2, height: frame.height), limit = field.frame.maxX
+                    let end = try XCTUnwrap(BotsListUITests.lastDrawn(in: part, of: picture, window), "\(count) pinned: nothing is drawn of \(id) in \(f(part))")
+                    say("PLACE \(count) \(id) \(f(frame)), drawn up to \(end), field up to \(limit)")
+                    XCTAssertLessThanOrEqual(end, limit + 0.5, "\(count) pinned: \(id) is drawn past the search field, towards the strip")
+                    measured += 1
+                } else {
+                    say("PLACE \(count) \(id) \(f(frame))")
+                    XCTAssertTrue(frame.minX >= free.left - 0.5 && frame.maxX <= free.right + 0.5, "\(count) pinned: \(id) \(f(frame)) reaches out of \(free)")
+                }
             }
             for (i, a) in all.enumerated() { for b in all[(i + 1)...] {
                 let both = a.1.intersection(b.1)
@@ -182,12 +199,12 @@ final class BotPinsUITests: XCTestCase {
             } }
             still("strip-\(count)")
         }
-        check(0)
+        try check(0)
         for (i, row) in before.enumerated() {
             try pin(row, "strip")
-            if i == 2 || i == 5 { check(i + 1) }
+            if i == 2 || i == 5 { try check(i + 1) }
         }
-        say("STRIP DONE by the \(strip == nil ? "window" : "strip")")
+        say("STRIP DONE by the \(strip == nil ? "window" : "strip"), \(measured) rows by the picture")
     }
 
     /// In a search a pinned bot is an ordinary row, and the faces come back after it.
