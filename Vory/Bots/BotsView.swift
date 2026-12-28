@@ -974,11 +974,12 @@ struct RoomView: View {
             // keyboard or a message makes a thread longer than the window: it had no end the anchor could hold. No slide there, the keyboard would take its way.
             .onScrollGeometryChange(for: [Bool].self) { g in
                 let low = g.contentSize.height + g.contentInsets.bottom
-                return [low + g.contentInsets.top > g.visibleRect.height, low - g.visibleRect.maxY < 24]
+                return [low + g.contentInsets.top > g.visibleRect.height, low - g.visibleRect.maxY < 24, g.contentSize.height > 40]
             } action: { was, now in
                 guard scroll.phase == .idle, !DeviceWords.isMac else { return }
                 if now[1], !was[1], !atEnd { atEnd = true; keepPlace() }
-                if now[0], !was[0], atEnd { proxy.scrollTo("bottom", anchor: .bottom) }
+                // One that stood whole in the window, as after a turn, is at its end too. A page still without its messages (its padding is 32) opens at its old place.
+                if now[0], !was[0], atEnd || (was[2] && !inView.isEmpty) { atEnd = true; proxy.scrollTo("bottom", anchor: .bottom) }
             }
             .onScrollPhaseChange { was, now, context in
                 let g = context.geometry, stands = (y: g.contentOffset.y, low: g.visibleRect.maxY - g.contentInsets.bottom), left = g.contentSize.height - stands.low

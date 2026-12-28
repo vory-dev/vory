@@ -174,7 +174,9 @@ final class GroupPlaceUITests: XCTestCase {
         for _ in 0..<(button == "rotate" ? 3 : 1) where pose != want {
             Self.cues += 1
             print("SPLIT81 CUE \(Self.cues) \(button)"); fflush(nil)
-            _ = wait(50) { pose == want }
+            // While it turns, the window's size can be read in between: the pose stands once three readings in a row say so.
+            var stood = 0
+            _ = wait(50) { stood = pose == want ? stood + 1 : 0; return stood >= 3 }
         }
         guard pose == want else { throw nothing("\(part): the Duo isn't \(want.rawValue)") }
         pause(4)
@@ -950,6 +952,64 @@ final class GroupPlaceUITests: XCTestCase {
         still(part)
         say("LOW \(part) | message 60 at \(Int(low)) at the end, \(Int(place)) as left, then " + (now.map { "\(Int($0))" } ?? "not drawn"))
         XCTAssertTrue(now.map { abs($0 - low) > 24 } ?? false, "a group left \(Int(low - place)) points over its end opens at the end: \(now.map { Int($0) } ?? -9999)")
+        say("DONE \(part)")
+    }
+    /// Nine messages that don't fit on the open Duo's side, left a little over the end. Upright all of them fit.
+    private func turnedToFit(_ part: String) throws -> (low: CGFloat, left: CGFloat, seen: [Int]) {
+        let last = "^Message 9$"
+        _ = try openANewGroup(part, for: [.side], events: 9)
+        pause(2)
+        guard let low = over(last), low >= 0 else { throw nothing("\(part): it doesn't begin at its end") }
+        up(100, inStepsOf: 100)
+        guard let left = over(last), left <= low - 24 else { throw nothing("\(part): the finger didn't leave the end") }
+        let before = inView()
+        try press("rotate", until: .upright, part)
+        guard field.waitForExistence(timeout: 10) else { throw nothing("\(part): the group isn't open upright") }
+        pause(3)
+        let seen = inView()
+        still("\(part)-anew")
+        say("AGAIN \(part) | message 9 at \(Int(low)) at the end, \(Int(left)) as left, upright \(over(last).map { Int($0) } ?? -9999), in view \(seen)")
+        guard seen == Array(1...9), !keyboardIsUp else { throw nothing("\(part): not all nine are in view upright") }
+        return (low, left, before)
+    }
+    /// Two messages from a second device with an answer to each. At the end an answer rests 67 points over the field, or higher while all of it fits.
+    private func followsTwoAnswers(_ part: String, by other: OtherDevice) throws -> [String] {
+        var wrong: [String] = []
+        for n in 1...2 {
+            guard other.call("groups.send", ["room_id": roomID, "payload": ["text": "Anew \(n) over", "thread_id": "main"]])?["event_id"] != nil else { throw nothing("\(part): the mock took no message") }
+            pause(9)
+            let place = over("Anew \(n) over.*On it")
+            guard textsRead > 0 else { throw nothing("\(part), answer \(n): the screen couldn't be read") }
+            still("\(part)-answer-\(n)")
+            let stands = place.map { "\(Int($0)) over the field" } ?? "not drawn"
+            say("AGAIN \(part), answer \(n) | \(stands), in view \(inView())")
+            if (place ?? -9999) < 67 - 24 { wrong.append("answer \(n): \(stands)") }
+        }
+        return wrong
+    }
+    func testAnswersAreFollowedAfterATurnThatFits() throws {
+        let part = "fits-answers", other = try secondDevice()
+        defer { other.close(); app.terminate() }
+        _ = try turnedToFit(part)
+        let wrong = try followsTwoAnswers(part, by: other)
+        XCTAssertTrue(wrong.isEmpty, "\(part): the thread stays behind what comes after a turn: \(wrong.joined(separator: "; "))")
+        say("DONE \(part)")
+    }
+    /// Nothing new came: back on its side the group stands where it was left, not at its end.
+    func testATurnThereAndBackLeavesAShortGroupWhereItWas() throws {
+        let part = "fits-return"
+        defer { app.terminate() }
+        let (low, left, before) = try turnedToFit(part)
+        try press("rotate", until: .side, part)
+        guard field.waitForExistence(timeout: 10) else { throw nothing("\(part): the group isn't open on its side") }
+        pause(3)
+        let place = over("^Message 9$"), now = inView()
+        guard textsRead > 0 else { throw nothing("\(part): the screen couldn't be read") }
+        still("\(part)-back")
+        say("AGAIN \(part), back | message 9 at \(Int(low)) at the end, \(Int(left)) as left, then \(place.map { Int($0) } ?? -9999), in view \(before) before, \(now) now")
+        guard let place else { throw nothing("\(part): message 9 isn't drawn after the way back, \(textsRead) texts read, in view \(now)") }
+        XCTAssertTrue(place <= low - 24, "\(part): a turn there and back takes a reader to the end: \(Int(place))")
+        XCTAssertTrue(now.contains(where: before.contains), "\(part): nothing that was in view before the turn is in view after the way back: \(before), then \(now)")
         say("DONE \(part)")
     }
     /// Somebody further up than the keyboard is high: the thread's end doesn't come to them as it goes, and they stay as it comes again.
