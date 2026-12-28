@@ -18,6 +18,8 @@ final class WindowGeometry {
     var safeArea: EdgeInsets = EdgeInsets()
     /// The size of the screen the window is on: a window smaller than it is a pane (`TopBarRoom.isPane`, 61).
     var screen: CGSize = .zero
+    /// The margin the system keeps at the sides of a page and of its bar, by the device and the window's width.
+    var margin: CGFloat = PillPlace.phoneMargin
     /// The safe area's top when the window is a pane, for the top bar's row and the pages' room under it; nil otherwise.
     /// iOS only: a Mac window is always smaller than its screen, and the Mac's bar is its own (`screen` is never read
     /// there either: only the iOS reader sets it, so it stays zero).
@@ -200,6 +202,7 @@ struct WindowGeometryReader: UIViewRepresentable {
             if geometry.safeArea != measured { geometry.safeArea = measured }
             let screen = window.screen.bounds.size
             if geometry.screen != screen { geometry.screen = screen }
+            if let margin = window.rootViewController?.systemMinimumLayoutMargins.leading, geometry.margin != margin { geometry.margin = margin }
             if geometry.keyboard != keyboard { geometry.keyboard = keyboard }
             let high = WindowGeometry.highOverlap(now: geometry.keyboardOverlap, held: geometry.keyboardHighOverlap)
             if geometry.keyboardHighOverlap != high { geometry.keyboardHighOverlap = high }

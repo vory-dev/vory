@@ -121,6 +121,19 @@ import Testing
         #expect(PillPlace.barRoom(in: CGSize(width: 669, height: 951), older: true) == 289)
     }
 
+    /// A larger iPhone's bar begins and ends 20 pt in, not 16, and the pill gives up both: what is left beside it is then what is left
+    /// on one 402 pt wide. A narrower margin gives it no more.
+    @Test func aWiderMarginTakesAsMuchFromThePillAtBothEnds() {
+        #expect(PillPlace.less(for: 16) == 0)
+        #expect(PillPlace.less(for: 20) == 8)
+        #expect(PillPlace.less(for: 0) == 0)
+        // From the pill's end to the ring, which begins 94 pt before the bar's end. The pill begins 56 pt after the bar does.
+        for (width, margin) in [(402, 16), (420, 20), (440, 20)] as [(CGFloat, CGFloat)] {
+            let room = PillPlace.barRoom(in: CGSize(width: width, height: 900), onPhone: true, older: false) - PillPlace.less(for: margin)
+            #expect((width - margin - 94) - (margin + 56 + room) == 18, "\(width) pt")
+        }
+    }
+
     /// Which of the two bars it is goes by the system the test runs on.
     @Test func theBarIsTheOlderOneBeforeIOS27() {
         let now = PillPlace.barRoom(in: CGSize(width: 402, height: 874), onPhone: true)

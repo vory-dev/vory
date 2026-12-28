@@ -41,6 +41,11 @@ enum PillPlace {
     /// 402 pt, at the usual text size, XXL and XXXL, both were seen to stay beside a pill as wide as this leaves it.
     static let olderBarLess: CGFloat = 8
     static var isOlderBar: Bool { if #available(iOS 27, *) { false } else { true } }
+    /// The system's margin at each end of that bar on the iPhones this was read on. A larger iPhone has a wider one: Back begins as much
+    /// further in there, and More ends as much sooner.
+    static let phoneMargin: CGFloat = 16
+    /// What the pill gives up for a wider `margin`, at both ends, in the bar with the ring and More. A group's bar has neither.
+    static func less(for margin: CGFloat) -> CGFloat { 2 * max(0, margin - phoneMargin) }
     /// The pictures of the ring and More in it, 22 pt each. Apple's bar draws More's larger with larger text (the two take 98 pt,
     /// and 104 at the largest). Both count, so the title stays well clear of them.
     static let phonePictures: CGFloat = 44

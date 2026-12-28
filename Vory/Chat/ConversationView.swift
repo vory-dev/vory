@@ -422,7 +422,7 @@ struct ConversationView: View {
                 if stockHorizontalChatBar, titleIsPill {
                     // After the bar's first button. The pill has its own glass, so Apple's isn't drawn behind it.
                     ToolbarItem(placement: .topBarLeading) {
-                        BesideTheButtons(window: windowGeometry.bounds.size, onPhone: phonePill, less: overAPage ? PillPlace.listButton : 0) {
+                        BesideTheButtons(window: windowGeometry.bounds.size, onPhone: phonePill, less: (overAPage ? PillPlace.listButton : 0) + (phonePill ? PillPlace.less(for: windowGeometry.margin) : 0)) {
                             if let activeChat = resolvedChat {
                                 ChatTitlePill(chat: activeChat, show: pillShow, onPhone: phonePill, inBar: true, largeText: typeSize.isAccessibilitySize,
                                               onProfile: { showProfile = true }, onRename: { renaming = true })
@@ -1969,7 +1969,7 @@ struct WidthLimit: Layout {
 private struct BesideTheButtons<Title: View>: View {
     var window: CGSize
     var onPhone: Bool
-    /// `PillPlace.listButton` where that button stands before Back.
+    /// `PillPlace.listButton` where that button stands before Back, and what an iPhone's wider margin takes.
     var less: CGFloat
     @ViewBuilder var title: () -> Title
     @ScaledMetric(relativeTo: .body) private var pictures = PillPlace.phonePictures
