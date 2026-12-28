@@ -791,6 +791,9 @@ struct RoomView: View {
     @State private var showMembers = false
     /// The messages in view, whether somebody stands at the end, and the scroll under way: where it began.
     @State private var inView: [String] = []
+    /// The first of the newest rows, which are always drawn (`thread`): set once, as the log comes in, so no row changes sides under a reader.
+    @State private var drawnFrom: String?
+    private static let alwaysDrawn = 48
     @State private var atEnd = true
     @State private var scroll = (phase: ScrollPhase.idle, began: (y: CGFloat(0), low: CGFloat(0)))
     @Environment(\.dismiss) private var dismiss
@@ -848,44 +851,58 @@ struct RoomView: View {
             .sheet(isPresented: $showMembers) { GroupMembersSheet(room: room, working: working).sheetFrame().withAppModel() }
     }
 
+    @ViewBuilder private func row(_ ev: RoomEvent) -> some View {
+        let body = ev.payload["text"]?.stringValue ?? ev.payload["content"]?.stringValue ?? ev.payload["status"]?.stringValue ?? ""
+        switch ev.kind {
+        case "message.user":
+            HStack {
+                Spacer(minLength: 56)
+                Text(body).textSelection(.enabled)
+                    .padding(.horizontal, 14).padding(.vertical, 9)
+                    .foregroundStyle(.white)
+                    .background(Color.vory, in: MessageBubbleShape(side: .trailing))
+            }
+            .roomBubble(.trailing)
+        case _ where ev.kind.hasPrefix("message."):
+            let member = ev.payload["member_id"]?.stringValue ?? ev.actor.id
+            let profile = room.members.first { $0.memberId == member || $0.handle == member }?.profile ?? member
+            HStack(alignment: .bottom, spacing: 10) {
+                // A still, like the one-to-one thread's rows: an earlier message's
+                // face neither blinks nor spins (the battery rule).
+                Image(uiImage: BotAvatarImage.cached(profile: profile, size: 28, scheme: colorScheme)).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(room.members.first { $0.memberId == member || $0.handle == member }?.displayName ?? member).font(.caption2).foregroundStyle(.secondary)
+                    MarkdownView(text: body)
+                        .padding(.horizontal, 14).padding(.vertical, 9)
+                        .background(Color(.systemGray5), in: MessageBubbleShape(side: .leading))
+                }
+                Spacer(minLength: 40)
+            }
+            .roomBubble(.leading)
+        default:
+            Text(body.isEmpty ? ev.kind : body).font(.caption).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity).padding(.vertical, 2)
+        }
+    }
+
     private func thread(working typing: [RoomMember]) -> some View {
-        ScrollViewReader { proxy in
+        let rows = shown, start = drawnFrom.flatMap { id in rows.firstIndex { $0.id == id } } ?? max(0, rows.count - Self.alwaysDrawn)
+        return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    ForEach(shown) { ev in
-                        let body = ev.payload["text"]?.stringValue ?? ev.payload["content"]?.stringValue ?? ev.payload["status"]?.stringValue ?? ""
-                        switch ev.kind {
-                        case "message.user":
-                            HStack {
-                                Spacer(minLength: 56)
-                                Text(body).textSelection(.enabled)
-                                    .padding(.horizontal, 14).padding(.vertical, 9)
-                                    .foregroundStyle(.white)
-                                    .background(Color.vory, in: MessageBubbleShape(side: .trailing))
-                            }
-                            .roomBubble(.trailing)
-                        case _ where ev.kind.hasPrefix("message."):
-                            let member = ev.payload["member_id"]?.stringValue ?? ev.actor.id
-                            let profile = room.members.first { $0.memberId == member || $0.handle == member }?.profile ?? member
-                            HStack(alignment: .bottom, spacing: 10) {
-                                // A still, like the one-to-one thread's rows: an earlier message's
-                                // face neither blinks nor spins (the battery rule).
-                                Image(uiImage: BotAvatarImage.cached(profile: profile, size: 28, scheme: colorScheme)).accessibilityHidden(true)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(room.members.first { $0.memberId == member || $0.handle == member }?.displayName ?? member).font(.caption2).foregroundStyle(.secondary)
-                                    MarkdownView(text: body)
-                                        .padding(.horizontal, 14).padding(.vertical, 9)
-                                        .background(Color(.systemGray5), in: MessageBubbleShape(side: .leading))
-                                }
-                                Spacer(minLength: 40)
-                            }
-                            .roomBubble(.leading)
-                        default:
-                            Text(body.isEmpty ? ev.kind : body).font(.caption).foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity).padding(.vertical, 2)
+                // Only the older rows are lazy, as in a single chat: a lazy stack guesses the height of a row it hasn't drawn, so a slide to the end
+                // stops short of it.
+                VStack(alignment: .leading, spacing: 10) {
+                    if start > 0 {
+                        LazyVStack(alignment: .leading, spacing: 10) {
+                            ForEach(rows[..<start]) { row($0) }
+                                .id("rows")
                         }
+                        .scrollTargetLayout()
                     }
-                    .id("rows")
+                    if start < rows.count {
+                        VStack(alignment: .leading, spacing: 10) { ForEach(rows[start...]) { row($0) } }
+                            .scrollTargetLayout()
+                    }
                     // Whoever is working: their bot (their bots, side by side) beside one typing
                     // bubble, with their names over it. It fades in on its own; nothing else in
                     // the thread is animated with it (an animation of the whole thread slid the
@@ -895,12 +912,14 @@ struct RoomView: View {
                             .transition(ChatRowTransition.fadeIn)
                     }
                     if let error { Text(error).foregroundStyle(.red).font(.footnote) }
-                    Color.clear.frame(height: 0).id("bottom")
+                    Color.clear.frame(height: 0)
                 }
-                .scrollTargetLayout()
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding()
                 // The same reading column as a single chat on a wide layout.
                 .readingColumn(ChatStyle.readingColumn)
+                // With its padding: only a thread that rests at its very end is carried along as the keyboard comes.
+                .id("bottom")
             }
             .overlay {
                 // A long log takes a while (#1073).
@@ -949,10 +968,24 @@ struct RoomView: View {
             }
             // A long message is in view with any part of it.
             .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { inView = $0 }
+            // At the end the thread moves in step with the keyboard, as in a single chat. Not on the Mac, as below.
+            .defaultScrollAnchor(DeviceWords.isMac ? nil : atEnd ? .bottom : .top, for: .sizeChanges)
+            // Two things happen here without a finger. The keyboard goes, and a thread somebody had scrolled up a little stands at its end again. And the
+            // keyboard or a message makes a thread longer than the window: it had no end the anchor could hold. No slide there, the keyboard would take its way.
+            .onScrollGeometryChange(for: [Bool].self) { g in
+                let low = g.contentSize.height + g.contentInsets.bottom
+                return [low + g.contentInsets.top > g.visibleRect.height, low - g.visibleRect.maxY < 24]
+            } action: { was, now in
+                guard scroll.phase == .idle, !DeviceWords.isMac else { return }
+                if now[1], !was[1], !atEnd { atEnd = true; keepPlace() }
+                if now[0], !was[0], atEnd { proxy.scrollTo("bottom", anchor: .bottom) }
+            }
             .onScrollPhaseChange { was, now, context in
                 let g = context.geometry, stands = (y: g.contentOffset.y, low: g.visibleRect.maxY - g.contentInsets.bottom), left = g.contentSize.height - stands.low
                 if was == .idle { scroll.began = stands }
                 scroll.phase = now
+                // A slide with nothing to move never ends by itself, and would put the thread back under the keyboard later on.
+                if now == .animating, left < 1, !DeviceWords.isMac { proxy.scrollTo("bottom", anchor: .bottom) }
                 guard now == .idle else { return }
                 let moved = (y: stands.y - scroll.began.y, low: stands.low - scroll.began.low)
                 atEnd = Self.isAtEnd(atEnd, after: was, moved: moved, left: left)
@@ -960,6 +993,7 @@ struct RoomView: View {
                 keepPlace()
             }
             .onChange(of: events.count) { was, _ in
+                if drawnFrom == nil { drawnFrom = shown.suffix(Self.alwaysDrawn).first?.id }
                 // A page made anew, as by a turn or a fold: back to the old place, unless something new came meanwhile.
                 if was == 0, let place = ChatViewMemory.place(in: room, on: model.runtime), place.last == shown.last?.id {
                     atEnd = false
