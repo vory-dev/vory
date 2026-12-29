@@ -46,6 +46,34 @@ final class MemoryCloudStore: CloudKeyValueStore {
 
 // MARK: The merge
 
+/// Something a person keeps for a gateway, in an order of their own: a favourite model. Kept here as one JSON map, gateway id to its list, and
+/// in the cloud as one entry for each and one for each gateway's order (`CloudMerge.reconcileItems`).
+protocol SyncedItem: Codable, Hashable, Identifiable where ID == String {
+    static var storageKey: String { get }
+    /// Neither may begin another one's keys.
+    static var cloudPrefix: String { get }
+    static var cloudOrderPrefix: String { get }
+    /// What its cloud entry says about it, beside "g", "t" and "gone".
+    var cloudFields: [String: String] { get }
+    init?(cloudFields: [String: Any])
+}
+
+extension SyncedItem {
+    /// Nil when there is nothing to keep.
+    static func encode(_ m: [String: [Self]]) -> String? {
+        let kept = m.filter { !$0.value.isEmpty }
+        guard !kept.isEmpty else { return nil }
+        let e = JSONEncoder()
+        e.outputFormatting = [.sortedKeys]
+        return (try? e.encode(kept)).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    static func decode(_ s: String?) -> [String: [Self]] {
+        guard let s, let d = s.data(using: .utf8) else { return [:] }
+        return (try? JSONDecoder().decode([String: [Self]].self, from: d)) ?? [:]
+    }
+}
+
 /// What iCloud holds, for the restore screens.
 struct CloudSummary: Equatable {
     var settings = 0
@@ -114,9 +142,9 @@ struct CloudMerge {
     /// A gateway's own look (#573): never under "look.", which devices on 1.5.1 (42) and (43) read and write.
     static let gatewayLookPrefix = "lkg."
     /// A favourite model (#401): one entry each, so adds and removals on different devices never undo each other.
-    static let favouritePrefix = "mf."
+    static let favouritePrefix = FavouriteModel.cloudPrefix
     /// A gateway's favourites' order: one entry, the last order set.
-    static let favouriteOrderPrefix = "mfo."
+    static let favouriteOrderPrefix = FavouriteModel.cloudOrderPrefix
     static let devicePrefix = "dev."
     /// A photo larger than this stays on its device: the whole store holds 1 MB.
     static let photoLimit = 60_000
@@ -153,7 +181,9 @@ struct CloudMerge {
         }
 
         reconcileLooks(mode, joined: joined, stamps: &stamps, seen: &seen, out: &out)
-        reconcileFavourites(mode, joined: joined, stamps: &stamps, seen: &seen, out: &out)
+        reconcileItems(FavouriteModel.self, mode, joined: joined, stamps: &stamps, seen: &seen, out: &out)
+        // An older build's erase leaves the pins in the cloud: they count as erased.
+        reconcileItems(BotPin.self, erased: cloud.cloudValue(CloudSync.erasedAtCloudKey) as? Double ?? 0, mode, joined: joined, stamps: &stamps, seen: &seen, out: &out)
 
         // Only when something moved: writing these wakes the defaults observer again.
         if stamps != before.0 { defaults.set(stamps, forKey: Self.stampsKey) }
@@ -290,43 +320,52 @@ struct CloudMerge {
         }
     }
 
-    // MARK: Favourite models, one entry per favourite and one order per gateway (#401)
+    // MARK: What a person keeps by gateway: one entry for each and one order per gateway (#401)
 
-    /// A favourite's cloud key, short enough for the store's 64 bytes: the gateway's first characters and a hash.
-    static func favouriteKey(_ gateway: String, _ id: String) -> String {
-        favouritePrefix + gateway.prefix(8) + "." + hash(Data((gateway + "|" + id).utf8))
+    /// An item's cloud key, short enough for the store's 64 bytes: the gateway's first characters and a hash.
+    static func key<Item: SyncedItem>(_ type: Item.Type, _ gateway: String, _ id: String) -> String {
+        Item.cloudPrefix + gateway.prefix(8) + "." + hash(Data((gateway + "|" + id).utf8))
     }
+    static func orderKey<Item: SyncedItem>(_ type: Item.Type, _ gateway: String) -> String { Item.cloudOrderPrefix + hash(Data(gateway.utf8)) }
 
-    static func favouriteOrderKey(_ gateway: String) -> String { favouriteOrderPrefix + hash(Data(gateway.utf8)) }
+    static func favouriteKey(_ gateway: String, _ id: String) -> String { key(FavouriteModel.self, gateway, id) }
+    static func favouriteOrderKey(_ gateway: String) -> String { orderKey(FavouriteModel.self, gateway) }
 
-    /// Each favourite moves on its own (on, or gone once removed: a removal is kept as a marker, so an older copy
-    /// elsewhere cannot bring it back), then each gateway's order, which only reorders what is there: a favourite it
+    /// Each item moves on its own (on, or gone once removed: a removal is kept as a marker, so an older copy
+    /// elsewhere cannot bring it back), then each gateway's order, which only reorders what is there: an item it
     /// does not name goes at the end, and one it names that is gone is left out.
-    private func reconcileFavourites(_ mode: Mode, joined: Double, stamps: inout [String: Double], seen: inout [String: String], out: inout Outcome) {
-        var all = FavouriteModels.decode(defaults.string(forKey: FavouriteModels.storageKey))
+    /// `erased`: cloud entries from before that time count as not there.
+    private func reconcileItems<Item: SyncedItem>(_ type: Item.Type, erased: Double = 0, _ mode: Mode, joined: Double, stamps: inout [String: Double],
+                                                  seen: inout [String: String], out: inout Outcome) {
+        var all = Item.decode(defaults.string(forKey: Item.storageKey))
         let original = all
+        func inCloud(_ key: String) -> [String: Any]? {
+            guard let e = cloud.cloudValue(key) as? [String: Any], erased == 0 || (e["t"] as? Double ?? 0) > erased else { return nil }
+            return e
+        }
 
-        // Every favourite this device or the cloud knows of.
-        var known: [String: (gateway: String, fav: FavouriteModel)] = [:]
-        for (g, list) in all { for f in list { known[Self.favouriteKey(g, f.id)] = (g, f) } }
+        // Every item this device or the cloud knows of.
+        var known: [String: (gateway: String, item: Item)] = [:]
+        for (g, list) in all { for f in list { known[Self.key(Item.self, g, f.id)] = (g, f) } }
         var gateways = Set(all.keys)
         for key in cloud.cloudKeys {
-            guard let e = cloud.cloudValue(key) as? [String: Any], let g = e["g"] as? String else { continue }
-            if key.hasPrefix(Self.favouriteOrderPrefix) { gateways.insert(g); continue }
-            guard key.hasPrefix(Self.favouritePrefix), let p = e["p"] as? String, let m = e["m"] as? String else { continue }
-            if known[key] == nil { known[key] = (g, FavouriteModel(provider: p, model: m)) }
+            guard let e = inCloud(key), let g = e["g"] as? String else { continue }
+            if key.hasPrefix(Item.cloudOrderPrefix) { gateways.insert(g); continue }
+            guard key.hasPrefix(Item.cloudPrefix), let item = Item(cloudFields: e) else { continue }
+            if known[key] == nil { known[key] = (g, item) }
             gateways.insert(g)
         }
 
         for (ck, item) in known.sorted(by: { $0.key < $1.key }) {
             let (g, f) = item
-            let entry = cloud.cloudValue(ck) as? [String: Any]
+            let entry = inCloud(ck)
             let gone = entry?["gone"] as? Bool == true
             let here = (all[g] ?? []).contains(f)
             step(ck, local: here ? "on" : nil, cloud: entry == nil || gone ? nil : "on", cloudTime: entry?["t"] as? Double,
                  mode: mode, joined: joined, stamps: &stamps, seen: &seen, out: &out,
                  push: { t in
-                    var e: [String: Any] = ["g": g, "p": f.provider, "m": f.model, "t": t]
+                    var e: [String: Any] = f.cloudFields
+                    e["g"] = g; e["t"] = t
                     if !here { e["gone"] = true }
                     cloud.setCloudValue(e, for: ck)
                  },
@@ -342,14 +381,14 @@ struct CloudMerge {
         }
 
         for g in gateways.sorted() {
-            let ck = Self.favouriteOrderKey(g)
-            let entry = cloud.cloudValue(ck) as? [String: Any]
+            let ck = Self.orderKey(Item.self, g)
+            let entry = inCloud(ck)
             let order = entry?["o"] as? [String] ?? []
             let list = all[g] ?? []
-            func fingerprint(_ l: [FavouriteModel]) -> String? { l.isEmpty ? nil : l.map(\.id).joined(separator: "\n") }
+            func fingerprint(_ l: [Item]) -> String? { l.isEmpty ? nil : l.map(\.id).joined(separator: "\n") }
             let local = fingerprint(list)
             let cloudFP: String? = order.isEmpty ? nil : order.joined(separator: "\n")
-            // Changed here: the list as it was before this pass. The favourites just taken went on the end, which is
+            // Changed here: the list as it was before this pass. The items just taken went on the end, which is
             // not this device's order, and must not be sent up as if it were.
             step(ck, local: local, cloud: cloudFP, cloudTime: entry?["t"] as? Double,
                  mode: mode, joined: joined, stamps: &stamps, seen: &seen, out: &out, changed: fingerprint(original[g] ?? []) != seen[ck],
@@ -363,8 +402,7 @@ struct CloudMerge {
         }
 
         if all != original {
-            if let s = FavouriteModels.encode(all) { defaults.set(s, forKey: FavouriteModels.storageKey) }
-            else { defaults.removeObject(forKey: FavouriteModels.storageKey) }
+            if let s = Item.encode(all) { defaults.set(s, forKey: Item.storageKey) } else { defaults.removeObject(forKey: Item.storageKey) }
         }
     }
 
@@ -1023,12 +1061,12 @@ final class CloudSync {
 
     /// The values that sync, as one string. Photos are not in it: the looks mirror calls
     /// `looksChanged()` when one is replaced.
-    private func localFingerprint() -> String {
-        let d = UserDefaults.standard
+    func localFingerprint(in d: UserDefaults = .standard) -> String {
         var parts = CloudMerge.syncedSettings.map { d.object(forKey: $0).map(CloudMerge.fingerprint) ?? "" }
         parts.append(d.string(forKey: BotColors.storageKey) ?? "")
         parts.append(d.string(forKey: BotAvatarStore.storageKey) ?? "")
         parts.append(d.string(forKey: BotNames.storageKey) ?? "")
+        parts.append(d.string(forKey: BotPin.storageKey) ?? "")
         return parts.joined(separator: "\u{1f}")
     }
 
@@ -1170,7 +1208,8 @@ final class CloudSync {
         let now = Date().timeIntervalSince1970
         for key in cloud.cloudKeys where key.hasPrefix(CloudMerge.settingPrefix) || key.hasPrefix(CloudMerge.lookPrefix)
             || key.hasPrefix(CloudMerge.gatewayLookPrefix) || key.hasPrefix(CloudMerge.devicePrefix)
-            || key.hasPrefix(CloudMerge.favouritePrefix) || key.hasPrefix(CloudMerge.favouriteOrderPrefix) {
+            || key.hasPrefix(CloudMerge.favouritePrefix) || key.hasPrefix(CloudMerge.favouriteOrderPrefix)
+            || key.hasPrefix(BotPin.cloudPrefix) || key.hasPrefix(BotPin.cloudOrderPrefix) {
             cloud.setCloudValue(nil, for: key)
         }
         cloud.setCloudValue(now, for: Self.erasedAtCloudKey)

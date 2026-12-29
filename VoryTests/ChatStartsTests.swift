@@ -336,6 +336,29 @@ import Testing
             await other.stop()
         }
     }
+
+    /// What was typed in a gateway's groups goes with the gateway, and the places in them, and nobody else's do. By the removal itself.
+    @Test func aRemovedGatewayTakesItsGroupsWordsAlong() async throws {
+        try await onAPath { _, _, runtime, _ in
+            ChatViewMemory.forgetWords()
+            let (other, _) = try await ChatsPage.gateway("second")
+            for gateway in [runtime, other] {
+                ChatViewMemory.setCameBack(.init(words: "first", why: "not now"), for: room.room, on: gateway)
+                ChatViewMemory.setWords("half", for: room.room, on: gateway)
+                ChatViewMemory.setPlace(.init(message: "20", last: "60"), in: room.room, on: gateway)
+            }
+            let defaults = try #require(UserDefaults(suiteName: "dev.vory.tests.removed." + UUID().uuidString))
+            await AppModel(store: ConnectionStore(defaults: defaults, connections: [], keepsNothing: true)).deleteConnection(runtime.connection.id)
+            #expect(ChatViewMemory.words(for: room.room, on: runtime) == "", "the removed gateway's words are still there")
+            #expect(ChatViewMemory.place(in: room.room, on: runtime) == nil, "the removed gateway's place is still there")
+            #expect(ChatViewMemory.takeCameBack(for: room.room, on: runtime, typed: "") == nil, "its message that didn't go is still there")
+            #expect(ChatViewMemory.words(for: room.room, on: other) == "half", "the other gateway's words went too")
+            #expect(ChatViewMemory.place(in: room.room, on: other) == .init(message: "20", last: "60"), "the other gateway's place went too")
+            #expect(ChatViewMemory.takeCameBack(for: room.room, on: other, typed: "")?.words == "first", "its message that didn't go went too")
+            ChatViewMemory.forgetWords()
+            await other.stop()
+        }
+    }
 }
 
 private extension ChatRoute {

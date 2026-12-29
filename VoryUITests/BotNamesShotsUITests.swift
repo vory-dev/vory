@@ -3,6 +3,7 @@ import XCTest
 /// Pictures of a bot's own name and title (#315) on the iPhone: the card's header after a name
 /// and a title are saved, and the Model tab's Home section with Rename bot… on a bot that is
 /// not the default. Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set (the mock gateway).
+@MainActor
 final class BotNamesShotsUITests: XCTestCase {
     private var app: XCUIApplication!
 
@@ -74,7 +75,7 @@ final class BotNamesShotsUITests: XCTestCase {
         // 1. The chat's bot: its card, the header as the way to the name and title editor.
         let pill = app.buttons["chat.titlePill"].firstMatch
         XCTAssertTrue(pill.waitForExistence(timeout: 30), "no title pill")
-        pill.tap()
+        DuoTestHelpers.touchTitlePill(app)
         let header = any("profile.header")
         XCTAssertTrue(header.waitForExistence(timeout: 10), "the card's header did not show")
         // The header is one accessibility element (its action opens the sheet); a touch has

@@ -60,7 +60,7 @@ final class ApprovalsPageUITests: XCTestCase {
     /// Makes "work" the current bot on the Bots page, and comes back.
     private func switchToWork() throws {
         try XCTUnwrap(app.appTab("bots", title: "Bots"), "no Bots tab").tap()
-        let work = any("bots.card.work")
+        let work = any("bots.row.work")
         guard work.waitForExistence(timeout: 20) else { throw XCTSkip("NOT TESTED: no work card on the Bots page") }
         pause(1.5)
         work.press(forDuration: 1.2); pause(1)

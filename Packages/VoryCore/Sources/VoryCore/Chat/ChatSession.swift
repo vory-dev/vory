@@ -369,20 +369,63 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             yield &_statusLine
         }
     }
+    /// Who says what stands above the message box.
+    public enum BannerKind: Equatable, Sendable {
+        /// What came of something just done here: a message that came back, a Stop that wasn't taken. Whatever is set from
+        /// outside is one of these.
+        case done
+        /// The gateway let the chat go; it's attached again with the next message (#988).
+        case letGo
+        /// The gateway doesn't have the chat.
+        case gone
+        /// The gateway's own notice, by its key.
+        case notice(key: String?)
+        /// Anything else, a model's warning say.
+        case other
+    }
     @ObservationIgnored private var _banner: String?
+    @ObservationIgnored private var _bannerKind = BannerKind.other
+    /// What waits behind something just done (`say`): the last of it, that nobody has seen yet.
+    @ObservationIgnored private var behindBanner: (words: String, kind: BannerKind)?
+    /// Nil takes away what's shown, and what waits behind it comes up.
     public var banner: String? {
         get { access(keyPath: \.banner); return _banner }
         set {
-            setTracked(\.banner, \._banner, newValue)
-            // Whatever is said there now isn't the attach's to take away.
-            if bannerIsReconnect { bannerIsReconnect = false }
+            guard let newValue else {
+                let next = behindBanner
+                behindBanner = nil
+                return put(next?.words, next?.kind ?? .other)
+            }
+            // Said with it already ("Your message wasn't sent. The gateway no longer has this chat.").
+            if let behind = behindBanner, newValue.contains(behind.words) { behindBanner = nil }
+            put(newValue, .done)
         }
-        _modify {
-            access(keyPath: \.banner)
-            let told = willModify(\.banner)
-            defer { didModify(\.banner, told) }
-            yield &_banner
+    }
+    /// Whose words `banner` is, nil without any.
+    public var bannerKind: BannerKind? { banner == nil ? nil : _bannerKind }
+
+    private func put(_ words: String?, _ kind: BannerKind) {
+        // First, so whoever hears of the words finds whose they are.
+        _bannerKind = kind
+        setTracked(\.banner, \._banner, words)
+    }
+
+    /// Words that nobody here asked for. They don't write over what came of something just done: that's about the person's own
+    /// words or files, and is said only once. They wait behind it.
+    private func say(_ words: String, _ kind: BannerKind) {
+        guard _banner == nil || _bannerKind != .done else {
+            // What came of something done here waits as well, and isn't pushed out by the others.
+            if kind == .done || behindBanner?.kind != .done { behindBanner = (words, kind) }
+            return
         }
+        behindBanner = nil
+        put(words, kind)
+    }
+
+    /// Takes back what was said, shown or waiting.
+    private func unsay(_ isOver: (BannerKind) -> Bool) {
+        if let behind = behindBanner, isOver(behind.kind) { behindBanner = nil }
+        if _banner != nil, isOver(_bannerKind) { banner = nil }
     }
 
     /// Why the latest turn was cut short, when this device can tell: Stop pressed here, or the
@@ -421,6 +464,8 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     @ObservationIgnored private var messagesSent = 0
     /// Closed or deleted (`close`): nothing that still waited is sent. Leaving the chat's page isn't closing.
     @ObservationIgnored private var closed = false
+    /// The bot's other open chat, which stayed when this one was left (`GatewayRuntime.keepOneBotChat`): what comes back late goes there.
+    @ObservationIgnored var stayed: ChatSession?
     public var composerHistory: [String] = []
     public var lastSubmitStatus: String?
     public var stale = false
@@ -498,7 +543,6 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         }
     }
     private var resumeTask: Task<Void, Never>?
-    private var bannerIsReconnect = false
     /// The words a refused Stop put in the banner, until a Stop is taken (#684).
     private var stopRefusalShown: String?
     private var lastActivityUpdate = Date.distantPast
@@ -507,7 +551,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// What the dock shows of it: nothing, the quiet "Reconnecting…" line, or the banner with Try again.
     public private(set) var reattachShow: ReattachShow = .none
     /// When this chat lost its live attach, in this stretch in front; nil while attached.
-    @ObservationIgnored private var troubleSince: Date?
+    private var troubleSince: Date?
     /// When the opening on its way began (#985), counted from the first one when it's begun again after a failure; nil once
     /// it ended. Apart from `troubleSince`, which would have the triggers start a second attach beside it.
     @ObservationIgnored private var openingSince: Date?
@@ -568,7 +612,9 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     public private(set) var profile: String?
     /// The bot it's known to be of; nil while nobody knows, for one opened when no bot was picked, until its attach says. Chats are
     /// told apart by this. `profileName` is for showing, and has the picked bot's name then.
-    var knownBot: String? { profile ?? info?.profileName }
+    /// It counts as it is, also where the gateway's list of bots doesn't have it: "custom" is a home folder with a chat store of its own,
+    /// and never another name for the list's "default" (#1065).
+    public var knownBot: String? { profile ?? info?.profileName }
 
     public init(runtime: GatewayRuntime, storedID: String?, title: String?, profile: String? = nil) {
         self.runtime = runtime
@@ -706,12 +752,11 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         cards.first { card in card.method == "approval" && keys.contains(where: card.isNamed(by:)) }
     }
 
-    /// The approval an Approve or Deny from outside the chat answers: the one `keys` name, and
-    /// no other (`approvalCard(named:)`). One that names none (the Live Activity as the
-    /// Companion last updated it, a push or a notification without a usable id) answers the
-    /// chat's approval when it has just one, as before approvals were named; with several,
-    /// which one was meant is unknown and none is answered. Answering none at all, Approve on
-    /// the Companion's activity only opened the app.
+    /// The approval an Approve or Deny from outside the chat is for: the one `keys` name, and
+    /// no other (`approvalCard(named:)`). For one that names none (the Live Activity as an older
+    /// Companion last updated it, a notification without a usable id) it's the chat's approval
+    /// when it has just one, and whoever asks here asks the person once more before it's answered;
+    /// with several, which one was meant is unknown and it's none.
     public func approvalToAnswer(named keys: [String]) -> PendingCard? {
         guard keys.isEmpty else { return approvalCard(named: keys) }
         let approvals = cards.filter { $0.method == "approval" }
@@ -970,6 +1015,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         letGo = false
         attachGone = false
         whyNotAttached = nil
+        unsay { $0 == .letGo || $0 == .gone }
         if let shown = banner, letGoWords.contains(where: { shown.contains($0) }) { banner = nil }
         letGoWords = []
         if isRunning { holdEnds(); return }
@@ -1044,12 +1090,18 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     private nonisolated static let closedAgainLine = notOpenedLine("it closed the chat again.")
     private nonisolated static let movedLine = "The connection to this chat changed twice while the files were on their way."
     private nonisolated static let timeUpLine = "Vory ran out of time in the background."
+    nonisolated static let offerGoneLine = "The model wasn't changed. The gateway closed this chat in the meantime."
 
     /// The commands the app does itself, with no need of the chat.
     private nonisolated static let appsOwnCommands: Set<String> = ["approve", "deny", "stop", "new", "reset", "clear", "help", "commands"]
-    private nonisolated static func isAppsOwn(_ command: String) -> Bool {
-        appsOwnCommands.contains(command.dropFirst().split(separator: " ", maxSplits: 1).first.map { $0.lowercased() } ?? "")
+    /// In a Bot Chat, `/new` and `/reset` are the gateway's to do (`dispatchSlash`).
+    private func isAppsOwn(_ command: String) -> Bool {
+        let name = command.dropFirst().split(maxSplits: 1, whereSeparator: \.isWhitespace).first?.lowercased() ?? ""
+        return Self.appsOwnCommands.contains(name) && !(["new", "reset"].contains(name) && isBotChat)
     }
+
+    /// The chat its bot keeps for good (#725), as far as the gateway has said.
+    public var isBotChat: Bool { runtime.botChats.isBotChat(storedID, of: knownBot) }
 
     // MARK: Re-attach (#641)
 
@@ -1062,19 +1114,27 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// In trouble, and not a chat the gateway no longer has: the runtime's triggers try it.
     var needsReattach: Bool { troubleSince != nil && !attachGone }
     private var socketOpen: Bool { gatewayStandIn != nil || runtime.socketState.isOpen }
+    /// Whether what happens in the chat is heard here, so that its own state and cards count.
+    var isHeard: Bool { !runtimeID.isEmpty && !isResuming && !letGo && !closed && troubleSince == nil }
+    /// Whether the thread here has all that's in the chat, so that a copy of it can be kept (#725): attached, and nothing missed since. Never on
+    /// the older protocol, where it isn't known whether the gateway sends here what was begun elsewhere.
+    public var isComplete: Bool {
+        subscriptionID != nil && !isResuming && !letGo && !closed && resumeError == nil && troubleSince == nil && gapReattach == nil && snapshotsBuilding == 0
+    }
 
     /// A view of this chat came up. One that comes up while the chat isn't attached gets a try at once, and the
     /// schedule from then. One whose opening failed is opened again instead: the tap that brings it here asks for that too,
     /// and whichever comes second finds it on its way, so the gateway gets one request (#985).
     public func cameOnScreen() {
         screens += 1
+        if screens == 1 { runtime.keepOneBotChat(of: knownBot) }
         if screens == 1, needsReattach, !retryFailedAttach() { reattachNow() }
     }
 
     /// A view of this chat went. Off screen, no more scheduled tries: the runtime's triggers try it once each.
     public func wentOffScreen() {
         screens = max(0, screens - 1)
-        if screens == 0 { reattachTimer?.cancel() }
+        if screens == 0 { reattachTimer?.cancel(); runtime.keepOneBotChat(of: knownBot) }
     }
 
     /// The socket left .open: a chat attached until now has lost its live attach, and waits for the socket. A chat whose
@@ -1175,11 +1235,16 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     ///   trouble: one slow socket can end every chat's subscription at once, and the pass keeps it to one off-screen
     ///   resume in flight across them all, as #641 does for a reconnect. Coming on screen first, it re-attaches then.
     private func reattachForGap(run: Int, after wait: Double) async {
+        // Not beside an opening that's still on its way.
+        await awaitResume()
         if wait > 0 {
             let spread = wait * Double.random(in: (1 - ReattachSchedule.jitter)...(1 + ReattachSchedule.jitter))
             do { try await reattachClock.sleep(spread) } catch { return }
         }
         guard run == gapRun, !Task.isCancelled else { return }
+        // That opening can have found the chat gone: there's nothing to attach. Nothing of this gap stays either, or a later one, once the
+        // chat is found again, would wait for it.
+        guard !closed, !attachGone else { return stopGapReattach() }
         if isOnScreen {
             await reattachAfterReconnect()
         } else {
@@ -1276,7 +1341,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         reattachGeneration += 1
         showTimer?.cancel(); showTimer = nil
         reattachShow = .none
-        if bannerIsReconnect { banner = nil; bannerIsReconnect = false }
+        unsay { $0 == .gone }
         // Its opening had failed, and a try attached it: a send is no longer refused, and the usage an opening reads is read.
         if resumeError != nil {
             resumeError = nil
@@ -1350,8 +1415,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         troubleSince = nil
         showTimer?.cancel(); showTimer = nil
         reattachShow = .none
-        banner = Self.goneBanner
-        bannerIsReconnect = true
+        say(Self.goneBanner, .gone)
     }
 
     /// The last attach failed because the gateway has no such chat: a connection that comes up
@@ -1378,13 +1442,21 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// Who waits for this chat to open (`GatewayRuntime.openChat`), and whether someone who doesn't wait asked for it, as a
     /// page does. What becomes of it if that fails hangs on both (#1003).
     @ObservationIgnored var openersWaiting = 0
-    @ObservationIgnored var wantedAnyway = false
+    @ObservationIgnored var wantedAnyway = false { didSet { visitsThen = isOnScreen ? -1 : visits } }
+    @ObservationIgnored private var visitsThen = -1
+    /// Asked for by a page that hasn't come up yet (#725). One that asks again while the chat is on screen, as a page does each time it comes
+    /// back, isn't waited for.
+    var isExpected: Bool { wantedAnyway && visits == visitsThen }
     /// Whether something would be lost with this chat: words or files that haven't gone, a message on its way, or a question of
     /// the bot's that waits for its answer here (#1003).
     var holdsUnsent: Bool {
         !taps.isEmpty || !stagings.isEmpty || !staged.isEmpty || !unsent.isEmpty || setOut != nil || !inlineAnswers.isEmpty
             || queue.contains { !$0.fromGateway }
     }
+
+    /// Also what only this one knows, and the chat on the gateway doesn't say: a model that waits for the person's word, a shortening that's
+    /// under way, and what came of something done here, which is said only once (#725).
+    var holdsAnything: Bool { holdsUnsent || pendingModelConfirmation != nil || isShortening || bannerKind == .done }
 
     /// Attaches again a chat whose attach failed, as it was opened (`beginResume`); a chat
     /// attached, attaching, or one the gateway does not have is left alone. Whether it did.
@@ -1423,11 +1495,13 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         openingRun += 1
         let run = openingRun
         resumeTask?.cancel()
-        if items.isEmpty, !runtime.isEphemeral, let cached = TranscriptCache.load(connection: runtime.connection.id, storedID: storedID), !cached.isEmpty {
+        // What's kept goes by the id alone. With another bot's chat open under it, it can be that one's (#1065).
+        let mayKeep = !runtime.isEphemeral && !runtime.registry.all.contains { $0 !== self && $0.storedID == storedID }
+        if items.isEmpty, mayKeep, let cached = TranscriptCache.load(connection: runtime.connection.id, storedID: storedID), !cached.isEmpty {
             items = TranscriptItem.fromHistory(cached)
             fetchedRowIDs = Set(items.map(\.id))
         }
-        if info == nil, cachedModel == nil, !runtime.isEphemeral {
+        if info == nil, cachedModel == nil, mayKeep {
             cachedModel = TranscriptCache.loadInfo(connection: runtime.connection.id, storedID: storedID)?.model
             // No cache and no bots yet (a first launch whose profile load failed and was not
             // asked again): the bot's default model needs the list.
@@ -1471,12 +1545,13 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
                 attachGone = Self.isGone(why)
                 openFailure = attachGone && error is RPCError ? .noSuchChat : OpenFailure(error)
                 if attachGone {
-                    banner = Self.goneBanner; bannerIsReconnect = true
+                    say(Self.goneBanner, .gone)
                     runtime.botChats.noteGone(storedID)
                 }
                 openingFailed()
             }
             isResuming = false
+            runtime.keepOneBotChat(of: knownBot)
         }
     }
 
@@ -1798,6 +1873,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         if let t = info?.title, !t.isEmpty { title = t }
         var keptAttachments: [String: [AttachmentPreview]] = [:]
         for it in items { if case .user(let t, let a) = it.kind, !a.isEmpty { keptAttachments[t] = a } }
+        let shown = items
         items = rows
         toolIndex = [:]
         // A message sent here since is a turn the snapshot cannot know about yet.
@@ -1856,6 +1932,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         // now. Its id kept, the next turn's text went into a row no longer there, and its end
         // added the answer a second time.
         if let id = streamingItemID, !items.contains(where: { $0.id == id }) { streamFlush?.cancel(); streamFlush = nil; streamingItemID = nil; assembler.reset() }
+        if runtime.sessionAuthority { putPending(of: r, from: shown) }
         fetchedRowIDs = Set(items.map(\.id))
         noteGatewaysQueued(r["queued"]?["user"]?.stringValue ?? "")
         items += added
@@ -2114,7 +2191,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         if closed { return .notSent(Self.closedLine) }
         if let e = resumeError { return .notSent(Self.notOpenedLine(e)) }
         // A chat the gateway let go is attached first (#988). The app's own commands don't need that.
-        if command, !Self.isAppsOwn(text) {
+        if command, !isAppsOwn(text) {
             if let why = await attachLetGo() { return .notSent(why) }
             if closed { return .notSent(Self.closedLine) }
         }
@@ -2180,6 +2257,16 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     private nonisolated static func isAboutThatOne(_ error: Error, file: Bool = false) -> Bool {
         guard let answer = error as? RPCError else { return file && error is CocoaError }
         return ["invalid_params", "admission_conflict"].contains(answer.reason) || (file && (4015...4019).contains(answer.code))
+    }
+
+    /// Whether it's sure that the gateway didn't take a message that failed like this: it says so by a number, and by a reason if it gives one,
+    /// that mean nothing else. 4001 and 4090 stand for several things, so without a reason they say nothing. With any other answer, or none, it may
+    /// have it (#725).
+    private nonisolated static func isRefused(_ error: Error) -> Bool {
+        guard let answer = error as? RPCError, [4001, 4007, 4009, 4090, 4122, 5035, 5070, 5071, 5072, 5122].contains(answer.code) else { return false }
+        guard let why = answer.data?["reason"]?.stringValue else { return ![4001, 4090].contains(answer.code) }
+        return ["invalid_params", "not_found", "permission_denied", "profile_mismatch", "runtime_draining",
+                "MAX_CONCURRENT_SESSIONS", "SESSION_COORDINATION_UNAVAILABLE", "SESSION_NOT_OWNED", "SESSION_OWNER_BUSY"].contains(why)
     }
 
     /// `why` for whoever sent a message that comes back. The newer gateway refuses with a bare code, which says nothing to a person:
@@ -2517,7 +2604,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         var out = setOutEnded()
         messagesSent += 1
         let number = messagesSent
-        items.append(TranscriptItem(id: UUID().uuidString, kind: .user(text: text, attachments: up.previews)))
+        let inputID = Self.newInputID(); items.append(TranscriptItem(id: inputID, kind: .user(text: text, attachments: up.previews)))
         startedHere = true
         isRunning = true
         statusLine = "Sending…"
@@ -2530,7 +2617,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             // new message, a queued one sent, a spoken turn and Edit & resend each get their own. The legacy handler
             // refuses a key its contract doesn't declare, and declares neither, so that wire's submit stays as it was.
             // Kept, so this chat knows its own prompt when the authority lists it to every viewer (`showOthersPrompts`).
-            if runtime.sessionAuthority { let inputID = Self.newInputID(); sentInputIDs.insert(inputID); params["input_id"] = .string(inputID) }
+            if runtime.sessionAuthority { sentInputIDs.insert(inputID); params["input_id"] = .string(inputID) }
             // The staged pictures, exactly as the authority's admission takes them, and never an empty list. Only that
             // wire stages one, so the legacy submit never carries the key.
             if let attachments = Self.submitAttachments(up.pictures).param { params["attachments"] = attachments }
@@ -2540,7 +2627,8 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             // admits every message to its own queue and answers "queued" even when the turn starts at once (#682), so
             // there the turn's own events set the line.
             if lastSubmitStatus == "queued" && !runtime.sessionAuthority { statusLine = "Queued on the gateway" }
-            activity.start(for: self)
+            // Behind a lost message nothing runs, and nothing would end it.
+            if lostMessage == nil { activity.start(for: self) }
             runtime.pushRegistrar?.noteSend(session: storedID, runtime: runtime)
             // Its reply runs, and what was held waits for that one's end. Also when an error came before this answer: the gateway
             // mostly sends the end behind it, and a message that went in between would wait there with nobody to run it.
@@ -2548,6 +2636,12 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             return .went
         } catch {
             items.append(TranscriptItem(id: UUID().uuidString, kind: .error(text: error.localizedDescription)))
+            // Left while its message was at the gateway, this one shows nothing any more: the words go to the bot's open chat (#725).
+            if let stayed, !stayed.closed {
+                var line = Self.isRefused(error) ? Self.notSentLine(Self.inWords(error.localizedDescription)) : "Your message may not have been sent. Check the chat before you send it again."
+                if !files.isEmpty { line += (line.hasSuffix(".") ? "" : ".") + " You'll need to add its files again." }
+                runtime.wordsCameBack?(text, stayed, line)
+            }
             // A reply can end before this answer comes. The one that runs now is the next message's then, or another
             // device's, and its end sends what waits.
             guard number == messagesSent else { return .refused }
@@ -3133,8 +3227,9 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// and the whole path on a gateway too old to have `slash.exec`.
     private func dispatchSlash(_ text: String, depth: Int = 0) async -> String? {
         let body = String(text.dropFirst())
-        // A tab or a line break ends a command's name as well: past here the gateway would take "/title" with one after it.
-        let named = ["title", "rename"].contains(body.split(maxSplits: 1, whereSeparator: \.isWhitespace).first?.lowercased() ?? "")
+        // A tab or a line break ends a command's name as well: past here the gateway would take "/title" or "/new" with one after it.
+        let first = body.split(maxSplits: 1, whereSeparator: \.isWhitespace).first?.lowercased() ?? ""
+        let named = Self.appsOwnCommands.union(["title", "rename", "compress", "compact"]).contains(first)
         let parts = named ? body.split(maxSplits: 1, whereSeparator: \.isWhitespace) : body.split(separator: " ", maxSplits: 1)
         let name = parts.first.map { String($0).lowercased() } ?? ""
         let arg = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: named ? .whitespacesAndNewlines : .whitespaces) : nil
@@ -3164,6 +3259,18 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
                 return nil
             }
         case "new", "reset", "clear":
+            if isBotChat {
+                // It goes on for good, so the gateway makes it shorter instead, as in its own apps: with the command its list has for
+                // that, if an app may send it. What's said is in the banner, since a line in the chat can be hidden.
+                guard name != "clear" else { banner = "A Bot Chat isn't cleared. /compact makes it shorter."; return nil }
+                guard let list = await commandsCatalog() else { banner = "Vory couldn't ask the gateway how to shorten this chat. Try again."; return nil }
+                guard let shorter = list.canon?["/compact"] ?? list.canon?["/compress"],
+                      Self.localRefusalReason(name: shorter, arg: nil, meta: list.commands?[shorter]) == nil else {
+                    banner = "This gateway doesn't offer a way to shorten a Bot Chat from here."
+                    return nil
+                }
+                return await dispatchSlash(shorter, depth: depth + 1)
+            }
             // A fresh chat with this bot opens on top; this one stays as it is. The page that shows it passes that on.
             NotificationCenter.default.post(name: .hermesNewChatRequested, object: self, userInfo: ["profile": profileName])
             return nil
@@ -3183,8 +3290,10 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             systemLine(refusal, symbol: "info.circle")
             return nil
         }
+        let shortens = ["compress", "compact"].contains(name)
         do {
-            let r = try await rpc("slash.exec", ["session_id": .string(runtimeID), "command": .string(body)], timeout: 120)
+            let params: [String: JSONValue] = ["session_id": .string(runtimeID), "command": .string(body)]
+            guard let r = try await shortens ? shortened(params, about: arg) : rpc("slash.exec", params) else { return nil }
             if r["type"]?.stringValue != nil, let d = try? r.decode(CommandDispatchResult.self) {
                 return await apply(d, name: name, arg: arg, depth: depth)
             }
@@ -3197,10 +3306,48 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         } catch let e as RPCError where e.code == RPCError.methodNotFound {
             return await dispatchViaCommand(name: name, arg: arg, depth: depth)
         } catch {
-            items.append(TranscriptItem(id: UUID().uuidString, kind: .error(text: "/\(name): \(error.localizedDescription)")))
+            let why = SessionMutation.message(for: error) ?? error.localizedDescription
+            items.append(TranscriptItem(id: UUID().uuidString, kind: .error(text: "/\(name): \(why)")))
             return nil
         }
     }
+
+    /// Has the gateway make this chat shorter, and gives its answer; nil while it's at it already. A model writes the summary, which
+    /// can take minutes: Hermes's desktop app waits as long. All that time the banner says so, and nothing else shows the chat as busy.
+    /// The thread keeps what it shows.
+    private func shortened(_ command: [String: JSONValue], about focus: String?) async throws -> JSONValue? {
+        let words = isBotChat ? "A Bot Chat goes on for good. The gateway is making it shorter." : "The gateway is making this chat shorter."
+        banner = words
+        guard !isShortening else { return nil }
+        isShortening = true
+        defer { isShortening = false; if banner == words { banner = nil } }
+        var sent = false
+        do {
+            try await answerReady()
+            sent = true
+            guard runtime.sessionAuthority else { return try await rpc("slash.exec", command, timeout: 660) }
+            // The session authority refuses the command. There it's a change of the chat, as a model pick is, and its answer has the
+            // report that the terminal prints.
+            let r = try await mutate("compress", focus.map { ["focus": .string($0)] } ?? [:], needsGeneration: true, timeout: 660)
+            await loadUsage()
+            triggerContextBreakdown()
+            let report = r["lines"]?.arrayValue ?? ["headline", "token_line", "note"].compactMap { r["summary"]?[$0] }
+            return .object(["output": .string(report.compactMap(\.stringValue).joined(separator: "\n"))])
+        } catch let e as SocketError {
+            // Once it's out, the gateway carries it through without the connection. In the banner, since the next attach draws the chat's
+            // lines anew.
+            let lost = switch e {
+            case .timeout: sent ? "The gateway hasn't answered yet. It may still be making this chat shorter." : "Not connected to the gateway."
+            default: e.localizedDescription + (sent ? " The gateway may still be making this chat shorter." : "")
+            }
+            // What came of something else that was done here stays, and this waits behind it. The gateway's own words wait behind this.
+            let other = banner == words ? nil : banner, stays = other != nil && _bannerKind == .done
+            if let other { behindBanner = stays ? (lost, .done) : (other, _bannerKind) }
+            if !stays { put(lost, .done) }
+            return nil
+        }
+    }
+    @ObservationIgnored private var isShortening = false
 
     private func dispatchViaCommand(name: String, arg: String?, depth: Int) async -> String? {
         do {
@@ -3351,7 +3498,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             offerModelConfirmation(ModelConfirmation(model: target, provider: r["target_provider"]?.stringValue ?? provider, message: message),
                                    provider: provider, model: model, token: token)
         case "deferred":
-            banner = "Model change applies at the next turn."
+            put("Model change applies at the next turn.", .other)
         default:
             break
         }
@@ -3378,8 +3525,8 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             _ = try await rpc("config.set", ["key": "model", "value": .string(value), "session_id": .string(runtimeID), "confirm_expensive_model": true])
         }
         if let i = try? r["info"]?.decode(SessionLiveInfo.self) { info = i }
-        if let w = r["warning"]?.stringValue, !w.trimmingCharacters(in: .whitespaces).isEmpty { banner = w }
-        if r["deferred"]?.boolValue == true { banner = "Model change applies at the next turn." }
+        if let w = r["warning"]?.stringValue, !w.trimmingCharacters(in: .whitespaces).isEmpty { put(w, .other) }
+        if r["deferred"]?.boolValue == true { put("Model change applies at the next turn.", .other) }
         await loadUsage()
         triggerContextBreakdown()
     }
@@ -3500,6 +3647,14 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
 
     // MARK: Server → client requests
 
+    /// Whether the gateway lists this question as open in this chat's stream. The call only reads: it attaches nothing, and without a mark
+    /// it brings no events either. A chat that never was attached, or whose call fails, attaches again once it can, and
+    /// that brings its open questions (`applyCards`). Never a closed one: nobody can answer there.
+    func isAsked(_ id: String) async -> Bool {
+        guard !closed, stream != nil, let r = try? await rpc("session.events.since", ["session_id": .string(runtimeID)], timeout: 20), !closed else { noteReplayGap(); return false }
+        return r["open_requests"]?.arrayValue?.contains { $0["id"]?.stringValue == id } == true
+    }
+
     public func answer(serverRequest req: ServerRequest) async -> JSONValue? {
         guard ["approval", "clarify", "sudo", "secret", "vault.unlock_prompt", "vault.save_login", "vault.code"].contains(req.method) else { return nil }
         let card = PendingCard(id: req.id, method: req.method, params: req.params)
@@ -3588,6 +3743,8 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     private(set) var revision: Int?
     /// This socket's subscription to the session, from the create or the last resume: what `session.detach` names (#666).
     private(set) var subscriptionID: String?
+    /// The mark of its stream of events (`GatewayEvent.stream`), as its last attach was told; nil where the gateway names none.
+    @ObservationIgnored private(set) var stream: String?
 
     private func noteRevision(_ r: Int?) {
         guard let r, r > (revision ?? Int.min) else { return }
@@ -3600,6 +3757,55 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         guard runtime.sessionAuthority else { return }
         takeFences(revision: r["revision"]?.intValue, generation: r["execution_generation"]?.intValue)
         if let s = r["subscription_id"]?.stringValue, !s.isEmpty { subscriptionID = s }
+        if let s = r["replay_epoch"]?.stringValue, !s.isEmpty { stream = s; runtime.noteMarks(of: self) }
+        noteLost(in: r)
+    }
+
+    // MARK: A message the gateway lost track of (#1038)
+
+    /// The oldest one, by the gateway's last list. Nothing more starts in the chat until somebody discards it.
+    public private(set) var lostMessage: LostMessage?
+    /// Whether a Discard is out.
+    public private(set) var discarding = false
+    /// Whether a tap has to wait: for the last one's answer, or for a chat that has lost its connection.
+    public var discardWaits: Bool { discarding || troubleSince != nil }
+    /// Whether the last one failed, until the next tap or anything new about that message.
+    public private(set) var discardRefused = false
+    /// What the gateway has discarded for this chat. A list that was made before can still have it.
+    @ObservationIgnored private var discarded: Set<String> = []
+    /// What the dock says of it. Not while it says that the chat isn't connected: Discard can do nothing then, and the list may be old.
+    public var lostMessageLine: LostMessage.Line? { reattachShow == .none ? lostMessage?.line(refused: discardRefused) : nil }
+
+    /// By an attach's answer, or a word that has the list. One without it says nothing about this.
+    private func noteLost(in r: JSONValue) {
+        guard r["pending"]?.arrayValue != nil else { return }
+        let lost = LostMessage(in: r)
+        if lost != lostMessage, !discarded.contains(lost?.id ?? "") { (lostMessage, discardRefused) = (lost, false) }
+    }
+
+    /// The person gives the message up. The gateway never runs it again, and starts what waits behind it. The words stay in Message History: if the
+    /// gateway went before it wrote them down, its thread doesn't have them. `id`: the one whose line they saw, as no other is given up. A second
+    /// tap meanwhile does nothing. Whether the message is gone.
+    @discardableResult public func discardLost(_ id: String) async -> Bool {
+        guard !closed, troubleSince == nil, let lost = lostMessage, lost.id == id, !lost.isChecked, !discarding else { return false }
+        (discarding, discardRefused) = (true, false)
+        defer { discarding = false }
+        var refused = await attachLetGo() != nil
+        // Only the message as it was tapped, in a chat that can send. How many wait behind it changes nothing.
+        if !refused, !closed, troubleSince == nil, let now = lostMessage, now.admissions == lost.admissions, now.generation == lost.generation, !now.isChecked {
+            do {
+                _ = try await rpc("prompt.resolve_unknown", ["session_id": .string(runtimeID), "admission_id": .string(id),
+                                                             "execution_generation": .number(Double(lost.generation))], timeout: 30)
+                discarded.formUnion(lost.admissions)
+                if lostMessage?.id == id { lostMessage = nil }
+            } catch { refused = error is RPCError }
+            // Also without an answer: the gateway may have done it.
+            if !refused { composerHistory += lost.texts.filter { !composerHistory.contains($0) } }
+            // What stands now, whatever came of it: another device may have been faster, or the answer was lost. In trouble the chat's own tries do it.
+            if !closed, troubleSince == nil { do { try await resumeFromGateway(timeout: ReattachSchedule.tryTimeout(try: 1)) } catch { reattachNow() } }
+        }
+        discardRefused = refused && lostMessage?.id == id
+        return lostMessage?.id != id
     }
 
     /// The gateway's present word on the session (an attach's answer, a refusal's data), which comes in socket order:
@@ -3631,10 +3837,10 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     }
 
     /// A `session.mutate` of this chat, with its fences; the answer's revision is kept (#666).
-    private func mutate(_ operation: String, _ payload: [String: JSONValue], needsGeneration: Bool = false,
+    private func mutate(_ operation: String, _ payload: [String: JSONValue], needsGeneration: Bool = false, timeout: Double = 120,
                         beforeRetry: (@MainActor () async throws -> Void)? = nil) async throws -> JSONValue {
         let r = try await SessionMutation.send(
-            call: { [unowned self] method, params in try await self.rpc(method, params) },
+            call: { [unowned self] method, params in try await self.rpc(method, params, timeout: timeout) },
             sessionID: runtimeID, operation: operation, payload: payload, revision: revision, generation: executionGeneration,
             needsGeneration: needsGeneration, beforeRetry: beforeRetry,
             fences: { [unowned self] rev, gen in self.takeFences(revision: rev, generation: gen) })
@@ -3642,17 +3848,24 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         return r
     }
 
-    /// Leaves the chat on the gateway (the chat list's close; `GatewayRuntime.closeChat`). On the session authority's
-    /// wire it detaches this socket's subscription, ending the chat as the old wire's close does ("tui_close", #666);
-    /// a late detach of an old subscription only answers `detached: false`. On the old wire, `session.close`, sent as
-    /// before. Nobody waits on its answer.
-    func close() async {
+    /// This one isn't used any more, whatever becomes of the chat on the gateway: nothing is sent or attached from here.
+    func leave() {
         // What still waits here isn't sent any more (#981).
         closed = true
         giveBackHeld(Self.closedLine)
         // A pick still waiting for the person's answer leaves with the chat, and so do its tries and a replay gap's re-attach.
         cancelModelConfirmation()
         wentAwayForReattach()
+    }
+
+    /// Leaves the chat on the gateway (the chat list's close; `GatewayRuntime.closeChat`). On the session authority's
+    /// wire it detaches this socket's subscription, ending the chat as the old wire's close does ("tui_close", #666);
+    /// a late detach of an old subscription only answers `detached: false`. On the old wire, `session.close`, sent as
+    /// before. Nobody waits on its answer.
+    func close() async {
+        // One that was left isn't the chat's any more: another open one can have its live id (#725).
+        guard !closed else { return }
+        leave()
         if runtime.sessionAuthority {
             guard let subscriptionID else { return }
             _ = try? await rpc("session.detach", ["session_id": .string(runtimeID), "subscription_id": .string(subscriptionID),
@@ -3952,6 +4165,8 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         cardAsOf[card.id] = asOf
         runtime.setAttention(for: self, needed: true)
         activity.update(for: self, attention: true)
+        // Left while the answer was on its way: the card is up in the bot's open chat, which hears that the answer failed, and not what it was.
+        if let stayed, !stayed.closed { runtime.wordsCameBack?("", stayed, "Your answer may not have gone through.") }
     }
 
     private func cancelCard(id: String, reason: String) {
@@ -4083,7 +4298,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             if let err = Self.turnFailure(p) { appendError(err) }
             // The gateway's own "Operation interrupted." message is shown as a card that says as much.
             else if status == "interrupted", InterruptedTurn.parse(text ?? "") == nil { items.append(TranscriptItem(id: UUID().uuidString, kind: .system(text: "Interrupted", symbol: "stop.circle"))) }
-            if let w = p["warning"]?.stringValue, !w.isEmpty { banner = w }
+            if let w = p["warning"]?.stringValue, !w.isEmpty { say(w, .other) }
             // A finished turn waits for nothing: a card still showing was answered elsewhere.
             for card in cards { settleElsewhere(card) }
             endPhase = (status == "error" || p["error"]?.stringValue?.isEmpty == false) ? "error" : "done"
@@ -4108,6 +4323,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             if runtime.sessionAuthority {
                 noteGeneration(p["execution_generation"]?.intValue); noteRevision(p["revision"]?.intValue)
                 showOthersPrompts(p["pending"]?.arrayValue ?? [])
+                noteLost(in: p)
             }
         case "session.updated":
             // Hermes's session authority's receipt for an applied edit, sent to the chat's viewers: its fences, and a
@@ -4169,9 +4385,11 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         case "notice":
             items.append(TranscriptItem(id: UUID().uuidString, kind: .system(text: p["message"]?.stringValue ?? "", symbol: "info.circle")))
         case "notification.show":
-            if let t = p["text"]?.stringValue, !t.trimmingCharacters(in: .whitespaces).isEmpty { banner = t; bannerIsReconnect = false }
+            if let t = p["text"]?.stringValue, !t.trimmingCharacters(in: .whitespaces).isEmpty { say(t, .notice(key: p["key"]?.stringValue)) }
         case "notification.clear":
-            banner = nil
+            let key = p["key"]?.stringValue
+            // The gateway takes back its own notice with that key, and nobody else's words.
+            unsay { if case .notice(let its) = $0 { key == nil || its == nil || its == key } else { false } }
         case "approval.request", "clarify.request":
             // Hermes's session authority asks by event, not by request (#665).
             guard runtime.sessionAuthority, var card = Self.promptCard(p, sessionID: runtimeID) else { break }
@@ -4200,7 +4418,12 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             timesLetGo += 1
             let words = "The gateway reclaimed this session (\(p["reason"]?.stringValue ?? "idle")). It will resume on your next message."
             letGoWords.formUnion([words, Self.closedAgainLine])
-            banner = words
+            // What a pick was asked about is over with the live id: its yes would go nowhere.
+            if pendingModelConfirmation != nil {
+                cancelModelConfirmation()
+                say(Self.offerGoneLine, .done)
+            }
+            say(words, .letGo)
             // Held behind a message that has gone: nobody is left to send it.
             if setOut == nil, attachAsked == nil { giveBackHeld(Self.closedAgainLine) }
         case "session.resume_progress":
@@ -4238,7 +4461,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             }
             if let u = try? p["usage"]?.decode(Usage.self) { usage = u }
             triggerContextBreakdown()
-            if let w = p["warning"]?.stringValue, !w.isEmpty { banner = w }
+            if let w = p["warning"]?.stringValue, !w.isEmpty { say(w, .other) }
             // Its timing and its sealed text are not the next turn's.
             turnStartedAt = nil
             sealedTurnText = ""
@@ -4307,6 +4530,29 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         items.append(TranscriptItem(id: UUID().uuidString, kind: .error(text: text)))
     }
 
+    /// The messages that an attach's answer has in `pending` alone, since the bot hasn't written them down yet. The answer's rows take the place of
+    /// those here, so each such message keeps the row it had, or gets one (#1081). Whether it's written down goes by the ids it was sent and taken
+    /// under, which its stored row carries, and not by its words: the same ones can be sent twice in a row. One that's in neither is gone.
+    private func putPending(of r: JSONValue, from shown: [TranscriptItem]) {
+        let stored = Set((r["messages"]?.arrayValue ?? []).flatMap(Self.sentAs))
+        for entry in r["pending"]?.arrayValue ?? [] {
+            guard let admission = entry["admission_id"]?.stringValue, ["queued", "started"].contains(entry["status"]?.stringValue) else { continue }
+            let ids = [admission, entry["input_id"]?.stringValue ?? admission], row = shown.first { ids.contains($0.id) || $0.id == shownAdmissions[admission] }
+            shownAdmissions[admission] = stored.isDisjoint(with: ids) ? row?.id : admission
+            // A stored message was taken for this one by its words and has its row's id (`keepingIDs`). One that names its own ids is another message.
+            // It gets a new id: one made of this row's could be there already, from an earlier attach.
+            if let row, shownAdmissions[admission] == row.id, let i = items.firstIndex(where: { $0.id == row.id }), let n = items[i].rowID, r["messages"]?.arrayValue?.contains(where: { $0["row_id"]?.intValue == n && !Self.sentAs($0).isEmpty }) == true { items[i].id = UUID().uuidString }
+            if let row, shownAdmissions[admission] == row.id, !items.contains(where: { $0.id == row.id }) { items.append(row) }
+            showOthersPrompts([entry])
+        }
+    }
+
+    /// The ids a stored message was sent and taken under: its own, and with several sent as one turn each one's.
+    private nonisolated static func sentAs(_ message: JSONValue) -> [String] {
+        let more = message["display_metadata"]
+        return ([message["message_id"], more?["submission_id"]] + (more?["submission_ids"]?.arrayValue ?? [])).compactMap { $0?.stringValue }
+    }
+
     /// Hermes's session authority lists a session's pending admissions to every viewer in `session.info`, each with its
     /// public `text` and the `input_id` its sender named it by; the claim's `message.start` carries nothing of a person's
     /// prompt. So a prompt another client sent shows here only from that list: once its entry reads `started`, as an
@@ -4314,9 +4560,11 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// chat already shows for the turn (a snapshot's inflight one: the last user row, with no finished reply after it)
     /// is taken as the admission's row. Queued entries wait for their claim, and a steering one (a queued admission in
     /// transfer to the running turn, which reads `started` too) is never shown: it is a steer, not a turn's prompt.
+    /// Neither is what no person wrote, by the entry's own `automation` or its `display_kind` "hidden" (#1081).
     private func showOthersPrompts(_ pending: [JSONValue]) {
         for entry in pending {
             guard entry["status"]?.stringValue == "started", entry["steering"]?.boolValue != true,
+                  entry["automation"]?.boolValue != true, entry["display_kind"]?.stringValue != "hidden",
                   let admission = entry["admission_id"]?.stringValue, !admission.isEmpty,
                   shownAdmissions[admission] == nil, let text = entry["text"]?.stringValue, !text.isEmpty else { continue }
             if let input = entry["input_id"]?.stringValue, sentInputIDs.contains(input) { continue }

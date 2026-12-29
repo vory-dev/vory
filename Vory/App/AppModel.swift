@@ -45,7 +45,7 @@ struct PendingRoute: Hashable, Sendable {
     }
 
     /// What Approve or Deny answers (`ChatSession.approvalToAnswer(named:)`): that and nothing
-    /// else, or with none the chat's approval when it has just one.
+    /// else. With none, the chat's approval when it has just one, asked about once more first.
     var cardKeys: [String] { [cardID, requestID].compactMap { $0 }.filter { !$0.isEmpty } }
 }
 
@@ -64,9 +64,9 @@ extension PendingRoute {
     }
 
     /// The Live Activity's Approve / Deny (`vory://approval?session=…&choice=…&request=…`): its
-    /// chat, the choice as the notification's action, and the approval the activity showed. One
-    /// without it (an activity the Companion last updated) answers the chat's approval when it
-    /// has just one; with several the chat opens on them.
+    /// chat, the choice as the notification's action, and the approval the activity showed. For one
+    /// without it (an activity an older Companion last updated) the app asks once more about the
+    /// chat's approval when it has just one; with several the chat opens on them.
     init?(approvalURL url: URL) {
         guard let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
               let sid = items.first(where: { $0.name == "session" })?.value, !sid.isEmpty else { return nil }
@@ -101,7 +101,7 @@ final class AppModel {
         // nobody took yet opens nothing here either.
         didSet {
             guard oldValue !== runtime else { return }
-            if oldValue != nil { comingChat = nil; strayChat = strayAsked; dropButtonRequests() }
+            if oldValue != nil { comingChat = nil; strayChat = strayAsked; dropButtonRequests(); frontChanges += 1 }
             if let page = lastChatsPage, !page.openFailed || (oldValue != nil && page.route.profile?.isEmpty == false) { lastChatsPage?.gatewayLeft = true }
         }
     }
@@ -208,7 +208,7 @@ final class AppModel {
     }
 
     /// How often each stored chat was asked for again where it couldn't be opened: its page tries again at each change.
-    private(set) var openTries: [String: Int] = [:]
+    var openTries: [String: Int] = [:]
     /// A chat page that couldn't open its chat. Only one in the Chats path (`inChats`) can be asked to try again. With New
     /// Chat's in it (`isNewChats`) it isn't the chat `route` names that failed: that one gets a page anew. `bot` is New Chat's
     /// then, if it's known.
@@ -332,10 +332,13 @@ final class AppModel {
     /// approvals" is on: the chat shows it as a question and answers only on a yes.
     var approvalConfirm: ApprovalConfirm?
     var activationError: String?
+    /// Goes up as another tab comes to the front, as the gateway in use is left, and as a page opens over the Bots tab's list. What waits for an
+    /// answer keeps the number it began with: another one now, and the person has left since, also if they're back.
+    var frontChanges = 0
     var selectedTab: AppTab = .chats {
         // What a button or Siri asked for on the tab before and nobody took yet isn't wanted any more: coming back opens
         // nothing. Siri's own change to Chats comes before its ask.
-        didSet { if oldValue != selectedTab { dropButtonRequests(); dropNewChatAsk() } }
+        didSet { if oldValue != selectedTab { dropButtonRequests(); dropNewChatAsk(); frontChanges += 1 } }
     }
 
     /// Resolves the initial tab before the first `TabView` mounts so `UITabBarController` lands
@@ -642,6 +645,8 @@ final class AppModel {
     /// The bot whose page is open on Bots, if any; that page sets and clears it. It can stay open behind another tab, so ask
     /// `botInFront` (#937).
     var composeProfile: String?
+    /// The bots' pages that are up, in the order they appeared: across a fold the new one comes before the old one goes (#1098).
+    @ObservationIgnored var botPages: [(page: UUID, bot: String)] = [] { didSet { composeProfile = botPages.last?.bot } }
     /// The bot whose page is in front, if any, so compose there starts a chat with that bot.
     var botInFront: String? { selectedTab == .bots ? composeProfile : nil }
     /// The custom tab bar hides while a chat is open on the Chats tab (path-driven, instant)…
@@ -1104,6 +1109,7 @@ final class AppModel {
         // A session that runs out for good signs in again by itself, after Face ID, when this
         // device remembers the gateway's sign-in; otherwise the person is asked, as before.
         rt.signInAgain = { [weak self] c, s in await self?.rememberedSignIn.signInAgain(c, access: s.access) }
+        rt.wordsCameBack = ComposerDrafts.comeBack
         runtime = rt
         ChatGoals.shared.attach(rt)
         activationError = nil
@@ -1254,6 +1260,7 @@ final class AppModel {
         HomeCache.forget(connection: id)
         // And the chats this device kept from it.
         TranscriptCache.clear(connection: id)
+        ChatViewMemory.forgetGroups(of: id)
         if let next = store.active { await activate(next) }
         #if os(iOS)
         WatchSync.shared.push(store: store)
@@ -1344,11 +1351,12 @@ final class AppModel {
                     LiveActivityController.note("\(choice) from outside the chat: \(r.cardKeys.isEmpty ? "no single approval waits" : "the approval it names is not waiting"), nothing sent")
                     return
                 }
-                if ApprovalConfirm.shouldAsk(for: card.approval) {
-                    // Settings › Security › Confirm approvals: the chat is open on its card; the
-                    // conversation asks once more and only then answers.
+                if r.cardKeys.isEmpty || ApprovalConfirm.shouldAsk(for: card.approval) {
+                    // Settings › Security › Confirm approvals, or the app can't tell which request was meant: the chat is open
+                    // on its card; the conversation asks once more and only then answers.
                     approvalConfirm = ApprovalConfirm(storedID: chat.storedID, cardID: card.id, choice: choice)
                     LiveActivityController.note("\(choice) from the Lock Screen: waiting for the confirmation")
+                    notAnswered(r, shown: shown, on: rt)
                 } else if sending.isUp {
                     // The time in the background ended meanwhile, and the app may run on hours later: an old answer doesn't
                     // go then (#997).
@@ -1382,8 +1390,9 @@ final class AppModel {
 
     /// The approval an Approve or Deny from outside the chat is for: the card the notification
     /// or the Live Activity names (`PendingRoute.cardKeys`), or with none named the chat's only
-    /// approval (`ChatSession.approvalToAnswer`), looked for while the chat opens (`wait`). Nil
-    /// when that request is gone, or none is named and the chat has no approval or several.
+    /// approval (`ChatSession.approvalToAnswer`), looked for while the chat opens (`wait`); that
+    /// one is asked about first. Nil when the request named is gone, or none is named and the chat
+    /// has no approval or several.
     static func approvalCard(for r: PendingRoute, in chat: ChatSession, wait: TimeInterval = 8) async -> PendingCard? {
         await chat.approvalToAnswer(named: r.cardKeys, waitingUpTo: wait)
     }

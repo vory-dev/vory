@@ -806,11 +806,11 @@ actor SnapshotBuildGate {
     }
 
     /// Approve from a notification that names no approval (one from an older build, a push
-    /// without a usable id) answers the chat's approval when it has just one, as it did before
-    /// approvals were named, and waits for it while the chat opens. With none or several it
-    /// answers nothing, and the chat opens on its cards. One that names an approval is still
-    /// for that one alone.
-    @Test func approveThatNamesNoApprovalAnswersTheChatsOnlyOne() async throws {
+    /// without a usable id) is for the chat's approval when it has just one, which the person is
+    /// then asked about once more, and waits for it while the chat opens. With none or several it's
+    /// for none, and the chat opens on its cards. One that names an approval is still for that one
+    /// alone.
+    @Test func approveThatNamesNoApprovalFindsTheChatsOnlyOne() async throws {
         let c = openChat(try runtime())
         await c.apply(snapshot: snapshot(running: true, prompt: "Free up space"))
         let unnamed = try #require(PendingRoute(notification: ["hermes": ["session_id": "stored-1", "kind": "approval"]]))
@@ -843,9 +843,9 @@ actor SnapshotBuildGate {
 
     #if os(iOS)
     /// The Live Activity's Approve names the approval it shows, and is for that one alone. One
-    /// whose activity names none (the Companion updated it last) answers the chat's approval
-    /// when it has just one, and nothing when it has several. Before, it answered nothing at
-    /// all, and Approve on the Companion's activity only opened the app.
+    /// whose activity names none (an older Companion updated it last) is for the chat's approval
+    /// when it has just one, which the person is then asked about once more, and for none when it
+    /// has several.
     @Test func theLiveActivitysApproveIsForTheApprovalItShows() async throws {
         let c = openChat(try runtime())
         await c.apply(snapshot: snapshot(running: true, prompt: "Free up space"))

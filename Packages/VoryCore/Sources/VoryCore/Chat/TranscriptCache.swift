@@ -131,6 +131,26 @@ public enum TranscriptCache {
         }
     }
 
+    /// What the list of bots had last on a gateway (`BotsKept`), beside its chats' copies, so that it goes with them.
+    static func botsURL(connection: UUID) -> URL? { folder(connection: connection)?.appending(path: "bots.json") }
+
+    static func loadBots(connection: UUID) -> BotsKept.File? {
+        guard let u = botsURL(connection: connection), let data = try? Data(contentsOf: u) else { return nil }
+        return try? JSONDecoder().decode(BotsKept.File.self, from: data)
+    }
+
+    /// Written only where it says something else, or is gone since the chats' copies were cleared.
+    static func saveBots(_ file: BotsKept.File, connection: UUID) {
+        guard let u = botsURL(connection: connection) else { return }
+        writer.async {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            guard let data = try? encoder.encode(file), (try? Data(contentsOf: u)) != data else { return }
+            try? FileManager.default.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: u, options: .atomic)
+        }
+    }
+
     /// Waits for the saves already asked for (tests, and a clear that must come after them).
     public static func flush() { writer.sync {} }
 

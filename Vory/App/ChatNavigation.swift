@@ -128,6 +128,8 @@ enum ChatNavigation {
 /// before a mount-time emptying write comes, turning the guard off early so that write would be taken.
 struct ChatDetailStack<Placeholder: View>: View {
     @Binding var path: NavigationPath
+    /// False beside the Bots tab's list: a page there says nothing about Chats, and one over another has a Back.
+    private let inChats: Bool
     @ViewBuilder var placeholder: () -> Placeholder
     /// Set on iOS whenever the stack is made, and on the Mac when made with a chat open; cleared once it shows a chat or
     /// is made again (#831, #834).
@@ -139,8 +141,9 @@ struct ChatDetailStack<Placeholder: View>: View {
     /// Set once, after that read. The body reads it, so it runs again (#897).
     @State private var ranAgain = false
 
-    init(path: Binding<NavigationPath>, @ViewBuilder placeholder: @escaping () -> Placeholder) {
+    init(path: Binding<NavigationPath>, inChats: Bool = true, @ViewBuilder placeholder: @escaping () -> Placeholder) {
         _path = path
+        self.inChats = inChats
         self.placeholder = placeholder
         let count = path.wrappedValue.count
         _settling = State(initialValue: ChatNavigation.settlesAtMount(pathCount: count))
@@ -189,7 +192,7 @@ struct ChatDetailStack<Placeholder: View>: View {
         NavigationStack(path: settledPath) {
             placeholder()
                 .navigationDestination(for: ChatRoute.self) { route in
-                    ConversationView(route: route, inChats: true, inDetailColumn: true).id(route).navigationBarBackButtonHidden(true)
+                    ConversationView(route: route, inChats: inChats, inDetailColumn: true, overAPage: !inChats && path.count > 1).id(route).navigationBarBackButtonHidden(inChats || path.count < 2)
                         .onAppear { settling.wrappedValue = false }
                         #if DEBUG
                         .onAppear { ChatPathProbe.shared.note("shown split \(route.title ?? "-")") }
@@ -199,8 +202,73 @@ struct ChatDetailStack<Placeholder: View>: View {
                     RoomView(room: r.room, initialText: r.initialText, inDetailColumn: true).id(r).navigationBarBackButtonHidden(true)
                         .onAppear { settling.wrappedValue = false }
                 }
+                .navigationDestination(for: BotsView.BotRoute.self) { r in besideBots(r, BotDetailView(profile: r.bot, runtime: r.gateway.runtime).pushedPage()) }
+                .navigationDestination(for: BotsView.BotSettingsRoute.self) { r in besideBots(r, ProfileCardView(profileName: r.profile, runtime: r.gateway.runtime).untitledPage()) }
+                .navigationDestination(for: Room.self) { besideBots($0, RoomView(room: $0, inDetailColumn: true, onBots: true).pushedPage()) }
+                .navigationDestination(for: DuoState.ComposedChatRoute.self) { besideBots($0, ConversationView(route: $0.route, inDetailColumn: true, overAPage: path.count > 1).leaves(withBot: $0.route.profile)) }
+                .navigationDestination(for: DuoState.ComposedRoomRoute.self) { besideBots($0, RoomView(room: $0.route.room, initialText: $0.route.initialText, inDetailColumn: true, onBots: true)) }
         }
         .id(made)
+    }
+
+    /// A page beside the Bots tab's list: anew for each route, without a Back where it's the only one, and shown, it ends the settling.
+    @ViewBuilder private func besideBots(_ route: some Hashable, _ page: some View) -> some View {
+        if inChats { page } else { page.id(route).navigationBarBackButtonHidden(path.count < 2).onAppear { settling = false } }
+    }
+}
+
+/// The one-column stack of a tab that has two columns on the open Duo (Bots, Chats). A fold makes it with the page that was open already on
+/// its path, while the window still turns. SwiftUI empties such a path by itself now and then, and a stack that keeps its page can be left
+/// with a half-made bar and a Back that does nothing. So a write that empties the path is let go until the stack has been made once more, from
+/// the path as it is by then: on the next pass, or once it can be seen, behind another tab or with the app away. Made out of sight it would be
+/// as half-made as the first. Made in any other way than out of two columns (a start, a phone) it stays as it is.
+struct FoldedStack<Root: View>: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
+    @Binding var path: NavigationPath
+    private let tab: AppModel.AppTab
+    private let root: Root
+    /// From a fold with a page open until the stack is made once more.
+    @State private var settling: Bool
+    @State private var made = 0
+
+    init(path: Binding<NavigationPath>, tab: AppModel.AppTab, folded: Bool, @ViewBuilder root: () -> Root) {
+        _path = path
+        self.tab = tab
+        self.root = root()
+        _settling = State(initialValue: folded && !path.wrappedValue.isEmpty && !DeviceWords.isMac)
+    }
+
+    var body: some View {
+        let path = _path, settling = $settling, last = $made, this = made, model = model, tab = tab
+        NavigationStack(path: Binding(get: { path.wrappedValue }, set: { new, transaction in
+            #if DEBUG
+            if new.isEmpty { ChatPathProbe.shared.note("folded \(this != last.wrappedValue ? "late" : settling.wrappedValue ? "drop" : "write") \(path.wrappedValue.count)->0") }
+            #endif
+            // The stack that was made anew says no more.
+            guard this == last.wrappedValue else { return }
+            guard ChatNavigation.takesDetailWrite(from: path.wrappedValue.count, to: new.count, settling: settling.wrappedValue) else { return }
+            withTransaction(transaction) { path.wrappedValue = new }
+        })) { root }
+            .id(made)
+            #if DEBUG
+            .onAppear {
+                guard settling.wrappedValue else { return }
+                ChatPathProbe.shared.note("folded appear \(path.wrappedValue.count) front \(model.selectedTab == tab ? "yes" : "no") active \(scenePhase == .active ? "yes" : "no")")
+            }
+            .onChange(of: scenePhase) { _, phase in if settling.wrappedValue { ChatPathProbe.shared.note("folded phase \(phase)") } }
+            #endif
+            .onChange(of: self.settling && model.selectedTab == tab && scenePhase == .active, initial: true) { _, isSeen in
+                guard isSeen else { return }
+                // What SwiftUI writes as it makes the first one usually comes before the next pass. What comes later is let go above.
+                Task { @MainActor in
+                    guard settling.wrappedValue, model.selectedTab == tab else { return }
+                    (settling.wrappedValue, last.wrappedValue) = (false, last.wrappedValue + 1)
+                    #if DEBUG
+                    ChatPathProbe.shared.note("folded made again")
+                    #endif
+                }
+            }
     }
 }
 

@@ -56,6 +56,13 @@ import Testing
         }
         /// Nothing more goes out on it, and nobody has noticed yet.
         func breaks() { lock.withLock { broken = true } }
+        /// The requests sent on it for `method`: what each asked with.
+        func asked(_ method: String) -> [JSONValue] {
+            lock.withLock { sent }.compactMap { text in
+                guard let f = try? JSONDecoder().decode(JSONValue.self, from: Data(text.utf8)), f["method"]?.stringValue == method else { return nil }
+                return f["params"] ?? "no parameters"
+            }
+        }
         /// The answers sent on it to the request `id`.
         func answers(to id: String) -> [JSONValue] {
             lock.withLock { sent }.compactMap { text in
@@ -79,6 +86,7 @@ import Testing
         func staySlow() { lock.withLock { slow = true } }
         var all: [Line] { lock.withLock { made } }
         func answers(to id: String) -> [JSONValue] { all.flatMap { $0.answers(to: id) } }
+        func asked(_ method: String) -> [JSONValue] { all.flatMap { $0.asked(method) } }
     }
     /// Answers nothing but an empty object, so no request leaves the test.
     final class Empty: URLProtocol {

@@ -20,7 +20,8 @@ public actor DemoGateway {
     public static var voiceLine: String { DemoContent.voiceLine }
     /// When the demo started: the chats' times count back from here.
     let started: Double
-    let version = "0.21.4"
+    /// New enough for a tap on a bot to open its Bot Chat (`BotChatFloor`).
+    let version = "0.23.4"
 
     // MARK: State
 
@@ -264,16 +265,16 @@ extension DemoGateway {
         case "profiles.list":
             return .success(["profiles": DemoContent.bots.map { b -> [String: Any] in
                 var r: [String: Any] = ["name": b.name, "is_default": b.name == "default"]
-                if b.name == "gizmo" {
+                if b.name == "gizmo", let chat = stored.first(where: { $0.id == DemoContent.botChatID }) {
                     r["canonical_session"] = ["id": DemoContent.botChatID, "resolved_id": DemoContent.botChatID, "title": "Bot Chat",
-                                              "message_count": messageCount(DemoContent.botChatID)]
+                                              "message_count": messageCount(DemoContent.botChatID), "preview": chat.preview, "last_active": chat.lastActive]
                 }
                 return r
             }])
         case "session.active_list":
             return .success(["sessions": live.values.map { l in
                 ["id": l.sid, "session_key": l.stored, "title": l.title, "source": "ios",
-                 "status": l.running ? "streaming" : "idle", "current": false] as [String: Any] }])
+                 "status": !l.running ? "idle" : l.openRequests.isEmpty ? "working" : "waiting", "current": false] as [String: Any] }])
         case "session.list":
             return .success(["sessions": stored.filter { !$0.archived }.map { s in
                 ["id": s.id, "title": s.title, "preview": s.preview, "started_at": s.startedAt,

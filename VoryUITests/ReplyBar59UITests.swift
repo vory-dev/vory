@@ -52,6 +52,8 @@ final class ReplyBar59UITests: XCTestCase {
     private func openChat() throws {
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Packing list' AND NOT (identifier BEGINSWITH 'chat.')")).firstMatch
         guard row.waitForExistence(timeout: 30) else { say("VOID SETUP: the demo's first chat row is not there"); throw XCTSkip("NOT TESTED: no demo row") }
+        let w = app.windows.firstMatch.frame
+        say("POSE window \(Int(w.width))x\(Int(w.height))")
         row.tap()
         let rest = base57 ? el("composer.text") : el("composer.pill")
         guard rest.waitForExistence(timeout: 20) else { say("VOID SETUP: no \(base57 ? "composer.text" : "composer.pill") after the row"); throw XCTSkip("NOT TESTED: no bar") }
@@ -759,6 +761,8 @@ final class ReplyBar59UITests: XCTestCase {
     func testScrolledUpHolds() throws {
         try launch(["-vory-geometry-log"]); try openChat()
         let win = app.windows.firstMatch, dock = el("chat.dock").frame
+        // Before the drag, which hides a Duo's title pill; its bar keeps its height.
+        let header = try XCTUnwrap(app.chatHeaderFrame(timeout: 2)?.maxY, "chat header frame missing")
         let from = win.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: win.frame.midX, dy: dock.minY - 380))
         let to = win.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: win.frame.midX, dy: dock.minY - 80))
         from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.3)
@@ -766,7 +770,6 @@ final class ReplyBar59UITests: XCTestCase {
         let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'thread.row.'")).allElementsBoundByIndex
         // The topmost row whose top is in the band (below the header, 40 pt above the dock), whatever its height (the
         // demo's reply row can be 676 pt tall and run past the dock).
-        let header = try XCTUnwrap(app.chatHeaderFrame(timeout: 2)?.maxY, "chat header frame missing")
         guard let row = rows.filter({ $0.frame.minY > header && $0.frame.minY < dock.minY - 40 }).min(by: { $0.frame.minY < $1.frame.minY }) else {
             say("VOID scrolled-up: no row below \(Int(header)) and above \(Int(dock.minY)); rows: "
                 + rows.map { "\($0.identifier) \(f($0.frame))" }.joined(separator: "; "))

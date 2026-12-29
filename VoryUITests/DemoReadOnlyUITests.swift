@@ -281,10 +281,10 @@ final class DemoReadOnlyUITests: XCTestCase {
     func testInTheDemoABotsInstructionsAreReadOnly() throws {
         continueAfterFailure = true
         launchDemo(tab: "bots")
-        let bot = any("bots.card.gizmo")
+        let bot = any("bots.row.gizmo")
         XCTAssertTrue(bot.waitForExistence(timeout: 30), "no gizmo card on the Bots page")
         waitForFullWindow()
-        bot.tap(); pause(2)
+        XCTAssertTrue(DuoTestHelpers.openBotPage(app, from: bot), "no Bot page in gizmo's menu"); pause(2)
         let profile = app.buttons.matching(NSPredicate(format: "label == 'Profile'")).allElementsBoundByIndex.first { $0.exists && $0.isHittable }
         XCTAssertNotNil(profile, "no Profile row on the bot's page")
         if let profile { print("DEMO-RO soul: the bot's Profile row \(f(profile.frame))"); profile.tap(); pause(2) }
@@ -311,14 +311,14 @@ final class DemoReadOnlyUITests: XCTestCase {
         continueAfterFailure = true
         launchDemo(tab: "bots")
         // Not the default bot, whose menu has no Delete bot… on any gateway.
-        let card = any("bots.card.gizmo")
+        let card = any("bots.row.gizmo")
         XCTAssertTrue(card.waitForExistence(timeout: 30), "no gizmo card on the Bots page")
         for id in ["bots.newBot", "chats.newBot"] { XCTAssertFalse(any(id).exists && any(id).isHittable, "\(id) is offered in the demo") }
         XCTAssertFalse(offered("New bot"), "New bot is offered on the Bots page in the demo")
         waitForFullWindow()
         // Press and hold opens the bot's menu. What it has shows that it is open; without that, what it lacks says nothing.
         card.press(forDuration: 1.2); pause(1.5)
-        let there = ["New chat", "Chats", "Make active", "Edit bot…", "Rename bot…", "Bot settings", "Delete bot…"].filter { app.buttons[$0].exists }
+        let there = ["New chat", "Bot page", "Make active", "Edit bot…", "Rename bot…", "Bot settings", "Delete bot…"].filter { app.buttons[$0].exists }
         print("DEMO-RO bots: gizmo's menu \(there)")
         guard there.contains("New chat"), there.contains("Bot settings") else {
             throw XCTSkip("NOT TESTED: the bot's menu did not open: \(there)")

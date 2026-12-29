@@ -67,6 +67,15 @@ import Testing
         }
 
         func settle() async { for _ in 0..<60 { await Task.yield() } }
+
+        /// Waits until something that wakes `seconds` after the start sleeps on this clock, up to 5 s. A sleep comes in by way of another
+        /// thread, and a clock that's moved before it's in passes it by.
+        func hasSleeper(dueAt seconds: Double, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+            func isIn() -> Bool { sleepers.contains { abs($0.until.timeIntervalSince(start) - seconds) < 0.001 } }
+            for _ in 0..<500 where !isIn() { try await Task.sleep(for: .milliseconds(10)) }
+            let due = sleepers.map { $0.until.timeIntervalSince(start) }
+            try #require(isIn(), "NOT TESTED: nothing wakes at \(seconds) s; due at \(due) s", sourceLocation: sourceLocation)
+        }
     }
 
     /// When each session.resume was asked (in the clock's seconds), and how many were out at once.
@@ -199,7 +208,9 @@ import Testing
         await c.reattachAfterReconnect()
         #expect(c.stale)
         #expect(c.banner == nil)
+        try await clock.hasSleeper(dueAt: 2)
         await clock.advance(3)
+        for _ in 0..<500 where c.reattachShow != .reconnecting { try await Task.sleep(for: .milliseconds(10)) }
         #expect(c.reattachShow == .reconnecting)
         for _ in 0..<20 { await clock.advance(1) }
         #expect(log.at.count == 1, "tried while waiting for the socket: \(log.at)")
@@ -270,7 +281,9 @@ import Testing
         await c.reattachAfterReconnect()
         #expect(c.banner == nil)
         #expect(c.reattachShow == .none)
+        try await clock.hasSleeper(dueAt: 2)
         await clock.advance(3)
+        for _ in 0..<500 where c.reattachShow != .reconnecting { try await Task.sleep(for: .milliseconds(10)) }
         #expect(c.reattachShow == .reconnecting)
         for _ in 0..<58 { await clock.advance(1) }
         #expect(c.reattachShow == .failed)

@@ -8,6 +8,8 @@ import XCTest
 @MainActor
 final class RotationSurvivalUITests: XCTestCase {
     private var app: XCUIApplication!
+    /// iOS may ask about notifications once a chat is open.
+    override func setUp() async throws { DuoTestHelpers.declineNotificationsAtATouch(in: self) }
 
     private var env: (String, String)? {
         let e = ProcessInfo.processInfo.environment
@@ -81,10 +83,14 @@ final class RotationSurvivalUITests: XCTestCase {
         try XCTUnwrap(row, "the seeded chat is not listed").tap()
         let composer = app.textViews["composer.text"].firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 30))
+        let w = app.windows.firstMatch.frame
+        print("POSE RotationSurvivalUITests window \(Int(w.width))x\(Int(w.height))")
         settle(1.5)
         // Up the thread a little, then a half-typed draft with the cursor in the box.
         app.swipeDown(velocity: .slow)
         settle(1)
+        // The pill, which a Duo hides on the way up, says below that the chat is still open.
+        XCTAssertTrue(DuoTestHelpers.showTitlePill(app, tag: "rotation survival"), "no title pill over the scrolled thread")
         let marked = try XCTUnwrap(mark(), "no row on screen").label
         composer.tap()
         composer.typeText("half a draft")

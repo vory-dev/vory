@@ -438,7 +438,7 @@ class SealedLiveActivityTests(unittest.TestCase):
     NAMES = {"sessionTitle": "Rewrite the nightly export job", "botName": "Archivist", "profile": "archivist",
              "tintHex": "#FF8800", "avatar": "animated:pebble"}
     PLAIN_STATE = {"phase", "detail", "outputTokens", "contextPercent", "contextUsed", "contextMax", "needsAttention",
-                   "startedAtUnix", "endedAtUnix", "sealed"}
+                   "startedAtUnix", "endedAtUnix", "sealed", "attentionRequest"}
     FIXED_WORDS = {"Waiting for you", "Turn finished", "The turn failed", "Thinking…", "Writing…", "Running a tool…", "Working…"}
 
     def setUp(self) -> None:
@@ -533,8 +533,11 @@ class SealedLiveActivityTests(unittest.TestCase):
 
     def test_an_approvals_alert_is_titled_vory(self) -> None:
         alert = {"title": "Archivist", "body": "Approval needed. Tap to answer. It waits for you.", "sound": "default"}
-        body = self.send(self.device(), self.update(alert=alert))
+        aps = self.update(alert=alert)
+        aps["content-state"]["attentionRequest"] = "p1"
+        body = self.send(self.device(), aps)
         self.assertEqual(body["alert"], {**alert, "title": "Vory"})
+        self.assertEqual(body["content_state"]["attentionRequest"], "p1", "the approval's name didn't reach the phone")
         self.assert_no_names(body)
 
     def test_an_app_that_does_not_open_sealed_fields_gets_todays_payload(self) -> None:
@@ -934,6 +937,16 @@ class MigratedGatewayTests(OwnHome, unittest.IsolatedAsyncioTestCase):
         # The server request for the same prompt: not pushed again.
         relay.handle_request("s1", "p1", "approval", {"command": "rm -rf build", "request_id": "p1"})
         self.assertEqual(len(relay.pushes), 1)
+
+    # 7b
+    async def test_the_activity_names_the_approval_it_asks_for(self) -> None:
+        relay = self.relay()
+        states = []
+        relay.update_live_activities = lambda stored, state, **k: (states.append(state), set())[1]
+        relay.on_event({"type": "approval.request", "session_id": "s1", "payload": {"prompt_id": "p1", "command": "ls"}})
+        relay.handle_request("s1", "queue-p2", "approval", {"command": "ls", "request_id": "p2"})
+        relay.handle_request("s1", "p3", "approval", {"command": "ls"})
+        self.assertEqual([(s["needsAttention"], s.get("attentionRequest")) for s in states], [(True, "p1"), (True, "p2"), (True, "p3")])
 
     # 8
     async def test_a_question_event_pushes_once(self) -> None:

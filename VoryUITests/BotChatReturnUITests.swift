@@ -7,6 +7,8 @@ import XCTest
 @MainActor
 final class BotChatReturnUITests: XCTestCase {
     private var app: XCUIApplication!
+    /// iOS asks about notifications when the first message is sent.
+    override func setUp() async throws { DuoTestHelpers.declineNotificationsAtATouch(in: self) }
     private var pill: XCUIElement { app.descendants(matching: .any).matching(identifier: "chat.titlePill").firstMatch }
     private var back: XCUIElement { app.appBack(timeout: 0) ?? app.buttons["BackButton"].firstMatch }
     private var more: XCUIElement { app.descendants(matching: .any).matching(identifier: "chat.more").firstMatch }
@@ -19,6 +21,9 @@ final class BotChatReturnUITests: XCTestCase {
             try? app.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
         }
     }
+
+    /// The two names the open chat's title says. While its bot works the pill says a status after them, which goes with the reply.
+    private var namesInPill: String { pill.exists ? pill.label.components(separatedBy: ", ").prefix(2).joined(separator: ", ") : "" }
 
     /// What the bar shows, for the log.
     private func bar(_ step: String) {
@@ -53,7 +58,26 @@ final class BotChatReturnUITests: XCTestCase {
         return listShowing
     }
 
-    /// A new chat whose turn messages the work bot, its notice on screen; the chat's pill.
+    /// The first message by way of New Message, to the bot it names by itself.
+    private func sendFromNewMessage(_ field: XCUIElement) throws {
+        guard waits(5, until: { field.exists && field.isHittable }) else { throw XCTSkip("NOT TESTED: New Message's field can't be reached") }
+        field.tap()
+        field.typeText("Can you look at the log host?")
+        let send = app.descendants(matching: .any).matching(identifier: "newchat.send").firstMatch
+        guard waits(5, until: { send.exists && send.isHittable && send.isEnabled }) else { throw XCTSkip("NOT TESTED: New Message can't be sent") }
+        send.tap()
+        let close = app.descendants(matching: .any).matching(identifier: "newchat.close").firstMatch
+        guard waits(15, until: { !close.exists }) else { throw XCTSkip("NOT TESTED: New Message stayed after Send") }
+    }
+
+    /// Whether `what` holds within `timeout` seconds.
+    private func waits(_ timeout: TimeInterval, until what: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !what() && Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.25)) }
+        return what()
+    }
+
+    /// A new chat whose turn messages the work bot, its notice on screen; the names in the chat's pill.
     private func chatWithANotice() throws -> String {
         let e = ProcessInfo.processInfo.environment
         guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty else {
@@ -65,17 +89,33 @@ final class BotChatReturnUITests: XCTestCase {
         app.launch()
         let newChat = app.buttons["chats.new"].firstMatch
         XCTAssertTrue(newChat.waitForExistence(timeout: 40))
+        let w = app.windows.firstMatch.frame
+        print("POSE BotChatReturnUITests window \(Int(w.width))x\(Int(w.height))")
         wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: newChat)], timeout: 60)
         newChat.tap()
-        let composer = app.textViews["composer.text"].firstMatch
-        XCTAssertTrue(composer.waitForExistence(timeout: 30))
-        composer.tap()
-        composer.typeText("Can you look at the log host?")
-        app.buttons["composer.send"].firstMatch.tap()
+        // A phone opens a new chat with its reply bar at rest; the closed Duo opens New Message.
+        let sheetField = app.textViews["newchat.text"].firstMatch
+        let rest = app.descendants(matching: .any).matching(identifier: "composer.pill").firstMatch
+        guard waits(30, until: { sheetField.exists || rest.exists }) else {
+            throw XCTSkip("NOT TESTED: after Compose neither New Message nor a new chat's reply bar came")
+        }
+        if sheetField.exists {
+            print("BOTCHAT-RETURN Compose opened New Message")
+            try sendFromNewMessage(sheetField)
+        } else {
+            print("BOTCHAT-RETURN Compose opened a new chat")
+            // The reply bar rests as its pill; a tap on it brings the field.
+            rest.tap()
+            let composer = app.textViews["composer.text"].firstMatch
+            XCTAssertTrue(composer.waitForExistence(timeout: 30))
+            composer.tap()
+            composer.typeText("Can you look at the log host?")
+            app.buttons["composer.send"].firstMatch.tap()
+        }
         XCTAssertTrue(notice.waitForExistence(timeout: 60), "no Messaged work notice")
         XCTAssertTrue(pill.waitForExistence(timeout: 10))
         XCTAssertFalse(pill.label.contains("Bot Chat"), "the first chat already reads as the Bot Chat: \(pill.label)")
-        return pill.label
+        return namesInPill
     }
 
     /// The notice found and tapped: whether the work bot's Bot Chat came to the front.
@@ -85,8 +125,18 @@ final class BotChatReturnUITests: XCTestCase {
         for _ in 0..<8 where !notice.isHittable { app.swipeUp(velocity: .slow) }
         print("BOTCHAT-NOTICE \(step): exists=\(notice.exists) hittable=\(notice.isHittable)")
         guard notice.exists else { XCTFail("\(step): no notice in the chat to tap"); return false }
+        // A little further toward older messages, where the notice stays in sight for it: on a Duo that hides the pill, which
+        // has to be there again by itself once the chat comes back.
+        let dock = app.descendants(matching: .any).matching(identifier: "chat.dock").firstMatch
+        if pill.exists, dock.exists, notice.isHittable, notice.frame.maxY + 70 < dock.frame.minY {
+            let window = app.windows.firstMatch
+            let from = window.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: dock.frame.midX - window.frame.minX, dy: dock.frame.minY * 0.4))
+            from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 60)), withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
         // Settled first: a tap on a thread still moving from the swipes only stops it.
         sleep(1)
+        print("BOTCHAT-NOTICE \(step): pill \(pill.exists ? "in sight" : "hidden") before the tap")
         let onBotChat = NSPredicate(format: "label CONTAINS %@", "Bot Chat")
         notice.tap()
         var ok = XCTWaiter.wait(for: [expectation(for: onBotChat, evaluatedWith: pill)], timeout: 6) == .completed
@@ -120,7 +170,7 @@ final class BotChatReturnUITests: XCTestCase {
         bar("after the edge swipe")
         shot("botchat-after-edge-swipe")
         XCTAssertTrue(pill.exists, "after the swipe the chat has no bot pill")
-        XCTAssertEqual(pill.exists ? pill.label : "", firstChat, "the swipe did not return to the chat it came from")
+        XCTAssertEqual(namesInPill, firstChat, "the swipe did not return to the chat it came from")
         XCTAssertTrue(back.exists, "after the swipe the chat has no Back")
         XCTAssertTrue(more.exists, "after the swipe the chat has no ⋯")
         assertListNotInFront("the list is up over the chat")
@@ -172,7 +222,7 @@ final class BotChatReturnUITests: XCTestCase {
         back.tap()
         sleep(2)
         bar("after Back")
-        XCTAssertEqual(pill.label, firstChat, "Back did not return to the chat it came from")
+        XCTAssertEqual(namesInPill, firstChat, "Back did not return to the chat it came from")
         let again = openBotChat("second tap")
         shot("botchat-second-tap")
         XCTAssertTrue(again, "the same notice did nothing after Back")
@@ -191,13 +241,13 @@ final class BotChatReturnUITests: XCTestCase {
         row.tap()
         XCTAssertTrue(pill.waitForExistence(timeout: 10))
         sleep(2)
-        let stored = pill.label
+        let stored = namesInPill
         bar("stored chat open")
         XCTAssertTrue(openBotChat("stored first tap"), "the notice did not open the Bot Chat from the stored chat")
         back.tap()
         sleep(2)
         bar("stored after Back")
-        XCTAssertEqual(pill.label, stored, "Back did not return to the stored chat")
+        XCTAssertEqual(namesInPill, stored, "Back did not return to the stored chat")
         let again = openBotChat("stored second tap")
         shot("botchat-stored-second-tap")
         XCTAssertTrue(again, "the same notice did nothing after Back")

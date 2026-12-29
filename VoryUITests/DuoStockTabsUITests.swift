@@ -1324,7 +1324,7 @@ final class DuoStockTabsUITests: XCTestCase {
             let anyChatRow = app.buttons.matching(NSPredicate(format: "(label CONTAINS[c] 'Packing list' OR label CONTAINS[c] 'Compose back' OR label CONTAINS[c] 'Compose swipe' OR label CONTAINS[c] 'New chat') AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'chats.')")).firstMatch
             XCTAssertTrue(chatsListRow.exists || anyChatRow.waitForExistence(timeout: 10), "\(stage): Back/swipe did not show Chats list rows")
         case "Bots":
-            let botCard = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'bots.card.'")).firstMatch
+            let botCard = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'bots.row.'")).firstMatch
             XCTAssertTrue(botCard.waitForExistence(timeout: 8), "\(stage): Back/swipe did not return to Bots root")
         case "Tasks":
             XCTAssertTrue(byID("cron.add").waitForExistence(timeout: 8), "\(stage): Back/swipe did not return to Tasks root")
@@ -1523,6 +1523,7 @@ final class DuoStockTabsUITests: XCTestCase {
     ///    the selected tab unchanged, passing MOTION (including `pickerGone`) and KBEXPAND checks, and both Back
     ///    and interactive swipe return to that tab's root (and Chats' list); the new chats also appear in Chats.
     func testClosedDuoMotionComposeAndReplyBar() throws {
+        DuoTestHelpers.declineNotificationsAtATouch(in: self)
         let look = ProcessInfo.processInfo.environment["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"
         launchDemo(look: look, launchTab: "chats", geometryProbe: true, motionProbe: true)
         defer { app.terminate() }

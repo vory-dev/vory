@@ -25,6 +25,18 @@ import UIKit
         #expect(!StockBars.chatHasBar(isDuo: true, wide: true, enabled: true))
     }
 
+    /// The title is the pill on the Duo, whatever the switch says, and on an iPhone with Apple's bar. An iPad has none, in a
+    /// narrow window either.
+    @Test func theTitleIsThePillOnTheDuoAndInAnIPhonesBar() {
+        for wide in [false, true] {
+            for enabled in [false, true] {
+                #expect(StockBars.titleIsPill(isDuo: true, isPhone: true, wide: wide, enabled: enabled), "Duo, wide \(wide), enabled \(enabled)")
+                #expect(StockBars.titleIsPill(isDuo: false, isPhone: true, wide: wide, enabled: enabled) == (enabled && !wide), "iPhone, wide \(wide), enabled \(enabled)")
+                #expect(!StockBars.titleIsPill(isDuo: false, isPhone: false, wide: wide, enabled: enabled), "iPad, wide \(wide), enabled \(enabled)")
+            }
+        }
+    }
+
     #if os(iOS)
     /// The same with the switch as iOS has it by default. Under -vory-custom-bars the switch is off, so this is NOT TESTED.
     @Test(.enabled(if: StockBars.enabled, "NOT TESTED: StockBars.enabled is off (-vory-custom-bars)"))

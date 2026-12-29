@@ -83,7 +83,7 @@ final class BotsChatBarUITests: XCTestCase {
         DuoTestHelpers.declineNotificationsAtATouch(in: self)
         let bot = try openTheBotsPage(of: Self.otherBot)
         swipeBack(to: 0.8)
-        guard let card = hittable(byID("bots.card.\(Self.otherBot)"), timeout: 8) else { throw nothing("the swipe carried through didn't go back, so one let go early says nothing") }
+        guard let card = hittable(byID("bots.row.\(Self.otherBot)"), timeout: 8) else { throw nothing("the swipe carried through didn't go back, so one let go early says nothing") }
         card.tap()
         guard waitUntil(20, { self.onThePage(of: bot) }) else { throw nothing("the page of '\(bot)' didn't open again") }
         pause(0.6)
@@ -184,14 +184,15 @@ final class BotsChatBarUITests: XCTestCase {
 
     /// The bar's pill of the open chat `title`.
     private func pills(_ title: String) -> XCUIElementQuery {
-        app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'chat.titlePill' AND label BEGINSWITH %@", "Chat info: \(title)"))
+        app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'chat.titlePill' AND label BEGINSWITH 'Chat info: ' AND label CONTAINS %@", title))
     }
 
-    /// The bot of the open chat `title`, the last of what its pill reads: the title, then the model, the share of the context
-    /// once it's known, and the bot, with middle dots between. Nil when no pill in reach reads so.
+    /// The bot of the open chat `title`, which its pill reads before the title. A header that reads the title first ends with the
+    /// bot, after a middle dot. Nil when no pill in reach reads one of the two.
     private func botInThePill(_ title: String) -> String? {
-        guard let label = hittable(pills(title), timeout: 5)?.label, label.contains(" \u{00B7} ") else { return nil }
-        return label.components(separatedBy: " \u{00B7} ").last
+        guard let label = hittable(pills(title), timeout: 5)?.label.dropFirst("Chat info: ".count) else { return nil }
+        if label.hasPrefix(title) { return label.contains(" \u{00B7} ") ? label.components(separatedBy: " \u{00B7} ").last : nil }
+        return label.components(separatedBy: ", \(title)").first
     }
 
     /// The controls only an open chat's bar has.
@@ -218,7 +219,7 @@ final class BotsChatBarUITests: XCTestCase {
     /// What is in front, for a landing that isn't the bot's page.
     private func front() -> String {
         if hittable(chatControls, timeout: 0) != nil { return "a chat" }
-        if hittable(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'bots.card.'")), timeout: 0) != nil { return "the Bots tab's first page" }
+        if hittable(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'bots.row.'")), timeout: 0) != nil { return "the Bots tab's first page" }
         if app.chatsFilterButton(timeout: 0)?.isHittable == true { return "the chat list" }
         return "another page, bars \(app.navigationBars.allElementsBoundByIndex.filter(\.exists).map(\.identifier))"
     }
@@ -259,11 +260,10 @@ final class BotsChatBarUITests: XCTestCase {
         app.open(try XCTUnwrap(URL(string: "vory://home")))
         guard let bots = app.appTab("bots", title: "Bots", timeout: 20) else { throw nothing("no Bots tab after the link to Home") }
         bots.tap()
-        guard let card = hittable(byID("bots.card.\(profile)"), timeout: 20) else { throw nothing("no card of the bot \(profile)") }
-        // "<name>, <model>, active", the last only on the selected bot's.
+        guard let card = hittable(byID("bots.row.\(profile)"), timeout: 20) else { throw nothing("no card of the bot \(profile)") }
         let bot = card.label.components(separatedBy: ", ").first ?? ""
         guard !bot.isEmpty else { throw nothing("the card of the bot \(profile) has no name") }
-        let selected = [Self.selectedBot, Self.otherBot].filter { byID("bots.card.\($0)").firstMatch.label.contains(", active") }
+        let selected = [Self.selectedBot, Self.otherBot].filter { DuoTestHelpers.isBotInUse(app, by: byID("bots.row.\($0)").firstMatch) == true }
         guard selected == [Self.selectedBot] else { throw nothing("the selected bot isn't the default one alone: \(selected)") }
         card.tap()
         guard waitUntil(20, { self.onThePage(of: bot) }) else {

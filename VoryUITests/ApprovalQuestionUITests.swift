@@ -117,8 +117,8 @@ final class ApprovalQuestionUITests: XCTestCase {
         return dock.buttons["Allow once"].exists ? 1 : 0
     }
 
-    /// The chat open, and both requests waiting in it.
-    private func bothWaiting(_ name: String) throws -> (first: Request, second: Request) {
+    /// The chat open, and both requests waiting in it, or just the first with `one`.
+    private func bothWaiting(_ name: String, in title: String = "Disk cleanup", confirms: String = "risky", one: Bool = false) throws -> (first: Request, second: Request) {
         let e = ProcessInfo.processInfo.environment
         guard let url = e["HERMES_E2E_URL"], let token = e["HERMES_E2E_TOKEN"], !url.isEmpty else {
             throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
@@ -129,7 +129,7 @@ final class ApprovalQuestionUITests: XCTestCase {
         // The path's readout is there only in a launch with these arguments, and a link that starts the app brings none: so it
         // says that the app wasn't started again.
         app.launchArguments = ["-vory-demo-gateway", url, token, "Workshop", "-companionPromptShown", "YES", "-launchTab", "chats",
-                               "-restore.openChat", "none", "-colorSchemePreference", "light", "-approvals.confirmMode", "risky", "-vory-path-probe"]
+                               "-restore.openChat", "none", "-colorSchemePreference", "light", "-approvals.confirmMode", confirms, "-vory-path-probe"]
         // Should Vory's own question ever be in the way of a tap, it's canceled, not answered.
         _ = addUIInterruptionMonitor(withDescription: "Vory's own question") { alert in
             let cancel = alert.buttons["Cancel"]
@@ -140,8 +140,8 @@ final class ApprovalQuestionUITests: XCTestCase {
         }
         DuoTestHelpers.declineNotificationsAtATouch(in: self)
         app.launch()
-        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup' AND identifier != 'chat.titlePill'")).firstMatch
-        guard row.waitForExistence(timeout: 40) else { throw XCTSkip("NOT TESTED: no Disk cleanup row") }
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND identifier != 'chat.titlePill'", title)).firstMatch
+        guard row.waitForExistence(timeout: 40) else { throw XCTSkip("NOT TESTED: no \(title) row") }
         row.tap()
         guard byID("chat.dock").waitForExistence(timeout: 20) else { throw XCTSkip("NOT TESTED: the chat didn't open") }
         pause(2)
@@ -153,11 +153,11 @@ final class ApprovalQuestionUITests: XCTestCase {
         letOldOnesEnd(name)
         let cardsBefore = cardsWaiting()
         let first = Request.first(name), second = Request.second(name)
-        for r in [first, second] {
+        for r in one ? [first] : [first, second] {
             var asked = (status: 0, json: [String: Any]())
             // The chat is on the page before the gateway has it open.
             _ = wait(15) {
-                asked = get("/mock/approval", [("session", "Disk cleanup"), ("id", r.id), ("command", r.command),
+                asked = get("/mock/approval", [("session", title), ("id", r.id), ("command", r.command),
                                                ("about", "Would delete a folder that isn't there"), ("choices", "once,deny")])
                 return asked.status != 404
             }
@@ -172,7 +172,7 @@ final class ApprovalQuestionUITests: XCTestCase {
         }
         // The card can be an earlier test's, which stands in front. That this test's own came is what its question shows: the app
         // finds the request by its id, and the question has its command.
-        _ = wait(10) { cardsWaiting() >= cardsBefore + 2 }
+        _ = wait(10) { cardsWaiting() >= cardsBefore + (one ? 1 : 2) }
         print("QUESTION \(name) CARDS \(cardsBefore) before, \(cardsWaiting()) after")
         pause(2)
         _ = DuoTestHelpers.handleAlerts(app: app, tag: name)
@@ -180,13 +180,14 @@ final class ApprovalQuestionUITests: XCTestCase {
         return (first, second)
     }
 
-    /// Approve or Deny from outside: the Live Activity's own link.
-    private func fromOutside(_ name: String, _ r: Request, _ choice: String) throws {
+    /// Approve or Deny from outside: the Live Activity's own link, which names its request unless `named` is false.
+    private func fromOutside(_ name: String, _ r: Request, _ choice: String, named: Bool = true) throws {
         var link = URLComponents()
         link.scheme = "vory"; link.host = "approval"
-        link.queryItems = [URLQueryItem(name: "session", value: chat), URLQueryItem(name: "choice", value: choice), URLQueryItem(name: "request", value: r.id)]
+        link.queryItems = [URLQueryItem(name: "session", value: chat), URLQueryItem(name: "choice", value: choice)]
+        if named { link.queryItems?.append(URLQueryItem(name: "request", value: r.id)) }
         app.open(try XCTUnwrap(link.url))
-        print("QUESTION \(name) FROM OUTSIDE \(r.id) \(choice)")
+        print("QUESTION \(name) FROM OUTSIDE \(named ? r.id : "no request named") \(choice)")
     }
 
     /// The question in one snapshot; nil when none is up.
@@ -359,6 +360,34 @@ final class ApprovalQuestionUITests: XCTestCase {
     func testAllowThenDenyForTheSameRequest() throws { try secondWhileUp("allow-deny", first: "once", second: "deny", sameRequest: true) }
     func testDenyThenAllowForTheSameRequest() throws { try secondWhileUp("deny-allow", first: "deny", second: "once", sameRequest: true) }
     func testAllowThenAllowForAnotherRequest() throws { try secondWhileUp("other-allow", first: "once", second: "once", sameRequest: false) }
+
+    // MARK: A link that names no request
+
+    /// The app can't tell which request was meant, so it asks once more, also with Confirm approvals off, and nothing goes out
+    /// until the question is answered. A link that names its request still answers it with no question.
+    func testALinkThatNamesNoRequestIsAskedAbout() throws {
+        let name = "unnamed"
+        let (a, _) = try bothWaiting(name, in: "Rewrite the nightly export", confirms: "off", one: true)
+        try fromOutside(name, a, "once", named: false)
+        _ = try question(name, "after the link", for: a, "once")
+        pause(3)
+        let early = try answers()
+        still("\(name)-question")
+        XCTAssertTrue(early.isEmpty, "\(name): the question is up, and the gateway got \(told(early))")
+        app.alerts.firstMatch.buttons["Cancel"].tap()
+        guard wait(5, until: { !app.alerts.firstMatch.exists }) else { throw XCTSkip("NOT TESTED: the question is still up after Cancel") }
+        pause(3)
+        let canceled = try answers()
+        XCTAssertTrue(canceled.isEmpty, "\(name): Cancel was pressed, and the gateway got \(told(canceled))")
+        try fromOutside(name, a, "deny")
+        _ = wait(15) { app.alerts.firstMatch.exists || ((try? answers()) ?? []).isEmpty == false }
+        pause(1)
+        let sent = try answers()
+        XCTAssertEqual(sent.map { "\($0.id) \($0.choice)" }, ["\(a.id) deny"], "\(name): the link named its request, and the gateway got \(told(sent))")
+        XCTAssertFalse(app.alerts.firstMatch.exists, "\(name): the link named its request, and it was asked about")
+        try sameLaunch(name)
+        print("QUESTION \(name) KEPT THE RULE, asked about with nothing sent; the one that was named went with no question")
+    }
 
     // MARK: After Cancel
 

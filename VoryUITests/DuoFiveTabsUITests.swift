@@ -133,7 +133,7 @@ final class DuoFiveTabsUITests: XCTestCase {
         // 1. Bots
         let botsTab = try XCTUnwrap(app.appTab("bots", title: "Bots", timeout: 5), "Bots tab missing")
         botsTab.tap()
-        let botCard = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'bots.card.'")).firstMatch
+        let botCard = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'bots.row.'")).firstMatch
         XCTAssertTrue(botCard.waitForExistence(timeout: 10), "Bots page did not open")
         assertNoStripOverflow(stage: "tab-bots")
 

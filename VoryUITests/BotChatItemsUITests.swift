@@ -42,6 +42,9 @@ final class BotChatItemsUITests: XCTestCase {
         app.launchArguments = ["-vory-demo-gateway", url, token, "Workshop", "-companionPromptShown", "YES", "-launchTab", tab,
                                "-restore.openChat", "none", "-colorSchemePreference", "light", "-chats.allBots", "<true/>"]
         app.launch()
+        guard app.windows.firstMatch.waitForExistence(timeout: 20) else { throw nothing("no window") }
+        let size = app.windows.firstMatch.frame.size
+        say("window \(Int(size.width))x\(Int(size.height))")
     }
 
     // MARK: Rows and menus
@@ -122,17 +125,17 @@ final class BotChatItemsUITests: XCTestCase {
 
     // MARK: Tests
 
-    /// The chat's ... menu, the long press on its title, and its bot's card.
+    /// The chat's ... menu, the long press on its title, and its bot's card, which opens from the title in both.
     func testABotChatsOwnMenusLeaveTheItemsOut() throws {
         try launch(tab: "chats")
-        let more = ["Rename chat", "Project:", "New Chat", "Close session"]
+        let more = ["Bot info", "Rename chat", "Project:", "New Chat", "Close session"]
         var inMore: [[String]] = [], onPill: [[String]] = [], onCard: [[String]] = []
         for (title, short) in Self.both {
             try open(title)
             any("chat.more").tap()
-            inMore.append(try menu("the menu (\(short))", sure: "Bot info", more))
+            inMore.append(try menu("the menu (\(short))", sure: "Refresh usage", more))
             shot("menu-\(short)")
-            try closeMenu("Bot info")
+            try closeMenu("Refresh usage")
             any("chat.titlePill").press(forDuration: 0.9)
             onPill.append(try menu("the title's menu (\(short))", sure: "Bot info", ["Rename chat"]))
             shot("title-\(short)")
@@ -182,7 +185,18 @@ final class BotChatItemsUITests: XCTestCase {
                     pause(0.8)
                 }
                 guard pressable(["Delete", "Archive", "Pin", "Unpin"]).isEmpty else { throw nothing("a swipe on '\(title)' stayed open") }
-                guard !any("chat.titlePill").exists else { throw nothing("a swipe on '\(title)' opened it") }
+                // With no swipe on its row, a drag that ends on it counts as a tap and opens the Bot Chat. The ordinary chat's never may.
+                let pill = any("chat.titlePill")
+                if pill.waitForExistence(timeout: 1) {
+                    guard title == Self.botChat, pill.label.contains(title) else {
+                        throw nothing("a swipe on '\(title)' opened a chat: \(pill.exists ? pill.label : "gone again")")
+                    }
+                    say("the swipe for \(label) (\(short)) opened the chat")
+                    guard let back = app.appBack(timeout: 5) else { throw nothing("no Back from the chat a swipe opened") }
+                    back.tap()
+                    guard pill.waitForNonExistence(timeout: 5) else { throw nothing("Back left the chat a swipe opened in front") }
+                    pause(1)
+                }
             }
             say("the row's swipes (\(short)): \(list(found))")
             swiped.append(found)
@@ -220,7 +234,7 @@ final class BotChatItemsUITests: XCTestCase {
     /// chat under each of its bots.
     func testABotChatsRowOnTheBotsPageHasNoMenu() throws {
         try launch(tab: "bots")
-        let card = any("bots.card.work")
+        let card = any("bots.row.work")
         guard card.waitForExistence(timeout: 40) else { throw nothing("no card of the work bot") }
         card.tap()
         var found: [[String]] = []

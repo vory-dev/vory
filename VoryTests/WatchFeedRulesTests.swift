@@ -462,6 +462,8 @@ import Testing
         let several = "Several approvals are waiting. Open the chat to answer the one you mean."
         let gone = "The approval was not found. It may have been answered already."
         #expect(WatchFeedRules.notFoundWords(named: false, waiting: 2) == several)
+        #expect(WatchFeedRules.notFoundWords(named: false, waiting: 1) == "An approval is waiting. Open the chat to answer it.")
+        #expect(WatchFeedRules.notFoundWords(named: true, waiting: 1) == gone)
         #expect(WatchFeedRules.notFoundWords(named: true, waiting: 2) == gone)
         #expect(WatchFeedRules.notFoundWords(named: false, waiting: 0) == gone)
         #expect(WatchFeedRules.notFoundWords(named: true, waiting: 0, approval: false) == "The question was not found. It may have been answered already.")

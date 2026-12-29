@@ -15,6 +15,8 @@ import XCTest
 @MainActor
 final class ThreadLayoutUITests: XCTestCase {
     private var app: XCUIApplication!
+    /// iOS asks about notifications when the first message is sent.
+    override func setUp() async throws { DuoTestHelpers.declineNotificationsAtATouch(in: self) }
 
     private var env: (String, String)? {
         let e = ProcessInfo.processInfo.environment
@@ -109,6 +111,26 @@ final class ThreadLayoutUITests: XCTestCase {
     private let bandFade: CGFloat = 28
     private var dock: XCUIElement { app.otherElements["chat.dock"].firstMatch }
     private var header: XCUIElement { app.otherElements["chat.header"].firstMatch }
+    /// Where a Duo's pill bar, whose header is the pill itself, last stood in sight.
+    private var pillBar: CGRect?
+    /// The step scrolled toward older messages, and the pill hasn't been seen since.
+    private var scrolledUp = false
+
+    /// The chat's header and the title pill in it. The pill of a Duo's pill bar hides as the thread scrolls toward older
+    /// messages and the bar keeps its height, so after a step that scrolled that way the place it had counts. In any other
+    /// step, and in any other header, a missing pill stays missing.
+    private func headerNow(timeout: TimeInterval) -> (frame: CGRect, pill: CGRect?)? {
+        let pill = app.descendants(matching: .any).matching(identifier: "chat.titlePill").firstMatch
+        if pill.exists { scrolledUp = false } else if scrolledUp, let pillBar { return (pillBar, pillBar) }
+        guard let frame = app.chatHeaderFrame(timeout: timeout) else { return nil }
+        let stands: CGRect? = pill.exists ? pill.frame : nil
+        pillBar = stands.flatMap { same($0, frame) ? frame : nil }
+        return (frame, stands)
+    }
+
+    private func same(_ a: CGRect, _ b: CGRect) -> Bool {
+        abs(a.minX - b.minX) <= 1 && abs(a.minY - b.minY) <= 1 && abs(a.width - b.width) <= 1 && abs(a.height - b.height) <= 1
+    }
 
     /// At the end of the thread, its last row (a card, the typing bubble "thread.typing", the
     /// status line "thread.status") ends clear of the bar (an 8 pt margin): nothing is hidden
@@ -126,17 +148,12 @@ final class ThreadLayoutUITests: XCTestCase {
     private func checkTopClearsTheHeader(_ label: String) {
         let rows = threadRows().filter { $0.frame.height > 0 }
         guard let first = rows.min(by: { $0.frame.minY < $1.frame.minY }),
-              let headerFrame = app.chatHeaderFrame(timeout: 2) else { XCTFail("\(label): no rows or no header"); return }
+              let (headerFrame, pillFrame) = headerNow(timeout: 2) else { XCTFail("\(label): no rows or no header"); return }
         let gap = first.frame.minY - headerFrame.maxY
         // The band's fade is the floating header's, which holds Back and the pill with the thread running under it. The
         // Duo's pill bar holds only the pill (`chat.header` reports the pill's own frame) and insets the thread itself, so
         // there the first row has only to start below it.
-        let pill = app.descendants(matching: .any).matching(identifier: "chat.titlePill").firstMatch
-        let pillFrame: CGRect? = pill.exists ? pill.frame : nil
-        let pillIsHeader = pillFrame.map { p in
-            abs(p.minX - headerFrame.minX) <= 1 && abs(p.minY - headerFrame.minY) <= 1
-                && abs(p.width - headerFrame.width) <= 1 && abs(p.height - headerFrame.height) <= 1
-        } ?? false
+        let pillIsHeader = pillFrame.map { same($0, headerFrame) } ?? false
         let floating = header.exists && !pillIsHeader
         let required: CGFloat = floating ? (bandFade - 1) : -0.5
         print("THREAD-LAYOUT top \(label): \(first.id) top \(Int(first.frame.minY)) header \(headerFrame) pill \(pillFrame.map { "\($0)" } ?? "-") floating \(floating) gap \(Int(gap)) required \(Int(required))")
@@ -154,7 +171,7 @@ final class ThreadLayoutUITests: XCTestCase {
     private var headerMisses: [String] = []
 
     private func noteOnScreen(_ rows: [Row], _ label: String) {
-        guard let headerFrame = app.chatHeaderFrame(timeout: 0) else {
+        guard let headerFrame = headerNow(timeout: 0)?.frame else {
             headerMisses.append(label)
             return
         }
@@ -203,6 +220,8 @@ final class ThreadLayoutUITests: XCTestCase {
         let send = app.buttons["composer.send"].firstMatch
         XCTAssertTrue(send.waitForExistence(timeout: 10))
         send.tap()
+        // A message sent takes the thread to its end, where the pill always shows.
+        scrolledUp = false
         var sentAt = Date()
         let deadline = Date().addingTimeInterval(90)
         var lastShot = Date.distantPast
@@ -233,6 +252,7 @@ final class ThreadLayoutUITests: XCTestCase {
             let win = app.windows.firstMatch
             win.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
                 .press(forDuration: 0.05, thenDragTo: win.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)))
+            scrolledUp = true
             sleep(1)
             if app.keyboards.count == 0 {
                 checkEndClearsTheDock("turn\(n)-keyboard-down")
@@ -332,6 +352,7 @@ final class ThreadLayoutUITests: XCTestCase {
         // their neighbours either.
         for i in 1...6 {
             app.swipeDown(velocity: .fast)
+            scrolledUp = true
             sleep(1)
             check("up\(i)")
         }
@@ -340,6 +361,7 @@ final class ThreadLayoutUITests: XCTestCase {
         var topY = threadRows().map(\.frame.minY).min() ?? 0
         for _ in 0..<10 {
             app.swipeDown(velocity: .fast)
+            scrolledUp = true
             sleep(1)
             let y = threadRows().map(\.frame.minY).min() ?? 0
             if abs(y - topY) < 1 { break }
@@ -349,6 +371,7 @@ final class ThreadLayoutUITests: XCTestCase {
         checkTopClearsTheHeader("top")
         for i in 1...8 {
             app.swipeUp(velocity: .fast)
+            scrolledUp = false
             sleep(1)
             check("down\(i)")
         }

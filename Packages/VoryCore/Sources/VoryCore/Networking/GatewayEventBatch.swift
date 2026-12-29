@@ -68,7 +68,7 @@ public extension GatewayEvent {
             out[i].payload = .object(payload)
         }
         for e in events {
-            if let prev = out.last, textPieces.contains(e.type), prev.type == e.type, prev.sessionID == e.sessionID,
+            if let prev = out.last, textPieces.contains(e.type), prev.type == e.type, prev.sessionID == e.sessionID, prev.stream == e.stream,
                !run.isEmpty, let text = e.payload["text"]?.stringValue {
                 run.append(text)
                 out[out.count - 1].seq = e.seq ?? out[out.count - 1].seq

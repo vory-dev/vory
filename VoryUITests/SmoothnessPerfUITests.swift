@@ -381,7 +381,7 @@ final class SmoothnessPerfUITests: XCTestCase {
             openFirstChat(); pause(1.5)
             let pill = any("chat.titlePill")
             XCTAssertTrue(pill.waitForExistence(timeout: 5), "no title pill")
-            pill.tap(); pause(1.5)
+            DuoTestHelpers.touchTitlePill(app); pause(1.5)
             let look = app.buttons["Look"].firstMatch
             XCTAssertTrue(look.waitForExistence(timeout: 5), "no Look tab in the bot's card")
             look.tap(); pause(1)
@@ -842,7 +842,7 @@ final class SmoothnessPerfUITests: XCTestCase {
         menu("chat.more", shows: "Rename chat")
         let pill = any("chat.titlePill")
         XCTAssertTrue(pill.waitForExistence(timeout: 5), "no title pill")
-        pill.tap(); pause(1.5)
+        DuoTestHelpers.touchTitlePill(app); pause(1.5)
         shot("after-pill")
         // The bot's card: a sheet over the chat with a Done or a close control.
         let closed = app.buttons["Done"].waitForExistence(timeout: 3) || app.buttons["Close"].exists

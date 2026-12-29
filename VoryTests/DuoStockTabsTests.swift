@@ -819,6 +819,19 @@ import UIKit
         #expect(phoneRoot.navigationItem.backBarButtonItem == nil)
         #expect(phoneRoot.navigationItem.backButtonTitle == nil)
         #expect(phoneRoot.navigationItem.backButtonDisplayMode == .default)
+
+        // 5. The same phone under Apple's tab bar: also nothing of ours, or the bar empties Back after each push.
+        let barRoot = UIViewController()
+        barRoot.navigationItem.title = "Chats"
+        let barNav = UINavigationController(rootViewController: barRoot)
+        let tabs = UITabBarController()
+        tabs.setViewControllers([barNav], animated: false)
+        barNav.loadViewIfNeeded()
+        try #require(barNav.tabBarController === tabs)
+        InteractivePopEnabler.apply(to: barNav)
+        #expect(barRoot.navigationItem.backBarButtonItem == nil)
+        #expect(barRoot.navigationItem.backButtonTitle == nil)
+        #expect(barRoot.navigationItem.backButtonDisplayMode == .default)
     }
 
     @MainActor

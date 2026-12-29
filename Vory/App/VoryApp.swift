@@ -56,6 +56,7 @@ struct VoryApp: App {
                     // Started in the background while the phone was locked, the app could not
                     // read which gateways have a remembered sign-in; the window opens unlocked.
                     model.store.remembered.reload()
+                    BotsTip.begin(hasGateway: !model.store.connections.isEmpty, inDemo: model.isInDemo)
                     await model.activateSavedConnection()
                     // A cold launch after the system ended the app in the background: the chat
                     // that was open, as it was left (#371).

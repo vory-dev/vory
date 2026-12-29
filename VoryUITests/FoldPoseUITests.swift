@@ -236,6 +236,8 @@ final class FoldPoseUITests: XCTestCase {
                 .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: end)))
             for _ in 0..<6 where keyboardOnScreen { pause(0.5) }
         }
+        // The drag hides the title pill, whose place is checked against the fold with the rest of the bar.
+        XCTAssertTrue(DuoTestHelpers.showTitlePill(app, tag: "fold pose"), "no title pill to check against the fold")
         pause(1)
     }
 
@@ -253,7 +255,7 @@ final class FoldPoseUITests: XCTestCase {
         return places
     }
 
-    /// A chat opened from a bot's page has no list beside it, so half open like a book it lies over both sides of the fold.
+    /// A chat opened from a bot's page, with the Bots tab's list put away: half open like a book it lies over both sides of the fold.
     /// Its buttons (+, Dictate, Voice mode, Send, Stop, the model chip, the header's) and the + panel's rows keep clear of
     /// the fold, with the keyboard down and up, the lists open and a reply running. The message field and the rows of the
     /// "/" and "@" lists may cross it: their frames are printed.
@@ -280,15 +282,18 @@ final class FoldPoseUITests: XCTestCase {
         print("FOLD-POSE \(name) fold \(fold) window \(app.windows.firstMatch.frame)")
 
         // The bot's card, its page, a chat on it.
-        let card = element("bots.card.default")
+        let card = element("bots.row.default")
         guard card.waitForExistence(timeout: 40) else { throw XCTSkip("NOT TESTED: no card of the default bot") }
         card.tap()
         guard app.staticTexts["Profile"].firstMatch.waitForExistence(timeout: 10) else { throw XCTSkip("NOT TESTED: the bot's page didn't open") }
-        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup' AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'bots.card')")).firstMatch
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Disk cleanup' AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'bots.row')")).firstMatch
         guard row.waitForExistence(timeout: 20) else { throw XCTSkip("NOT TESTED: no Disk cleanup row on the bot's page") }
         row.tap()
         let plus = element("composer.attach")
         guard plus.waitForExistence(timeout: 20), dictate.waitForExistence(timeout: 5) else { throw XCTSkip("NOT TESTED: the bot's chat didn't open") }
+        let hide = app.buttons["Hide Sidebar"].firstMatch
+        guard hide.waitForExistence(timeout: 5), hide.isHittable else { throw XCTSkip("NOT TESTED: no button puts the list away") }
+        hide.tap()
         pause(1.5)
         guard plus.frame.midX < fold.midX, dictate.frame.midX > fold.midX else {
             throw XCTSkip("NOT TESTED: the chat isn't over both sides: + \(plus.frame), Dictate \(dictate.frame), fold \(fold)")
@@ -351,7 +356,8 @@ final class FoldPoseUITests: XCTestCase {
 
         // Stop, with the keyboard down and up. A send may leave the keyboard either way.
         keyboardDown()
-        bothSides("\(name) reply running, keyboard down", picture: "botchat-8-stop", keyboard: false, needs: [("Stop", stopReply)], fold: fold)
+        bothSides("\(name) reply running, keyboard down", picture: "botchat-8-stop", keyboard: false,
+                  needs: [("Stop", stopReply), ("the title pill", element("chat.titlePill"))], fold: fold)
         _ = keyboardUp()
         bothSides("\(name) reply running, keyboard up", picture: "botchat-9-stop-keyboard", keyboard: true, needs: [("Stop", stopReply)], fold: fold)
         if stopReply.exists { stopReply.tap() }

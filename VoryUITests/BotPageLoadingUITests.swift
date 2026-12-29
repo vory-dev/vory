@@ -31,7 +31,7 @@ final class BotPageLoadingUITests: XCTestCase {
     private static let settle = 5.0
     private static let emptyLine = "No chats with this bot yet."
     /// A chat's row on the bot's page: the mock's seeded chats, not the open chat's own controls.
-    private static let chatRow = "(label CONTAINS[c] 'Disk cleanup' OR label CONTAINS[c] 'Bot Chat') AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'bots.card')"
+    private static let chatRow = "(label CONTAINS[c] 'Disk cleanup' OR label CONTAINS[c] 'Bot Chat') AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'bots.row')"
 
     private func pause(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
     private func stamp(_ d: Date) -> String { String(format: "%.3f", d.timeIntervalSince1970) }
@@ -103,7 +103,7 @@ final class BotPageLoadingUITests: XCTestCase {
         try launch()
         // However the leg ends, the list is not left held for the next one.
         defer { _ = try? hold(["seconds": 0]) }
-        guard let card = hittable(byID("bots.card.default"), timeout: 40) else { return verdict(leg, "VOID", "no default bot card") }
+        guard let card = hittable(byID("bots.row.default"), timeout: 40) else { return verdict(leg, "VOID", "no default bot card") }
         // The page's arrival is read from its 'Profile' row: one that can be touched already would be a false arrival.
         if onScreenNow(profileRow) { return verdict(leg, "VOID", "a 'Profile' text can be touched before the bot's page is opened") }
         let set = try hold(["seconds": Self.seconds, "empty": empty])
@@ -168,7 +168,7 @@ final class BotPageLoadingUITests: XCTestCase {
         try launch()
         // However the leg ends, the list is not left held for the next one.
         defer { _ = try? hold(["seconds": 0]) }
-        guard let card = hittable(byID("bots.card.default"), timeout: 40) else { return verdict(leg, "VOID", "no default bot card") }
+        guard let card = hittable(byID("bots.row.default"), timeout: 40) else { return verdict(leg, "VOID", "no default bot card") }
         let set = try hold(["seconds": 0])
         note(leg, "hold cleared held=\(set.held)")
         card.tap()

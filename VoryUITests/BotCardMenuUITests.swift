@@ -42,7 +42,7 @@ final class BotCardMenuUITests: XCTestCase {
     func testPressAndHoldOpensEachBotsMenu() throws {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token, scheme: "light")
-        let main = any("bots.card.default"), work = any("bots.card.work")
+        let main = any("bots.row.default"), work = any("bots.row.work")
         XCTAssertTrue(main.waitForExistence(timeout: 30), "no default card on Bots")
         XCTAssertTrue(work.waitForExistence(timeout: 5), "no work card on Bots")
         pause(2)
@@ -79,7 +79,7 @@ final class BotCardMenuUITests: XCTestCase {
         for scheme in ["light", "dark"] {
             if app != nil { app.terminate() }
             launch(url: url, token: token, scheme: scheme)
-            let work = any("bots.card.work")
+            let work = any("bots.row.work")
             XCTAssertTrue(work.waitForExistence(timeout: 30), "no work card on Bots")
             pause(2)
             print("CARD-LIFT \(scheme) card \(work.frame)")

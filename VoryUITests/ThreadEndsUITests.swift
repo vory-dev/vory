@@ -13,6 +13,8 @@ import XCTest
 @MainActor
 final class ThreadEndsUITests: XCTestCase {
     private var app: XCUIApplication!
+    /// iOS may ask about notifications once a chat is open.
+    override func setUp() async throws { DuoTestHelpers.declineNotificationsAtATouch(in: self) }
 
     private var env: (String, String)? {
         let e = ProcessInfo.processInfo.environment
@@ -54,6 +56,8 @@ final class ThreadEndsUITests: XCTestCase {
     private func reopenLongChat() throws {
         let row = try XCTUnwrap(hittable(app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", longChat)), timeout: 20),
                                 "the long chat isn't in the list")
+        let w = app.windows.firstMatch.frame
+        print("POSE ThreadEndsUITests window \(Int(w.width))x\(Int(w.height))")
         row.tap()
         XCTAssertNotNil(hittable(rows, timeout: 20), "the long chat showed no row")
         try XCTUnwrap(app.appBack(timeout: 10), "no back button").tap()
@@ -70,6 +74,9 @@ final class ThreadEndsUITests: XCTestCase {
         guard let (url, token) = env else { throw XCTSkip("NOT TESTED: HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         launch(url: url, token: token)
         try reopenLongChat()
+        // No header found would read as a bottom of 0, and a cut row would pass. Read before the flings: they hide a Duo's
+        // title pill, whose bar keeps its height.
+        let headerFrame = try XCTUnwrap(app.chatHeaderFrame(timeout: 5), "the chat's header isn't there to read the first row against")
         let thread = app.scrollViews.firstMatch
         let older = app.descendants(matching: .any).matching(identifier: "thread.older").firstMatch
         var flings = 0
@@ -80,8 +87,6 @@ final class ThreadEndsUITests: XCTestCase {
         } while older.exists && flings < 480
         XCTAssertFalse(older.exists, "older rows are still left after \(flings) flings to the top")
         let first = try XCTUnwrap(rows.allElementsBoundByIndex.first(where: { $0.exists }), "no row at the top")
-        // No header found would read as a bottom of 0, and a cut row would pass.
-        let headerFrame = try XCTUnwrap(app.chatHeaderFrame(timeout: 5), "the chat's header isn't there to read the first row against")
         let headerBottom = headerFrame.maxY
         XCTAssertGreaterThanOrEqual(first.frame.minY, headerBottom - 1,
                                     "the first message starts \(headerBottom - first.frame.minY) pt under the header")

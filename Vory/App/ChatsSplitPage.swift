@@ -58,10 +58,7 @@ struct ChatsSplitPage: View {
     /// fold instead, so the fold is the line between the list and the chat rather than running
     /// through the chat (Duo stage 2, `ReservedRegions.listWidth`).
     private var listWidth: (min: CGFloat, ideal: CGFloat) {
-        if listOverlays { return (320, 340) }
-        let w = windowGeometry.bounds.width
-        let atFold = regions.listWidth(leading: leading, range: 280...480)
-        return (280, atFold ?? min(380, max(280, (w * 0.42).rounded(.down))))
+        Self.listWidth(overlays: listOverlays, window: windowGeometry.bounds.width, atFold: regions.listWidth(leading: leading, range: 280...480))
     }
 
     /// The model's path as a binding: the list selects into it, the detail stack shows it. `writer` names who holds
@@ -160,7 +157,7 @@ struct ChatsSplitPage: View {
             // chat's Back, instead of the list. The open chat is `AppModel.chatPath`, the draft
             // `ComposerDrafts` and the cursor and scroll place `ChatViewMemory`, so the switch
             // between the two roots loses nothing the person had.
-            NavigationStack(path: chatPath("stack")) {
+            FoldedStack(path: chatPath("stack"), tab: .chats, folded: splitMade) {
                 ChatListView(inModelStack: true)
                     // The bar starts coming back the instant a pop begins (the path empties at
                     // the start of the transition), reported for the list and the bar.
@@ -175,6 +172,7 @@ struct ChatsSplitPage: View {
                             #endif
                     }
                     .navigationDestination(for: RoomRoute.self) { r in RoomView(room: r.room, initialText: r.initialText).countsChatOnScreen(room: true) }
+                    .navigationDestination(for: BotsView.BotRoute.self) { r in BotDetailView(profile: r.bot, runtime: r.gateway.runtime).pushedPage() }
                     // The bar follows a chat's push and pop in this stack (`MorphState.follow`).
                     .chatsStackProbe()
             }
@@ -191,6 +189,11 @@ extension ChatsSplitPage {
     struct HeldColumns: Equatable {
         var columns: NavigationSplitViewVisibility
         var overlays = false
+    }
+
+    /// The list's column. `atFold`: where a fold that runs up the window ends it. The Bots tab's is as wide (`BotsSplit`).
+    nonisolated static func listWidth(overlays: Bool, window: CGFloat, atFold: CGFloat?) -> (min: CGFloat, ideal: CGFloat) {
+        overlays ? (320, 340) : (280, atFold ?? min(380, max(280, (window * 0.42).rounded(.down))))
     }
 
     /// The columns a split starts with: a list that stands over the chat stays away from an open one until it's asked
@@ -244,7 +247,7 @@ extension ChatsSplitPage {
 }
 
 /// The list over the chat (the open Duo upright), or beside it.
-private struct ChatsSplitStyle: ViewModifier {
+struct ChatsSplitStyle: ViewModifier {
     var overlays: Bool
 
     @ViewBuilder func body(content: Content) -> some View {
@@ -260,6 +263,7 @@ private struct ChatsSplitStyle: ViewModifier {
 struct NoChatPlaceholder: View {
     /// The list stands over this page, with Compose in its own bar.
     var listOver = false
+    var tab = AppModel.AppTab.chats
     private static let vory = BotLookSpec(shape: "cloud", eyes: "classic", hex: "#3B7BFF", finish: "flat")
 
     var body: some View {
@@ -270,12 +274,12 @@ struct NoChatPlaceholder: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("chats.noChat")
+        .accessibilityIdentifier(tab == .chats ? "chats.noChat" : "bots.noChat")
         #if os(iOS)
         // On the open Duo on its side or as a book, the detail column owns the vertical side strip
         // while no chat is open, so Search, Bot and Compose stay in the strip above the stock TabView.
         // Upright its bar has Compose only once the list is put away.
-        .duoRootToolbar(tab: .chats, includeCompose: !listOver)
+        .duoRootToolbar(tab: tab, includeCompose: !listOver)
         #endif
     }
 }

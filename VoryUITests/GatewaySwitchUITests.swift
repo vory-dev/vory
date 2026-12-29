@@ -368,7 +368,7 @@ final class GatewaySwitchUITests: XCTestCase {
         let number = configField(Self.number)
         guard number.exists, number.value as? String == "4242" else { throw XCTSkip("NOT TESTED: Config didn't start with the first bot's number") }
         try tapTab("bots", title: "Bots")
-        let work = any("bots.card.work")
+        let work = any("bots.row.work")
         guard work.waitForExistence(timeout: 20) else { throw XCTSkip("NOT TESTED: no work card on the Bots page") }
         pause(1.5)
         work.press(forDuration: 1.2); pause(1)
@@ -527,7 +527,7 @@ final class GatewaySwitchUITests: XCTestCase {
         guard bots(one).contains("work"), bots(two).contains("work") else { throw XCTSkip("NOT TESTED: the mocks don't both have the work bot") }
         try addTheSecond()
         try tapTab("bots", title: "Bots"); pause(2)
-        let card = any("bots.card.work")
+        let card = any("bots.row.work")
         guard card.waitForExistence(timeout: 15), bringClear(card, "the work bot") else { throw XCTSkip("NOT TESTED: the work bot can't be reached") }
         // Its menu, whose Delete bot… asks first.
         card.press(forDuration: 1.2); pause(1.5)

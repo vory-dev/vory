@@ -215,7 +215,7 @@ final class DemoEntryUITests: XCTestCase {
         row.tap()
         let pill = app.buttons["chat.titlePill"].firstMatch
         XCTAssertTrue(pill.waitForExistence(timeout: 15), "no title pill")
-        pill.tap()
+        DuoTestHelpers.touchTitlePill(app)
         let instructions = app.descendants(matching: .any).matching(identifier: "profile.tab.instructions").firstMatch
         XCTAssertTrue(instructions.waitForExistence(timeout: 10), "the bot card did not open")
         XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "profile.tab.look").firstMatch.exists, "the bot card has Look in the demo")

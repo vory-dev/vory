@@ -4,12 +4,22 @@ import SwiftUI
 import VoryCore
 
 /// A model kept at the top of the model list (#401): its provider's slug and the model's name, as the gateway lists them.
-struct FavouriteModel: Hashable, Codable, Identifiable, Sendable {
+struct FavouriteModel: SyncedItem, Sendable {
     var provider: String
     var model: String
     var id: String { provider + "::" + model }
 
     enum CodingKeys: String, CodingKey { case provider = "p", model = "m" }
+
+    static let storageKey = "models.favourites", cloudPrefix = "mf.", cloudOrderPrefix = "mfo."
+    var cloudFields: [String: String] { ["p": provider, "m": model] }
+}
+
+extension FavouriteModel {
+    init?(cloudFields e: [String: Any]) {
+        guard let p = e["p"] as? String, let m = e["m"] as? String else { return nil }
+        self.init(provider: p, model: m)
+    }
 }
 
 /// Each gateway's favourite models, in the order the person keeps them (#401). A tester with about a thousand models
@@ -22,7 +32,7 @@ struct FavouriteModel: Hashable, Codable, Identifiable, Sendable {
 @MainActor @Observable
 final class FavouriteModels {
     static let shared = FavouriteModels()
-    static let storageKey = "models.favourites"
+    static let storageKey = FavouriteModel.storageKey
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var observer: NSObjectProtocol?
@@ -80,18 +90,8 @@ final class FavouriteModels {
     }
 
     /// The stored form: a JSON object, gateway id to a list of `{"p", "m"}`; nil when there is nothing to keep.
-    nonisolated static func encode(_ m: [String: [FavouriteModel]]) -> String? {
-        let kept = m.filter { !$0.value.isEmpty }
-        guard !kept.isEmpty else { return nil }
-        let e = JSONEncoder()
-        e.outputFormatting = [.sortedKeys]
-        return (try? e.encode(kept)).map { String(decoding: $0, as: UTF8.self) }
-    }
-
-    nonisolated static func decode(_ s: String?) -> [String: [FavouriteModel]] {
-        guard let s, let d = s.data(using: .utf8) else { return [:] }
-        return (try? JSONDecoder().decode([String: [FavouriteModel]].self, from: d)) ?? [:]
-    }
+    nonisolated static func encode(_ m: [String: [FavouriteModel]]) -> String? { FavouriteModel.encode(m) }
+    nonisolated static func decode(_ s: String?) -> [String: [FavouriteModel]] { FavouriteModel.decode(s) }
 }
 
 extension ModelOptionsResult {

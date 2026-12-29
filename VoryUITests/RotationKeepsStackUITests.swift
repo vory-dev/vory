@@ -259,9 +259,10 @@ final class RotationKeepsStackUITests: XCTestCase {
         // away. Each inside the thread's room, measured before it (from a fifth of the way down to nine tenths), in the
         // composer's column. By the window's height (0.35 to 0.7) the iPad's set in landscape, the keyboard up, pressed at
         // 287 pt, 28 pt over the composer, moved nothing, and the thread read at its end (VOID on both arms).
-        let w = app.windows.firstMatch
+        // The top once, before the first: it hides a Duo's title pill, which the header is read from.
+        let w = app.windows.firstMatch, top = threadTop()
         for _ in 0..<2 {
-            let top = threadTop(), bottom = roomBottom(), f = w.frame
+            let bottom = roomBottom(), f = w.frame
             let x = composer.exists ? max(0.05, min(0.95, (composer.frame.midX - f.minX) / max(1, f.width))) : 0.5
             let from = (top + (bottom - top) * 0.2 - f.minY) / max(1, f.height), to = (top + (bottom - top) * 0.9 - f.minY) / max(1, f.height)
             let kb = app.keyboards.firstMatch
@@ -270,6 +271,8 @@ final class RotationKeepsStackUITests: XCTestCase {
                 thenDragTo: w.coordinate(withNormalizedOffset: CGVector(dx: x, dy: to)), withVelocity: .slow, thenHoldForDuration: 0.3)
             pause(1)
         }
+        // The pill says which chat is open, and the thread's top is read from it after each move.
+        try require(DuoTestHelpers.showTitlePill(app, tag: "rotation setup"), "chat: no title pill over the scrolled thread")
         pause(1)
     }
 

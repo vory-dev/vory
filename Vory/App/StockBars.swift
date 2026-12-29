@@ -20,6 +20,14 @@ enum StockBars {
     /// A chat in a wide window keeps its own header, and the Duo's bar doesn't depend on the switch.
     nonisolated static func chatHasBar(isDuo: Bool, wide: Bool, enabled: Bool = StockBars.enabled) -> Bool { enabled && !isDuo && !wide }
 
+    /// Whether an open chat's title is the glass pill at the leading edge, which hides as the thread scrolls: on the Duo, and on
+    /// an iPhone with Apple's bar. An iPad's narrow window has the same bar and keeps its title in the middle. The bar and the
+    /// thread go by this one line, and so does an iPhone's soft fade under the bar; with `isDuo` alone in it iPhones have the
+    /// title in the middle. The Duo open upright has the pill in Apple's bar with the system's own fade.
+    nonisolated static func titleIsPill(isDuo: Bool, isPhone: Bool, wide: Bool, enabled: Bool = StockBars.enabled) -> Bool {
+        isDuo || isPhone && chatHasBar(isDuo: isDuo, wide: wide, enabled: enabled)
+    }
+
     /// Whether a pushed page takes Apple's tab bar away because of the switch. A wide window keeps it, unless the page has
     /// `alsoWide`. On the Duo only a chat takes it away, and that doesn't depend on the switch.
     nonisolated static func pageHidesTabBar(isDuo: Bool, wide: Bool, alsoWide: Bool, enabled: Bool = StockBars.enabled) -> Bool {

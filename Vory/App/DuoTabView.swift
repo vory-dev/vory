@@ -276,8 +276,16 @@ struct DuoComposeSheetRequest: Identifiable, Equatable, Sendable {
     /// Per-tab `NavigationPath` container so mutating one tab's path never invalidates other tabs.
     @MainActor @Observable final class TabPathBox {
         var path = NavigationPath() {
-            didSet { ChatStarts.shared.path(of: self, is: path) }
+            didSet { ChatStarts.shared.path(of: self, is: path); if path.isEmpty { first = nil }; if path.count < newAt ?? 0 { newAt = nil } }
         }
+        /// The entry of Bots' list whose page the path begins with, the gateway it's on and which of its pages that is.
+        var first: (row: String, gateway: UUID, page: AnyHashable)?
+        /// Where the first new chat stands in the path.
+        var newAt: Int?
+        /// How often an entry was tapped.
+        var taps = 0
+        /// The row that's marked in the list of `gateway`: another one can have a bot of the same name. A new chat is nobody's.
+        func marked(on gateway: UUID) -> String? { newAt == nil && first?.gateway == gateway ? first?.row : nil }
         /// The bot whose pages the path holds, on Bots.
         var bot: BotOnGateway?
     }
@@ -308,7 +316,7 @@ struct DuoComposeSheetRequest: Identifiable, Equatable, Sendable {
     func appendComposed(_ destination: ComposedDestination, on tab: AppModel.AppTab) {
         let box = pathBox(for: tab)
         Self.append(destination, to: &box.path)
-        tabComposedDepth[tab] = box.path.count
+        (tabComposedDepth[tab], box.newAt) = (box.path.count, box.newAt ?? box.path.count)
     }
 
     static func append(_ destination: ComposedDestination, to path: inout NavigationPath) {
@@ -418,6 +426,7 @@ extension AppModel {
     func consumePendingComposePush() {
         guard let pending = DuoState.shared.pendingComposePush else { return }
         DuoState.shared.pendingComposePush = nil
+        frontChanges += 1
         if pending.tab == .chats {
             switch pending.destination {
             case .chat(let route):
@@ -487,14 +496,18 @@ struct DuoTabNavigationStack<Content: View>: View {
     var tab: AppModel.AppTab
     /// The path of a page that pushes on it itself (Bots), everywhere but on the Duo.
     var path: Binding<NavigationPath>? = nil
+    /// The tab had two columns before this stack (Bots, `FoldedStack`).
+    var folded = false
     @ViewBuilder var content: () -> Content
     @State private var ownPath = NavigationPath()
 
     var body: some View {
         #if os(iOS)
         if model.isDuo {
-            NavigationStack(path: DuoState.shared.pathBinding(for: tab)) {
+            FoldedStack(path: DuoState.shared.pathBinding(for: tab), tab: tab, folded: folded) {
                 content()
+                    // A bot's page, over a card on the Bots tab or over its Bot Chat in any tab. Chats has it on its own stacks.
+                    .navigationDestination(for: BotsView.BotRoute.self) { r in BotDetailView(profile: r.bot, runtime: r.gateway.runtime).pushedPage() }
                     .navigationDestination(for: DuoState.ComposedChatRoute.self) { composed in
                         ConversationView(route: composed.route).leaves(withBot: composed.route.profile)
                     }
@@ -514,6 +527,7 @@ struct DuoTabNavigationStack<Content: View>: View {
     private var ownStack: some View {
         NavigationStack(path: path ?? $ownPath) {
             content()
+                .navigationDestination(for: BotsView.BotRoute.self) { r in BotDetailView(profile: r.bot, runtime: r.gateway.runtime).pushedPage() }
                 .navigationDestination(for: DuoState.ComposedChatRoute.self) { composed in
                     ConversationView(route: composed.route).leaves(withBot: composed.route.profile).pushedPage()
                 }
@@ -529,7 +543,7 @@ struct DuoTabNavigationStack<Content: View>: View {
 /// When `/new` is typed in a chat that came from the New Message sheet off the Duo, it takes that chat's place on that tab
 /// (`composedPushByTab[tab]`), so Back leads to the page before. A modifier of its own, so a request runs this and not the
 /// tab's page.
-private struct TabChatPushes: ViewModifier {
+struct TabChatPushes: ViewModifier {
     @Environment(AppModel.self) private var model
     var tab: AppModel.AppTab
     @Binding var path: NavigationPath
@@ -545,6 +559,7 @@ private struct TabChatPushes: ViewModifier {
                     DuoState.shared.composedPushByTab[tab] = .chat(route)
                 } else {
                     DuoState.append(.chat(route), to: &path)
+                    DuoState.shared.pathBox(for: tab).newAt = DuoState.shared.pathBox(for: tab).newAt ?? path.count
                 }
             }
     }
@@ -560,7 +575,7 @@ struct DuoRootLiveScope: ViewModifier {
 
     func body(content: Content) -> some View {
         #if os(iOS)
-        let rootLive = tabLive && (!model.isDuo || DuoState.shared.isAtRoot(tab: tab))
+        let rootLive = tabLive && (!model.isDuo || DuoState.shared.isAtRoot(tab: tab) || (tab == .bots && model.chatsSplit))
         #else
         let rootLive = tabLive
         #endif
@@ -829,7 +844,7 @@ struct DuoTabView<Content: View>: View {
     }
 
     private func badgeCount(for tab: AppModel.AppTab) -> Int {
-        tab.badgeCount(chatsWaiting: model.runtime?.chatsWaiting.count ?? 0, settingsReasons: SettingsAttention.reasons(for: model))
+        tab.badgeCount(of: model.runtime, in: tabs, settingsReasons: SettingsAttention.reasons(for: model))
     }
 }
 
@@ -1081,6 +1096,7 @@ private struct AddTaskToolbarButton: View {
 struct DuoRootToolbar: ViewModifier {
     @Environment(AppModel.self) private var model
     var tab: AppModel.AppTab
+    /// False on the list's column of a split view: the side strip has the other column's buttons then, Search and Compose too.
     var includeLeadingBot: Bool = true
     /// False where another bar on the page has Compose: the chat list's, standing over the empty detail column.
     var includeCompose: Bool = true
@@ -1102,7 +1118,7 @@ struct DuoRootToolbar: ViewModifier {
 
     @MainActor @ToolbarContentBuilder private func stripToolbarItems() -> some ToolbarContent {
         if model.isDuo {
-            if #available(iOS 27.1, *), model.tabBarVertical {
+            if #available(iOS 27.1, *), model.tabBarVertical, includeLeadingBot {
                 ToolbarItem(id: DuoStripItemID.search, placement: .topBarPinnedTrailing) {
                     DuoSearchToolbarButton {
                         model.duoTriggerSearch(from: tab)
@@ -1148,7 +1164,7 @@ struct DuoRootToolbar: ViewModifier {
     private var addsTask: Bool { tab == .cron && CronCreateSupport.shared.onActiveGateway }
 
     @ViewBuilder func body(content: Content) -> some View {
-        if tab == .chats {
+        if tab == .chats || !includeLeadingBot {
             content.toolbar { stripToolbarItems() }
         } else if model.isDuo {
             // Match ChatListView's exact modifier order: DuoChatsRootBarBridge, InteractivePopEnabler,
@@ -1247,14 +1263,12 @@ extension View {
 }
 #endif
 
-/// Compact bot identity button for `ToolbarItem(placement: .principal)` in Open Duo Upright's stock horizontal
-/// navigation bar (`ConversationView`), replacing the custom `MorphTopBar` chat header there.
+/// The chat's name in the middle of Apple's bar in an iPad's narrow window (`StockBars.chatHasBar`), a Chat info button. The Duo
+/// and iPhones have `ChatTitlePill` (`StockBars.titleIsPill`).
 struct DuoChatPrincipalHeader: View {
     @Bindable var chat: ChatSession
     var onProfile: () -> Void
     var onRename: () -> Void
-    /// True only when Apple's stock chat header is shown via `StockBars.chatHasBar` (off-Duo narrow windows).
-    var showsLargeContentViewer: Bool = false
     @AppStorage(ChatStyle.headerShowsTitle) private var headerShowsTitle = false
     @AppStorage(BotNames.storageKey) private var namesRaw = ""
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -1264,7 +1278,9 @@ struct DuoChatPrincipalHeader: View {
         return chat.runtime.profiles.first { $0.name == chat.profileName }?.label ?? chat.profileName
     }
 
-    private var headline: String { headerShowsTitle ? chat.title : botLabel }
+    /// A Bot Chat has the bot's name alone, at rest and at work, whichever name the setting puts first.
+    private var nameAlone: Bool { chat.isKnownBotChat }
+    private var headline: String { headerShowsTitle && !nameAlone ? chat.title : botLabel }
 
     private var statusLine: String {
         let goal = chat.isRunning ? ChatGoals.shared.goal(for: chat.storedID) : nil
@@ -1280,7 +1296,7 @@ struct DuoChatPrincipalHeader: View {
         }
         // A Bot Chat keeps its name.
         let renames = !chat.isKnownBotChat
-        let pill = Button(action: open) {
+        Button(action: open) {
             HStack(spacing: 8) {
                 BotAvatar(
                     profile: chat.profileName,
@@ -1298,7 +1314,7 @@ struct DuoChatPrincipalHeader: View {
                             .font(.caption2.weight(.bold))
                             .foregroundStyle(.tertiary)
                     }
-                    if typeSize < .xxxLarge {
+                    if !nameAlone, typeSize < .xxxLarge {
                         Text(statusLine.count > 36 ? String(statusLine.prefix(35)) + "…" : statusLine)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
@@ -1315,21 +1331,15 @@ struct DuoChatPrincipalHeader: View {
             Button(action: onProfile) { Label("Bot info", systemImage: "person.text.rectangle") }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Chat info: \(chat.title), \(chat.subtitle)")
+        .accessibilityLabel(nameAlone ? chat.botChatInfo(bot: botLabel) : "Chat info: \(chat.title), \(chat.subtitle)")
         .accessibilityAddTraits([.isButton, .isHeader])
         .accessibilityAction { open() }
         .accessibilityActions {
             if renames { Button("Rename chat", action: onRename) }
             Button("Bot info", action: onProfile)
         }
-        if showsLargeContentViewer {
-            pill
-                .accessibilityShowsLargeContentViewer { Label(chat.title, systemImage: "person.text.rectangle") }
-                .accessibilityIdentifier("chat.titlePill")
-        } else {
-            pill
-                .accessibilityIdentifier("chat.titlePill")
-        }
+        .accessibilityShowsLargeContentViewer { Label(nameAlone ? "\(botLabel), Bot Chat" : chat.title, systemImage: "person.text.rectangle") }
+        .accessibilityIdentifier("chat.titlePill")
     }
 }
 

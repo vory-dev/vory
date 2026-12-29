@@ -906,7 +906,7 @@ public struct Room: Codable, Hashable, Sendable, Identifiable {
 }
 
 public struct GroupsListResult: Codable, Sendable { public var rooms: [Room] }
-public struct GroupsLogResult: Codable, Sendable { public var events: [RoomEvent]; public var cursor: Int; public var latestSeq: Int; public var hasMore: Bool }
+public struct GroupsLogResult: Codable, Sendable { public var events: [RoomEvent]; public var cursor: Int?; public var latestSeq: Int; public var hasMore: Bool? }
 public struct GroupsCapabilities: Codable, Sendable { public var driver: Bool?; public var features: [String]?; public var methods: [String]? }
 
 // MARK: Commands

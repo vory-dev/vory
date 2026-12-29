@@ -84,6 +84,10 @@ public final class BotChats {
         var list: @MainActor (_ timeout: TimeInterval) async throws -> JSONValue
         var get: @MainActor (_ path: String, _ bot: String?) async throws -> JSONValue
         var isOpen: @MainActor () -> Bool
+        /// The version of its Hermes; nil when it doesn't say.
+        var version: @MainActor () async -> String? = { nil }
+        /// `session.active_list`: the chats that are live on the gateway. Nil asks for every bot's; the session authority gives one bot's a call.
+        var active: @MainActor (_ bot: String?, _ timeout: TimeInterval) async throws -> JSONValue = { _, _ in throw SocketError.notConnected }
     }
     @ObservationIgnored var gateway: Gateway?
     /// How long one change waits for the gateway in all: the connection, the list, and what an id became.
@@ -121,6 +125,10 @@ public final class BotChats {
         return isKnown ? false : nil
     }
 
+    /// Whether the chat that `bot` has under this id is its Bot Chat, as far as is known now. Two bots can each have a chat under one id. Nil
+    /// for `bot`: nobody knows whose it is, and any bot's counts.
+    public func isBotChat(_ storedID: String, of bot: String?) -> Bool { self.bot(of: storedID, for: bot).map { bot == nil || $0 == bot } ?? false }
+
     /// Whose Bot Chat this is, by the bot's name on the gateway; nil for any other chat. Two bots can each have one under this id. Then it's
     /// that of `named`, the bot it was opened or tapped for, if that's one of them, else the first one's in the list. One still in doubt
     /// counts only where the list names none.
@@ -150,6 +158,33 @@ public final class BotChats {
     /// The id a Bot Chat opens under now, by any it had; nil for any other chat.
     func currentID(of storedID: String) -> String? { rows.first { $0.has(storedID) }?.resolvedID }
 
+    /// Whether `bot` has a Bot Chat, as far as is known now.
+    public func hasBotChat(_ bot: String) -> Bool { rows.contains { $0.bot == bot } }
+
+    /// The version of the gateway's Hermes, as it said last; nil until it has. A question that gets no answer takes nothing back.
+    private(set) var hermes: String?
+    /// Whether a tap on a bot opens its Bot Chat on this Hermes (`BotChatFloor`). Nobody waits for the version: until it's
+    /// known it counts as new enough.
+    public var opensAtATap: Bool { BotChatFloor.holds(hermes) }
+    /// All the ids of `bot`'s Bot Chat, those it had too; none where the gateway names none. Not one it's still open about.
+    func ids(of bot: String) -> Set<String> { rows.first { $0.bot == bot }?.ids ?? [] }
+
+    /// The id under which `bot`'s Bot Chat opens now, for a tap on the bot (#725). At once if it's known, be it from before the connection went; if
+    /// something may have changed since, the list is read again behind it. Else the gateway is asked, one read for all who wait and `limit` at most.
+    /// Nil: the bot has none, or the gateway keeps none, which its list doesn't tell apart. Without a connection the last answer counts.
+    /// Throws when no answer came in this run.
+    func id(of bot: String) async throws -> String? {
+        func known() -> String? { rows.first { $0.bot == bot }?.resolvedID }
+        if let id = known() {
+            if answeredAt < epoch { refresh() }
+            return id
+        }
+        if !isKnown { _ = try await firstAnswer() } else if gateway?.isOpen() == true { try? await inTime(Task { try await answer(since: epoch) }) }
+        try Task.checkCancellation()
+        guard isKnown else { throw GatewayRuntime.NoOwner(errorDescription: "The gateway didn't answer. Try again.") }
+        return known()
+    }
+
     func noteStarted(_ storedID: String) { if !storedID.isEmpty { started.insert(storedID) } }
 
     /// An attach of `bot`'s chat that asked for one id was answered with the other. Without a bot it says nothing.
@@ -169,6 +204,125 @@ public final class BotChats {
         refresh()
     }
 
+    // MARK: The last words and the time, for the list of bots (#725)
+
+    /// What was said last in a bot's Bot Chat, and when the bot last did something there. Apart from `rows`, which every row of the chat list
+    /// looks at.
+    public struct LastSaid: Codable, Equatable, Sendable {
+        /// The id the chat goes under in the answer that had them.
+        public var chat: String
+        /// Ready to show (`readable`); nil for none.
+        public var words: String?
+        public var at: Date?
+    }
+    /// By bot, as the answer that stands has them; before the first one, as they were remembered.
+    public private(set) var lastSaid: [String: LastSaid] = [:]
+    /// How many lists were begun in this run, and the number of the one that stands. That one was asked for after a given moment if its number is
+    /// higher than `listsAsked` was then.
+    @ObservationIgnored public private(set) var listsAsked = 0
+    public private(set) var listAnswered = 0
+
+    public func lastWords(of bot: String) -> String? { lastSaid[bot]?.words }
+    public func lastActive(of bot: String) -> Date? { lastSaid[bot]?.at }
+
+    /// Puts back what an earlier run had last, until the gateway answers. It says nothing of which chats are Bot Chats; the first answer tells what
+    /// became of each, as of one it named earlier in this run (`read`).
+    public func recall(_ kept: [String: LastSaid]) { if listAnswered == 0 { lastSaid = kept } }
+
+    /// For the list in front: reads it now. One read for all who ask meanwhile; a failure leaves what's known.
+    public func load() async throws {
+        if reading == nil { noteChange() }
+        try await inTime(Task { try await answer(since: epoch) })
+    }
+
+    /// One that's named without words or time keeps those it had, if it's the same chat.
+    private func takeLast(_ answer: JSONValue) {
+        var new: [String: LastSaid] = [:]
+        for row in rows {
+            let chat = answer["profiles"]?.arrayValue?.first { $0["name"]?.stringValue == row.bot }?["canonical_session"]
+            let was = lastSaid[row.bot].flatMap { row.has($0.chat) ? $0 : nil }
+            new[row.bot] = LastSaid(chat: row.resolvedID, words: chat?["preview"]?.stringValue.map(Self.readable) ?? was?.words,
+                                    at: chat?["last_active"]?.doubleValue.map { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil } ?? was?.at)
+        }
+        if lastSaid != new { lastSaid = new }
+    }
+
+    /// The beginnings of what a gateway writes into a chat for the model, beside its notes (`InjectedNote`): a summary, raw data, a file's
+    /// contents. And of another bot's message whose header is cut off.
+    private nonisolated static let forTheModel = ["\0json:", "[CONTEXT", "[PRIOR CONTEXT", "[Runtime note:", "[The user ", "Message from 🤖"]
+
+    /// The first words of a message in one line, as the list of bots shows them, or nil where they aren't meant for people. The gateway's own list
+    /// cuts them at 80 characters, so that's done here too: a row reads the same whoever the words come from.
+    public nonisolated static func readable(_ words: String) -> String? {
+        var line = words.prefix(1000).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        if line.count > 83 { line = line.prefix(80) + "..." }
+        line = AgentMessage.parse(line)?.body ?? line
+        // A picture leaves a mark at its place, and for the model its path behind the words or a description in front of them.
+        let bare = line.replacing(/\[screenshot[^\]]*\]?|\[User attached image:[^\]]*\]?|\[Image attached.*$|^\[The user (?:sent|attached) an image.*$/, with: "").trimmingCharacters(in: .whitespaces)
+        guard InjectedNote.parse(bare) == nil, !forTheModel.contains(where: bare.hasPrefix) else { return nil }
+        // A link that's cut off isn't one to the reader: its words stay, without the bracket and the address.
+        let whole = bare.replacing(/!?\[([^\[\]]+)(?:\]\([^\s)]*)?\.{3}$/) { "\($0.1)..." }
+        let said = MarkdownTable.plain(MediaScan.textWithoutMedia(whole).replacing(/^(?:#{1,6}|>|[-*+])\s/, with: "")).replacing(/\*\*|`+/, with: "").trimmingCharacters(in: .whitespaces)
+        let none = said.isEmpty || said == "..."
+        guard bare != line else { return none ? nil : said }
+        // What the gateway writes for a picture that came without words.
+        return none || said == "What do you see in this image?" ? "Photo" : "Photo: " + said
+    }
+
+    // MARK: Who works now
+
+    /// What a bot does in its Bot Chat, by the gateway's list of live chats. Only for one that isn't open here: an open one says it itself.
+    private struct Doing { var waits: Bool, since: ContinuousClock.Instant }
+    private var doing: [String: Doing] = [:]
+    /// The rounds of asking, and in which each bot was asked about last, and was last open here.
+    @ObservationIgnored private var round = 0
+    @ObservationIgnored private var askedIn: [String: Int] = [:]
+    @ObservationIgnored private var openIn: [String: Int] = [:]
+    @ObservationIgnored private var isAsking = false
+    /// The runtime's clock for whoever waits while the list is out of view, how often it looks, and when the last round went out, at which `epoch`.
+    @ObservationIgnored var clock: Task<Void, Never>?
+    @ObservationIgnored var tick = Duration.seconds(15)
+    @ObservationIgnored var askedAt = ContinuousClock.Instant.now
+    @ObservationIgnored var askedFor = 0
+
+    /// Whether it's at work. For 30 s after the answer that said so: one that isn't true any more is worse than none.
+    public func isWorking(_ bot: String, at now: ContinuousClock.Instant = .now) -> Bool { doing[bot].map { !$0.waits && now - $0.since < .seconds(30) } ?? false }
+    /// Whether it stands still until somebody answers it. That holds until an answer about this bot says otherwise.
+    public func needsYou(_ bot: String) -> Bool { doing[bot]?.waits == true }
+    /// When the first of those at work is no longer said to be, without another answer; nil if none is.
+    public var workingUntil: ContinuousClock.Instant? { doing.filter { isWorking($0.key) }.map { $0.value.since + .seconds(30) }.min() }
+
+    /// When whoever waits is asked about again without the list: a minute after the last round if the chats may have changed since it went out,
+    /// else five: 4 looks of the clock, or 20. nil if nobody waits.
+    var asksAgain: ContinuousClock.Instant? { doing.values.contains(where: \.waits) ? askedAt + tick * (askedFor == epoch ? 20 : 4) : nil }
+
+    /// `bot`'s Bot Chat is attached here now. What was said of it before, or was asked before, doesn't come back once it's closed.
+    func noteOpen(_ bot: String) { openIn[bot] = round; if doing[bot] != nil { doing[bot] = nil } }
+
+    /// One round, for the list in front; `load()` goes first, as its times tell whom to ask. `onlyWaiting`: whoever waits, for the clock. That's
+    /// for the calls: an answer for all bots counts for all. `each`: a call covers one bot. Five are asked then: who
+    /// was asked longest ago first, and of those whoever worked or waited, or was active within two minutes of the newest one. One that isn't
+    /// asked keeps what was said of it, and so does one whose call fails.
+    func askWhoWorks(each: Bool, onlyWaiting: Bool = false, isOpenHere: (String) -> Bool) async {
+        guard let gateway, !isAsking else { return }
+        (isAsking, round, askedAt, askedFor) = (true, round + 1, .now, epoch)
+        defer { isAsking = false }
+        let on = connection, now = round, open = Set(rows.map(\.bot).filter(isOpenHere)), newest = lastSaid.values.compactMap(\.at).max() ?? .distantPast
+        for bot in doing.keys where open.contains(bot) || !rows.contains(where: { $0.bot == bot }) { doing[bot] = nil }
+        let due = rows.map(\.bot).filter { bot in !open.contains(bot) && (onlyWaiting ? needsYou(bot) : doing[bot] != nil || lastActive(of: bot).map { newest.timeIntervalSince($0) <= 120 } ?? false) }
+            .sorted { (askedIn[$0] ?? 0, doing[$0] == nil ? 1 : 0) < (askedIn[$1] ?? 0, doing[$1] == nil ? 1 : 0) }
+        for bot in each ? due.prefix(5).map(Optional.some) : [nil] {
+            if let bot { askedIn[bot] = now }
+            guard let chats = try? await gateway.active(bot, limit)["sessions"]?.arrayValue, on == connection else { continue }
+            for row in rows where (bot ?? row.bot) == row.bot && !open.contains(row.bot) && openIn[row.bot] != now && !isOpenHere(row.bot) {
+                // Without a bot in the call, a chat under an id that two bots have can be either's.
+                let its = chats.filter { ($0["session_key"]?.stringValue).map { row.has($0) && (bot != nil || !isAlso($0, besides: row.bot)) } ?? false }.map { $0["status"]?.stringValue }
+                let does = its.contains("waiting") || its.contains("working") ? Doing(waits: its.contains("waiting"), since: .now) : nil
+                if does != nil || doing[row.bot] != nil { doing[row.bot] = does }
+            }
+        }
+    }
+
     // MARK: Reading
 
     /// The chats may have changed since the answer that stands: the gateway said so, or couldn't have.
@@ -186,6 +340,17 @@ public final class BotChats {
     func noteConnected() {
         forgetAnswer()
         refresh()
+        askVersion()
+    }
+
+    /// Once per connection, as the gateway can have been updated between two. The last answer stands until there's another.
+    private func askVersion() {
+        guard let ask = gateway?.version else { return }
+        let on = connection
+        Task { [weak self] in
+            guard let answer = await ask(), let self, self.connection == on, self.hermes != answer else { return }
+            self.hermes = answer
+        }
     }
 
     /// A read that's out went down with its connection: nobody waits for that.
@@ -243,6 +408,7 @@ public final class BotChats {
 
     private func begin() -> (epoch: Int, work: Task<Void, Error>) {
         let at = epoch, on = connection
+        listsAsked += 1
         let work = Task { @MainActor [weak self] in
             defer { if self?.connection == on { self?.reading = nil } }
             guard let self, let gateway = self.gateway else { throw Refusal.unchecked }
@@ -250,10 +416,16 @@ public final class BotChats {
             let call = Task { try await gateway.list(limit) }
             do {
                 let answer = try await self.inTime(call)
-                if self.connection == on { self.take(self.read(answer), askedAt: at) }
+                if self.connection == on {
+                    self.take(self.read(answer), askedAt: at)
+                    self.takeLast(answer)
+                    self.listAnswered = self.listsAsked
+                }
             } catch let e as RPCError where e.code == RPCError.methodNotFound && self.connection == on {
                 self.unsupported = true
                 self.take(([], [], [:]), askedAt: at)
+                self.takeLast(.null)
+                self.listAnswered = self.listsAsked
             } catch {
                 call.cancel()
                 throw error
@@ -329,12 +501,14 @@ public final class BotChats {
         let bots = answer["profiles"]?.arrayValue ?? []
         if bots.contains(where: { $0["canonical_session"] != nil }) { hasNamed = true }
         let names = Set(bots.compactMap { $0["name"]?.stringValue })
+        // One that was remembered counts only here, where the first answer names the bot's chat: the same, a later part of it, or another.
+        let known = listAnswered == 0 ? lastSaid.map { Row(bot: $0.key, id: $0.value.chat, resolvedID: $0.value.chat) } : rows
         var found: [Row] = [], before = formers.filter { names.contains($0.bot) }, silent: [String: Silence] = [:]
         for bot in bots {
             guard let name = bot["name"]?.stringValue else { continue }
-            if let row = Self.row(of: bot, name: name, among: names, after: rows) {
+            if let row = Self.row(of: bot, name: name, among: names, after: known) {
                 found.append(row)
-                if let was = rows.first(where: { $0.bot == name }), was.ids.isDisjoint(with: row.ids) {
+                if let was = known.first(where: { $0.bot == name }), was.ids.isDisjoint(with: row.ids) {
                     before.append(Former(bot: name, ids: was.ids, last: was.resolvedID))
                 }
                 continue

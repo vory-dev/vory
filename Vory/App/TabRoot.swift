@@ -1,6 +1,7 @@
 #if os(iOS)
 import SwiftUI
 import UIKit
+import VoryCore
 
 /// Marks a tab's root page: on screen means the tab is at its root. Chats reports through its
 /// navigation path instead (a pushed chat keeps the list alive underneath). A tap on the tab
@@ -14,6 +15,8 @@ struct TabRoot: ViewModifier {
     @Environment(PullRefreshState.self) private var pullAround: PullRefreshState?
     @State private var pullBelow: PullRefreshState?
     var tab: AppModel.AppTab
+    /// The page is the list's column of a split view (Bots on the open Duo).
+    var inColumn = false
     private func publishPull() { guard !model.isDuo, !StockBars.enabled else { return }; model.pullStates[tab] = pullBelow ?? pullAround }
     func body(content: Content) -> some View {
         content
@@ -21,9 +24,9 @@ struct TabRoot: ViewModifier {
             .environment(\.barTab, tab)
             // Every root page shares the Chats page's heading (2026-10-12); the pull-to-
             // refresh wheel sits beside it on the pages that can refresh.
-            .pageHeading(tab.title(isDuo: model.isDuo), on: !model.wideLayout && !MorphTopBar.active(model))
+            .pageHeading(tab.title(isDuo: model.isDuo), on: (inColumn || !model.wideLayout) && !MorphTopBar.active(model), narrow: inColumn && !model.wideLayout)
             // On the Duo, every root tab carries the shared vertical strip items (Search, Bot, Compose) or upright Compose.
-            .duoRootToolbar(tab: tab)
+            .duoRootToolbar(tab: tab, includeLeadingBot: !inColumn, includeCompose: !inColumn || !model.wideLayout)
             // Out of the accessibility tree while another tab is up. RootView hides the whole
             // page, but that flag sits outside the navigation stack, a UIKit container the flag
             // does not pass through: Home's blocks, bots and chat rows stayed in the Chats
@@ -88,7 +91,7 @@ private struct HidesStockTabBar: ViewModifier {
 }
 
 extension View {
-    func tabRoot(_ tab: AppModel.AppTab) -> some View { modifier(TabRoot(tab: tab)) }
+    func tabRoot(_ tab: AppModel.AppTab, inColumn: Bool = false) -> some View { modifier(TabRoot(tab: tab, inColumn: inColumn)) }
     func hidesStockTabBar(alsoWide: Bool = false) -> some View { modifier(HidesStockTabBar(alsoWide: alsoWide)) }
 }
 
@@ -119,12 +122,20 @@ extension AppModel {
 extension AppModel.AppTab {
     /// The number on the tab in Apple's tab bar: Chats counts waiting cards; Settings counts the reasons listed at the top of
     /// its page (#824), as Vory's own tab bar does.
-    func badgeCount(chatsWaiting: Int, settingsReasons: [SettingsAttention.Reason]) -> Int {
+    func badgeCount(chatsWaiting: Int, botsWaiting: Int = 0, settingsReasons: [SettingsAttention.Reason]) -> Int {
         switch self {
         case .chats: return chatsWaiting
+        case .bots: return botsWaiting
         case .settings: return settingsReasons.count
         default: return 0
         }
+    }
+
+    /// The same in a bar with these `tabs`. A Bot Chat that waits counts on Bots, whose row says so, and on Chats where the bar has no Bots.
+    @MainActor func badgeCount(of runtime: GatewayRuntime?, in tabs: [Self], settingsReasons: [SettingsAttention.Reason]) -> Int {
+        let kept = tabs.contains(.bots) ? runtime?.botsKept : nil
+        let chats = runtime?.chatsWaiting.count(where: { kept?.hasRow(for: $0) != true }) ?? 0
+        return badgeCount(chatsWaiting: chats, botsWaiting: kept?.waiting ?? 0, settingsReasons: settingsReasons)
     }
 }
 #endif

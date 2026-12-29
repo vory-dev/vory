@@ -669,14 +669,15 @@ final class CountingGateway: @unchecked Sendable {
     }
 }
 
-/// Its HTTP side: nothing there.
+/// Its HTTP side: nothing there. Of a chat it says so in Hermes's words, as a chat's row can ask whether another bot has it (#1065).
 private final class NothingThere: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         guard let url = request.url, let r = HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil) else { return }
         client?.urlProtocol(self, didReceive: r, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data("{}".utf8))
+        let isAChat = url.pathComponents.count == 4 && url.path.hasPrefix("/api/sessions/")
+        client?.urlProtocol(self, didLoad: Data((isAChat ? #"{"detail":"Session not found"}"# : "{}").utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}
