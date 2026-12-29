@@ -3,7 +3,8 @@ import XCTest
 /// The pinned bots and groups on top of the Bots tab: the faces, the rows that go and come back, and the sheet that puts them in order (#522).
 ///
 /// Most run in the demo, which has five bots and one group and forgets its pins when the app ends. The seventh, the order after a start, a group
-/// deleted elsewhere and a bot that waits need the mock (HERMES_E2E_URL / TOKEN / BUNDLE, r11d or newer, with --extra-bots 7). They leave groups at the mock.
+/// deleted elsewhere, a bot that waits and the tests of whose menu comes and of the whole field need the mock (HERMES_E2E_URL / TOKEN / BUNDLE,
+/// r11d or newer, with --extra-bots 7). They leave groups at the mock.
 /// Every test with the mock has a gateway id of its own, so no pin is left from the one before. HERMES_E2E_LOOK: light (default) or dark.
 @MainActor
 final class BotPinsUITests: XCTestCase {
@@ -132,8 +133,8 @@ final class BotPinsUITests: XCTestCase {
         XCTAssertTrue(any("group.header").waitForExistence(timeout: 15), "the group's face doesn't open the group")
         try backToTheList("the group", friends)
 
-        for id in pinned {
-            // A long press on one face is that one's menu, not another's in the same row of the list.
+        for id in pinned.reversed() {
+            // From the last to the first, so faces stand before the one that's held. The menu is that one's, not another's in the same row of the list.
             try choose("Unpin", from: any(faceID(of: id)), "unpin")
             XCTAssertTrue(any(id).waitForExistence(timeout: 5), "\(id) isn't back after Unpin")
             XCTAssertFalse(any(faceID(of: id)).exists, "\(id) still has its face")
@@ -479,7 +480,8 @@ final class BotPinsUITests: XCTestCase {
         let work = any(faceID(of: "bots.row.work"))
         // Its chat is opened once, so the app hears of the approval at once.
         work.tap()
-        guard any("chat.titlePill").waitForExistence(timeout: 20) else { throw XCTSkip("NOT TESTED: waits: the face opened no Bot Chat, so the mock's Hermes is too old") }
+        XCTAssertTrue(wait(20) { self.whatCame().hasSuffix("opened") }, "a tap on the face opened nothing")
+        guard any("chat.titlePill").waitForExistence(timeout: 5) else { throw XCTSkip("NOT TESTED: waits: the face opened no Bot Chat, so the mock's Hermes is too old") }
         pause(3)
         try backToTheList("waits", work)
         func places() -> [CGRect] { faceIDs().map { any($0).frame } }
@@ -496,6 +498,470 @@ final class BotPinsUITests: XCTestCase {
         guard isSettled else { throw XCTSkip("NOT TESTED: waits: the mock didn't settle its approval") }
         XCTAssertTrue(wait(30) { !work.label.contains("needs you") }, "the approval is over, and the face says '\(work.label)'")
         say("WAITS DONE")
+    }
+
+    // MARK: Whose menu
+
+    // Several faces share one row of the list, so each has to have a menu of its own. A bot that isn't the gateway's default can be made active and
+    // deleted, the default one neither, so the two menus tell whose they are. Unpin tells it too: by the face that goes.
+    private static let theDefaults = "the menu of the default bot", another = "the menu of a bot that can be deleted"
+    private static let menuWords = ["New chat", "Bot page", "Make active", "Pin", "Unpin", "Edit Pins…", "Edit bot…", "Rename bot…", "Bot settings", "Delete bot…",
+                                    "Open", "Archive", "Delete"]
+    private func whose(_ items: [String]) -> String {
+        let active = items.contains("Make active"), delete = items.contains("Delete bot…")
+        return active && delete ? Self.another : active || delete ? "a menu of neither kind" : Self.theDefaults
+    }
+
+    /// A held face without a menu is a fault. A plain row without one only means that the test didn't get to its faces.
+    private struct NoMenu: Error, CustomStringConvertible {
+        var held: String, came: String
+        var description: String { "no menu after holding \(held), \(came)" }
+    }
+    private func whatCame() -> String {
+        if app.staticTexts["Profile"].firstMatch.exists { return "a bot's page opened" }
+        if any("chat.titlePill").exists || any("group.header").exists { return "a chat opened" }
+        return faces.firstMatch.exists ? "the list is still there" : "neither the list nor a page is there"
+    }
+
+    /// Holds a face or a row, and reads the menu that comes, from the top. `sure`: an item it always has. What was held and what came is printed here,
+    /// before anybody judges it. `spot`: where the finger goes, else the middle.
+    private func hold(_ id: String, sure: String, _ part: String, at spot: XCUICoordinate? = nil) throws -> [String] {
+        let held = any(id), isFace = id.hasPrefix("bots.pin.")
+        guard held.exists, held.isHittable else { throw XCTSkip("NOT TESTED: \(part): \(id) isn't in reach") }
+        let place = held.frame
+        over = (String(held.label.prefix { $0 != "," }), [])
+        if let spot { spot.press(forDuration: 1.2) } else { held.press(forDuration: 1.2) }
+        guard app.buttons[sure].firstMatch.waitForExistence(timeout: 8) else {
+            still("\(part)-no-menu")
+            if isFace { throw NoMenu(held: id, came: whatCame()) }
+            throw XCTSkip("NOT TESTED: \(part): no menu with \(sure) after holding \(id)")
+        }
+        pause(1)
+        let found = app.buttons.matching(NSPredicate(format: "label IN %@", argumentArray: [Self.menuWords])).allElementsBoundByIndex.filter(\.exists)
+            .map { (word: $0.label, frame: $0.frame) }.sorted { $0.frame.minY < $1.frame.minY }
+        let items = found.map(\.word)
+        // The face has a text with its name too, as large as the face, so only a lower one counts.
+        if isFace, let first = found.first?.frame {
+            over.words = Self.flat(try app.snapshot()).filter {
+                $0.elementType == .staticText && $0.frame.height < 88 && $0.frame.maxY <= first.minY + 4 && first.minY - $0.frame.maxY < 40 && $0.frame.minX >= first.minX - 24 && $0.frame.minX < first.maxX
+            }.map(\.label)
+        }
+        say("HOLD \(part) | \(id) \(f(place)) | \(isFace ? "over it \(over.words) | " : "")\(items.joined(separator: ", "))")
+        still("\(part)-\(id)")
+        return items
+    }
+    /// Who was held last, and the words right over the first item of the menu that came.
+    private var over: (name: String, words: [String]) = ("", [])
+    /// The menu of a face lies over the face, so it says whose it is.
+    private func checkTheName() {
+        XCTAssertTrue(over.words.contains(over.name), "\(over.name) was held, and over its menu stands \(over.words)")
+    }
+    /// Takes an item of the menu that's open. What's behind the menu can't be tapped, so a word of the page isn't taken for it.
+    private func take(_ item: String, _ part: String) throws {
+        let all = app.buttons.matching(NSPredicate(format: "label == %@", item)).allElementsBoundByIndex
+        guard let button = all.first(where: { $0.exists && $0.isHittable }) else { throw XCTSkip("NOT TESTED: \(part): \(item) isn't in reach in the menu") }
+        button.tap()
+        pause(1.5)
+    }
+    /// Pins each of `rows` by its own menu: what those menus had. The faces stand in this order then.
+    private func pinReading(_ rows: [String], _ part: String) throws -> [[String]] {
+        var menus: [[String]] = []
+        for row in rows {
+            menus.append(try hold(row, sure: "Pin", part + ", a row"))
+            try take("Pin", part)
+            guard any(faceID(of: row)).waitForExistence(timeout: 5) else { throw XCTSkip("NOT TESTED: \(part): \(row) has no face after Pin") }
+            pause(1)
+        }
+        guard faceIDs() == rows.map(faceID) else { throw XCTSkip("NOT TESTED: \(part): the faces are \(faceIDs())") }
+        return menus
+    }
+    /// Unpin in the menu that's open: who of `pinned` has no face any more.
+    private func whoWent(of pinned: [String], _ part: String) throws -> String {
+        try take("Unpin", part)
+        _ = wait(5) { self.faceIDs() != pinned }
+        let left = faceIDs(), went = pinned.filter { !left.contains($0) }
+        say("HOLD \(part) Unpin took \(went) and left \(left)")
+        return went.isEmpty ? "nobody" : went.joined(separator: " and ")
+    }
+
+    /// The default bot stands first and another one second. The second one's menu is its own.
+    func testTheSecondFaceHasItsOwnMenu() throws {
+        try openTheTab("second", mock: UUID())
+        defer { app.terminate() }
+        let rows = ["bots.row.default", "bots.row.work"], pinned = rows.map(faceID), menus = try pinReading(rows, "second")
+        guard menus.map(whose) == [Self.theDefaults, Self.another] else { throw XCTSkip("NOT TESTED: second: the rows' menus don't tell the two apart: \(menus)") }
+        let items = try hold(pinned[1], sure: "Unpin", "second")
+        let went = try whoWent(of: pinned, "second")
+        XCTAssertEqual("\(whose(items)), Unpin took \(went)", "\(Self.another), Unpin took \(pinned[1])", "the second face was held")
+        checkTheName()
+        say("SECOND DONE")
+    }
+
+    /// The default bot stands last of three. Its menu offers no Delete bot…; if one does, its question is read and canceled, and nothing is deleted.
+    func testTheLastOfThreeFacesHasItsOwnMenu() throws {
+        try openTheTab("last", mock: UUID())
+        defer { app.terminate() }
+        let two = ["bots.row.work", "bots.row.default"]
+        guard let third = rowIDs().first(where: { $0.hasPrefix("bots.row.") && !two.contains($0) && any($0).isHittable }) else { throw XCTSkip("NOT TESTED: last: no third bot in reach, so it needs --extra-bots") }
+        let rows = [two[0], third, two[1]], pinned = rows.map(faceID), menus = try pinReading(rows, "last")
+        guard menus.map(whose) == [Self.another, Self.another, Self.theDefaults] else { throw XCTSkip("NOT TESTED: last: the rows' menus don't tell them apart: \(menus)") }
+        let items = try hold(pinned[2], sure: "Unpin", "last"), after: String
+        if items.contains("Delete bot…") {
+            try take("Delete bot…", "last")
+            let question = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Delete ' AND label ENDSWITH '?'")).firstMatch
+            after = question.waitForExistence(timeout: 5) ? "it asks \(question.label)" : "it asks nothing"
+            still("last-question")
+            let cancel = app.buttons["Cancel"].firstMatch, isCanceled = cancel.exists && cancel.isHittable
+            // Without a Cancel in reach the app is ended with its question open. That deletes nothing either.
+            if isCanceled { cancel.tap(); pause(1.5) } else { app.terminate() }
+            say("HOLD last question | \(after) | \(isCanceled ? "canceled, the faces are \(faceIDs())" : "no Cancel in reach, the app was ended")")
+        } else {
+            let went = try whoWent(of: pinned, "last")
+            after = "Unpin took \(went)"
+        }
+        XCTAssertEqual("\(whose(items)), \(after)", "\(Self.theDefaults), Unpin took \(pinned[2])", "the last face was held")
+        checkTheName()
+        say("LAST DONE")
+    }
+
+    /// Four faces, so the last one stands alone in a second row. Its menu is its own too.
+    func testAFaceInTheSecondRowHasItsOwnMenu() throws {
+        try openTheTab("fourth", mock: UUID())
+        defer { app.terminate() }
+        let two = ["bots.row.default", "bots.row.work"], others = rowIDs().filter { $0.hasPrefix("bots.row.") && !two.contains($0) }.prefix(2)
+        guard others.count == 2 else { throw XCTSkip("NOT TESTED: fourth: \(others.count) more bots, not two, so it needs --extra-bots") }
+        let rows = two + others, pinned = rows.map(faceID), menus = try pinReading(rows, "fourth")
+        guard menus.map(whose) == [Self.theDefaults, Self.another, Self.another, Self.another] else { throw XCTSkip("NOT TESTED: fourth: the rows' menus don't tell them apart: \(menus)") }
+        guard any(pinned[3]).frame.minY > any(pinned[0]).frame.maxY else { throw XCTSkip("NOT TESTED: fourth: \(pinned[3]) isn't in a second row") }
+        let items = try hold(pinned[3], sure: "Unpin", "fourth")
+        let went = try whoWent(of: pinned, "fourth")
+        XCTAssertEqual("\(whose(items)), Unpin took \(went)", "\(Self.another), Unpin took \(pinned[3])", "the fourth face was held")
+        checkTheName()
+        say("FOURTH DONE")
+    }
+
+    /// Two groups. Their menus have the same items, so only Unpin tells whose it is. Archive and Delete aren't touched.
+    func testTheSecondGroupsFaceHasItsOwnMenu() throws {
+        let tag = String(UUID().uuidString.prefix(6)), names = ["First \(tag)", "Second \(tag)"], base = try mockAddress().url
+        defer { for name in names { _ = get(base + "/mock/disband-room?room=" + (name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")) } }
+        for name in names {
+            guard try post("/api/_mock/rooms", ["name": name, "handles": ["default", "work"], "events": 2, "kilobytes": 0]) else { throw XCTSkip("NOT TESTED: groups: the mock made no group") }
+        }
+        try openTheTab("groups", mock: UUID())
+        defer { app.terminate() }
+        var rows: [String] = []
+        for name in names {
+            let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'bots.group.' AND label BEGINSWITH %@", name + ",")).firstMatch
+            guard row.waitForExistence(timeout: 20), row.isHittable else { throw XCTSkip("NOT TESTED: groups: \(name) isn't in reach") }
+            rows.append(row.identifier)
+        }
+        let pinned = rows.map(faceID)
+        _ = try pinReading(rows, "groups")
+        _ = try hold(pinned[1], sure: "Unpin", "groups")
+        let went = try whoWent(of: pinned, "groups"), who = went == pinned[0] ? "the first group" : went == pinned[1] ? "the second group" : went
+        XCTAssertEqual("Unpin took \(who)", "Unpin took the second group", "the second group's face was held")
+        checkTheName()
+        say("GROUPS DONE")
+    }
+
+    /// The first face, and before it two rows of the list, each alone in its row.
+    func testTheFirstFaceAndTheRowsHaveTheirOwnMenus() throws {
+        try openTheTab("first", mock: UUID())
+        defer { app.terminate() }
+        let rows = ["bots.row.work", "bots.row.default"], pinned = rows.map(faceID), menus = try pinReading(rows, "first")
+        let items = try hold(pinned[0], sure: "Unpin", "first")
+        let went = try whoWent(of: pinned, "first")
+        XCTAssertEqual(menus.map(whose), [Self.another, Self.theDefaults], "two rows were held")
+        XCTAssertEqual("\(whose(items)), Unpin took \(went)", "\(Self.another), Unpin took \(pinned[0])", "the first face was held")
+        checkTheName()
+        say("FIRST DONE")
+    }
+
+    /// What a menu's items say about who has it: the bot in use has no Make active, the default one no Delete bot…, a group neither, but Open.
+    private func mark(_ items: [String]) -> String { ["Open", "Make active", "Delete bot…"].filter(items.contains).joined(separator: " and ") }
+
+    /// Four faces whose menus all differ, held ten times in turn, never the first one first. Each time the held one's menu comes. One hold follows a
+    /// scroll that began on a face, one a page that was opened from a face and left again.
+    func testFourFacesHeldInTurnEachHaveTheirOwnMenu() throws {
+        let name = "Turns \(UUID().uuidString.prefix(6))", base = try mockAddress().url
+        defer { _ = get(base + "/mock/disband-room?room=" + (name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")) }
+        guard try post("/api/_mock/rooms", ["name": name, "handles": ["default", "work"], "events": 2, "kilobytes": 0]) else { throw XCTSkip("NOT TESTED: turns: the mock made no group") }
+        try openTheTab("turns", mock: UUID())
+        defer { app.terminate() }
+        let group = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'bots.group.' AND label BEGINSWITH %@", name + ",")).firstMatch
+        guard group.waitForExistence(timeout: 20), group.isHittable else { throw XCTSkip("NOT TESTED: turns: \(name) isn't in reach") }
+        let two = ["bots.row.default", "bots.row.work"]
+        guard let third = rowIDs().first(where: { $0.hasPrefix("bots.row.") && !two.contains($0) && any($0).isHittable }) else { throw XCTSkip("NOT TESTED: turns: no third bot in reach, so it needs --extra-bots") }
+        // With another bot in use, the default one's menu differs from it and from the third's.
+        _ = try hold(two[1], sure: "Make active", "turns, a row")
+        try take("Make active", "turns")
+        let rows = two + [third, group.identifier], pinned = rows.map(faceID), marks = try pinReading(rows, "turns").map(mark)
+        let field = app.searchFields.firstMatch
+        guard field.exists else { throw XCTSkip("NOT TESTED: turns: no search field to find a place beside the menus by") }
+        let beside = field.frame.minY - 34
+        guard Set(marks).count == 4 else { throw XCTSkip("NOT TESTED: turns: the rows' menus don't tell the four apart: \(marks)") }
+
+        for (i, held) in [2, 0, 3, 1, 0, 2, 1, 3, 0, 1].enumerated() {
+            let round = i + 1
+            if round == 5 {
+                let from = any(pinned[1]).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: -50)), withVelocity: .slow, thenHoldForDuration: 0)
+                say("TURNS before \(round) | a scroll that began on \(pinned[1])")
+            }
+            if round == 8 {
+                any(pinned[2]).tap()
+                guard wait(15, until: { self.whatCame().hasSuffix("opened") }) else { still("turns-no-page"); return XCTFail("round \(round): the tap on \(pinned[2]) before it opened nothing") }
+                say("TURNS before \(round) | after a tap on \(pinned[2]), \(whatCame())")
+                try backToTheList("turns", any(pinned[2]))
+            }
+            let came = mark(try hold(pinned[held], sure: "Unpin", "turns \(round)"))
+            let whose = marks.firstIndex(of: came).map { pinned[$0] } ?? "nobody (\(came))"
+            say("TURNS round \(round) | held \(pinned[held]) | the menu of \(whose)")
+            XCTAssertEqual(whose, pinned[held], "round \(round): another one's menu came")
+            checkTheName()
+            closeTheMenu(at: beside, "turns \(round)")
+        }
+        say("TURNS DONE | ten rounds")
+    }
+    private func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate { app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y)) }
+    /// A tap at the height of the page's title, clear of the menu.
+    private func closeTheMenu(at y: CGFloat, _ part: String) {
+        point(60, y).tap()
+        XCTAssertTrue(app.buttons["Unpin"].firstMatch.waitForNonExistence(timeout: 5), "\(part): the menu doesn't close at a tap beside it")
+        pause(1)
+    }
+
+    /// A press on the gap between two faces belongs to neither: no menu comes, and nothing opens.
+    func testAPressBetweenTwoFacesBringsNothing() throws {
+        try openTheTab("between", mock: UUID())
+        defer { app.terminate() }
+        let rows = ["bots.row.default", "bots.row.work"], pinned = rows.map(faceID)
+        for row in rows { try pin(row, "between") }
+        let left = any(pinned[0]).frame, right = any(pinned[1]).frame, was = whatCame()
+        guard faceIDs() == pinned, right.minX - left.maxX > 4 else { throw XCTSkip("NOT TESTED: between: no gap between \(f(left)) and \(f(right))") }
+        let x = (left.maxX + right.minX) / 2
+        point(x, left.minY + 44).press(forDuration: 1.2)
+        pause(2)
+        let items = app.buttons.matching(NSPredicate(format: "label IN %@", argumentArray: [["Unpin", "Edit Pins…"]])).allElementsBoundByIndex.filter(\.exists).map(\.label), came = whatCame()
+        still("between")
+        say("BETWEEN pressed | at \(Int(x)), \(Int(left.minY + 44)) | gap \(String(format: "%.1f..%.1f", left.maxX, right.minX)) | menu \(items) | before: \(was), after: \(came)")
+        XCTAssertEqual(items, [], "a press between two faces brought a menu")
+        XCTAssertEqual(came, was, "a press between two faces opened something")
+        XCTAssertEqual(faceIDs(), pinned, "the faces changed")
+        say("BETWEEN DONE")
+    }
+
+    // MARK: A face's whole field
+
+    // A face answers a finger in its whole field, also beside what's drawn there: of a bot that waits that's a narrow "!". The bot's face stands between
+    // two groups' here, so what opens tells whose field it was. A tap on it opens its chat only from Hermes 0.23.4 on, so the mock has to say so.
+
+    private static let glass = ["-bots.glassAll", "YES"]
+    /// The height of the page's title, for the tap that closes a menu. Read right after the start: once a page was open, the search field it's found by
+    /// is out of sight.
+    private var titleLine: CGFloat = 0
+
+    /// What a tap opened.
+    private func opened() -> String? {
+        if any("group.header").exists { return "a group" }
+        if any("chat.titlePill").exists { return "the bot's chat" }
+        return app.staticTexts["Profile"].firstMatch.exists ? "a bot's page" : nil
+    }
+
+    /// Opens the bot's chat once by its face, so the app hears at once what the bot does there.
+    private func openItsChatOnce(_ face: String, _ part: String) throws {
+        any(face).tap()
+        guard wait(20, until: { self.opened() == "the bot's chat" }) else { throw XCTSkip("NOT TESTED: \(part): a tap on the face opened \(opened() ?? "nothing"), so the mock's Hermes may be too old") }
+        pause(3)
+        try backToTheList(part, faces.firstMatch)
+    }
+
+    /// Makes two groups at the mock and pins a bot between them: the three faces, and their fields at rest. The groups' fields are reckoned from the bot's,
+    /// 8 points beside it: a frame that's read can be as small as what's drawn on the face, so it only tells where the face stands.
+    private func pinABotBetween(_ names: [String], _ part: String, extra: [String]) throws -> (ids: [String], fields: [CGRect]) {
+        for name in names {
+            guard try post("/api/_mock/rooms", ["name": name, "handles": ["default", "work"], "events": 2, "kilobytes": 0]) else { throw XCTSkip("NOT TESTED: \(part): the mock made no group") }
+        }
+        try openTheTab(part, mock: UUID(), extra: extra)
+        guard app.windows.firstMatch.frame.width < 600 else { throw XCTSkip("NOT TESTED: \(part): the page stands beside the list here, so one that's open already tells nothing") }
+        let search = app.searchFields.firstMatch
+        guard search.exists else { throw XCTSkip("NOT TESTED: \(part): no search field to find a place beside the menus by") }
+        titleLine = search.frame.minY - 34
+        var groups: [String] = []
+        for name in names {
+            let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'bots.group.' AND label BEGINSWITH %@", name + ",")).firstMatch
+            guard row.waitForExistence(timeout: 20), row.isHittable else { throw XCTSkip("NOT TESTED: \(part): \(name) isn't in reach") }
+            groups.append(row.identifier)
+        }
+        let rows = [groups[0], "bots.row.work", groups[1]], ids = rows.map(faceID)
+        _ = try pinReading(rows, part)
+        try openItsChatOnce(ids[1], part)
+        let read = ids.map { any($0).frame }, bot = read[1], step = bot.width + 8
+        say("FIELDS \(part) | \(read.map(f))")
+        guard bot.width >= 90, bot.width <= 140, bot.height > 100 else { throw XCTSkip("NOT TESTED: \(part): the bot's face is \(f(bot))") }
+        let fields = [bot.offsetBy(dx: -step, dy: 0), bot, bot.offsetBy(dx: step, dy: 0)]
+        for (one, field) in zip(read, fields) {
+            guard abs(one.midX - field.midX) < 4, field.insetBy(dx: -1, dy: -1).contains(one) else { throw XCTSkip("NOT TESTED: \(part): a face is \(f(one)), and its field should be \(f(field))") }
+        }
+        return (ids, fields)
+    }
+
+    /// Taps near each edge of `field` and over the name, and in the gaps beside it, and goes back each time. What didn't open `who`, and a gap that
+    /// opened something.
+    private func missed(in field: CGRect, _ who: String, gaps: [CGFloat] = [], _ part: String) throws -> [String] {
+        let left = field.minX + 5, right = field.maxX - 5, corner = field.minX + 14, face = field.minY + 44
+        let top = field.minY + 5, bottom = field.maxY - 5, over = field.minY + 94
+        var spots: [(name: String, x: CGFloat, y: CGFloat, who: String?)] = [
+            (name: "left", x: left, y: face, who: who), (name: "right", x: right, y: face, who: who), (name: "top", x: corner, y: top, who: who),
+            (name: "bottom", x: corner, y: bottom, who: who), (name: "over the name", x: field.midX, y: over, who: who)
+        ]
+        for x in gaps { spots.append((name: "the gap at \(Int(x))", x: x, y: face, who: nil)) }
+        var wrong: [String] = []
+        for spot in spots {
+            point(spot.x, spot.y).tap()
+            _ = wait(spot.who == nil ? 3 : 6) { self.opened() != nil }
+            let came = opened()
+            say("FIELD \(part) | \(spot.name) at \(Int(spot.x)), \(Int(spot.y)) | \(came ?? "nothing") opened")
+            if came != spot.who { wrong.append("\(spot.name): \(came ?? "nothing") opened") }
+            guard came != nil else { continue }
+            pause(1.5)
+            try backToTheList(part, faces.firstMatch)
+        }
+        return wrong
+    }
+    /// Holds a face near the left edge of its field: its own menu comes.
+    private func holdTheEdge(_ id: String, _ field: CGRect, _ part: String) throws {
+        _ = try hold(id, sure: "Unpin", part, at: point(field.minX + 5, field.minY + 44))
+        checkTheName()
+        closeTheMenu(at: titleLine, part)
+    }
+
+    /// The approval that's open at the mock.
+    private var asked: String?
+    /// The bot waits for an answer in its chat. The approval is the mock's own and asks for nothing real; it's settled at the mock.
+    private func letItWait(_ face: XCUIElement, _ card: String, _ part: String) throws {
+        guard get(try mockAddress().url + "/mock/approval?session=20260930_221000_work01&id=\(card)&command=echo+made-up") else { throw XCTSkip("NOT TESTED: \(part): the mock asked for no approval") }
+        asked = card
+        // A test that fails ends there, without its defers. An approval that's still open would stand in the next one's chat.
+        addTeardownBlock { @MainActor in _ = self.settle() }
+        guard wait(30, until: { face.label.hasSuffix(", needs you") }) else { throw XCTSkip("NOT TESTED: \(part): the face says '\(face.label)'") }
+        pause(2)
+        still("\(part)-waits")
+    }
+    private func settle() -> Bool {
+        guard let card = asked else { return true }
+        asked = nil
+        return (try? mockAddress().url).map { get($0 + "/mock/settle?id=\(card)") } ?? false
+    }
+    private func disband(_ names: [String]) {
+        guard let base = try? mockAddress().url else { return }
+        for name in names { _ = get(base + "/mock/disband-room?room=" + (name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")) }
+    }
+
+    /// A bot at rest and one that waits, and a group.
+    func testAFaceAnswersInItsWholeField() throws {
+        DuoTestHelpers.declineNotificationsAtATouch(in: self)
+        let tag = String(UUID().uuidString.prefix(6)), names = ["Left \(tag)", "Right \(tag)"], card = "field-\(tag)"
+        defer { disband(names) }
+        defer { app?.terminate() }
+        let (ids, fields) = try pinABotBetween(names, "field", extra: []), gaps = [(fields[0].maxX + fields[1].minX) / 2, (fields[1].maxX + fields[2].minX) / 2]
+        let rest = try missed(in: fields[1], "the bot's chat", gaps: gaps, "field, at rest"), group = try missed(in: fields[2], "a group", "field, the group")
+        XCTAssertEqual(rest, [], "a bot's face doesn't answer everywhere in its field")
+        XCTAssertEqual(group, [], "a group's face doesn't answer everywhere in its field")
+        try holdTheEdge(ids[1], fields[1], "field, at rest")
+        try holdTheEdge(ids[2], fields[2], "field, the group")
+        try letItWait(any(ids[1]), card, "field")
+        defer { _ = settle() }
+        let waits = try missed(in: fields[1], "the bot's chat", "field, waiting")
+        XCTAssertEqual(waits, [], "a waiting face doesn't answer everywhere in its field")
+        try holdTheEdge(ids[1], fields[1], "field, waiting")
+        say("FIELD DONE")
+    }
+
+    /// The same in the glass look, where only a bot that waits or works is drawn in real glass.
+    func testAGlassFaceAnswersInItsWholeField() throws {
+        DuoTestHelpers.declineNotificationsAtATouch(in: self)
+        let tag = String(UUID().uuidString.prefix(6)), names = ["Left \(tag)", "Right \(tag)"], card = "glass-\(tag)"
+        defer { disband(names) }
+        defer { app?.terminate() }
+        let (ids, fields) = try pinABotBetween(names, "glass", extra: Self.glass), gaps = [(fields[0].maxX + fields[1].minX) / 2, (fields[1].maxX + fields[2].minX) / 2]
+        let bot = any(ids[1]), rest = try missed(in: fields[1], "the bot's chat", "glass, at rest")
+        XCTAssertEqual(rest, [], "a glass face doesn't answer everywhere in its field")
+        try letItWait(bot, card, "glass")
+        defer { _ = settle() }
+        let waits = try missed(in: fields[1], "the bot's chat", gaps: gaps, "glass, waiting")
+        XCTAssertEqual(waits, [], "a waiting glass face doesn't answer everywhere in its field")
+        try holdTheEdge(ids[1], fields[1], "glass, waiting")
+        guard settle(), wait(30, until: { !bot.label.contains("needs you") }) else { throw XCTSkip("NOT TESTED: glass: the approval isn't over, the face says '\(bot.label)'") }
+        let group = try missed(in: fields[2], "a group", "glass, the group")
+        XCTAssertEqual(group, [], "a group's glass face doesn't answer everywhere in its field")
+        try holdTheEdge(ids[2], fields[2], "glass, the group")
+
+        guard get(try mockAddress().url + "/mock/start-turn?session=20260930_221000_work01&prompt=long+90"), wait(15, until: { bot.label.hasSuffix(", working") }) else {
+            throw XCTSkip("NOT TESTED: glass: no reply began, the face says '\(bot.label)'")
+        }
+        still("glass-works")
+        let works = try missed(in: fields[1], "the bot's chat", "glass, at work")
+        XCTAssertEqual(works, [], "a glass face at work doesn't answer everywhere in its field")
+        try holdTheEdge(ids[1], fields[1], "glass, at work")
+        guard bot.label.hasSuffix(", working") else { throw XCTSkip("NOT TESTED: glass: the reply ended before the last touch, the face says '\(bot.label)'") }
+        say("GLASS DONE")
+    }
+
+    /// The bar of a waiting glass face's "!" is 22 to 23 points wide, measured in a picture. Glass that's drawn larger than the color under it makes it 28.
+    func testTheGlassOfAWaitingFaceIsDrawnOnce() throws {
+        DuoTestHelpers.declineNotificationsAtATouch(in: self)
+        let card = "once-\(UUID().uuidString.prefix(6))", face = faceID(of: "bots.row.work")
+        try openTheTab("once", mock: UUID(), extra: Self.glass)
+        defer { app.terminate() }
+        for row in ["bots.row.default", "bots.row.work"] { try pin(row, "once") }
+        try openItsChatOnce(face, "once")
+        let field = any(face).frame
+        guard field.width < 140, field.height > 100 else { throw XCTSkip("NOT TESTED: once: the face at rest is \(f(field))") }
+        try letItWait(any(face), card, "once")
+        defer { _ = settle() }
+        let window = app.windows.firstMatch.frame, picture = try XCTUnwrap(app.screenshot().image.cgImage, "no picture of the screen")
+        // A strip across the bar, which stands in the middle of the field.
+        let strip = CGRect(x: field.midX - 40, y: field.minY + 28, width: 80, height: 4)
+        let end = try XCTUnwrap(BotsListUITests.lastDrawn(in: strip, of: picture, window), "no \"!\" is drawn in \(f(strip))"), width = 2 * (end - field.midX)
+        say("ONCE | the \"!\" is \(String(format: "%.1f", width)) points wide")
+        XCTAssertGreaterThan(width, 18, "that's no \"!\"")
+        XCTAssertLessThan(width, 25, "the glass of the \"!\" is larger than its color")
+        say("ONCE DONE")
+    }
+
+    /// A scroll that begins on a face moves the list, slow and fast. No menu comes on the way, and nothing opens, also when the finger rests on the
+    /// face for a moment first. A face is a menu button, and a scroll view leaves a finger to a button that already has it, so whether the list moves
+    /// after a rest is only printed.
+    func testAScrollThatBeginsOnAFaceOpensNothing() throws {
+        try openTheTab("scroll", mock: UUID())
+        defer { app.terminate() }
+        let rows = ["bots.row.default", "bots.row.work"], pinned = rows.map(faceID)
+        for row in rows { try pin(row, "scroll") }
+        guard let mark = rowIDs().dropFirst(3).first else { throw XCTSkip("NOT TESTED: scroll: \(rowIDs().count) rows, too few, so it needs --extra-bots") }
+        let top = any(mark).frame.minY, window = app.windows.firstMatch.frame
+        let ways: [(part: String, rest: Double, speed: XCUIGestureVelocity)] = [("slow", 0.05, .slow), ("fast", 0.05, .fast), ("slow after a rest", 0.3, .slow)]
+        for (part, rest, speed) in ways {
+            guard any(pinned[1]).isHittable else { throw XCTSkip("NOT TESTED: scroll, \(part): the face isn't in reach") }
+            let from = any(pinned[1]).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)), was = whatCame().hasSuffix("opened")
+            from.press(forDuration: rest, thenDragTo: from.withOffset(CGVector(dx: 0, dy: -150)), withVelocity: speed, thenHoldForDuration: speed == .fast ? 0 : 0.3)
+            pause(2)
+            let items = app.buttons.matching(NSPredicate(format: "label IN %@", argumentArray: [["Unpin", "Edit Pins…"]])).allElementsBoundByIndex.filter(\.exists).map(\.label)
+            // A row that has left the tree went out at the top.
+            let came = whatCame(), now = any(mark).exists ? any(mark).frame.minY : -999, isMoved = now < top - 60
+            still("scroll-\(part)")
+            say("SCROLL \(part) | \(mark) from \(Int(top)) to \(now == -999 ? "out of the list" : "\(Int(now))") | \(isMoved ? "the list moved" : "the list stayed") | menu \(items) | \(came)")
+            XCTAssertEqual(items, [], "\(part): a scroll that began on a face brought a menu")
+            XCTAssertEqual(came.hasSuffix("opened"), was, "\(part): a scroll that began on a face opened something")
+            if rest < 0.1 { XCTAssertTrue(isMoved, "\(part): the list didn't move, \(mark) went from \(Int(top)) to \(Int(now))") }
+            for _ in 0..<8 where !(any(mark).exists && abs(any(mark).frame.minY - top) < 2) {
+                let high = point(window.midX, window.minY + window.height * 0.45)
+                high.press(forDuration: 0.05, thenDragTo: high.withOffset(CGVector(dx: 0, dy: 220)), withVelocity: .default, thenHoldForDuration: 0)
+                pause(1.5)
+            }
+            guard any(mark).exists, abs(any(mark).frame.minY - top) < 2 else { throw XCTSkip("NOT TESTED: scroll, \(part): the list doesn't come back to its top") }
+        }
+        say("SCROLL DONE")
     }
 
     // MARK: The mock's switches

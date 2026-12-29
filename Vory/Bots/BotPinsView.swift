@@ -94,17 +94,30 @@ struct PinnedFaces<Items: View>: View {
     var opening: (BotsEntry) -> Bool
     var open: (BotsEntry) -> Void
     @ViewBuilder var menu: (BotsEntry) -> Items
+    /// Read so that a name given on this device is over the menu at once.
+    @AppStorage(BotNames.storageKey) var namesRaw = ""
 
     var body: some View {
+        let _ = namesRaw
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8, alignment: .top), count: 3), spacing: 16) {
             ForEach(entries) { entry in
-                Button { open(entry) } label: { PinnedFace(entry: entry, runtime: runtime, state: state(entry), opening: opening(entry)) }
-                    .buttonStyle(.plain)
-                    .accessibilityActions { menu(entry) }
-                    .accessibilityIdentifier("bots.pin." + entry.id)
-                    .accessibilityAddTraits(entry.id == chosen ? .isSelected : [])
+                let face = PinnedFace(entry: entry, runtime: runtime, state: state(entry), opening: opening(entry))
+                face
                     .background(entry.id == chosen ? Color.accentColor.opacity(0.16) : .clear, in: .rect(cornerRadius: 12))
-                    .modifier(BotsRowMenu(entry: entry, runtime: runtime) { menu(entry) })
+                    .accessibilityHidden(true)
+                    .overlay {
+                        // Not a context menu: a list has one for each of its rows, so whichever face was held, the first one's came.
+                        // It lies over the face: with the face inside it, a "!" of glass is drawn twice, and a finger beside the "!" does nothing.
+                        // The open menu covers the name too, so it says whose it is.
+                        Menu { Section(entry.name) { menu(entry) } } label: { Color.clear.contentShape(.rect) } primaryAction: { open(entry) }
+                            .menuOrder(.fixed)
+                            .menuStyle(.button)
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(face.spoken)
+                            .accessibilityActions { menu(entry) }
+                            .accessibilityIdentifier("bots.pin." + entry.id)
+                            .accessibilityAddTraits(entry.id == chosen ? .isSelected : [])
+                    }
             }
         }
     }
@@ -131,9 +144,6 @@ struct PinnedFace: View {
             Text(entry.name).font(.subheadline).foregroundStyle(.primary).lineLimit(1)
         }
         .frame(maxWidth: .infinity)
-        .contentShape(.rect)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(spoken)
     }
 
     var spoken: String {

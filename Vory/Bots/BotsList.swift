@@ -199,11 +199,13 @@ struct BotsList<Notices: View, BotMenu: View>: View {
     private var entries: [BotsEntry] {
         BotsEntry.newestFirst(BotsEntry.all(on: runtime, archived: prefs.archivedRooms)) { $0.time(on: runtime) }
     }
+    /// A face is a menu button, and on early versions of iOS 26 a tap on one may open nothing. There the pinned ones are rows, as at the largest text sizes.
+    private static var pinsAreRows: Bool { if #available(iOS 26.5, *) { false } else { true } }
 
     var body: some View {
         let _ = ranOut
         let all = entries, pinned = PinnedNow(on: runtime).shown
-        let (faces, rows) = BotsEntry.page(all, pinned: pinned, order: order.ids, search: search, large: typeSize.isAccessibilitySize)
+        let (faces, rows) = BotsEntry.page(all, pinned: pinned, order: order.ids, search: search, large: typeSize.isAccessibilitySize || Self.pinsAreRows)
         let margins = BotsColumn.margins(frame: frame, strip: strip, wide: wide, fold: regions.verticalFold)
         let closedStrip = TopBarRoom.closedStrip(barsVertical: model.tabBarVertical, size: windowGeometry.bounds.size)
         List {
