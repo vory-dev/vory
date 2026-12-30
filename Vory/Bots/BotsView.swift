@@ -238,9 +238,9 @@ struct BotsView: View {
                     }
                     .buttonStyle(.plain)
                     // VoiceOver: the menu's items as the card's actions, from the same list.
-                    .accessibilityActions { botActions(p, rt) }
+                    .accessibilityActions { MenuLines(botActions(p, rt)) }
                     .accessibilityIdentifier("bots.card.\(p.name)")
-                    .contextMenu { botActions(p, rt) }
+                    .contextMenu { MenuLines(botActions(p, rt)) }
                 }
             }
             .padding(.horizontal, 16).padding(.top, 18)
@@ -263,8 +263,8 @@ struct BotsView: View {
                     ForEach(pins.first(rooms, BotsEntry.group)) { room in
                         let entry = BotsEntry.group(room)
                         NavigationLink(value: room) { RoomCard(room: room).pinSign(pinned.contains(entry.id)) }.buttonStyle(.plain)
-                            .accessibilityActions { pinButtons(entry, on: rt, asked: $pinsAsked) }
-                            .contextMenu { pinButtons(entry, on: rt, asked: $pinsAsked) }
+                            .accessibilityActions { MenuLines(pinLines(entry, on: rt, asked: $pinsAsked)) }
+                            .contextMenu { MenuLines(pinLines(entry, on: rt, asked: $pinsAsked)) }
                     }
                     Text("Start one from the compose button on Chats by adding more than one bot.")
                         .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 20)
@@ -276,34 +276,20 @@ struct BotsView: View {
     }
     #endif
 
-    /// Everything the Bots page does to one bot, in one menu (#139): what to do with it, then
-    /// changing it, then deleting it, last and in red. The default bot's folder is fixed, so it
-    /// has neither Rename nor Delete (Edit Bot says why). A bot being deleted isn't changed or deleted again meanwhile.
-    /// Nine items at most, a pinned bot's that isn't in use. One more needs room under the bot's card too: `BotPreview.most`.
-    @ViewBuilder private func botActions(_ p: ProfileInfo, _ rt: GatewayRuntime) -> some View {
-        let going = BotDeletes.shared.contains(p.name, on: rt.connection.id)
-        Button { pushToStack(ChatNavigation.tokened(ChatRoute(storedID: nil, title: nil, profile: p.name)), of: p, on: rt) } label: { Label("New chat", systemImage: "square.and.pencil") }
-        #if os(macOS)
-        let pageName = "Chats"
-        #else
-        let pageName = "Bot page"
-        #endif
-        Button { pushToStack(BotRoute(bot: p, gateway: InUse(runtime: rt)), of: p, on: rt) } label: { Label(pageName, systemImage: "bubble.left.and.bubble.right") }
-        if rt.selectedProfile != p.name {
-            Button { rt.selectedProfile = p.name } label: { Label("Make active", systemImage: "checkmark.circle") }
-        }
-        pinButtons(.bot(p), on: rt, asked: $pinsAsked)
-        Divider()
-        // Not in the demo (#494): Edit Bot has the look editor, which wrote the person's own bot's look.
-        if !rt.isEphemeral { Button { editing = Asked(bot: p, runtime: rt) } label: { Label("Edit bot…", systemImage: "pencil") }.disabled(going) }
-        if renameSupported, p.isDefault != true {
-            Button { renaming = Asked(bot: p, runtime: rt) } label: { Label("Rename bot…", systemImage: "folder.badge.gearshape") }.disabled(going)
-        }
-        Button { pushToStack(BotSettingsRoute(profile: p.name, gateway: InUse(runtime: rt)), of: p, on: rt) } label: { Label("Bot settings", systemImage: "slider.horizontal.3") }
-        if BotDelete.canDelete(p, isEphemeral: rt.isEphemeral) {
-            Divider()
-            Button(role: .destructive) { deleting = Asked(bot: p, runtime: rt) } label: { Label(going ? "Deleting…" : "Delete bot…", systemImage: "trash") }
-                .disabled(going)
+    /// Everything the Bots page does to one bot, in one menu (#139). Which items it has: `MenuLine.bot`.
+    private func botActions(_ p: ProfileInfo, _ rt: GatewayRuntime) -> [MenuLine] {
+        MenuLine.bot(p, pins: pinLines(.bot(p), on: rt, asked: $pinsAsked), isInUse: rt.selectedProfile == p.name, isDemo: rt.isEphemeral, canRename: renameSupported,
+                     isGoing: BotDeletes.shared.contains(p.name, on: rt.connection.id)) {
+            switch $0 {
+            case .chat: pushToStack(ChatNavigation.tokened(ChatRoute(storedID: nil, title: nil, profile: p.name)), of: p, on: rt)
+            case .page: pushToStack(BotRoute(bot: p, gateway: InUse(runtime: rt)), of: p, on: rt)
+            case .use: rt.selectedProfile = p.name
+            case .edit: editing = Asked(bot: p, runtime: rt)
+            case .rename: renaming = Asked(bot: p, runtime: rt)
+            case .settings: pushToStack(BotSettingsRoute(profile: p.name, gateway: InUse(runtime: rt)), of: p, on: rt)
+            case .delete: deleting = Asked(bot: p, runtime: rt)
+            case .open, .archive, .pin, .unpin, .editPins: break
+            }
         }
     }
 

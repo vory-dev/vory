@@ -153,7 +153,7 @@ enum BotsPage { case bot(ProfileInfo), chat(ChatRoute, ProfileInfo), group(Room)
 
 /// The Bots tab on the iPhone and the iPad: bots and group chats in one list, newest first, each once (#725). `BotsView` keeps the page around
 /// it, and the Mac's grid.
-struct BotsList<Notices: View, BotMenu: View>: View {
+struct BotsList<Notices: View>: View {
     var runtime: GatewayRuntime
     var search: String
     /// The tab's first page is what the person sees.
@@ -170,7 +170,7 @@ struct BotsList<Notices: View, BotMenu: View>: View {
     @Binding var pinsAsked: PinsAsked?
     /// What went wrong and what's on its way, above the first entry.
     @ViewBuilder var notices: Notices
-    @ViewBuilder var botMenu: (ProfileInfo) -> BotMenu
+    var botMenu: (ProfileInfo) -> [MenuLine]
 
     @Environment(AppModel.self) private var model
     @Environment(\.wideLayout) private var wide
@@ -274,11 +274,11 @@ struct BotsList<Notices: View, BotMenu: View>: View {
     private func row(_ entry: BotsEntry, isPinned: Bool) -> some View {
         Button { open(entry) } label: { BotsRow(entry: entry, runtime: runtime, state: state(entry), opening: isOpening(entry), isPinned: isPinned) }
             .buttonStyle(.plain)
-            .accessibilityActions { menu(entry) }
+            .accessibilityActions { MenuLines(menu(entry)) }
             .accessibilityIdentifier(entry.rowID)
             .accessibilityAddTraits(entry.id == chosen ? .isSelected : [])
-            .modifier(BotsRowMenu(entry: entry, runtime: runtime) { menu(entry) })
-            .swipeActions(edge: .leading, allowsFullSwipe: false) { pinButtons(entry, on: runtime, asked: $pinsAsked, inMenu: false).tint(.yellow) }
+            .modifier(BotsRowMenu(entry: entry, runtime: runtime) { MenuLines(menu(entry)) })
+            .swipeActions(edge: .leading, allowsFullSwipe: false) { pinLines(entry, on: runtime, asked: $pinsAsked, inMenu: false)[0].button.tint(.yellow) }
             // Only for a row in view, and only when something happened in the group since.
             .task(id: LogRead(inFront: inFront, connected: runtime.socketState.isOpen, latest: entry.latestSeq)) {
                 if inFront, runtime.socketState.isOpen, case .group(let room) = entry { await kept.readLast(of: room) { try await runtime.log(of: room, since: $0, limit: $1) } }
@@ -321,15 +321,18 @@ struct BotsList<Notices: View, BotMenu: View>: View {
         }
     }
 
-    @ViewBuilder func menu(_ entry: BotsEntry) -> some View {
+    func menu(_ entry: BotsEntry) -> [MenuLine] {
         switch entry {
         case .bot(let bot): botMenu(bot)
         case .group(let room):
-            Button { open(entry) } label: { Label("Open", systemImage: "bubble.left") }
-            pinButtons(entry, on: runtime, asked: $pinsAsked)
-            Button { prefs.setArchived(room, true) } label: { Label("Archive", systemImage: "archivebox") }
-            Divider()
-            Button(role: .destructive) { deleting = room } label: { Label("Delete", systemImage: "trash") }
+            MenuLine.group(pins: pinLines(entry, on: runtime, asked: $pinsAsked)) {
+                switch $0 {
+                case .open: open(entry)
+                case .archive: prefs.setArchived(room, true)
+                case .delete: deleting = room
+                case .chat, .page, .use, .pin, .unpin, .editPins, .edit, .rename, .settings: break
+                }
+            }
         }
     }
 

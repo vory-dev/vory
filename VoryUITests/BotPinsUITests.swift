@@ -79,6 +79,7 @@ final class BotPinsUITests: XCTestCase {
         row.swipeRight()
         let button = app.buttons[item].firstMatch
         XCTAssertTrue(button.waitForExistence(timeout: 5), "\(part): the swipe has no \(item)")
+        still("\(part), open")
         button.tap()
         pause(1.5)
     }
