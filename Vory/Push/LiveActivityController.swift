@@ -233,14 +233,15 @@ final class LiveActivityController: TurnActivityReporting {
 
     /// Background launch for a push-started activity: open the saved gateway connection so the
     /// device file (with the new token) is published before the system suspends the app. The
-    /// runtime's start returns once that publish has run. In the foreground the runtime is
-    /// already there and the registration sync publishes it on its own.
+    /// registration goes on beside the runtime's start, so it's waited for. In the foreground the
+    /// runtime is already there and the registration sync publishes it on its own.
     @MainActor private static func connectToPublishTokens() async {
         let model = AppModel.shared
         guard model.runtime == nil else { return }
         note("connecting to publish the token (launched in the background)")
         let time = BackgroundTime("vory.live-activity.token")
         await model.activateSavedConnection()
+        await model.runtime?.registering?.value
         time.end()
     }
 
@@ -439,7 +440,7 @@ final class LiveActivityController: TurnActivityReporting {
         let state = contentState(for: chat, attention: attention, detail: detail)
         // Away from the app the alert (the Island expanding, the buzz) comes from the
         // companion's push when one is installed; only without it does the app raise its own.
-        if attention, !alertedAttention, UIApplication.shared.applicationState != .active, !LocalNotifier.companionDelivers {
+        if attention, !alertedAttention, UIApplication.shared.applicationState != .active, !LocalNotifier.companionTells(of: chat) {
             alertedAttention = true
             // A push-started activity's names arrive sealed and empty (#497): the chat's own bot name, then.
             let botName = handle.activity.attributes.botName.flatMap { $0.isEmpty ? nil : $0 } ?? chat.profileName

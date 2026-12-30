@@ -419,6 +419,8 @@ final class AppModel {
     var companionUpdateAvailable = false
     /// Companion version found on the gateway by the last check (About shows it).
     var companionInstalledVersion: String?
+    /// Whether its last word was that it's connected. One that lies there without running, or was turned away, tells nobody anything.
+    var companionConnected = false
 
     /// Re-reads the companion's manifest on the gateway (cheap: two small file reads) and sets
     /// `companionUpdateAvailable`. Called when the app comes to the foreground.
@@ -428,6 +430,7 @@ final class AppModel {
         await probe.checkCompanion(runtime: rt)
         guard runtime === rt else { return }   // another gateway was picked meanwhile
         (companionUpdateAvailable, companionInstalledVersion) = Self.companionKnown((companionUpdateAvailable, companionInstalledVersion), after: probe)
+        if probe.companionRead { companionConnected = probe.heartbeat?.connected == true }
     }
     /// What is known of the gateway's companion after a check: what it found, or what was known before if it couldn't read the
     /// gateway. Taken for "not installed", one failed check ended the badges and had this app notify beside the Companion (#901).

@@ -220,11 +220,11 @@ struct FilesView: View {
             // The default root failed (the home folder, say): land in the profile's own
             // folder instead of a dead tab, once.
             if path == nil, !triedHomeFallback {
-                var home = rt.profileHome
+                var home = rt.botHome
                 if home == nil {
                     // The profile's folder is learned once the socket is up; give it a moment.
                     try? await Task.sleep(for: .seconds(2))
-                    home = rt.profileHome
+                    home = rt.botHome
                 }
                 if let home {
                     triedHomeFallback = true

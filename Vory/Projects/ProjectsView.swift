@@ -216,7 +216,7 @@ struct NewProjectSheet: View {
     /// The bot's own home on the gateway; the selected bot's when it isn't said.
     private var home: String? {
         let own = bot.flatMap { bot in runtime.profiles.first { $0.name == bot }?.path }
-        return own?.isEmpty == false ? own : runtime.profileHome
+        return own?.isEmpty == false ? own : runtime.botHome
     }
 
     private func create() async {

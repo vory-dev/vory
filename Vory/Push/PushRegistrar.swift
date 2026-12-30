@@ -310,6 +310,9 @@ final class PushRegistrar: PushRegistrationSyncing {
         reloadInstallIDIfUnreadable()
         guard hasSettledInstallID, let token = deviceToken, let home = runtime.profileHome else { return }
         let path = "\(home)/push/devices/\(installID).json"
+        // The cards of chats the Companion hears of. It takes any other chat for over, and would end its card in the middle of a turn.
+        // One whose chat isn't open here was put up by the Companion. In doubt a card is filed, or the Companion puts up a second one.
+        let cards = liveActivities.filter { id, _ in runtime.chatForStored(id).map { runtime.companionHears($0.profileName, ifUnknown: true) } ?? true }
         var payload: [String: JSONValue] = [
             "schema": 1,
             "device_id": .string(installID),
@@ -321,7 +324,7 @@ final class PushRegistrar: PushRegistrationSyncing {
             "live_activity_token": liveActivityToken.map { .string($0) } ?? .null,
             "live_activity_started_at": liveActivityStartedAt.map { .number($0) } ?? .null,
             "live_activity_session_id": liveActivitySessionID.map { .string($0) } ?? .null,
-            "live_activities": .array(liveActivities.map { .object(["session_id": .string($0.key), "token": .string($0.value.token), "started_at": .number($0.value.startedAt)]) }),
+            "live_activities": .array(cards.map { .object(["session_id": .string($0.key), "token": .string($0.value.token), "started_at": .number($0.value.startedAt)]) }),
             // Push to start: with this the companion can begin an activity for a turn that starts
             // while the app is closed. It fills the activity's attributes from `bots` below.
             "live_activity_push_to_start_token": pushToStartToken.map { .string($0) } ?? .null,
@@ -488,6 +491,16 @@ enum LocalNotifier {
     @MainActor static var companionDelivers: Bool {
         !AppModel.shared.isInDemo && AppModel.shared.push.registeredAt != nil && PushRelay.isConfigured && AppModel.shared.companionInstalledVersion != nil
     }
+    /// Whether the Companion tells of this chat, so the app's own notification would be a second one: it was connected at the last
+    /// check, and it hears of the chat's bot. A scheduled run's reply in a Bot Chat it finds by itself, whichever bot's that is.
+    @MainActor static func companionTells(of chat: ChatSession, reply: Bool = false) -> Bool {
+        guard companionDelivers, AppModel.shared.companionConnected else { return false }
+        if chat.runtime.companionHears(chat.profileName) { return true }
+        guard reply, chat.runtime.botChats.bot(of: chat.storedID) != nil else { return false }
+        let asked = chat.items.last { if case .user = $0.kind { return true }; return false }
+        if case .user(let text, _)? = asked?.kind { return text.hasPrefix("[Cronjob ") }
+        return false
+    }
     @MainActor private static func botName(_ chat: ChatSession) -> String {
         chat.runtime.profiles.first { $0.name == chat.profileName }?.label ?? chat.profileName
     }
@@ -550,7 +563,7 @@ enum LocalNotifier {
         #if os(iOS)
         if isForeground { UINotificationFeedbackGenerator().notificationOccurred(.warning) }
         #endif
-        guard !isForeground, !companionDelivers else { return }
+        guard !isForeground, !companionTells(of: chat) else { return }
         let bot = botName(chat)
         let content = UNMutableNotificationContent()
         content.threadIdentifier = chat.storedID
@@ -577,7 +590,7 @@ enum LocalNotifier {
 
     @MainActor
     static func turnFinished(chat: ChatSession, error: String?) {
-        guard !isForeground, !companionDelivers else { return }
+        guard !isForeground, !companionTells(of: chat, reply: error?.isEmpty != false) else { return }
         let bot = botName(chat)
         let content = UNMutableNotificationContent()
         content.threadIdentifier = chat.storedID
@@ -615,6 +628,9 @@ enum LocalNotifier {
     }
 
     @MainActor private static func schedule(_ content: UNMutableNotificationContent, id: String) {
+        // Told by this app although a Companion is there: it wasn't connected at the last check. It may be by now, so that's looked up
+        // for the next one.
+        if companionDelivers, !AppModel.shared.companionConnected { Task { await AppModel.shared.refreshCompanionUpdateFlag() } }
         let req = UNNotificationRequest(identifier: id, content: content, trigger: nil)
         #if DEBUG
         if let post = postForTests { post(req); return }

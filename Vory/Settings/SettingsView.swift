@@ -1143,6 +1143,7 @@ private struct SoftwareUpdatePage: View {
             guard setup.companionRead else { return }   // a check that failed says nothing about the gateway
             model.companionUpdateAvailable = setup.updateAvailable
             model.companionInstalledVersion = setup.installedVersion
+            model.companionConnected = setup.heartbeat?.connected == true
         }
     }
 }

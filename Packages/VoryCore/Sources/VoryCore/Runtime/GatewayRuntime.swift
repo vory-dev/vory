@@ -174,7 +174,19 @@ public final class GatewayRuntime {
         }
     }
     public var hasBotMode = false
+    /// The folder the Companion and its files are in, whichever bot is in use: the gateway's own, or the one its Companion was
+    /// put into by hand. Learned once the gateway has said which bot it runs as. A bot's own folder is `botHome`.
     public var profileHome: String?
+    /// The folder of the bot the gateway runs as, by its own word. Nil as long as it hasn't said, or its list of bots isn't there.
+    private var ownHome: String?
+    /// Whether the Companion hears of this bot's chats. On Hermes's session authority those are only the ones of the bot the
+    /// gateway runs as. `ifUnknown`: the answer as long as nobody knows which one that is.
+    public func companionHears(_ bot: String, ifUnknown: Bool = false) -> Bool { !sessionAuthority || ownHome.map { own in bot == profiles.first { $0.path == own }?.name } ?? ifUnknown }
+    /// The folder of the bot in use, or the gateway's while its list doesn't say.
+    public var botHome: String? {
+        let own = profiles.first { $0.name == selectedProfile }?.path
+        return own?.isEmpty == false ? own : profileHome
+    }
     public var lastError: String?
     /// The open chats that have a card waiting for the user, in the order they began to wait.
     public private(set) var chatsWaiting: [ChatSession] = []
@@ -685,18 +697,18 @@ public final class GatewayRuntime {
         do {
             try await socket.waitUntilReady()
             await advertiseCapabilities()
+            // Ahead of the rest, so the folder is mostly known when something is sent: `noteSend` and `noteAnswer` need it. Asked
+            // without a bot's name: a newer gateway hands the call to the bot it names, which answers with its own folder.
+            let own = ownHome == nil ? (try? await socket.call("config.get", params: ["key": "profile"])["home"]?.stringValue) : nil
+            register(orElse: own)
             if let caps: GroupsCapabilities = try? (await socket.call("groups.capabilities", params: profileParams())).decode() {
                 hasBotMode = caps.driver ?? false || !(caps.methods ?? []).isEmpty
             } else {
                 hasBotMode = false
             }
-            if let cfg = try? await socket.call("config.get", params: profileParams(["key": "profile"])) {
-                profileHome = cfg["home"]?.stringValue
-            }
             // Not waited for: what follows doesn't need them, and a read already running would hold it up.
             projects.requestRefresh()
             await kanban.probe()
-            await pushRegistrar?.syncRegistration(runtime: self)
             await probeCodeSkew()
         } catch {
             log.warning("capabilities: \(error.localizedDescription, privacy: .public)")
@@ -705,13 +717,52 @@ public final class GatewayRuntime {
         }
     }
 
+    /// The look for the Companion's folder, and this device's file in it. The opening doesn't wait: with many bots and no Companion
+    /// it's a read for each. One at a time, since every bot that's put in use asks again. A gateway that was left isn't registered with.
+    public private(set) var registering: Task<Void, Never>?
+    private func register(orElse own: String? = nil) {
+        registering = Task { [last = registering] in
+            await last?.value
+            if ownHome == nil { await findCompanionHome(orElse: own) }
+            if !stopped { await pushRegistrar?.syncRegistration(runtime: self) }
+        }
+    }
+
+    /// Learns `profileHome`: the folder of the bot the gateway runs as. Where it can't name that one, it's `own`, else the default
+    /// bot's, which is a guess: then it's looked for again the next time. A Companion put in by hand can be in another bot's folder.
+    /// That one counts when the gateway's own has no heartbeat and this one's names this gateway: a bot with a gateway of its own has
+    /// a Companion of its own. In doubt it's the gateway's.
+    public func findCompanionHome(orElse own: String? = nil) async {
+        let active: ActiveProfileResponse? = try? await api.get("/api/profiles/active")
+        let folders = profiles.compactMap(\.path).filter { !$0.isEmpty }
+        let named = profiles.first { $0.name == active?.current }?.path
+        let usual = profiles.first { $0.isDefault == true }?.path
+        guard let first = [named, own, usual].compactMap(\.self).first(where: { !$0.isEmpty }) else { return }
+        var found = first
+        for folder in [first] + folders.filter({ $0 != first }) where folders.count > 1 {
+            do {
+                let file: JSONValue = try await api.get("/api/files/read", query: [URLQueryItem(name: "path", value: folder + "/push/status.json")])
+                let text = file["data_url"]?.stringValue.flatMap { GatewayVoiceAPI.Speech.decode(dataURL: $0) } ?? Data()
+                let gateway = (try? JSONDecoder().decode(JSONValue.self, from: text))?["gateway"]?.stringValue
+                guard folder == first || connection.addresses.contains(where: { $0.description == gateway }) else { continue }
+                found = folder
+                break
+            } catch HermesAPIError.http(let status, _) where status == 404 {
+                continue
+            } catch { break }
+        }
+        profileHome = found
+        if !profiles.isEmpty { ownHome = [named, own].compactMap(\.self).first { !$0.isEmpty } }
+    }
+
     /// Push registration with no socket to ask the bot's home: the gateway's profile list
     /// carries each bot's home too, and it comes over HTTP (through the watch's iPhone when
-    /// it has to). Without it the watch's complication pushes were never registered.
+    /// it has to). Without it the watch's complication pushes were never registered. Waited for, as the system can put the
+    /// watch to sleep once the opening is over.
     private func registerWithoutSocket() async {
         if profiles.isEmpty { await loadProfiles() }
-        if let home = profiles.first(where: { $0.name == selectedProfile })?.path, !home.isEmpty { profileHome = home }
-        await pushRegistrar?.syncRegistration(runtime: self)
+        register()
+        await registering?.value
     }
 
     /// Adds `profile` to RPC params when a non-default profile is selected.
