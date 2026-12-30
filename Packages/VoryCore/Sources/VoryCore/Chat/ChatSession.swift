@@ -315,6 +315,8 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     private var startedHere = false { didSet { awaitsTurn = startedHere } }
     /// True from this device's own submit until its turn begins, or nothing is left that would begin it.
     private var awaitsTurn = false
+    /// Whether a message of this device's stood in the gateway's line at its last word.
+    private var isInLine = false
     /// How many seconds a message can be at the gateway without its turn before a word that nothing runs counts.
     private static let turnLimit = 10.0
 
@@ -324,6 +326,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// the chat would take that for its end: voice mode wouldn't read the reply aloud. If the turn doesn't begin in time, nothing runs after all. A queue
     /// that's held, or behind a lost message, starts nothing: there the word counts at once, and nothing is waited for any more.
     private func gatewaySays(running: Bool, in notice: JSONValue) {
+        isInLine = (notice["pending"]?.arrayValue ?? []).contains { $0["status"]?.stringValue == "queued" && sentInputIDs.contains($0["input_id"]?.stringValue ?? "") }
         if running || notice["queue_held"]?.boolValue == true || LostMessage(in: notice) != nil { awaitsTurn = false }
         guard runtime.sessionAuthority, awaitsTurn, isRunning else { isRunning = running; return }
         let number = messagesSent, clock = reattachClock
@@ -4271,6 +4274,12 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     ]
 
     public func handle(event ev: GatewayEvent) {
+        // An end with nothing running can be that of this device's message, taken out of a line that's held. The next turn is somebody else's then.
+        if ev.type == "message.complete", !isRunning, !awaitsTurn, !isInLine { startedHere = false }
+        // The end of a message that waited: taken back, gone into a reply that ran, or a background job's result that gave way to a newer one. A
+        // reply's own end always has a status. It ends nothing here but the wait of this device's own message, whose turn hasn't begun and which the
+        // gateway's line doesn't have any more (#1026).
+        if ev.type == "message.complete", ev.payload["outcome"] != nil, ev.payload["status"] == nil, !awaitsTurn || isInLine || ev.payload["outcome"]?.stringValue == "steered" { return }
         // A snapshot is being made: this comes after it (see `apply(snapshot:)`).
         if snapshotsBuilding > 0 { heldEvents.append((ev, Date())); return }
         let p = ev.payload
