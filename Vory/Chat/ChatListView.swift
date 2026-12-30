@@ -2229,6 +2229,8 @@ struct SessionPreview: View {
     var runtime: GatewayRuntime?
     /// Whose chat it is. Not known, it has no face, and nobody is asked for its messages.
     var owner: RowOwner
+    /// On a held bot's card, what the bot's row says, if only that it has no words: the newest message here is that one, of `most` at most. Nil on a chat's card.
+    var newest: String?, most = 3
     private var bot: String? { owner.bot }
     @State private var messages: [TranscriptMessage] = []
     @State private var loaded = false
@@ -2239,18 +2241,21 @@ struct SessionPreview: View {
                 if let bot { BotAvatar(profile: bot, size: 24) }
                 Text(session.displayTitle).font(.headline).lineLimit(1)
                 Spacer(minLength: 0)
+                // A bot's time stands here, so that its card is lower.
+                if newest != nil, let d = session.lastDate { Text(BotsEntry.short(d)).font(.subheadline).foregroundStyle(.secondary).fixedSize() }
             }
             if messages.isEmpty {
                 if let p = session.preview, !p.isEmpty {
                     Text(p).font(.subheadline).foregroundStyle(.secondary).lineLimit(6)
                 }
-                if !loaded { ProgressView().controlSize(.small).frame(maxWidth: .infinity) }
+                if !loaded, runtime != nil { ProgressView().controlSize(.small).frame(maxWidth: .infinity) }
             } else {
                 VStack(spacing: 6) {
-                    ForEach(Array(messages.enumerated()), id: \.offset) { _, m in
+                    ForEach(Array(messages.enumerated()), id: \.offset) { i, m in
                         HStack {
                             if m.role == "user" { Spacer(minLength: 40) }
-                            Text(m.text ?? "").font(.footnote).lineLimit(4)
+                            // A bot's menu is long: only the newest message has its room there. Fixed, or a card a fraction too low drops a whole line.
+                            Text(m.cardWords).font(.footnote).lineLimit(newest == nil || i == messages.count - 1 ? 4 : 1).fixedSize(horizontal: false, vertical: newest != nil)
                                 .padding(.horizontal, 10).padding(.vertical, 6)
                                 .foregroundStyle(m.role == "user" ? .white : .primary)
                                 .background(m.role == "user" ? Color.vory : Color(.systemGray5), in: .rect(cornerRadius: 12))
@@ -2259,26 +2264,37 @@ struct SessionPreview: View {
                     }
                 }
             }
-            HStack(spacing: 10) {
-                if let n = session.messageCount { Label("\(n) messages", systemImage: "text.bubble") }
-                if let m = session.model, !m.isEmpty { Label(m.split(separator: "/").last.map(String.init) ?? m, systemImage: "cpu").lineLimit(1) }
-                if let d = session.lastDate { Text(d, format: .relative(presentation: .named)) }
+            if newest == nil {
+                HStack(spacing: 10) {
+                    if let n = session.messageCount { Label(n == 1 ? "1 message" : "\(n) messages", systemImage: "text.bubble") }
+                    if let m = session.model, !m.isEmpty { Label(m.split(separator: "/").last.map(String.init) ?? m, systemImage: "cpu").lineLimit(1) }
+                    if let d = session.lastDate { Text(d, format: .relative(presentation: .named)) }
+                }
+                .font(.caption).foregroundStyle(.tertiary)
             }
-            .font(.caption).foregroundStyle(.tertiary)
         }
         .padding(16)
         .frame(width: 340, alignment: .leading)
         .task {
             defer { loaded = true }
             if let cached = runtime.flatMap({ TranscriptCache.load(connection: $0.connection.id, storedID: session.id) }), !cached.isEmpty {
-                messages = Array(cached.filter { ($0.role == "user" || $0.role == "assistant") && !($0.text ?? "").isEmpty }.suffix(6)); return
+                // The copy can be older than what the row says; then the gateway is asked. The row has a message's first words alone, and two can begin alike,
+                // so its time counts too. A minute is for clocks that differ. A Bot Chat that's open here writes its copy as a turn ends, and a long reply
+                // has the time it began at: there the words are enough.
+                let end = newest == nil ? nil : cached.last { $0.rowWords != nil }, isLater = (session.lastActive ?? 0) > (end?.timestamp ?? 0) + 60
+                if newest == nil || newest == end?.rowWords && (!isLater || bot.flatMap({ runtime?.botsKept.heardChat(of: $0) }) != nil) { messages = last(cached); return }
             }
             guard owner != .unknown, let runtime, let r: JSONValue = try? await runtime.api.get("/api/sessions/\(session.id)/messages",
                                                                              query: [URLQueryItem(name: "order", value: "latest"), URLQueryItem(name: "limit", value: "12")],
                                                                              profile: bot) else { return }
             let all = TranscriptItem.withPromotedAnswers((r["messages"]?.arrayValue ?? []).compactMap { try? $0.decode(TranscriptMessage.self) })
-            messages = Array(all.filter { ($0.role == "user" || $0.role == "assistant") && !($0.text ?? "").isEmpty }.suffix(6))
+            messages = last(all)
         }
+    }
+
+    private func last(_ all: [TranscriptMessage]) -> [TranscriptMessage] {
+        newest == nil ? Array(all.filter { ($0.role == "user" || $0.role == "assistant") && !($0.text ?? "").isEmpty }.suffix(6))
+            : all.lazy.reversed().filter { $0.rowWords != nil }.prefix(most).reversed().map(\.onBotCard)
     }
 }
 
@@ -2303,7 +2319,7 @@ struct RoomPreview: View {
                     let user = ev.kind == "message.user"
                     HStack {
                         if user { Spacer(minLength: 40) }
-                        Text(ev.payload["text"]?.stringValue ?? "").font(.footnote).lineLimit(3)
+                        Text(TranscriptMessage(role: user ? "user" : "assistant", text: ev.payload["text"]?.stringValue).cardWords).font(.footnote).lineLimit(3)
                             .padding(.horizontal, 10).padding(.vertical, 6)
                             .foregroundStyle(user ? .white : .primary)
                             .background(user ? Color.vory : Color(.systemGray5), in: .rect(cornerRadius: 12))

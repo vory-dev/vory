@@ -406,18 +406,32 @@ struct BotsTip: Tip {
     }
 }
 
-/// Press and hold: a group shows its last messages with it, a bot has Apple's own lift.
+/// Press and hold: the last messages come up with the menu, a group's or those of the bot's Bot Chat.
 struct BotsRowMenu<Items: View>: ViewModifier {
     var entry: BotsEntry
     var runtime: GatewayRuntime
     @ViewBuilder var items: () -> Items
+    @Environment(\.windowGeometry) private var windowGeometry
 
     func body(content: Content) -> some View {
         if case .group(let room) = entry {
             content.contextMenu { items() } preview: { RoomPreview(room: room, runtime: runtime).withAppModel() }
-        } else {
-            content.contextMenu { items() }
+        } else if case .bot(let bot) = entry {
+            content.contextMenu { items() } preview: { BotPreview(bot: bot, runtime: runtime, most: BotPreview.most(in: windowGeometry.bounds.height)).withAppModel() }
         }
+    }
+}
+
+/// A chat's card, under the bot's name. Where the row has no words the gateway isn't asked for any.
+struct BotPreview: View {
+    var bot: ProfileInfo, runtime: GatewayRuntime, most = 3
+    /// How many messages have room over the longest menu, which has nine items (`botActions`): at the usual text size three need 694 points, a card of 214,
+    /// a menu of 440 and 40 around them. In a lower window there are two.
+    static func most(in height: CGFloat) -> Int { height < 720 ? 2 : 3 }
+    var body: some View {
+        let kept = runtime.botsKept, words = kept.lastWords(of: bot.name), chat = words == nil ? nil : runtime.botChats.lastSaid[bot.name]?.chat
+        SessionPreview(session: StoredSession(id: chat ?? "", title: bot.label, preview: words ?? "No messages to show", lastActive: kept.lastActive(of: bot.name)?.timeIntervalSince1970),
+                       runtime: chat == nil ? nil : runtime, owner: .bot(bot.name), newest: words ?? "", most: most)
     }
 }
 

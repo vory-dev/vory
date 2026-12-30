@@ -279,6 +279,7 @@ struct BotsView: View {
     /// Everything the Bots page does to one bot, in one menu (#139): what to do with it, then
     /// changing it, then deleting it, last and in red. The default bot's folder is fixed, so it
     /// has neither Rename nor Delete (Edit Bot says why). A bot being deleted isn't changed or deleted again meanwhile.
+    /// Nine items at most, a pinned bot's that isn't in use. One more needs room under the bot's card too: `BotPreview.most`.
     @ViewBuilder private func botActions(_ p: ProfileInfo, _ rt: GatewayRuntime) -> some View {
         let going = BotDeletes.shared.contains(p.name, on: rt.connection.id)
         Button { pushToStack(ChatNavigation.tokened(ChatRoute(storedID: nil, title: nil, profile: p.name)), of: p, on: rt) } label: { Label("New chat", systemImage: "square.and.pencil") }
