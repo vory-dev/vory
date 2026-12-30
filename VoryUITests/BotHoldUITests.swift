@@ -57,7 +57,8 @@ final class BotHoldUITests: XCTestCase {
     /// Holds `row` until its menu is there, and takes the picture. `words` are the ones that the card is judged by: where the page has them before
     /// is kept, since the row behind the card says them too.
     private func hold(_ row: XCUIElement, _ part: String, for words: String) throws {
-        guard row.exists, row.isHittable else { throw XCTSkip("NOT TESTED: \(part): the bot isn't in view") }
+        if row.exists, row.isPinnedFace { _ = try app.whole(row) }
+        guard row.exists, row.isPinnedFace || row.isHittable else { throw XCTSkip("NOT TESTED: \(part): the bot isn't in view") }
         early = texts(words).map(\.frame)
         page = app.staticTexts.allElementsBoundByIndex.filter(\.exists).map { ($0.label, $0.frame) }
         row.press(forDuration: 1.2)
@@ -77,6 +78,12 @@ final class BotHoldUITests: XCTestCase {
         guard face.waitForExistence(timeout: 8) else { throw XCTSkip("NOT TESTED: \(bot) pinned: no pin on the list") }
         pause(1.5)
         return face
+    }
+    /// The same beside another one that's pinned first: a face alone in its row has the whole row as its frame, and XCTest's own press on it brings no menu.
+    /// The other one stays until the app ends, which keeps no pins of the demo or of a gateway that's new at each start.
+    private func pin(_ row: XCUIElement, _ bot: String, beside other: String) throws -> XCUIElement {
+        _ = try pin(any("bots.row." + other), other)
+        return try pin(row, bot)
     }
     /// Its menu is open. For the next test nothing stays pinned.
     private func unpin(_ face: XCUIElement) {
@@ -100,9 +107,10 @@ final class BotHoldUITests: XCTestCase {
         say("PIN after an early end | \(face.waitForNonExistence(timeout: 8) ? "none is left" : "IT STAYS")")
         app.terminate()
     }
-    /// A tap at the window's left edge, beside every card and menu.
-    private func letGo(_ part: String) {
-        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.5)).tap()
+    /// A tap at the window's left edge, beside every card and menu but a pinned face's: its menu begins there, so that one is closed at the window's corner.
+    private func letGo(_ part: String, atTheCorner: Bool = false) {
+        let window = app.windows.firstMatch
+        (atTheCorner ? window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 8, dy: 66)) : window.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.5))).tap()
         XCTAssertTrue(app.buttons["Bot page"].firstMatch.waitForNonExistence(timeout: 6), "\(part): the menu stays")
         pause(1)
     }
@@ -166,8 +174,8 @@ final class BotHoldUITests: XCTestCase {
         say("LESS \(part) | third message \(isThere ? "shown" : "not shown"), time \(short.count) beside the name \(short.map(\.label)), \(ago.count) under the messages")
     }
 
-    /// The demo: a bot with a Bot Chat, and one without. The bot's row stays behind the card, so its own words don't count: those of the message before
-    /// the last are on the card alone.
+    /// The demo: a bot with a Bot Chat, one without, and the first again from its place among the pins. The bot's row stays behind the card, so its
+    /// own words don't count: those of the message before the last are on the card alone.
     func testAHeldBotShowsItsLastMessages() throws {
         try openTheTab("demo")
         defer { app.terminate() }
@@ -189,14 +197,20 @@ final class BotHoldUITests: XCTestCase {
         let none = times("none")
         XCTAssertTrue(none.short.isEmpty && none.ago.isEmpty, "none: a card without messages has a time: \(none)")
         letGo("none")
-        say("CARDS DONE | many, none; items \(its)")
+
+        let face = try pin(gizmo, "gizmo", beside: "quill")
+        try hold(face, "pinned", for: last)
+        expect(last, lines: 2, under: before, "pinned")
+        expectLess("Gizmo", row, "Thanks. Tonight works", "pinned")
+        unpin(face)
+        say("CARDS DONE | many, none, pinned; items \(its)")
         try leave("demo")
     }
 
     private let sent = "Long notes on the export, please", shown = "before the next one starts. Step 2."
-    /// "work" has a reply that has just come and fills its four lines, and isn't the bot in use, so its menu has all eight items. Needs a mock
-    /// with the newer protocol (--authority), where a row has the words of a chat that was open here. Its Hermes is older than the one on which a tap opens
-    /// the Bot Chat, so the way there is the bot's page.
+    /// "work" has a reply that has just come and fills its four lines, and isn't the bot in use, so its menu is the longest: eight items, and nine once it's
+    /// pinned. Needs a mock with the newer protocol (--authority), where a row has the words of a chat that was open here. Its Hermes is older than the one on
+    /// which a tap opens the Bot Chat, so the way there is the bot's page.
     private func openWithALongReply(_ part: String, _ more: [String] = []) throws -> XCUIElement {
         DuoTestHelpers.declineNotificationsAtATouch(in: self)
         try openTheTab(part, mock: true, more)
@@ -248,7 +262,14 @@ final class BotHoldUITests: XCTestCase {
         XCTAssertFalse(text("**Step").exists, "the card shows the reply's asterisks")
         expect(shown, lines: 4, under: sent, "long")
         letGo("long")
-        say("LONG DONE | \(its)")
+
+        let face = try pin(work, "work", beside: "default")
+        try hold(face, "long-pinned", for: shown)
+        let more = itemsNow().map(\.name)
+        XCTAssertEqual(more.count, 9, "the menu of a pinned bot: \(more)")
+        expect(shown, lines: 4, under: sent, "long-pinned")
+        unpin(face)
+        say("LONG DONE | \(its), pinned \(more)")
         try leave("long")
     }
 
@@ -256,7 +277,7 @@ final class BotHoldUITests: XCTestCase {
     func testAPinnedBotInASearch() throws {
         let work = try openWithALongReply("search")
         defer { app.terminate() }
-        let face = try pin(work, "work"), field = app.searchFields.firstMatch
+        let face = try pin(work, "work", beside: "default"), field = app.searchFields.firstMatch
         if !(field.exists && field.isHittable) { app.buttons["Search"].firstMatch.tap(); _ = field.waitForExistence(timeout: 5) }
         guard field.exists, field.isHittable else { throw XCTSkip("NOT TESTED: search: no search field") }
         field.tap()
@@ -274,14 +295,18 @@ final class BotHoldUITests: XCTestCase {
         end.tap()
         guard face.waitForExistence(timeout: 8) else { throw XCTSkip("NOT TESTED: search: the face isn't back, so the bot stays pinned") }
         pause(1)
-        face.press(forDuration: 1.2)
-        guard app.buttons["Unpin"].firstMatch.waitForExistence(timeout: 8) else { throw XCTSkip("NOT TESTED: search: no menu to unpin by") }
+        try app.whole(face).press(forDuration: 1.2)
+        guard app.buttons["Unpin"].firstMatch.waitForExistence(timeout: 8) else {
+            say("SEARCH no menu | the face \(face.exists ? f(face.frame) : "is gone"), a page \(any("chat.titlePill").exists || app.staticTexts["Profile"].firstMatch.exists)")
+            still("search-no-menu")
+            throw XCTSkip("NOT TESTED: search: no menu to unpin by")
+        }
         unpin(face)
         say("SEARCH DONE | \(its)")
         try leave("search")
     }
 
-    /// Eight items at the second largest usual text size, where the menu can be too long for the window: then a finger goes up on it, slowly, from an item to
+    /// Nine items at the second largest usual text size, where the menu can be too long for the window: then a finger goes up on it, slowly, from an item to
     /// the card. It's never lifted on an item, which would choose it. Nothing is judged but that no item was chosen: the lines say which ones came whole into
     /// the window, and the pictures show the rest. The bot has a name too long for its line here, which is cut and leaves the time whole.
     func testTheLongMenuAtALargerTextSize() throws {
@@ -289,13 +314,14 @@ final class BotHoldUITests: XCTestCase {
         // In <string>: a value that begins with a brace is read as a property list, and JSON is none, so it would be dropped.
         let work = try openWithALongReply("xxl", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXL", "-botNames", "<string>{\"work\":{\"n\":\"\(name)\"}}</string>"])
         defer { app.terminate() }
-        try hold(work, "xxl", for: shown)
+        let face = try pin(work, "work", beside: "default")
+        try hold(face, "xxl", for: shown)
         let its = new(NSPredicate(format: "label == %@", name)), time = times("xxl").short
         say("XXL NAME | \(its.isEmpty ? "not there" : "the long one") \(its.map { f($0.frame) }), time \(time.map { "\($0.label) \(f($0.frame))" })")
         let window = app.windows.firstMatch.frame
         var now = itemsNow(), reached = Set(now.filter { window.contains($0.frame) }.map(\.name))
         let names = now.map(\.name)
-        guard names.count == 8, let first = now.first else { throw XCTSkip("NOT TESTED: xxl: the menu has \(names)") }
+        guard names.count == 9, let first = now.first else { throw XCTSkip("NOT TESTED: xxl: the menu has \(names)") }
         // 42 at the usual size.
         guard first.frame.height > 43 else { throw XCTSkip("NOT TESTED: xxl: the menu's text kept its size, an item is \(first.frame.height) high") }
         func places() -> String { now.map { "\($0.name) \(f($0.frame))" }.joined(separator: ", ") }
@@ -320,8 +346,11 @@ final class BotHoldUITests: XCTestCase {
         }
         XCTAssertFalse(any("chat.titlePill").exists || app.sheets.firstMatch.exists || app.alerts.firstMatch.exists, "an item was chosen")
         say("XXL REACHED | \(reached.count) of \(names.count), not whole in the window at any time: \(names.filter { !reached.contains($0) }), the finger moved it by \(went)")
-        if app.buttons["Bot page"].firstMatch.exists { letGo("xxl") }
-        guard work.waitForExistence(timeout: 5), work.isHittable else { throw XCTSkip("NOT TESTED: xxl: the list isn't back, so something was opened") }
+        if app.buttons["Bot page"].firstMatch.exists { letGo("xxl", atTheCorner: true) }
+        guard face.waitForExistence(timeout: 5), any("bots.pin.bot.default").isHittable || face.isHittable else { throw XCTSkip("NOT TESTED: xxl: the list isn't back, so something was opened") }
+        try app.whole(face).press(forDuration: 1.2)
+        guard app.buttons["Unpin"].firstMatch.waitForExistence(timeout: 8) else { throw XCTSkip("NOT TESTED: xxl: no menu to unpin by") }
+        unpin(face)
         say("XXL DONE")
     }
 }

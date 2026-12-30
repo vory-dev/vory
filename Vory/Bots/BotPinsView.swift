@@ -157,31 +157,118 @@ struct PinnedFaces: View {
     var opening: (BotsEntry) -> Bool
     var open: (BotsEntry) -> Void
     var menu: (BotsEntry) -> [MenuLine]
-    /// Read so that a name given on this device is over the menu at once.
-    @AppStorage(BotNames.storageKey) var namesRaw = ""
+    @Environment(\.windowGeometry) private var windowGeometry
+    /// Read so that a name given on this device is spoken at once.
+    @AppStorage(BotNames.storageKey) private var namesRaw = ""
 
     var body: some View {
         let _ = namesRaw
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8, alignment: .top), count: 3), spacing: 16) {
             ForEach(entries) { entry in
                 let face = PinnedFace(entry: entry, runtime: runtime, state: state(entry), opening: opening(entry))
-                face
-                    .background(entry.id == chosen ? Color.accentColor.opacity(0.16) : .clear, in: .rect(cornerRadius: 12))
-                    .accessibilityHidden(true)
-                    .overlay {
-                        // Not a context menu: a list has one for each of its rows, so whichever face was held, the first one's came.
-                        // It lies over the face: with the face inside it, a "!" of glass is drawn twice, and a finger beside the "!" does nothing.
-                        // The open menu covers the name too, so it says whose it is.
-                        Menu { Section(entry.name) { MenuLines(menu(entry)) } } label: { Color.clear.contentShape(.rect) } primaryAction: { open(entry) }
-                            .menuOrder(.fixed)
-                            .menuStyle(.button)
+                // The list measures the room, so that a new text size counts at once, and UIKit's view fills it.
+                PinnedFace.room(entry.name).overlay {
+                    WithMenu(lines: { menu(entry) }, card: { card(entry) }) {
+                        Button { open(entry) } label: { face }
                             .buttonStyle(.plain)
-                            .accessibilityLabel(face.spoken)
-                            .accessibilityActions { MenuLines(menu(entry)) }
-                            .accessibilityIdentifier("bots.pin." + entry.id)
-                            .accessibilityAddTraits(entry.id == chosen ? .isSelected : [])
+                            .background(entry.id == chosen ? Color.accentColor.opacity(0.16) : .clear, in: .rect(cornerRadius: 12))
                     }
+                    .accessibilityHidden(true)
+                }
+                // Not inside the view in UIKit: after a start that one has nothing for VoiceOver until it's drawn again.
+                .accessibilityElement()
+                .accessibilityLabel(face.spoken)
+                .accessibilityAddTraits(entry.id == chosen ? [.isButton, .isSelected] : .isButton)
+                .accessibilityAction { open(entry) }
+                .accessibilityActions { MenuLines(menu(entry)) }
+                .accessibilityIdentifier("bots.pin." + entry.id)
+                // A face alone in its row gets the row's frame from the list, and the middle of that is empty.
+                .accessibilityActivationPoint(.center)
             }
+        }
+    }
+
+    /// The card is the one that a row has.
+    @ViewBuilder private func card(_ entry: BotsEntry) -> some View {
+        switch entry {
+        case .group(let room): RoomPreview(room: room, runtime: runtime)
+        case .bot(let bot): BotPreview(bot: bot, runtime: runtime, most: BotPreview.most(in: windowGeometry.bounds.height))
+        }
+    }
+}
+
+/// A view with a menu and a card of its own at a touch and hold, also where several share a row of a list. SwiftUI gives such a row one menu for all of
+/// it, so this one is UIKit's, on a view around the content.
+private struct WithMenu<Content: View, Card: View>: UIViewRepresentable {
+    var lines: () -> [MenuLine]
+    var card: () -> Card
+    @ViewBuilder var content: Content
+
+    func makeCoordinator() -> Holder { Holder(self) }
+    func makeUIView(context: Context) -> UIView {
+        let view = hosted(context).makeContentView()
+        view.addInteraction(UIContextMenuInteraction(delegate: context.coordinator))
+        return view
+    }
+    func updateUIView(_ view: UIView, context: Context) {
+        context.coordinator.now = self
+        // A value that nobody reads here doesn't reach the view in UIKit when it changes.
+        let page = context.environment
+        _ = (page.dynamicTypeSize, page.legibilityWeight, page.colorSchemeContrast, page.colorScheme)
+        (view as? any UIContentView)?.configuration = hosted(context)
+    }
+    /// It fills the room it's given.
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIView, context: Context) -> CGSize? { proposal.replacingUnspecifiedDimensions() }
+    /// A view in UIKit has none of the page's environment by itself.
+    private func hosted(_ context: Context) -> some UIContentConfiguration {
+        UIHostingConfiguration { content.environment(\.self, context.environment) }.margins(.all, 0)
+    }
+
+    final class Holder: NSObject, UIContextMenuInteractionDelegate {
+        var now: WithMenu
+        init(_ now: WithMenu) { self.now = now }
+        private weak var page: UIViewController?
+
+        func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+            let now = self.now
+            page = nil
+            return UIContextMenuConfiguration(identifier: nil) { [weak self] in
+                let page = UIHostingController(rootView: now.card().withAppModel())
+                self?.page = page
+                // Its size is known before it comes up, and grows with messages that come late. Its ground stays the page's: the card draws none.
+                page.preferredContentSize = page.sizeThatFits(in: UIView.layoutFittingExpandedSize)
+                page.sizingOptions = .preferredContentSize
+                return page
+            } actionProvider: { _ in
+                var groups: [[UIMenuElement]] = [[]]
+                for line in now.lines() {
+                    if line.beginsGroup { groups.append([]) }
+                    var attributes: UIMenuElement.Attributes = line.isDestructive ? .destructive : []
+                    if line.isOff { attributes.insert(.disabled) }
+                    groups[groups.count - 1].append(UIAction(title: line.title, image: UIImage(systemName: line.symbol), attributes: attributes) { _ in line.act() })
+                }
+                return UIMenu(children: groups.map { UIMenu(options: .displayInline, children: $0) })
+            }
+        }
+        /// The card opens out of a tall, narrow face, and the system blows its words up on the way. The card's own ground lies over them and goes as the
+        /// card takes its size. Without the system's animation there's no cover, and VoiceOver reads the words from the start.
+        func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willDisplayMenuFor configuration: UIContextMenuConfiguration, animator: (any UIContextMenuInteractionAnimating)?) {
+            guard let animator, let card = page?.view else { return }
+            let cover = UIView(frame: card.bounds)
+            cover.backgroundColor = card.backgroundColor
+            cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            card.addSubview(cover)
+            animator.addAnimations { cover.alpha = 0 }
+            animator.addCompletion { cover.removeFromSuperview() }
+        }
+        func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration, highlightPreviewForItemWithIdentifier identifier: any NSCopying) -> UITargetedPreview? { lifted(interaction) }
+        func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration, dismissalPreviewForItemWithIdentifier identifier: any NSCopying) -> UITargetedPreview? { lifted(interaction) }
+        /// Nil once the view is gone, after Unpin: then the card just fades.
+        private func lifted(_ interaction: UIContextMenuInteraction) -> UITargetedPreview? {
+            guard let view = interaction.view, view.window != nil, !view.bounds.isEmpty else { return nil }
+            let look = UIPreviewParameters()
+            look.visiblePath = UIBezierPath(roundedRect: view.bounds.insetBy(dx: 0, dy: -6), cornerRadius: 16)
+            return UITargetedPreview(view: view, parameters: look)
         }
     }
 }
@@ -207,6 +294,19 @@ struct PinnedFace: View {
             Text(entry.name).font(.subheadline).foregroundStyle(.primary).lineLimit(1)
         }
         .frame(maxWidth: .infinity)
+        .contentShape(.rect)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spoken)
+    }
+
+    /// A face's room without the face: as high as `body` at every text size.
+    static func room(_ name: String) -> some View {
+        VStack(spacing: 12) {
+            Color.clear.frame(height: 88)
+            Text(name).font(.subheadline).lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .hidden()
     }
 
     var spoken: String {

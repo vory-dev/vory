@@ -10,6 +10,8 @@ import SwiftUI
 @MainActor
 enum VoiceOverOracle {
     nonisolated static let isOn = ProcessInfo.processInfo.arguments.contains("-vory-ax-oracle")
+    /// With `-vory-ax-points` too, each stop ends in the point that it names for a press: "|x,y", or "|no point" where that's none a finger could go to.
+    nonisolated static let saysPoints = ProcessInfo.processInfo.arguments.contains("-vory-ax-points")
 
     /// The pages' window and the lock's over it (`LockWindow`), whichever of them the readout is in.
     static func windows(with window: UIWindow) -> [UIWindow] {
@@ -27,7 +29,9 @@ enum VoiceOverOracle {
             if o.isAccessibilityElement {
                 let f = o.accessibilityFrame
                 guard f.width > 0, f.height > 0, f.intersects(window.bounds) else { return }
-                out.append("\(o.accessibilityLabel ?? "")|\(Int(f.minX)),\(Int(f.minY)),\(Int(f.width)),\(Int(f.height))")
+                let p = saysPoints ? o.accessibilityActivationPoint : .zero, isPoint = abs(p.x) < 100_000 && abs(p.y) < 100_000
+                let point = !saysPoints ? "" : isPoint ? "|\(Int(p.x)),\(Int(p.y))" : "|no point"
+                out.append("\(o.accessibilityLabel ?? "")|\(Int(f.minX)),\(Int(f.minY)),\(Int(f.width)),\(Int(f.height))\(point)")
                 return
             }
             if let elements = o.accessibilityElements, !elements.isEmpty {

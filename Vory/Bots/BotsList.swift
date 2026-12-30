@@ -199,7 +199,7 @@ struct BotsList<Notices: View>: View {
     private var entries: [BotsEntry] {
         BotsEntry.newestFirst(BotsEntry.all(on: runtime, archived: prefs.archivedRooms)) { $0.time(on: runtime) }
     }
-    /// A face is a menu button, and on early versions of iOS 26 a tap on one may open nothing. There the pinned ones are rows, as at the largest text sizes.
+    /// On early versions of iOS 26 the pinned ones are rows, as at the largest text sizes: whether the faces' own menus work there isn't known.
     private static var pinsAreRows: Bool { if #available(iOS 26.5, *) { false } else { true } }
 
     var body: some View {
