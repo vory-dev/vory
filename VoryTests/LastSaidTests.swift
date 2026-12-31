@@ -67,6 +67,42 @@ import Testing
         #expect(BotChats.readable(given) == shown)
     }
 
+    nonisolated static let tables: [(given: String, shown: String)] = [
+        ("| Shard | Errors | |---|---| | 001 | 3 | | 002 | 0 |", "Shard, Errors · 001, 3 · 002, 0"),
+        ("|Shard|Errors| |:--|--:| |001|3|", "Shard, Errors · 001, 3"),
+        ("| **Shard** | `Errors` | | :---: | --- | | [001](https://example.com) | 3 |", "Shard, Errors · 001, 3"),
+        ("| Shard | |---| | 001 | | 002 |", "Shard · 001 · 002"),
+        // Words before it and behind it.
+        ("Here are the errors: | Shard | Errors | |---|---| | 001 | 3 |", "Here are the errors: Shard, Errors · 001, 3"),
+        ("| Shard | Errors | |---|---| | 001 | 3 | That's all.", "Shard, Errors · 001, 3 · That's all."),
+        // Cut off in a cell, in the row of dashes, and before it.
+        ("| Shard | Errors | |---|---| | 001 | 3 | | 002 | 1...", "Shard, Errors · 001, 3 · 002, 1..."),
+        ("| Shard | Errors | |---|--...", "Shard, Errors"),
+        ("| Shard | Errors | Since | Last deployment by whom | What was done about it so f...", "Shard, Errors, Since, Last deployment by whom, What was done about it so f..."),
+        ("By shard: | Shard | Errors | Since | Last deployment by whom | What was don...", "By shard: Shard, Errors, Since, Last deployment by whom, What was don..."),
+    ]
+    /// A table reads as its cells.
+    @Test(arguments: Self.tables) func aTableIsWords(given: String, shown: String) {
+        #expect(BotChats.readable(given) == shown)
+    }
+
+    /// Pipes and dashes that are no table's.
+    @Test(arguments: ["a | b", "Try ls | wc -l first", "Use cat log | grep error | sort | uniq -c", "a || b || c", "|x| + |y| is never less than |x + y|", "--- a rule ---", "yes | no | --"])
+    func otherPipesStay(given: String) {
+        #expect(BotChats.readable(given) == given)
+    }
+
+    /// A group's row in Chats has its last message whole, with its line breaks.
+    @Test func aGroupsTableIsWordsToo() {
+        func line(_ text: String) -> String? {
+            Room.lastLine(Room(roomId: "r1", name: "Weekend projects", members: [RoomMember(profile: "ada")], updatedAt: 1),
+                          [RoomEvent(roomId: "r1", seq: 1, eventId: "e1", kind: "message.user", actor: RoomActor(kind: "user", id: "u1"),
+                                     payload: .object(["text": .string(text)]), createdAt: 1)])
+        }
+        #expect(line("By shard:\n\n| Shard | Errors |\n|---|---|\n| 001 | **3** |\n| 002 | 0 |\n\nThat's all.") == "You: By shard: Shard, Errors · 001, 3 · 002, 0 · That's all.")
+        #expect(line("Try `ls | wc -l`\nfirst") == "You: Try ls | wc -l first")
+    }
+
     /// Nothing, or what isn't meant for people: the row has its name alone.
     @Test(arguments: ["", "  \n", "...", "Message from 🤖 Ada (@ada): ", "Message from 🤖 Ada (@ada): ...",
                       "Message from 🤖 A bot with a very long name that goes on and on until the end of i...",

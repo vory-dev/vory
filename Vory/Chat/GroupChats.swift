@@ -7,9 +7,9 @@ extension Room {
     /// "You: …" or "Hermes: …" from the last message in a room's log.
     static func lastLine(_ room: Room, _ log: [RoomEvent]) -> String? {
         guard let ev = log.last(where: { $0.kind.hasPrefix("message.") }) else { return nil }
-        // Plain words for a one-line preview: no markdown marks, no line breaks.
-        let text = (ev.payload["text"]?.stringValue ?? ev.payload["content"]?.stringValue ?? "")
-            .replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "").replacingOccurrences(of: "\n", with: " ")
+        // Plain words for a one-line preview: no markdown marks, no line breaks, no table.
+        let text = MarkdownTable.inOneLine((ev.payload["text"]?.stringValue ?? ev.payload["content"]?.stringValue ?? "")
+            .replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "").replacingOccurrences(of: "\n", with: " "))
         guard !text.isEmpty else { return nil }
         return "\(room.speaker(of: ev)): \(text)"
     }

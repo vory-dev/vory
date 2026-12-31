@@ -262,7 +262,7 @@ public final class BotChats {
         guard InjectedNote.parse(bare) == nil, !forTheModel.contains(where: bare.hasPrefix) else { return nil }
         // A link that's cut off isn't one to the reader: its words stay, without the bracket and the address.
         let whole = bare.replacing(/!?\[([^\[\]]+)(?:\]\([^\s)]*)?\.{3}$/) { "\($0.1)..." }
-        let said = MarkdownTable.plain(MediaScan.textWithoutMedia(whole).replacing(/^(?:#{1,6}|>|[-*+])\s/, with: "")).replacing(/\*\*|`+/, with: "").trimmingCharacters(in: .whitespaces)
+        let said = MarkdownTable.plain(MediaScan.textWithoutMedia(MarkdownTable.inOneLine(whole)).replacing(/^(?:#{1,6}|>|[-*+])\s/, with: "")).replacing(/\*\*|`+/, with: "").trimmingCharacters(in: .whitespaces)
         let none = said.isEmpty || said == "..."
         guard bare != line else { return none ? nil : said }
         // What the gateway writes for a picture that came without words.
