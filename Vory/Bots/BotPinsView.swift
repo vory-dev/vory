@@ -158,6 +158,7 @@ struct PinnedFaces: View {
     var open: (BotsEntry) -> Void
     var menu: (BotsEntry) -> [MenuLine]
     @Environment(\.windowGeometry) private var windowGeometry
+    @Environment(\.dynamicTypeSize) private var typeSize
     /// Read so that a name given on this device is spoken at once.
     @AppStorage(BotNames.storageKey) private var namesRaw = ""
 
@@ -191,7 +192,7 @@ struct PinnedFaces: View {
     /// The card is the one that a row has.
     @ViewBuilder private func card(_ entry: BotsEntry) -> some View {
         switch entry {
-        case .group(let room): RoomPreview(room: room, runtime: runtime)
+        case .group(let room): RoomPreview(room: room, runtime: runtime, most: RoomPreview.most(in: windowGeometry.bounds.height, at: typeSize))
         case .bot(let bot): BotPreview(bot: bot, runtime: runtime, most: BotPreview.most(in: windowGeometry.bounds.height))
         }
     }

@@ -415,10 +415,11 @@ struct BotsRowMenu<Items: View>: ViewModifier {
     var runtime: GatewayRuntime
     @ViewBuilder var items: () -> Items
     @Environment(\.windowGeometry) private var windowGeometry
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     func body(content: Content) -> some View {
         if case .group(let room) = entry {
-            content.contextMenu { items() } preview: { RoomPreview(room: room, runtime: runtime).withAppModel() }
+            content.contextMenu { items() } preview: { RoomPreview(room: room, runtime: runtime, most: RoomPreview.most(in: windowGeometry.bounds.height, at: typeSize)).withAppModel() }
         } else if case .bot(let bot) = entry {
             content.contextMenu { items() } preview: { BotPreview(bot: bot, runtime: runtime, most: BotPreview.most(in: windowGeometry.bounds.height)).withAppModel() }
         }

@@ -36,6 +36,7 @@ struct ChatRoute: Hashable, Codable {
 struct ChatListView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.windowGeometry) private var windowGeometry
+    @Environment(\.dynamicTypeSize) private var typeSize
     #if os(iOS)
     /// The closed Duo (#693, #697): single-surface list background and flat Scheduled break while the vertical
     /// side strip sits beside the list.
@@ -1968,7 +1969,7 @@ struct ChatListView: View {
                     Button(role: .destructive) { if roomsAreTheirs { pendingRoomDelete = room } } label: { Label("Delete", systemImage: "trash") }
                     }
                 } preview: {
-                    RoomPreview(room: room, runtime: runtime).withAppModel()
+                    RoomPreview(room: room, runtime: runtime, most: RoomPreview.most(in: windowGeometry.bounds.height, at: typeSize)).withAppModel()
                 }
                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                     if !selecting { Button(role: .destructive) { if roomsAreTheirs { pendingRoomDelete = room } } label: { Label("Delete", systemImage: "trash") } }
@@ -2302,7 +2303,15 @@ struct SessionPreview: View {
 struct RoomPreview: View {
     var room: Room
     var runtime: GatewayRuntime
-    @State private var events: [RoomEvent] = []
+    var most = 5
+    @State var events: [RoomEvent] = []
+
+    /// How many messages of three lines have room over the longest menu, a pinned group's with five items. At the usual text size five need 751 points: a card
+    /// of 459, a menu of 252 and 40 around them, and one less saves 70. Larger text needs more of each. A Mac's window has no height here.
+    static func most(in height: CGFloat, at size: DynamicTypeSize) -> Int {
+        let (rest, each): (CGFloat, CGFloat) = size > .large ? (456, 83) : (402, 70)
+        return height > 0 ? min(5, max(2, Int((height - rest) / each))) : 5
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -2315,7 +2324,7 @@ struct RoomPreview: View {
             }
             Text(room.members.compactMap { $0.displayName ?? $0.handle ?? $0.profile }.joined(separator: ", ")).font(.caption).foregroundStyle(.secondary)
             VStack(spacing: 6) {
-                ForEach(events.suffix(5)) { ev in
+                ForEach(events.suffix(most)) { ev in
                     let user = ev.kind == "message.user"
                     HStack {
                         if user { Spacer(minLength: 40) }
