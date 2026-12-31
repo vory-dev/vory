@@ -57,6 +57,80 @@ import VoryCore
         #expect(ChatNavigation.takesDetailWrite(from: 2, to: 1, settling: true))
     }
 
+    /// The pages a stack on Bots begins with, each as it gets on the path there: a tap in the list, a link, New Message. None of them stands over
+    /// another one, also while a chat covers it. That chat does.
+    @Test @MainActor func aFirstPageOnBotsKnowsItWhileItsCovered() {
+        func any(_ route: some Hashable) -> NavigationPath { NavigationPath([route]) }
+        func check(_ name: String, _ route: some Hashable, _ first: NavigationPath) {
+            var path = first
+            #expect(!ChatNavigation.isOver(route, in: path), "\(name), alone")
+            let new = DuoState.ComposedChatRoute(route: ChatNavigation.tokened(ChatRoute(profile: "home"))), linked = ChatRoute(storedID: "over")
+            path.append(new)
+            #expect(!ChatNavigation.isOver(route, in: path), "\(name), under a new chat")
+            #expect(ChatNavigation.isOver(new, in: path), "a new chat over \(name)")
+            path = first
+            path.append(linked)
+            #expect(!ChatNavigation.isOver(route, in: path), "\(name), under a chat from a link")
+            #expect(ChatNavigation.isOver(linked, in: path), "a chat from a link over \(name)")
+        }
+        let chat = ChatRoute(storedID: "a", title: "Disk", profile: "work"), group = Room(roomId: "ops", name: "Ops", members: [], updatedAt: 0)
+        let bot = BotsView.BotRoute(bot: ProfileInfo(name: "work"), gateway: InUse(runtime: nil))
+        let settings = BotsView.BotSettingsRoute(profile: "work", gateway: InUse(runtime: nil))
+        let new = DuoState.ComposedChatRoute(route: ChatNavigation.tokened(ChatRoute(profile: "work")))
+        let newGroup = DuoState.ComposedRoomRoute(route: RoomRoute(room: group, initialText: "go"))
+        check("a bot's page", bot, any(bot))
+        check("a bot's settings", settings, any(settings))
+        check("a bot's chat", chat, any(chat))
+        check("a chat from a link", chat, NavigationPath([chat]))
+        check("a group", group, any(group))
+        check("a group from a link", group, NavigationPath([group]))
+        check("New Message's chat", new, any(new))
+        check("New Message's group", newGroup, any(newGroup))
+    }
+
+    /// Only a page over another one has a Back, and it keeps to that while the page above it slides away.
+    @Test func aPageKnowsWhetherItStandsOverAnother() {
+        let bot = "bot", chat = ChatRoute(storedID: "a"), other = ChatRoute(storedID: "b")
+        var path = NavigationPath([bot])
+        #expect(!ChatNavigation.isOver(bot, in: path))
+        path.append(chat)
+        #expect(!ChatNavigation.isOver(bot, in: path), "the first page has a Back while the chat over it goes")
+        #expect(ChatNavigation.isOver(chat, in: path))
+        path.append(other)
+        #expect(ChatNavigation.isOver(bot, in: path), "covered by two pages, nobody sees it")
+        #expect(ChatNavigation.isOver(chat, in: path), "the chat in the middle has no Back while the one over it goes")
+        #expect(ChatNavigation.isOver(other, in: path))
+        path = NavigationPath([other])
+        #expect(!ChatNavigation.isOver(other, in: path))
+        #expect(!ChatNavigation.isOver(other, in: NavigationPath()))
+    }
+
+    /// The bot's page, its Bot Chat, and "Bot page" in More: the same page twice. The upper one has its Back.
+    @Test func aPageThatIsInThePathTwiceKeepsItsBack() {
+        let bot = "bot", chat = ChatRoute(storedID: "a")
+        var path = NavigationPath([bot])
+        path.append(chat)
+        path.append(bot)
+        #expect(ChatNavigation.isOver(bot, in: path))
+        path.removeLast()
+        #expect(ChatNavigation.isOver(chat, in: path))
+        #expect(!ChatNavigation.isOver(bot, in: path))
+        var chats = NavigationPath([chat])
+        chats.append(bot)
+        chats.append(chat)
+        #expect(ChatNavigation.isOver(chat, in: chats))
+        chats.removeLast()
+        #expect(!ChatNavigation.isOver(chat, in: chats))
+        // Four deep: the bot's page comes back in with its Back, and only the one at the bottom has none.
+        var four = NavigationPath([bot])
+        four.append(chat)
+        four.append(bot)
+        four.append(chat)
+        #expect(ChatNavigation.isOver(bot, in: four), "the bot's page has no Back while the chat over it goes")
+        four.removeLast(2)
+        #expect(!ChatNavigation.isOver(bot, in: four))
+    }
+
     /// #831, #834: on iOS every detail stack settles at mount, also one made empty; on the Mac only one made with a chat open.
     @Test func theDetailSettlesAtMountByPlatform() {
         #expect(ChatNavigation.settlesAtMount(pathCount: 1))
