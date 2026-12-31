@@ -389,6 +389,31 @@ final class PushRegistrar: PushRegistrationSyncing {
         if lastRegistrationPath == path { lastRegistrationPath = nil; registeredAt = nil }
     }
 
+    /// The same for a gateway as it's removed: asked once, over a runtime of its own that's never started. `own`: the folder it named
+    /// for itself while it was connected. False when it didn't say that the file is gone from the folder its Companion reads.
+    func removeRegistration(closed gateway: GatewayRuntime, orElse own: String? = nil) async -> Bool {
+        reloadInstallIDIfUnreadable()
+        if Self.relayForgets(everywhere: false, otherOwnGateways: ownGateways(besides: gateway.connection.id)) {
+            await unregisterFromRelay()
+        }
+        guard hasSettledInstallID else { return false }
+        await gateway.chooseAddress()
+        guard let bots: ProfilesResponse = try? await gateway.api.get("/api/profiles") else { return false }
+        gateway.profiles = bots.profiles
+        await gateway.findCompanionHome(orElse: own)
+        // Where it hasn't named its own folder, the one found is a guess, and this device's file there can be another gateway's.
+        guard let home = gateway.profileHome, (gateway.ownHome ?? own) != nil else { return false }
+        let file: JSONValue = ["path": .string("\(home)/push/devices/\(installID).json"), "recursive": false]
+        do {
+            let _: JSONValue = try await gateway.api.send("DELETE", "/api/files", json: file)
+        } catch HermesAPIError.http(404, _) {
+            // It isn't there, so there's nothing to take away.
+        } catch {
+            return false
+        }
+        return true
+    }
+
     /// Settings' Notifications toggle: on registers this device with the relay and the open gateway; off takes it off
     /// every gateway, the relay with them, whether a gateway is open or not (#509; with none open, off left the relay
     /// holding the token).

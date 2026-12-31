@@ -562,6 +562,8 @@ struct RememberedSignInTests {
         store.remembered = RememberedSignInVault(backend: MemoryRememberedSignInBackend())
         let c = GatewayConnection(name: "test remembered sign-in", gateway: try GatewayURL.normalize("http://127.0.0.1:1"), authMode: .password)
         defer { store.delete(id: c.id) }
+        // Only a saved gateway's sign-in is kept. An unsigned build has no Keychain to save it in.
+        try? store.upsert(c, secrets: GatewaySecrets())
         // Nothing saved for it, so no refresh token: the renewal is turned down at once, without
         // a request.
         let rt = GatewayRuntime(connection: c, store: store)

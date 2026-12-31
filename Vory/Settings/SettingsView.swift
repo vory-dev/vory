@@ -232,6 +232,11 @@ struct GatewaysView: View {
             } footer: {
                 Text("One saved gateway covers every bot on that machine. Switch bots in Chats. Approvals always go to the gateway that owns the session.")
             }
+            if let name = model.stillNotifies, model.push.notificationsEnabled {
+                Section(name) {
+                    Text("Vory couldn't turn off this gateway's notifications, so it may still send them to this device. To stop them, add it again when it's online, then remove it.")
+                }
+            }
             // Sign-ins remembered behind Face ID, one row each, to forget without removing the gateway.
             let remembered = model.store.connections.filter { model.store.remembered.contains($0.id) }
             if !remembered.isEmpty {

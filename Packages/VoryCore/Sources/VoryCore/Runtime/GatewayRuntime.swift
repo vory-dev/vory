@@ -178,7 +178,7 @@ public final class GatewayRuntime {
     /// put into by hand. Learned once the gateway has said which bot it runs as. A bot's own folder is `botHome`.
     public var profileHome: String?
     /// The folder of the bot the gateway runs as, by its own word. Nil as long as it hasn't said, or its list of bots isn't there.
-    private var ownHome: String?
+    public private(set) var ownHome: String?
     /// Whether the Companion hears of this bot's chats. On Hermes's session authority those are only the ones of the bot the
     /// gateway runs as. `ifUnknown`: the answer as long as nobody knows which one that is.
     public func companionHears(_ bot: String, ifUnknown: Bool = false) -> Bool { !sessionAuthority || ownHome.map { own in bot == profiles.first { $0.path == own }?.name } ?? ifUnknown }
@@ -413,7 +413,7 @@ public final class GatewayRuntime {
     /// answering (`AddressChooser`: the one that worked last first, briefly, then the first good
     /// answer; no credentials sent). No good answer keeps the address in use, as one address
     /// always does.
-    private func chooseAddress() async -> GatewayURL {
+    @discardableResult public func chooseAddress() async -> GatewayURL {
         let addresses = connection.addresses
         guard addresses.count > 1 else { return address }
         let probe = addressProbe ?? statusProbe()
