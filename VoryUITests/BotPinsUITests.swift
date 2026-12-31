@@ -104,7 +104,8 @@ final class BotPinsUITests: XCTestCase {
         }
         XCTAssertTrue(wait(10) { e.exists && self.isTheListInReach() }, "\(part): no way back to the list")
         pause(1)
-        _ = try app.whole(e)
+        // One that's alone has no column of its own.
+        if faceIDs().count > 1 { _ = try app.whole(e) }
     }
 
     // MARK: In the demo
@@ -765,9 +766,9 @@ final class BotPinsUITests: XCTestCase {
         return CGPoint(x: n[0], y: n[1])
     }
 
-    /// A face alone in its row. The list gives it the row's frame, whose middle is empty, so the app names the point where
+    /// A face alone in its row. The list gives it the row's frame, whose middle isn't the face's on the closed Duo, so the app names the point where
     /// the face is, for VoiceOver. A finger there has to bring this bot's menu; XCTest's own press on the element doesn't go by it. Then the face is held where it's
-    /// drawn, alone and as one of two.
+    /// drawn, alone in the middle of the list and as one of two around it.
     func testTheOnlyFaceIsHeldWhereItStands() throws {
         try openTheTab("only", mock: UUID(), extra: ["-vory-ax-oracle", "-vory-ax-points"])
         defer { app.terminate() }
@@ -776,8 +777,8 @@ final class BotPinsUITests: XCTestCase {
         _ = try pinReading([rows[0]], "only")
         guard field.exists else { throw XCTSkip("NOT TESTED: only: no search field to find a place beside the menus by") }
         let beside = field.frame.minY - 34, alone = any(pinned[0]).frame
-        // Where the face is drawn, the middle of the first column. The frame of a face that's alone doesn't say it; that of one of two does, further down.
-        let drawn = CGPoint(x: 71, y: alone.minY + 65)
+        // Where the face is drawn, the middle of the list. The frame of a face that's alone doesn't say it; those of two do, further down.
+        let drawn = CGPoint(x: 191, y: alone.minY + 65)
         func check(_ part: String, at spot: XCUICoordinate) throws {
             let items = try hold(pinned[0], sure: "Unpin", part, at: spot)
             XCTAssertEqual(whose(items), Self.another, "\(part): another one's menu came")
@@ -791,10 +792,11 @@ final class BotPinsUITests: XCTestCase {
 
         try pin(rows[1], "only")
         guard faceIDs() == pinned else { throw XCTSkip("NOT TESTED: only: the faces are \(faceIDs())") }
-        let one = any(pinned[0]).frame
-        say("ONLY | alone \(f(alone)), one of two \(f(one)), held at \(Int(drawn.x)),\(Int(drawn.y))")
-        XCTAssertLessThan(max(abs(one.midX - drawn.x), abs(one.midY - drawn.y)), 2, "the place isn't the face's middle")
-        try check("one of two, its place", at: point(drawn.x, drawn.y))
+        let one = any(pinned[0]).frame, two = any(pinned[1]).frame
+        say("ONLY | alone \(f(alone)), the named point \(Int(named.x)),\(Int(named.y)), held at \(Int(drawn.x)),\(Int(drawn.y)), two \(f(one)) and \(f(two))")
+        XCTAssertLessThan(max(abs((one.midX + two.midX) / 2 - drawn.x), abs(one.midY - drawn.y)), 2, "the place isn't the middle between two faces")
+        XCTAssertLessThan(max(abs(named.x - drawn.x), abs(named.y - drawn.y)), 10, "the app names a point beside the face")
+        try check("one of two, its place", at: point(one.midX, one.midY))
         let went = try whoWent(of: pinned, "one of two")
         XCTAssertEqual(went, pinned[0], "Unpin took another one")
         say("ONLY DONE")
@@ -1088,6 +1090,165 @@ final class BotPinsUITests: XCTestCase {
         say("SCROLL DONE")
     }
 
+    // MARK: Where one, two and three stand
+
+    /// Pins Gizmo, Sprout and a third one: the middles of the three places of a full row, as they're seen, and the sides of the list, 16 points
+    /// beyond the first face and the last.
+    private func fullRow(_ part: String) throws -> (faces: [String], sides: (left: CGFloat, right: CGFloat), middles: [CGFloat]) {
+        // On the open Duo a page always stands beside the list, so nothing there tells whether a tap opened one.
+        guard ![669, 951].contains(Int(app.windows.firstMatch.frame.width)) else { throw XCTSkip("NOT TESTED: \(part): the list stands beside a page") }
+        let two = ["bots.row.gizmo", "bots.row.default"], all = rowIDs()
+        guard faceIDs().isEmpty, all.contains(two[0]), all.contains(two[1]), let third = all.first(where: { $0.hasPrefix("bots.row.") && !two.contains($0) }) else {
+            throw XCTSkip("NOT TESTED: \(part): the demo's rows are \(all)")
+        }
+        for row in two + [third] { try pin(row, part) }
+        let faces = (two + [third]).map(faceID), first = any(faces[0]).frame, last = any(faces[2]).frame, sides = (left: first.minX - 16, right: last.maxX + 16)
+        let middles = try seenMiddles(of: faces, sides, part + "-three")
+        // The line under a row begins at its name, 78 points after the list does, and ends 16 points before the list. A row's frame may run on under a strip.
+        guard let id = rowIDs().first(where: { any($0).frame.minY > last.maxY }) else { throw XCTSkip("NOT TESTED: \(part): no row under the faces") }
+        let row = any(id).frame, lines = try drawn((left: row.minX, right: row.maxX), (row.maxY - 2)...(row.maxY + 1), part, by: 12)
+        guard let line = lines.first, line.upperBound - line.lowerBound > 100 else { throw XCTSkip("NOT TESTED: \(part): no line under \(id) \(f(row)), but \(lines.map(across))") }
+        let list = (line.lowerBound - 78)...(line.upperBound + 16), center = middle(list)
+        say("CENTER \(part) | \(String(format: "%.1f", center)) | list \(across(list)) by the line \(across(line)) under \(id) \(f(row)) | the three \(middles.map { String(format: "%.1f", $0) })")
+        XCTAssertEqual(middles[1], center, accuracy: 2, "the second of three isn't in the middle of the list")
+        XCTAssertEqual(middles[1] - middles[0], middles[2] - middles[1], accuracy: 2, "three faces aren't spread evenly")
+        return (faces, sides, middles)
+    }
+    private func unpin(_ face: String, _ part: String) throws {
+        try choose("Unpin", from: any(face), part)
+        guard wait(5, until: { !self.any(face).exists }) else { throw XCTSkip("NOT TESTED: \(part): \(face) is still there after Unpin, the faces are \(faceIDs())") }
+        pause(1)
+    }
+    /// Where something is drawn between `sides`, from left to right, in the lines `lines` of the page: read from the pixels of a still, so it's what a
+    /// person sees and not what the app says of itself. Things less than 20 points apart count as one. `least`: how far a color is from the page's.
+    private func drawn(_ sides: (left: CGFloat, right: CGFloat), _ lines: ClosedRange<CGFloat>, _ part: String, by least: Int = 60) throws -> [ClosedRange<CGFloat>] {
+        let window = app.windows.firstMatch, size = window.frame.size
+        guard let picture = window.screenshot().image.cgImage else { throw XCTSkip("NOT TESTED: \(part): no still") }
+        let scale = CGFloat(picture.width) / size.width
+        guard abs(CGFloat(picture.height) / scale - size.height) < 2 else { throw XCTSkip("NOT TESTED: \(part): the still is \(picture.width)x\(picture.height) for a window of \(size)") }
+        let area = CGRect(x: (sides.left + 2) * scale, y: lines.lowerBound * scale, width: (sides.right - sides.left - 4) * scale, height: (lines.upperBound - lines.lowerBound) * scale).integral
+        guard let cut = picture.cropping(to: area), let space = CGColorSpace(name: CGColorSpace.sRGB) else { throw XCTSkip("NOT TESTED: \(part): no piece of the still at \(area)") }
+        let wide = cut.width, tall = cut.height
+        var bytes = [UInt8](repeating: 0, count: wide * tall * 4)
+        let isDrawn = bytes.withUnsafeMutableBytes { raw in
+            guard let context = CGContext(data: raw.baseAddress, width: wide, height: tall, bitsPerComponent: 8, bytesPerRow: wide * 4, space: space,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.draw(cut, in: CGRect(x: 0, y: 0, width: wide, height: tall))
+            return true
+        }
+        guard isDrawn else { throw XCTSkip("NOT TESTED: \(part): the still can't be read") }
+        // The page's own color is that of the first pixel, at the list's edge.
+        var found: [ClosedRange<Int>] = []
+        for x in 0..<wide {
+            let differs = (0..<tall).contains { y in
+                let at = (y * wide + x) * 4
+                return abs(Int(bytes[at]) - Int(bytes[0])) > least || abs(Int(bytes[at + 1]) - Int(bytes[1])) > least || abs(Int(bytes[at + 2]) - Int(bytes[2])) > least
+            }
+            guard differs else { continue }
+            if let last = found.last, CGFloat(x - last.upperBound) < 20 * scale { found[found.count - 1] = last.lowerBound...x } else { found.append(x...x) }
+        }
+        return found.map { (area.minX + CGFloat($0.lowerBound)) / scale...(area.minX + CGFloat($0.upperBound + 1)) / scale }
+    }
+    /// The faces as they're seen, checked against the frames that VoiceOver gets: the middles of the names, which stand under the middles of the faces.
+    /// The page's height of a face is the frame's: nothing moves a face up or down.
+    private func seenMiddles(of ids: [String], _ sides: (left: CGFloat, right: CGFloat), _ part: String) throws -> [CGFloat] {
+        let frames = ids.map { any($0).frame }
+        guard let top = frames.map(\.minY).max(), let end = frames.map(\.maxY).min(), end - top > 110 else { throw XCTSkip("NOT TESTED: \(part): the faces' frames are \(frames.map(f))") }
+        let names = try drawn(sides, (top + 101)...end, part), pictures = try drawn(sides, (top + 10)...(top + 80), part)
+        still(part)
+        say("PLACES \(part) | list \(String(format: "%.1f..%.1f", sides.left, sides.right)) | frames \(frames.map(f)) | names \(names.map(across)) | faces \(pictures.map(across))")
+        XCTAssertEqual(names.count, ids.count, "\(part): \(names.count) names are drawn")
+        XCTAssertEqual(pictures.count, ids.count, "\(part): \(pictures.count) faces are drawn")
+        // Whoever stands alone in a row of the list has the whole row for a frame, as every row does.
+        for (frame, name) in zip(frames, names) {
+            if ids.count > 1 {
+                XCTAssertEqual(frame.midX, middle(name), accuracy: 2, "\(part): a frame isn't where its face is seen")
+            } else {
+                XCTAssertTrue(frame.minX <= name.lowerBound && name.upperBound <= frame.maxX, "\(part): the frame \(f(frame)) doesn't hold the face that's seen")
+            }
+        }
+        // A face isn't the same on both sides, and it moves a little.
+        for (name, picture) in zip(names, pictures) { XCTAssertEqual(middle(name), middle(picture), accuracy: 8, "\(part): a name isn't under its face") }
+        return names.map(middle)
+    }
+    private func middle(_ r: ClosedRange<CGFloat>) -> CGFloat { (r.lowerBound + r.upperBound) / 2 }
+    private func across(_ r: ClosedRange<CGFloat>) -> String { String(format: "%.1f..%.1f", r.lowerBound, r.upperBound) }
+
+    /// A tap beside the faces, where one would stand if they weren't in the middle: nothing opens.
+    private func tapNobody(_ x: CGFloat, _ y: CGFloat, _ part: String) {
+        let frames = faceIDs().map { f(any($0).frame) }
+        point(x, y).tap()
+        pause(3)
+        let hasChat = any("chat.titlePill").exists, hasPage = app.staticTexts["Profile"].firstMatch.exists
+        let came = hasChat ? "a chat opened" : hasPage ? "a bot's page opened" : "nothing opened"
+        say("NOBODY \(part) | at \(Int(x)), \(Int(y)) | \(came) | the faces' frames \(frames)")
+        XCTAssertFalse(hasChat || hasPage, "\(part): a tap beside the faces opened a page")
+    }
+    /// The menu that a press at a place brings.
+    private func menu(at x: CGFloat, _ y: CGFloat, _ part: String) throws -> [String] {
+        point(x, y).press(forDuration: 1.2)
+        guard app.buttons["Unpin"].firstMatch.waitForExistence(timeout: 8) else { still("\(part)-no-menu"); throw NoMenu(held: "the face seen at \(Int(x)), \(Int(y))", came: whatCame()) }
+        pause(1)
+        let items = app.buttons.matching(NSPredicate(format: "label IN %@", argumentArray: [Self.menuWords])).allElementsBoundByIndex.filter(\.exists).map(\.label)
+        say("MENU \(part) | at \(Int(x)), \(Int(y)) | \(items.joined(separator: ", "))")
+        return items
+    }
+
+    /// One face stands in the middle of the list. It's held and opened there, and nobody is where the first of three stood. The menu is read before
+    /// anything is opened: a bot whose chat was opened is the one in use, and its menu has no Make active.
+    func testOneFaceStandsInTheMiddle() throws {
+        try openTheTab("one")
+        defer { app.terminate() }
+        let row = try fullRow("one"), gizmo = row.faces[0]
+        try unpin(row.faces[2], "one")
+        try unpin(row.faces[1], "one")
+        let seen = try seenMiddles(of: [gizmo], row.sides, "one"), y = any(gizmo).frame.minY + 44
+        XCTAssertEqual(seen[0], row.middles[1], accuracy: 2, "one face isn't in the middle of the list")
+        let items = try menu(at: seen[0], y, "one"), went = try whoWent(of: [gizmo], "one")
+        XCTAssertTrue(items.contains("Make active"), "the menu isn't Gizmo's")
+        XCTAssertEqual(went, gizmo, "one face was held")
+        try pin("bots.row.gizmo", "one")
+        point(seen[0], y).tap()
+        XCTAssertTrue(any("chat.titlePill").waitForExistence(timeout: 15), "a tap where the face is seen doesn't open its chat")
+        try backToTheList("one", any(gizmo))
+        // Last, so that it hides nothing else.
+        tapNobody(row.middles[0], y, "one")
+        say("ONE DONE")
+    }
+
+    /// Two faces stand at the same distance from the middle. The second is held where it's seen, each is opened there, and nobody is left of the first.
+    func testTwoFacesStandAroundTheMiddle() throws {
+        try openTheTab("two")
+        defer { app.terminate() }
+        let row = try fullRow("two"), gizmo = row.faces[0], sprout = row.faces[1], center = row.middles[1], step = row.middles[1] - row.middles[0]
+        try unpin(row.faces[2], "two")
+        let seen = try seenMiddles(of: [gizmo, sprout], row.sides, "two"), y = any(gizmo).frame.minY + 44
+        XCTAssertEqual(center - seen[0], seen[1] - center, accuracy: 2, "two faces aren't around the middle of the list")
+        XCTAssertEqual(seen[1] - seen[0], step, accuracy: 2, "two faces aren't as far apart as two of three")
+        // Sprout is the bot in use until Gizmo's chat is opened.
+        let items = try menu(at: seen[1], y, "two"), went = try whoWent(of: [gizmo, sprout], "two")
+        XCTAssertFalse(items.contains("Make active"), "the menu isn't Sprout's")
+        XCTAssertEqual(went, sprout, "the second of two faces was held")
+        try pin("bots.row.default", "two")
+        point(seen[1], y).tap()
+        XCTAssertTrue(app.staticTexts["Profile"].firstMatch.waitForExistence(timeout: 15), "a tap where the second face is seen doesn't open its page")
+        try backToTheList("two", any(sprout))
+        point(seen[0], y).tap()
+        XCTAssertTrue(any("chat.titlePill").waitForExistence(timeout: 15), "a tap where the first face is seen doesn't open its chat")
+        try backToTheList("two", any(gizmo))
+        // The first of three stood here with its left half. It's empty now. Last, so that it hides nothing else.
+        tapNobody(row.sides.left + 16 + step / 4, y, "two")
+        say("TWO DONE")
+    }
+
+    /// Three faces fill their row, evenly, the second one in the middle of the list.
+    func testThreeFacesFillTheirRow() throws {
+        try openTheTab("three")
+        defer { app.terminate() }
+        _ = try fullRow("three")
+        say("THREE DONE")
+    }
+
     // MARK: The mock's switches
 
     private final class Answer: @unchecked Sendable { var isOK = false }
@@ -1120,7 +1281,7 @@ extension XCUIElement {
 extension XCUIApplication {
     /// A pinned face that's there, whole in the window, in a column of its own. XCTest can call a face in the first column out of reach, though a finger finds it, so a
     /// face isn't asked by isHittable as everything else is. A test then taps or holds the element itself, and checks whether that did something. A face alone in its
-    /// row has the whole row as its frame, and XCTest's own press on it brings nothing: a test that needs one pins a second one first.
+    /// row has the whole row as its frame, and the middle of that, where XCTest presses, isn't the face's everywhere: a test that needs one pins a second one first.
     @MainActor func whole(_ face: XCUIElement) throws -> XCUIElement {
         guard face.exists else { throw FaceOutOfPlace(description: "the face isn't there") }
         let frame = face.frame, window = windows.firstMatch.frame, list = descendants(matching: .any)["bots.list"].firstMatch

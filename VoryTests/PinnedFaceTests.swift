@@ -85,9 +85,9 @@ import UIKit
             let (second, host) = try shown(faces, size)
             defer { second.rootViewController = nil; second.isHidden = true }
             try await Task.sleep(for: .milliseconds(800))
-            // The faces stand in the middle of the window. Under the face and its gap is the name's line, in the first of three columns.
+            // The face stands in the middle of the window, in one of three columns. Under it and its gap is the name's line.
             let high = host.sizeThatFits(in: CGSize(width: 343, height: 2000)).height
-            let under = try letters(host, CGRect(x: 0, y: (host.view.bounds.midY + high / 2 - (high - 100)).rounded(), width: 109, height: (high - 100).rounded()))
+            let under = try letters(host, CGRect(x: host.view.bounds.midX - 54.5, y: (host.view.bounds.midY + high / 2 - (high - 100)).rounded(), width: 109, height: (high - 100).rounded()))
             if isLong {
                 try #require(under.width > 10 && under.width < words.width - 10, "NOT TESTED: the long name isn't cut: \(under), and \(words) by itself")
             } else {
@@ -114,11 +114,11 @@ import UIKit
             windows.append(window)
             return window
         }
-        /// The name's room is what the faces' room has under the face and its gap, in the first of three columns.
+        /// The name's room is what the face's room has under the face and its gap, in the middle of the window.
         func words(_ window: UIWindow) throws -> Data {
             let host = try #require(window.rootViewController as? UIHostingController<AnyView>), all = host.view.bounds
             let high = host.sizeThatFits(in: CGSize(width: 360, height: 2000)).height
-            let strip = CGRect(x: 0, y: (all.midY + high / 2 - (high - 100)).rounded(), width: 117, height: (high - 100).rounded())
+            let strip = CGRect(x: all.midX - 58, y: (all.midY + high / 2 - (high - 100)).rounded(), width: 116, height: (high - 100).rounded())
             return try #require(UIGraphicsImageRenderer(bounds: strip).image { _ in host.view.drawHierarchy(in: all, afterScreenUpdates: true) }.pngData())
         }
         func becomes(_ window: UIWindow, _ wanted: Data) async throws -> Bool {
@@ -171,7 +171,7 @@ import UIKit
         func picture(_ window: UIWindow) throws -> Data {
             let host = try #require(window.rootViewController as? UIHostingController<AnyView>), all = host.view.bounds
             let high = host.sizeThatFits(in: CGSize(width: 360, height: 2000)).height, from: CGFloat = change == .moreContrast ? 90 : 100
-            let strip = CGRect(x: 0, y: (all.midY + high / 2 - (high - from)).rounded(), width: 117, height: (high - from).rounded())
+            let strip = CGRect(x: all.midX - 58, y: (all.midY + high / 2 - (high - from)).rounded(), width: 116, height: (high - from).rounded())
             return try #require(UIGraphicsImageRenderer(bounds: strip).image { _ in host.view.drawHierarchy(in: all, afterScreenUpdates: true) }.pngData())
         }
         func becomes(_ window: UIWindow, _ wanted: Data) async throws -> Bool {
@@ -215,8 +215,8 @@ import UIKit
 
         func words() -> Data? {
             let all = host.view.bounds, high = host.sizeThatFits(in: CGSize(width: 360, height: 2000)).height
-            // The faces stand in the middle of the window, the name in their lowest 18 points, in the first of three columns.
-            let strip = CGRect(x: 0, y: (all.midY + high / 2 - 18).rounded(), width: 117, height: 18)
+            // The face stands in the middle of the window, the name in its lowest 18 points.
+            let strip = CGRect(x: all.midX - 58, y: (all.midY + high / 2 - 18).rounded(), width: 116, height: 18)
             return UIGraphicsImageRenderer(bounds: strip).image { _ in host.view.drawHierarchy(in: all, afterScreenUpdates: true) }.pngData()
         }
         let was = try #require(words(), "NOT TESTED: no picture of the name")

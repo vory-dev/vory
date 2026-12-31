@@ -164,7 +164,12 @@ struct PinnedFaces: View {
 
     var body: some View {
         let _ = namesRaw
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8, alignment: .top), count: 3), spacing: 16) {
+        let columns = min(max(entries.count, 1), 3)
+        FacesInTheMiddle(columns: columns) { grid(columns) }
+    }
+
+    private func grid(_ columns: Int) -> some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8, alignment: .top), count: columns), spacing: 16) {
             ForEach(entries) { entry in
                 let face = PinnedFace(entry: entry, runtime: runtime, state: state(entry), opening: opening(entry))
                 // The list measures the room, so that a new text size counts at once, and UIKit's view fills it.
@@ -183,7 +188,7 @@ struct PinnedFaces: View {
                 .accessibilityAction { open(entry) }
                 .accessibilityActions { MenuLines(menu(entry)) }
                 .accessibilityIdentifier("bots.pin." + entry.id)
-                // A face alone in its row gets the row's frame from the list, and the middle of that is empty.
+                // A face alone in its row gets the row's frame from the list. That one reaches under the closed Duo's buttons, so its middle isn't the face's.
                 .accessibilityActivationPoint(.center)
             }
         }
@@ -195,6 +200,20 @@ struct PinnedFaces: View {
         case .group(let room): RoomPreview(room: room, runtime: runtime, most: RoomPreview.most(in: windowGeometry.bounds.height, at: typeSize))
         case .bot(let bot): BotPreview(bot: bot, runtime: runtime, most: BotPreview.most(in: windowGeometry.bounds.height))
         }
+    }
+}
+
+/// One or two faces stand in the middle, each as wide as it is among three.
+private struct FacesInTheMiddle: Layout {
+    var columns: Int
+    private func room(_ row: CGFloat) -> ProposedViewSize { ProposedViewSize(width: max(0, CGFloat(columns) * (row + 8) / 3 - 8), height: nil) }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let row = proposal.replacingUnspecifiedDimensions().width
+        return CGSize(width: row, height: subviews[0].sizeThatFits(room(row)).height)
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: CGPoint(x: bounds.midX, y: bounds.minY), anchor: .top, proposal: room(bounds.width))
     }
 }
 

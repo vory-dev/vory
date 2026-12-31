@@ -79,7 +79,7 @@ final class BotHoldUITests: XCTestCase {
         pause(1.5)
         return face
     }
-    /// The same beside another one that's pinned first: a face alone in its row has the whole row as its frame, and XCTest's own press on it brings no menu.
+    /// The same beside another one that's pinned first: a face alone in its row has the whole row as its frame, whose middle isn't the face's everywhere.
     /// The other one stays until the app ends, which keeps no pins of the demo or of a gateway that's new at each start.
     private func pin(_ row: XCUIElement, _ bot: String, beside other: String) throws -> XCUIElement {
         _ = try pin(any("bots.row." + other), other)
