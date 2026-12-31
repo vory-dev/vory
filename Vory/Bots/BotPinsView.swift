@@ -95,7 +95,7 @@ struct PinsSheet: View {
                 if let words = Self.words(asked, count: now.count) { Text(words).foregroundStyle(.secondary).accessibilityIdentifier("pins.most") }
                 ForEach(now.pins, id: \.pin) { pin, place in
                     // Its own button behind the minus and the swipe, or the list would write "Delete" there. Nothing is deleted, so it has no role.
-                    row(pin, place).contextMenu { unpin(pin) }.swipeActions(allowsFullSwipe: false) { unpin(pin) }
+                    row(pin, place).heldMenu { unpin(pin) }.swipeActions(allowsFullSwipe: false) { unpin(pin) }
                 }
                 .onMove { BotPins.shared.move(gateway, from: $0, to: $1) }
                 .onDelete { for i in $0 { BotPins.shared.remove(now.pins[i].pin, gateway) } }

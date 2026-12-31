@@ -140,7 +140,7 @@ struct BotRowMenu: ViewModifier {
 
     func body(content: Content) -> some View {
         if on {
-            content.contextMenu {
+            content.heldMenu {
                 Button(role: .destructive, action: onDelete) { Label("Delete", systemImage: "trash") }
             } preview: { SessionPreview(session: session, owner: .bot(bot)).withAppModel() }
         } else {

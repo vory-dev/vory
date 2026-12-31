@@ -198,7 +198,7 @@ private struct CopyCellMenu: ViewModifier {
     var column: Int
     func body(content: Content) -> some View {
         if let table {
-            content.contextMenu {
+            content.heldMenu {
                 Button { UIPasteboard.general.string = MarkdownTable.plain(table.cell(row: row, column: column)) } label: { Label("Copy Cell", systemImage: "doc.on.doc") }
             }
         } else {

@@ -143,7 +143,7 @@ struct ProjectsView: View {
             if count > 0 { Text("\(count) \(count == 1 ? "chat" : "chats")").font(.caption).foregroundStyle(.secondary) }
         }
         .contentShape(Rectangle())
-        .contextMenu {
+        .heldMenu {
             Button { renaming = Asked(project: p, bot: bot, store: store); newName = p.name } label: { Label("Rename", systemImage: "pencil") }
             if active {
                 Button { run { try await store.setActive(nil, profile: bot) } } label: { Label("Clear active", systemImage: "star.slash") }

@@ -127,6 +127,12 @@ extension View {
         #endif
     }
 
+    /// A press-and-hold menu in the system's own colors. The app's accent would reach its symbols, and the red trash can too.
+    func heldMenu<Items: View>(@ViewBuilder _ items: () -> Items) -> some View { contextMenu { items().tint(nil) } }
+    func heldMenu<Items: View, Card: View>(@ViewBuilder _ items: () -> Items, @ViewBuilder preview card: () -> Card) -> some View {
+        contextMenu(menuItems: { items().tint(nil) }, preview: card)
+    }
+
     /// A row's actions: a swipe on the phone, a right-click menu on the Mac (whose settings
     /// forms do not swipe). A full swipe only shows the buttons, unless a page asks for more: the first
     /// one mostly takes something away.

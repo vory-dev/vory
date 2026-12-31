@@ -329,7 +329,7 @@ struct DashboardView: View {
         editableCard(item)
             // While Home is being edited the press is a drag, so the menu stands
             // aside; otherwise a long press races the drag and the menu won.
-            .contextMenu(menuItems: { if !editingHome { cardMenu(item) } })
+            .heldMenu { if !editingHome { cardMenu(item) } }
     }
 
     @ViewBuilder private var errorLine: some View {

@@ -134,7 +134,7 @@ struct KanbanView: View {
                     KanbanCardRow(task: task, worker: store.worker(for: task))
                 }
                 .tint(.primary)
-                .contextMenu { menu(for: task, store: store) }
+                .heldMenu { menu(for: task, store: store) }
                 .swipeActions(edge: .leading, allowsFullSwipe: false) {
                     if task.column != .done, task.column != .archived {
                         Button { ask = .done(task) } label: { Label("Done", systemImage: "checkmark") }.tint(.green)

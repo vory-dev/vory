@@ -1806,7 +1806,7 @@ private struct PillMenu: ViewModifier {
 
     func body(content: Content) -> some View {
         if on {
-            content.contextMenu {
+            content.heldMenu {
                 if renames { Button(action: onRename) { Label("Rename chat", systemImage: "pencil") } }
                 Button(action: onProfile) { Label("Bot info", systemImage: "person.text.rectangle") }
             }

@@ -97,7 +97,7 @@ struct FilesView: View {
                                         else if let s = e.size { Text(ByteCountFormatter.string(fromByteCount: Int64(s), countStyle: .file)).font(.caption).foregroundStyle(.secondary) }
                                     }
                                 }
-                                .contextMenu {
+                                .heldMenu {
                                     Button { Task { await open(e) } } label: { Label("Preview", systemImage: "eye") }
                                     #if os(macOS)
                                     Button { Task { await saveAs(e) } } label: { Label("Save As…", systemImage: "square.and.arrow.down") }

@@ -1885,7 +1885,7 @@ struct ChatListView: View {
                 // In Select mode a long press or a swipe does nothing: the row's menu and swipes are
                 // the list's, and opened while selecting they acted on the one row (a tester read the
                 // selection as not taking, #408).
-                .contextMenu {
+                .heldMenu {
                     if !selecting {
                     Button { open(route) } label: { Label("Open", systemImage: "bubble.left") }
                     if pinsKept {
@@ -1961,7 +1961,7 @@ struct ChatListView: View {
                     }
                     if aiSummaries, let events = roomLogs[room.roomId] { summarizer.refreshRoom(room, events: events) }
                 }
-                .contextMenu {
+                .heldMenu {
                     if !selecting {
                     Button { open(RoomRoute(room: room, initialText: nil)) } label: { Label("Open", systemImage: "bubble.left") }
                     Button { prefs.setArchived(room, !archived) } label: { Label(archived ? "Unarchive" : "Archive", systemImage: "archivebox") }
