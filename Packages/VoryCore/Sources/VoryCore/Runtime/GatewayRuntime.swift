@@ -192,6 +192,8 @@ public final class GatewayRuntime {
     public private(set) var chatsWaiting: [ChatSession] = []
     /// Their stored session ids, kept beside them: a row that looks for its own goes through no chats.
     public private(set) var needsAttention: Set<String> = []
+    /// The launch or a bot just picked asked for its things with no connection, or lost it on the way. The next one is asked.
+    private var owedCapabilities = false
     /// Not private so a test can put a chat in it without a gateway and route events to it.
     var registry = ChatRegistry<ChatSession>() {
         didSet { forgetClosedWaiting() }
@@ -280,7 +282,7 @@ public final class GatewayRuntime {
                 return answer
             },
             onReconnected: { [weak self] in await self?.didReconnect() },
-            onFirstConnected: { [weak self] in await self?.didConnectFirst() },
+            onFirstConnected: { [weak self] in Task { await self?.didConnectFirst() } },
             ticketed: connection.authMode.usesBearer,
             makePipe: { [transport] in transport.makeFramePipe($0, nil) })
         botChats.gateway = BotChats.Gateway(
@@ -546,10 +548,9 @@ public final class GatewayRuntime {
     private func didReconnect() async {
         noteConnectedForBotChats()
         await advertiseCapabilities()
-        // The bots, if the first load went out before the route was up (#305).
-        if profiles.isEmpty { lastError = nil; await loadProfiles() }
         reattachChats(all: true)
-        await probeCodeSkew()
+        // The bots too, if the first load went out before the route was up (#305).
+        if owedCapabilities || profiles.isEmpty { Task { await refreshCapabilities() } } else { await probeCodeSkew() }
     }
 
     /// The chats off screen being re-attached, one at a time; whether a trigger came meanwhile, and whether any of those
@@ -609,14 +610,23 @@ public final class GatewayRuntime {
         #endif
     }
 
-    /// The socket's first open: there is nothing to re-attach, except a chat opened before it
+    /// The socket's first open. The gateway hears first that this client answers its requests: on some an approval asked for
+    /// before that is taken back at once. There is nothing to re-attach, except a chat opened before it
     /// whose attach failed waiting for it (#422: a cold launch restores the chat that was open,
     /// and a gateway unreachable then, whose refused connects fail a waiting attach at once, or
     /// slower than the attach's 20 s wait, left it showing its cached rows with no live attach,
     /// every send refused, until it was closed and opened again).
     private func didConnectFirst() async {
         noteConnectedForBotChats()
-        for chat in registry.all { _ = attachIfFailed(chat) }
+        // Once the gateway has answered, or after 2 s: a chat doesn't wait for an answer that isn't coming. `cancel` ends the wait
+        // only, so the chats are attached then.
+        let attach = Task {
+            try? await Task.sleep(for: .seconds(2))
+            for chat in registry.all { _ = attachIfFailed(chat) }
+        }
+        await advertiseCapabilities()
+        attach.cancel()
+        if owedCapabilities { Task { await refreshCapabilities() } }
     }
 
     /// A connection is up: a chat whose attach failed is attached as it was opened, which clears
@@ -692,20 +702,29 @@ public final class GatewayRuntime {
         }
     }
 
+    /// What the app asks a connection for, for the bot in use. That this client answers requests goes with each connection
+    /// (`didConnectFirst`, `didReconnect`), not from here.
     public func refreshCapabilities() async {
         guard socketEnabled else { await registerWithoutSocket(); return }
+        owedCapabilities = false
+        let bot = selectedProfile
         do {
             try await socket.waitUntilReady()
-            await advertiseCapabilities()
-            // Ahead of the rest, so the folder is mostly known when something is sent: `noteSend` and `noteAnswer` need it. Asked
-            // without a bot's name: a newer gateway hands the call to the bot it names, which answers with its own folder.
-            let own = ownHome == nil ? (try? await socket.call("config.get", params: ["key": "profile"])["home"]?.stringValue) : nil
-            register(orElse: own)
+            // The bots, if the launch's load went out before the gateway answered.
+            if profiles.isEmpty { lastError = nil; await loadProfiles() }
+            // Another bot by now: its own load is on its way.
+            guard bot == selectedProfile else { return }
             if let caps: GroupsCapabilities = try? (await socket.call("groups.capabilities", params: profileParams())).decode() {
                 hasBotMode = caps.driver ?? false || !(caps.methods ?? []).isEmpty
             } else {
                 hasBotMode = false
             }
+            // Ahead of the boards, so the folder is mostly known when something is sent: `noteSend` and `noteAnswer` need it. Asked
+            // without a bot's name: a newer gateway hands the call to the bot it names, which answers with its own folder. Asked each
+            // time, known or not, since a connection lost by now shows here. The next one makes up for it.
+            do { try await register(orElse: socket.call("config.get", params: ["key": "profile"])["home"]?.stringValue) }
+            catch SocketError.notConnected { owedCapabilities = !httpCountsAsOnline }
+            catch { register() }
             // Not waited for: what follows doesn't need them, and a read already running would hold it up.
             projects.requestRefresh()
             await kanban.probe()
@@ -713,7 +732,7 @@ public final class GatewayRuntime {
         } catch {
             log.warning("capabilities: \(error.localizedDescription, privacy: .public)")
             // The watch's socket is often not allowed to open: register its pushes over HTTP.
-            if httpCountsAsOnline { await registerWithoutSocket() }
+            if httpCountsAsOnline { await registerWithoutSocket() } else if bot == selectedProfile { owedCapabilities = true }
         }
     }
 
