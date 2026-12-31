@@ -15,7 +15,7 @@ struct BotsSplit<Rows: View>: View {
     /// The columns as the scene left for the background, until it's back.
     @State private var held: ChatsSplitPage.HeldColumns?
     /// Until when the split view's first answer to its columns is still to come: a moment after it was made.
-    @State private var firstAnswerDue: ContinuousClock.Instant? = ContinuousClock.now + .seconds(3)
+    @State private var firstAnswerDue: ContinuousClock.Instant?
     @State private var leading: CGFloat = 0
 
     var body: some View {
@@ -27,6 +27,7 @@ struct BotsSplit<Rows: View>: View {
                 .modifier(TabChatPushes(tab: .bots, path: $path))
         }
         .modifier(ChatsSplitStyle(overlays: !wide))
+        .modifier(OnceAsColumnsComeUp { firstAnswerDue = ContinuousClock.now + ChatsSplitPage.answerTime })
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: { leading = $0 }
         .onChange(of: scenePhase) { _, phase in
             (columns, held) = ChatsSplitPage.columnsOnPhase(phase, split: true, overlays: !wide, pathEmpty: path.isEmpty, columns: columns, held: held)
@@ -45,9 +46,15 @@ struct BotsSplit<Rows: View>: View {
 
     /// The columns, with what the split view writes itself. Its closures capture bindings and never `self`, as in `ChatDetailStack`.
     private var shown: Binding<NavigationSplitViewVisibility> {
-        let columns = $columns, path = $path, held = $held, firstAnswerDue = $firstAnswerDue, overlays = !wide
+        let columns = $columns, path = $path, held = $held, firstAnswerDue = $firstAnswerDue, overlays = !wide, model = self.model
         return Binding(get: { columns.wrappedValue }, set: { new in
             guard ChatsSplitPage.takesSplitWrite(held: held.wrappedValue) else { return }
+            if new == .detailOnly, let due = firstAnswerDue.wrappedValue,
+               ChatsSplitPage.firstHideYields(timeLeft: ContinuousClock.now.duration(to: due), overlays: overlays, pathEmpty: path.wrappedValue.isEmpty) {
+                let other: NavigationSplitViewVisibility = columns.wrappedValue == .all ? .doubleColumn : .all
+                Task { @MainActor in if held.wrappedValue == nil, model.chatsListOverlays, path.wrappedValue.isEmpty { ChatsSplitPage.still { columns.wrappedValue = other } } }
+                return
+            }
             columns.wrappedValue = new
             guard let due = firstAnswerDue.wrappedValue, new != .detailOnly else { return }
             firstAnswerDue.wrappedValue = nil

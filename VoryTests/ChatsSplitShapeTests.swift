@@ -54,6 +54,15 @@ import Testing
         #expect(!Page.firstAnswerYields(.detailOnly, inTime: true, overlays: true, pathEmpty: false))
     }
 
+    /// As it's made, a split view may put the list away by itself (#1145). Over a page with nothing open the list comes back, in the first second.
+    @Test func theSplitsFirstHideGivesWayToAPageWithNothingOpen() {
+        #expect(Page.firstHideYields(timeLeft: .seconds(2.5), overlays: true, pathEmpty: true))     // half a second after it was made
+        #expect(!Page.firstHideYields(timeLeft: .seconds(2), overlays: true, pathEmpty: true))      // the second is over
+        #expect(!Page.firstHideYields(timeLeft: .seconds(1.5), overlays: true, pathEmpty: true))    // a second later it's the person's
+        #expect(!Page.firstHideYields(timeLeft: .seconds(2.5), overlays: true, pathEmpty: false))    // a chat is open: it keeps the window
+        #expect(!Page.firstHideYields(timeLeft: .seconds(2.5), overlays: false, pathEmpty: true))    // beside the chat, on its side or an iPad
+    }
+
     @Test func besideTheChatChoosingMovesNothing() {
         for columns in [NavigationSplitViewVisibility.doubleColumn, .detailOnly, .all] {
             let held = H(columns: .all)

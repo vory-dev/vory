@@ -208,6 +208,31 @@ final class DuoBotsColumnsUITests: XCTestCase {
         say("EMPTY UPRIGHT DONE | row \(f(row))")
     }
 
+    /// Once the app has been started on Bots upright, the split view puts the list away by itself at each later first visit (#1145). By a tap from
+    /// Home and with no page open, the list is there all the same.
+    func testUprightBotsFromHomeHasItsList() throws {
+        let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"].flatMap { $0.isEmpty ? nil : $0 }
+        app = bundle.map { XCUIApplication(bundleIdentifier: $0) } ?? XCUIApplication()
+        defer { app.terminate() }
+        let start = ["-vory-demo", "-companionPromptShown", "YES", "-restore.openChat", "none", "-colorSchemePreference", look, "-launchTab"]
+        for n in 1...3 {
+            app.launchArguments = start + ["bots"]
+            app.launch()
+            guard wait(40, until: { listShows }) else { throw nothing("from-home: no list on Bots to begin with, start \(n)") }
+            guard pose == .upright else { throw nothing("from-home: needs the Duo open-upright") }
+            pause(2)
+            app.launchArguments = start + ["dashboard"]
+            app.launch()
+            guard any("home.heading").waitForExistence(timeout: 40) else { throw nothing("from-home: Home didn't come up, start \(n)") }
+            pause(2)
+            try bots("from-home").tap()
+            guard noChat.waitForExistence(timeout: 10) else { throw nothing("from-home: no empty page on Bots, start \(n)") }
+            pause(4)
+            XCTAssertTrue(listShows, "Bots came without its list from Home, start \(n)")
+        }
+        say("FROM HOME DONE")
+    }
+
     /// At the largest text size the rows still stand in the middle of their column, below the field, and none reaches past it.
     func testTheRowsKeepTheirPlaceAtTheLargestTextSize() throws {
         try openTheTab("largest", .side, extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])

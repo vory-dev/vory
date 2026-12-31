@@ -36,7 +36,7 @@ struct ChatsSplitPage: View {
     @State private var columnsBeforeBackground: HeldColumns?
     private var columnsBinding: Binding<NavigationSplitViewVisibility> {
         Binding(get: { columns }, set: { new in
-            guard Self.takesSplitWrite(held: columnsBeforeBackground) else { return }
+            guard Self.takesSplitWrite(held: columnsBeforeBackground), !firstHideGivesWay(new) else { return }
             columns = new
             takeFirstAnswer(new)
         })
@@ -115,6 +115,19 @@ struct ChatsSplitPage: View {
         Task { @MainActor in overlayFollowsPath() }
     }
 
+    /// As it's made, the split view may put the list away by itself. With nothing open that isn't taken in the first second, and the list is asked
+    /// for on the next turn, by the value the columns don't have: the same one again wouldn't reach the split view. Its "all" comes back and ends
+    /// the wait, and gives way to a chat opened meanwhile. From then on it's the person who puts the list away.
+    private func firstHideGivesWay(_ answer: NavigationSplitViewVisibility) -> Bool {
+        guard answer == .detailOnly, let due = firstAnswerDue,
+              Self.firstHideYields(timeLeft: ContinuousClock.now.duration(to: due), overlays: listOverlays, pathEmpty: model.chatPath.isEmpty) else { return false }
+        let other: NavigationSplitViewVisibility = columns == .all ? .doubleColumn : .all
+        Task { @MainActor in
+            if columnsBeforeBackground == nil, listOverlays, model.chatPath.isEmpty { Self.still { columns = other } }
+        }
+        return true
+    }
+
     private func overlayFollowsPath() {
         take(Self.columnsOnOpen(overlays: listOverlays, pathEmpty: model.chatPath.isEmpty, columns: columns, held: columnsBeforeBackground))
     }
@@ -141,11 +154,11 @@ struct ChatsSplitPage: View {
                 ChatDetailStack(path: chatPath("split-detail")) { NoChatPlaceholder(listOver: listOverlays && columns != .detailOnly) }
             }
             .modifier(ChatsSplitStyle(overlays: listOverlays))
+            .modifier(OnceAsColumnsComeUp { firstAnswerDue = ContinuousClock.now + Self.answerTime })
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: { leading = $0 }
             .onAppear {
                 guard !splitMade else { return }
                 splitMade = true
-                firstAnswerDue = ContinuousClock.now.advanced(by: .seconds(3))
             }
             #if DEBUG
             .onAppear { ChatPathProbe.shared.note("split appear") }
@@ -236,6 +249,23 @@ extension ChatsSplitPage {
         inTime && answer != .detailOnly && columnsFor(overlays: overlays, pathEmpty: pathEmpty) == .detailOnly
     }
 
+    /// How long the split view's first answer is waited for, and how much of that a hide still counts as its own.
+    nonisolated static let answerTime = Duration.seconds(3), hideTime = Duration.seconds(1)
+
+    /// As it's made, the split view may put the list away by itself ("detail only"), and it stayed away. Over a page with nothing open nobody
+    /// asked for that, so the list comes back. That hide comes within a tenth of a second, so its time is shorter than the one for the "all"
+    /// (`firstAnswerYields`): a list hidden later, say behind a Back from an open chat, is the person's.
+    nonisolated static func firstHideYields(timeLeft: Duration, overlays: Bool, pathEmpty: Bool) -> Bool {
+        timeLeft > answerTime - hideTime && overlays && pathEmpty
+    }
+
+    /// A change of the columns without the list's slide.
+    @MainActor static func still(_ change: () -> Void) {
+        var still = Transaction()
+        still.disablesAnimations = true
+        withTransaction(still, change)
+    }
+
     /// The split view's own writes are taken only while nothing is held.
     nonisolated static func takesSplitWrite(held: HeldColumns?) -> Bool { held == nil }
 
@@ -244,6 +274,14 @@ extension ChatsSplitPage {
         v == .detailOnly ? "detailOnly" : v == .doubleColumn ? "doubleColumn" : v == .all ? "all" : "automatic"
     }
     #endif
+}
+
+/// Once as the two columns come up. Not again as a turn makes the split view anew, so a list hidden after a turn stays hidden, nor as the tab comes back.
+struct OnceAsColumnsComeUp: ViewModifier {
+    let run: () -> Void
+    @State private var made = false
+
+    func body(content: Content) -> some View { content.onAppear { if !made { made = true; run() } } }
 }
 
 /// The list over the chat (the open Duo upright), or beside it.

@@ -333,6 +333,32 @@ final class DuoChatsSplitUITests: XCTestCase {
         print("DUO_SPLIT LINK DONE upright-\(look)")
     }
 
+    // MARK: - 3a. Chats From Bots, No Chat Open (Upright)
+
+    /// As it's made, the split view may put the list away by itself (#1145). With no chat open the list is there all the same.
+    func testUprightChatsFromBotsHasItsList() throws {
+        let look = ProcessInfo.processInfo.environment["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"
+        let packing = NSPredicate(format: "label CONTAINS[c] 'Packing list'")
+        defer { app.terminate() }
+        for n in 1...3 {
+            launchDemo(look: look, probes: false, tab: "bots")
+            guard let chats = app.appTab("chats", title: "Chats", timeout: 30) else { throw XCTSkip("NOT TESTED: no Chats tab in reach, start \(n)") }
+            let win = app.windows.firstMatch.frame
+            guard win.width >= 600, win.width < 700, win.height > win.width else {
+                throw XCTSkip("NOT TESTED: requires the open Duo upright (got \(Int(win.width))x\(Int(win.height)))")
+            }
+            pause(2.0)
+            chats.tap()
+            guard byID("chats.noChat").waitForExistence(timeout: 10) else { throw XCTSkip("NOT TESTED: no empty page in Chats, start \(n)") }
+            pause(4.0)
+            guard anyRowHittable(packing) else {
+                XCTFail("upright-\(look): Chats came without its list from Bots, start \(n)")
+                return
+            }
+        }
+        print("DUO_SPLIT FROM BOTS DONE upright-\(look)")
+    }
+
     // MARK: - 3b. A Link From an Open Home Chat Into Upright Chats
 
     /// Open Duo upright with a chat already open on Home, then a link opens a chat in Chats' detail column: asserts one
