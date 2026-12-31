@@ -456,10 +456,10 @@ struct ChatListView: View {
                 // Siri's and a Shortcut's go to the selected bot, whatever the list shows.
                 if let ask = model.takeNewChat(gatewayUp: asked.gatewayUp) { openFreshChat(with: ask.profile ?? runtime?.selectedProfile) }
             }
-            .alert("Delete group chat?", isPresented: Binding(get: { pendingRoomDelete != nil }, set: { if !$0 { pendingRoomDelete = nil } })) {
+            .alert("Delete group chat?", isPresented: Binding(get: { pendingRoomDelete != nil }, set: { if !$0 { pendingRoomDelete = nil } }), presenting: pendingRoomDelete) { _ in
                 Button("Delete", role: .destructive) { if let r = pendingRoomDelete, roomsAreTheirs { Task { await deleteRoom(r) } } }
                 Button("Cancel", role: .cancel) {}
-            } message: { Text("This disbands the group on the gateway. Its messages stay in the gateway's log.") }
+            } message: { room in Text("This deletes “\(room.name)” on the gateway. Its messages stay in the gateway's log.") }
             .alert(asked?.deleteQuestion ?? "", isPresented: $pendingDeleteMany) {
                 Button("Delete", role: .destructive) { deleteSelected() }
                 Button("Cancel", role: .cancel) {}

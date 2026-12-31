@@ -267,7 +267,7 @@ struct BotsList<Notices: View>: View {
         .alert("Delete group chat?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { room in
             Button("Delete", role: .destructive) { Task { await delete(room) } }
             Button("Cancel", role: .cancel) {}
-        } message: { _ in Text("This disbands the group on the gateway. Its messages stay in the gateway's log.") }
+        } message: { room in Text("This deletes “\(room.name)” on the gateway. Its messages stay in the gateway's log.") }
         .modifier(ActionFailureAlert(failure: $failure))
     }
 

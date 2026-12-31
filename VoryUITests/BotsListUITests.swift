@@ -656,6 +656,10 @@ final class BotsListUITests: XCTestCase {
             delete.tap()
             let question = app.alerts["Delete group chat?"].firstMatch
             XCTAssertTrue(question.waitForExistence(timeout: 8), "Delete doesn't ask first")
+            let words = question.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " | ")
+            say("GROUP question | \(words)")
+            if answer == "Cancel" { still("group-question") }
+            XCTAssertTrue(words.contains("Shelf plans"), "the question doesn't say which group: \(words)")
             question.buttons[answer].firstMatch.tap()
             pause(1)
             if answer == "Cancel" { XCTAssertTrue(plans.waitForExistence(timeout: 5), "Cancel deletes the group") }
@@ -670,6 +674,44 @@ final class BotsListUITests: XCTestCase {
         still("group-gone")
         XCTAssertFalse(plans.exists, "a deleted group came back with the next list")
         say("GROUP DONE")
+    }
+
+    /// The Chats list asks with the same words. It leaves its group at the mock.
+    func testChatsAsksWithTheGroupsNameToo() throws {
+        let name = "Seed swap"
+        try makeGroup(name, events: 3)
+        try openTheTab("chats-group", mock: true)
+        defer { app.terminate() }
+        guard let chats = app.appTab("chats", title: "Chats") else { throw XCTSkip("NOT TESTED: chats-group: no Chats tab") }
+        chats.tap()
+        let row = app.chatListRows(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+        // The list has groups only with its "Group chats" filter on.
+        if !row.waitForExistence(timeout: 4) {
+            guard let view = app.chatsFilterButton(timeout: 20) else { throw XCTSkip("NOT TESTED: chats-group: no filters in Chats") }
+            view.tap()
+            let filters = app.buttons.matching(NSPredicate(format: "identifier != 'chats.view' AND (identifier == 'chats.filters' OR label BEGINSWITH 'Filter')")).firstMatch
+            for next in [filters, any("Group chats")] {
+                guard next.waitForExistence(timeout: 10) else { still("chats-filter"); throw XCTSkip("NOT TESTED: chats-group: no \(next)") }
+                pause(1)
+                next.tap()
+            }
+            pause(1)
+        }
+        guard row.waitForExistence(timeout: 15), row.isHittable else { still("chats-list"); throw XCTSkip("NOT TESTED: chats-group: no row of the group") }
+        row.press(forDuration: 1.2)
+        let delete = app.buttons["Delete"].firstMatch
+        guard delete.waitForExistence(timeout: 8) else { throw XCTSkip("NOT TESTED: chats-group: no Delete in the group's menu") }
+        delete.tap()
+        let question = app.alerts["Delete group chat?"].firstMatch
+        XCTAssertTrue(question.waitForExistence(timeout: 8), "Delete in Chats doesn't ask first")
+        let words = question.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " | ")
+        say("CHATS question | \(words)")
+        still("chats-question")
+        XCTAssertTrue(words.contains(name), "the question in Chats doesn't say which group: \(words)")
+        question.buttons["Cancel"].firstMatch.tap()
+        pause(1)
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "Cancel in Chats deletes the group")
+        say("CHATS DONE")
     }
 
     /// The rows' ids from top to bottom, as far as they're in view.
