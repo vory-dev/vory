@@ -76,6 +76,13 @@ import Testing
             let due = sleepers.map { $0.until.timeIntervalSince(start) }
             try #require(isIn(), "NOT TESTED: nothing wakes at \(seconds) s; due at \(due) s", sourceLocation: sourceLocation)
         }
+
+        /// Whether something sleeps until then, in seconds after the start. It has up to 2 s to come in.
+        func isSleptOn(until seconds: Double) async -> Bool {
+            func isIn() -> Bool { sleepers.contains { abs($0.until.timeIntervalSince(start) - seconds) < 0.001 } }
+            for _ in 0..<200 where !isIn() { try? await Task.sleep(for: .milliseconds(10)) }
+            return isIn()
+        }
     }
 
     /// When each session.resume was asked (in the clock's seconds), and how many were out at once.

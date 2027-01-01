@@ -85,7 +85,7 @@ struct FileCard: View {
         .accessibilityLabel("File \(ref.name), \(line)")
         .accessibilityHint("Opens it")
         .accessibilityIdentifier("file.card")
-        .contextMenu {
+        .heldMenu {
             if let local {
                 ShareLink(item: local, preview: SharePreview(ref.name)) { Label("Share", systemImage: "square.and.arrow.up") }
                 #if os(iOS)

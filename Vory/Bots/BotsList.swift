@@ -153,7 +153,7 @@ enum BotsPage { case bot(ProfileInfo), chat(ChatRoute, ProfileInfo), group(Room)
 
 /// The Bots tab on the iPhone and the iPad: bots and group chats in one list, newest first, each once (#725). `BotsView` keeps the page around
 /// it, and the Mac's grid.
-struct BotsList<Notices: View, BotMenu: View>: View {
+struct BotsList<Notices: View>: View {
     var runtime: GatewayRuntime
     var search: String
     /// The tab's first page is what the person sees.
@@ -170,7 +170,7 @@ struct BotsList<Notices: View, BotMenu: View>: View {
     @Binding var pinsAsked: PinsAsked?
     /// What went wrong and what's on its way, above the first entry.
     @ViewBuilder var notices: Notices
-    @ViewBuilder var botMenu: (ProfileInfo) -> BotMenu
+    var botMenu: (ProfileInfo) -> [MenuLine]
 
     @Environment(AppModel.self) private var model
     @Environment(\.wideLayout) private var wide
@@ -199,7 +199,7 @@ struct BotsList<Notices: View, BotMenu: View>: View {
     private var entries: [BotsEntry] {
         BotsEntry.newestFirst(BotsEntry.all(on: runtime, archived: prefs.archivedRooms)) { $0.time(on: runtime) }
     }
-    /// A face is a menu button, and on early versions of iOS 26 a tap on one may open nothing. There the pinned ones are rows, as at the largest text sizes.
+    /// On early versions of iOS 26 the pinned ones are rows, as at the largest text sizes: whether the faces' own menus work there isn't known.
     private static var pinsAreRows: Bool { if #available(iOS 26.5, *) { false } else { true } }
 
     var body: some View {
@@ -267,18 +267,18 @@ struct BotsList<Notices: View, BotMenu: View>: View {
         .alert("Delete group chat?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { room in
             Button("Delete", role: .destructive) { Task { await delete(room) } }
             Button("Cancel", role: .cancel) {}
-        } message: { _ in Text("This disbands the group on the gateway. Its messages stay in the gateway's log.") }
+        } message: { room in Text("This deletes “\(room.name)” on the gateway. Its messages stay in the gateway's log.") }
         .modifier(ActionFailureAlert(failure: $failure))
     }
 
     private func row(_ entry: BotsEntry, isPinned: Bool) -> some View {
         Button { open(entry) } label: { BotsRow(entry: entry, runtime: runtime, state: state(entry), opening: isOpening(entry), isPinned: isPinned) }
             .buttonStyle(.plain)
-            .accessibilityActions { menu(entry) }
+            .accessibilityActions { MenuLines(menu(entry)) }
             .accessibilityIdentifier(entry.rowID)
             .accessibilityAddTraits(entry.id == chosen ? .isSelected : [])
-            .modifier(BotsRowMenu(entry: entry, runtime: runtime) { menu(entry) })
-            .swipeActions(edge: .leading, allowsFullSwipe: false) { pinButtons(entry, on: runtime, asked: $pinsAsked, inMenu: false).tint(.yellow) }
+            .modifier(BotsRowMenu(entry: entry, runtime: runtime) { MenuLines(menu(entry)) })
+            .swipeActions(edge: .leading, allowsFullSwipe: false) { pinLines(entry, on: runtime, asked: $pinsAsked, inMenu: false)[0].button.tint(.yellow) }
             // Only for a row in view, and only when something happened in the group since.
             .task(id: LogRead(inFront: inFront, connected: runtime.socketState.isOpen, latest: entry.latestSeq)) {
                 if inFront, runtime.socketState.isOpen, case .group(let room) = entry { await kept.readLast(of: room) { try await runtime.log(of: room, since: $0, limit: $1) } }
@@ -321,15 +321,18 @@ struct BotsList<Notices: View, BotMenu: View>: View {
         }
     }
 
-    @ViewBuilder func menu(_ entry: BotsEntry) -> some View {
+    func menu(_ entry: BotsEntry) -> [MenuLine] {
         switch entry {
         case .bot(let bot): botMenu(bot)
         case .group(let room):
-            Button { open(entry) } label: { Label("Open", systemImage: "bubble.left") }
-            pinButtons(entry, on: runtime, asked: $pinsAsked)
-            Button { prefs.setArchived(room, true) } label: { Label("Archive", systemImage: "archivebox") }
-            Divider()
-            Button(role: .destructive) { deleting = room } label: { Label("Delete", systemImage: "trash") }
+            MenuLine.group(pins: pinLines(entry, on: runtime, asked: $pinsAsked)) {
+                switch $0 {
+                case .open: open(entry)
+                case .archive: prefs.setArchived(room, true)
+                case .delete: deleting = room
+                case .chat, .page, .use, .pin, .unpin, .editPins, .edit, .rename, .settings: break
+                }
+            }
         }
     }
 
@@ -406,18 +409,33 @@ struct BotsTip: Tip {
     }
 }
 
-/// Press and hold: a group shows its last messages with it, a bot has Apple's own lift.
+/// Press and hold: the last messages come up with the menu, a group's or those of the bot's Bot Chat.
 struct BotsRowMenu<Items: View>: ViewModifier {
     var entry: BotsEntry
     var runtime: GatewayRuntime
     @ViewBuilder var items: () -> Items
+    @Environment(\.windowGeometry) private var windowGeometry
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     func body(content: Content) -> some View {
         if case .group(let room) = entry {
-            content.contextMenu { items() } preview: { RoomPreview(room: room, runtime: runtime).withAppModel() }
-        } else {
-            content.contextMenu { items() }
+            content.contextMenu { items() } preview: { RoomPreview(room: room, runtime: runtime, most: RoomPreview.most(in: windowGeometry.bounds.height, at: typeSize)).withAppModel() }
+        } else if case .bot(let bot) = entry {
+            content.contextMenu { items() } preview: { BotPreview(bot: bot, runtime: runtime, most: BotPreview.most(in: windowGeometry.bounds.height)).withAppModel() }
         }
+    }
+}
+
+/// A chat's card, under the bot's name. Where the row has no words the gateway isn't asked for any.
+struct BotPreview: View {
+    var bot: ProfileInfo, runtime: GatewayRuntime, most = 3
+    /// How many messages have room over the longest menu, which has nine items (`botActions`): at the usual text size three need 694 points, a card of 214,
+    /// a menu of 440 and 40 around them. In a lower window there are two.
+    static func most(in height: CGFloat) -> Int { height < 720 ? 2 : 3 }
+    var body: some View {
+        let kept = runtime.botsKept, words = kept.lastWords(of: bot.name), chat = words == nil ? nil : runtime.botChats.lastSaid[bot.name]?.chat
+        SessionPreview(session: StoredSession(id: chat ?? "", title: bot.label, preview: words ?? "No messages to show", lastActive: kept.lastActive(of: bot.name)?.timeIntervalSince1970),
+                       runtime: chat == nil ? nil : runtime, owner: .bot(bot.name), newest: words ?? "", most: most)
     }
 }
 

@@ -97,6 +97,20 @@ enum ChatNavigation {
         !(settling && old > 0 && new == 0)
     }
 
+    /// Whether `route`'s page stands over another one beside the Bots tab's list. With two on the path by the first of them, not by how many there
+    /// are: a page brings its Back along when the one over it goes, so it's told while that one still covers it. Compared in both forms, as in `count`.
+    static func isOver(_ route: some Hashable, in path: NavigationPath) -> Bool {
+        func ends(_ path: NavigationPath) -> Bool {
+            var rest = path
+            rest.removeLast()
+            return pushed(rest, route) == path || (route as? any Hashable & Codable).map { linked(rest, $0) == path } ?? false
+        }
+        guard path.count == 2 else { return path.count > 1 }
+        var first = path
+        first.removeLast()
+        return !ends(first) || ends(path)
+    }
+
     /// Whether a detail stack settles when it's made (#831, #834): on iOS every stack settles, also one made empty;
     /// on the Mac only one made with a chat open.
     static func settlesAtMount(pathCount: Int) -> Bool {
@@ -192,7 +206,8 @@ struct ChatDetailStack<Placeholder: View>: View {
         NavigationStack(path: settledPath) {
             placeholder()
                 .navigationDestination(for: ChatRoute.self) { route in
-                    ConversationView(route: route, inChats: inChats, inDetailColumn: true, overAPage: !inChats && path.count > 1).id(route).navigationBarBackButtonHidden(inChats || path.count < 2)
+                    let isOver = !inChats && ChatNavigation.isOver(route, in: path)
+                    ConversationView(route: route, inChats: inChats, inDetailColumn: true, overAPage: isOver).id(route).navigationBarBackButtonHidden(!isOver)
                         .onAppear { settling.wrappedValue = false }
                         #if DEBUG
                         .onAppear { ChatPathProbe.shared.note("shown split \(route.title ?? "-")") }
@@ -205,7 +220,7 @@ struct ChatDetailStack<Placeholder: View>: View {
                 .navigationDestination(for: BotsView.BotRoute.self) { r in besideBots(r, BotDetailView(profile: r.bot, runtime: r.gateway.runtime).pushedPage()) }
                 .navigationDestination(for: BotsView.BotSettingsRoute.self) { r in besideBots(r, ProfileCardView(profileName: r.profile, runtime: r.gateway.runtime).untitledPage()) }
                 .navigationDestination(for: Room.self) { besideBots($0, RoomView(room: $0, inDetailColumn: true, onBots: true).pushedPage()) }
-                .navigationDestination(for: DuoState.ComposedChatRoute.self) { besideBots($0, ConversationView(route: $0.route, inDetailColumn: true, overAPage: path.count > 1).leaves(withBot: $0.route.profile)) }
+                .navigationDestination(for: DuoState.ComposedChatRoute.self) { besideBots($0, ConversationView(route: $0.route, inDetailColumn: true, overAPage: ChatNavigation.isOver($0, in: path)).leaves(withBot: $0.route.profile)) }
                 .navigationDestination(for: DuoState.ComposedRoomRoute.self) { besideBots($0, RoomView(room: $0.route.room, initialText: $0.route.initialText, inDetailColumn: true, onBots: true)) }
         }
         .id(made)
@@ -213,7 +228,7 @@ struct ChatDetailStack<Placeholder: View>: View {
 
     /// A page beside the Bots tab's list: anew for each route, without a Back where it's the only one, and shown, it ends the settling.
     @ViewBuilder private func besideBots(_ route: some Hashable, _ page: some View) -> some View {
-        if inChats { page } else { page.id(route).navigationBarBackButtonHidden(path.count < 2).onAppear { settling = false } }
+        if inChats { page } else { page.id(route).navigationBarBackButtonHidden(!ChatNavigation.isOver(route, in: path)).onAppear { settling = false } }
     }
 }
 

@@ -174,12 +174,26 @@ public final class GatewayRuntime {
         }
     }
     public var hasBotMode = false
+    /// The folder the Companion and its files are in, whichever bot is in use: the gateway's own, or the one its Companion was
+    /// put into by hand. Learned once the gateway has said which bot it runs as. A bot's own folder is `botHome`.
     public var profileHome: String?
+    /// The folder of the bot the gateway runs as, by its own word. Nil as long as it hasn't said, or its list of bots isn't there.
+    public private(set) var ownHome: String?
+    /// Whether the Companion hears of this bot's chats. On Hermes's session authority those are only the ones of the bot the
+    /// gateway runs as. `ifUnknown`: the answer as long as nobody knows which one that is.
+    public func companionHears(_ bot: String, ifUnknown: Bool = false) -> Bool { !sessionAuthority || ownHome.map { own in bot == profiles.first { $0.path == own }?.name } ?? ifUnknown }
+    /// The folder of the bot in use, or the gateway's while its list doesn't say.
+    public var botHome: String? {
+        let own = profiles.first { $0.name == selectedProfile }?.path
+        return own?.isEmpty == false ? own : profileHome
+    }
     public var lastError: String?
     /// The open chats that have a card waiting for the user, in the order they began to wait.
     public private(set) var chatsWaiting: [ChatSession] = []
     /// Their stored session ids, kept beside them: a row that looks for its own goes through no chats.
     public private(set) var needsAttention: Set<String> = []
+    /// The launch or a bot just picked asked for its things with no connection, or lost it on the way. The next one is asked.
+    private var owedCapabilities = false
     /// Not private so a test can put a chat in it without a gateway and route events to it.
     var registry = ChatRegistry<ChatSession>() {
         didSet { forgetClosedWaiting() }
@@ -268,7 +282,7 @@ public final class GatewayRuntime {
                 return answer
             },
             onReconnected: { [weak self] in await self?.didReconnect() },
-            onFirstConnected: { [weak self] in await self?.didConnectFirst() },
+            onFirstConnected: { [weak self] in Task { await self?.didConnectFirst() } },
             ticketed: connection.authMode.usesBearer,
             makePipe: { [transport] in transport.makeFramePipe($0, nil) })
         botChats.gateway = BotChats.Gateway(
@@ -401,7 +415,7 @@ public final class GatewayRuntime {
     /// answering (`AddressChooser`: the one that worked last first, briefly, then the first good
     /// answer; no credentials sent). No good answer keeps the address in use, as one address
     /// always does.
-    private func chooseAddress() async -> GatewayURL {
+    @discardableResult public func chooseAddress() async -> GatewayURL {
         let addresses = connection.addresses
         guard addresses.count > 1 else { return address }
         let probe = addressProbe ?? statusProbe()
@@ -534,10 +548,9 @@ public final class GatewayRuntime {
     private func didReconnect() async {
         noteConnectedForBotChats()
         await advertiseCapabilities()
-        // The bots, if the first load went out before the route was up (#305).
-        if profiles.isEmpty { lastError = nil; await loadProfiles() }
         reattachChats(all: true)
-        await probeCodeSkew()
+        // The bots too, if the first load went out before the route was up (#305).
+        if owedCapabilities || profiles.isEmpty { Task { await refreshCapabilities() } } else { await probeCodeSkew() }
     }
 
     /// The chats off screen being re-attached, one at a time; whether a trigger came meanwhile, and whether any of those
@@ -597,14 +610,23 @@ public final class GatewayRuntime {
         #endif
     }
 
-    /// The socket's first open: there is nothing to re-attach, except a chat opened before it
+    /// The socket's first open. The gateway hears first that this client answers its requests: on some an approval asked for
+    /// before that is taken back at once. There is nothing to re-attach, except a chat opened before it
     /// whose attach failed waiting for it (#422: a cold launch restores the chat that was open,
     /// and a gateway unreachable then, whose refused connects fail a waiting attach at once, or
     /// slower than the attach's 20 s wait, left it showing its cached rows with no live attach,
     /// every send refused, until it was closed and opened again).
     private func didConnectFirst() async {
         noteConnectedForBotChats()
-        for chat in registry.all { _ = attachIfFailed(chat) }
+        // Once the gateway has answered, or after 2 s: a chat doesn't wait for an answer that isn't coming. `cancel` ends the wait
+        // only, so the chats are attached then.
+        let attach = Task {
+            try? await Task.sleep(for: .seconds(2))
+            for chat in registry.all { _ = attachIfFailed(chat) }
+        }
+        await advertiseCapabilities()
+        attach.cancel()
+        if owedCapabilities { Task { await refreshCapabilities() } }
     }
 
     /// A connection is up: a chat whose attach failed is attached as it was opened, which clears
@@ -680,38 +702,86 @@ public final class GatewayRuntime {
         }
     }
 
+    /// What the app asks a connection for, for the bot in use. That this client answers requests goes with each connection
+    /// (`didConnectFirst`, `didReconnect`), not from here.
     public func refreshCapabilities() async {
         guard socketEnabled else { await registerWithoutSocket(); return }
+        owedCapabilities = false
+        let bot = selectedProfile
         do {
             try await socket.waitUntilReady()
-            await advertiseCapabilities()
+            // The bots, if the launch's load went out before the gateway answered.
+            if profiles.isEmpty { lastError = nil; await loadProfiles() }
+            // Another bot by now: its own load is on its way.
+            guard bot == selectedProfile else { return }
             if let caps: GroupsCapabilities = try? (await socket.call("groups.capabilities", params: profileParams())).decode() {
                 hasBotMode = caps.driver ?? false || !(caps.methods ?? []).isEmpty
             } else {
                 hasBotMode = false
             }
-            if let cfg = try? await socket.call("config.get", params: profileParams(["key": "profile"])) {
-                profileHome = cfg["home"]?.stringValue
-            }
+            // Ahead of the boards, so the folder is mostly known when something is sent: `noteSend` and `noteAnswer` need it. Asked
+            // without a bot's name: a newer gateway hands the call to the bot it names, which answers with its own folder. Asked each
+            // time, known or not, since a connection lost by now shows here. The next one makes up for it.
+            do { try await register(orElse: socket.call("config.get", params: ["key": "profile"])["home"]?.stringValue) }
+            catch SocketError.notConnected { owedCapabilities = !httpCountsAsOnline }
+            catch { register() }
             // Not waited for: what follows doesn't need them, and a read already running would hold it up.
             projects.requestRefresh()
             await kanban.probe()
-            await pushRegistrar?.syncRegistration(runtime: self)
             await probeCodeSkew()
         } catch {
             log.warning("capabilities: \(error.localizedDescription, privacy: .public)")
             // The watch's socket is often not allowed to open: register its pushes over HTTP.
-            if httpCountsAsOnline { await registerWithoutSocket() }
+            if httpCountsAsOnline { await registerWithoutSocket() } else if bot == selectedProfile { owedCapabilities = true }
         }
+    }
+
+    /// The look for the Companion's folder, and this device's file in it. The opening doesn't wait: with many bots and no Companion
+    /// it's a read for each. One at a time, since every bot that's put in use asks again. A gateway that was left isn't registered with.
+    public private(set) var registering: Task<Void, Never>?
+    private func register(orElse own: String? = nil) {
+        registering = Task { [last = registering] in
+            await last?.value
+            if ownHome == nil { await findCompanionHome(orElse: own) }
+            if !stopped { await pushRegistrar?.syncRegistration(runtime: self) }
+        }
+    }
+
+    /// Learns `profileHome`: the folder of the bot the gateway runs as. Where it can't name that one, it's `own`, else the default
+    /// bot's, which is a guess: then it's looked for again the next time. A Companion put in by hand can be in another bot's folder.
+    /// That one counts when the gateway's own has no heartbeat and this one's names this gateway: a bot with a gateway of its own has
+    /// a Companion of its own. In doubt it's the gateway's.
+    public func findCompanionHome(orElse own: String? = nil) async {
+        let active: ActiveProfileResponse? = try? await api.get("/api/profiles/active")
+        let folders = profiles.compactMap(\.path).filter { !$0.isEmpty }
+        let named = profiles.first { $0.name == active?.current }?.path
+        let usual = profiles.first { $0.isDefault == true }?.path
+        guard let first = [named, own, usual].compactMap(\.self).first(where: { !$0.isEmpty }) else { return }
+        var found = first
+        for folder in [first] + folders.filter({ $0 != first }) where folders.count > 1 {
+            do {
+                let file: JSONValue = try await api.get("/api/files/read", query: [URLQueryItem(name: "path", value: folder + "/push/status.json")])
+                let text = file["data_url"]?.stringValue.flatMap { GatewayVoiceAPI.Speech.decode(dataURL: $0) } ?? Data()
+                let gateway = (try? JSONDecoder().decode(JSONValue.self, from: text))?["gateway"]?.stringValue
+                guard folder == first || connection.addresses.contains(where: { $0.description == gateway }) else { continue }
+                found = folder
+                break
+            } catch HermesAPIError.http(let status, _) where status == 404 {
+                continue
+            } catch { break }
+        }
+        profileHome = found
+        if !profiles.isEmpty { ownHome = [named, own].compactMap(\.self).first { !$0.isEmpty } }
     }
 
     /// Push registration with no socket to ask the bot's home: the gateway's profile list
     /// carries each bot's home too, and it comes over HTTP (through the watch's iPhone when
-    /// it has to). Without it the watch's complication pushes were never registered.
+    /// it has to). Without it the watch's complication pushes were never registered. Waited for, as the system can put the
+    /// watch to sleep once the opening is over.
     private func registerWithoutSocket() async {
         if profiles.isEmpty { await loadProfiles() }
-        if let home = profiles.first(where: { $0.name == selectedProfile })?.path, !home.isEmpty { profileHome = home }
-        await pushRegistrar?.syncRegistration(runtime: self)
+        register()
+        await registering?.value
     }
 
     /// Adds `profile` to RPC params when a non-default profile is selected.

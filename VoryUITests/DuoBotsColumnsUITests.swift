@@ -140,11 +140,11 @@ final class DuoBotsColumnsUITests: XCTestCase {
         button.tap()
         for _ in 0..<3 { pause(1); DuoTestHelpers.declineNotificationsIfAsked("botscolumns \(part), after the send") }
     }
-    /// New Message from this tab, sent, with the chat it opens in front.
-    private func newMessage(_ text: String, _ part: String) throws {
+    /// New Message from this tab, sent, with the chat it opens in front. `byKey` for Command-N: on its side a group that's open leaves no button for it.
+    private func newMessage(_ text: String, _ part: String, byKey: Bool = false) throws {
         let compose = any("chats.new"), words = app.textViews.matching(identifier: "newchat.text").firstMatch, send = any("newchat.send")
-        guard wait(8, until: { compose.exists && compose.isHittable }) else { throw nothing("\(part): New Message can't be tapped") }
-        compose.tap()
+        guard byKey || wait(8, until: { compose.exists && compose.isHittable }) else { throw nothing("\(part): New Message can't be tapped") }
+        if byKey { app.typeKey("n", modifierFlags: .command) } else { compose.tap() }
         guard words.waitForExistence(timeout: 10) else { throw nothing("\(part): New Message didn't open") }
         words.tap()
         words.typeText(text)
@@ -206,6 +206,31 @@ final class DuoBotsColumnsUITests: XCTestCase {
         XCTAssertLessThanOrEqual(row.width, 345, "the list isn't in a column: \(f(row))")
         XCTAssertTrue(listShows, "the list can't be tapped")
         say("EMPTY UPRIGHT DONE | row \(f(row))")
+    }
+
+    /// Once the app has been started on Bots upright, the split view puts the list away by itself at each later first visit (#1145). By a tap from
+    /// Home and with no page open, the list is there all the same.
+    func testUprightBotsFromHomeHasItsList() throws {
+        let bundle = ProcessInfo.processInfo.environment["HERMES_E2E_BUNDLE"].flatMap { $0.isEmpty ? nil : $0 }
+        app = bundle.map { XCUIApplication(bundleIdentifier: $0) } ?? XCUIApplication()
+        defer { app.terminate() }
+        let start = ["-vory-demo", "-companionPromptShown", "YES", "-restore.openChat", "none", "-colorSchemePreference", look, "-launchTab"]
+        for n in 1...3 {
+            app.launchArguments = start + ["bots"]
+            app.launch()
+            guard wait(40, until: { listShows }) else { throw nothing("from-home: no list on Bots to begin with, start \(n)") }
+            guard pose == .upright else { throw nothing("from-home: needs the Duo open-upright") }
+            pause(2)
+            app.launchArguments = start + ["dashboard"]
+            app.launch()
+            guard any("home.heading").waitForExistence(timeout: 40) else { throw nothing("from-home: Home didn't come up, start \(n)") }
+            pause(2)
+            try bots("from-home").tap()
+            guard noChat.waitForExistence(timeout: 10) else { throw nothing("from-home: no empty page on Bots, start \(n)") }
+            pause(4)
+            XCTAssertTrue(listShows, "Bots came without its list from Home, start \(n)")
+        }
+        say("FROM HOME DONE")
     }
 
     /// At the largest text size the rows still stand in the middle of their column, below the field, and none reaches past it.
@@ -322,6 +347,106 @@ final class DuoBotsColumnsUITests: XCTestCase {
         let hide = app.buttons["Hide Sidebar"].firstMatch
         if hide.exists, hide.isHittable { hide.tap(); pause(2) }
         name("list-away")
+    }
+
+    // MARK: Back to the page underneath
+
+    private var backs: [XCUIElement] { app.buttons.matching(identifier: "BackButton").allElementsBoundByIndex.filter { $0.exists && $0.isHittable } }
+    /// A bot's page as the only one, and a chat of the bot's over it.
+    private func openAChatOverABotsPage(_ part: String) throws {
+        quill.tap()
+        guard profile.waitForExistence(timeout: 15) else { throw nothing("\(part): the tap doesn't open the bot's page") }
+        pause(1.5)
+        hasNoBack("\(part): the bot's page")
+        try openItsChat("Newsletter intro", part)
+    }
+    /// A chat's row on the bot's page.
+    private func itsRow(_ title: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'bots.')", title)).firstMatch
+    }
+    /// A chat by its row on the bot's page that's open.
+    private func openItsChat(_ title: String, _ part: String) throws {
+        let chat = itsRow(title)
+        for _ in 0..<4 where !(chat.exists && chat.isHittable) { DuoTestHelpers.swipeWindow(app, up: true, tag: "botscolumns", xNormalized: 0.75) }
+        guard chat.exists, chat.isHittable else { throw nothing("\(part): no chat '\(title)' on the bot's page") }
+        chat.tap()
+        guard pill.waitForExistence(timeout: 15) else { throw nothing("\(part): the bot's chat doesn't open") }
+        pause(1.5)
+    }
+    /// "Bot page" in the More of the Bot Chat that's open.
+    private func openItsBotsPage(_ part: String) throws {
+        let more = any("chat.more"), page = app.buttons["Bot page"].firstMatch
+        guard wait(5, until: { more.exists && more.isHittable }) else { throw nothing("\(part): no More in the Bot Chat") }
+        more.tap()
+        guard page.waitForExistence(timeout: 8) else { throw nothing("\(part): no Bot page in More") }
+        page.tap()
+        guard wait(15, until: { profile.exists && !pill.exists }) else { throw nothing("\(part): Bot page doesn't open it") }
+        pause(1.5)
+    }
+    /// Back, with the time for the film: whether a Back stands on the page underneath while it comes in, only the film shows.
+    private func goBack(_ part: String, until isThere: () -> Bool) throws {
+        let back = try XCTUnwrap(app.appBack(), "\(part): no Back")
+        say("BACK \(part) | tap at \(String(format: "%.3f", Date().timeIntervalSince1970))")
+        back.tap()
+        XCTAssertTrue(wait(8, until: isThere), "\(part): Back doesn't lead to the page underneath")
+        pause(1.5)
+        XCTAssertFalse(noChat.exists, "\(part): Back closed the page underneath too")
+    }
+
+    /// For the film: the first page comes in without a Back, a bot's, a group's and a chat's. The chat keeps its title's width.
+    func testTheFirstPageComesBackWithoutABack() throws {
+        DuoTestHelpers.declineNotificationsAtATouch(in: self)
+        try openTheTab("first", nil)
+        defer { app.terminate() }
+        let isUpright = pose == .upright
+        try openAChatOverABotsPage("first-bot")
+        try goBack("first-bot") { profile.exists && !pill.exists }
+        hasNoBack("the bot's page after the chat")
+
+        if isUpright { try showTheList() }
+        guard group.waitForExistence(timeout: 10), group.isHittable else { throw nothing("first-group: no row of the group") }
+        group.tap()
+        guard wait(15, until: { groupField.exists && !profile.exists }) else { throw nothing("first-group: the group doesn't open") }
+        pause(1.5)
+        if isUpright { try showTheList() }
+        try newMessage("A note over the group", "first-group", byKey: !isUpright)
+        try goBack("first-group") { groupField.exists && !pill.exists }
+        hasNoBack("the group after the chat")
+
+        if isUpright { try showTheList() }
+        gizmo.tap()
+        guard pill.waitForExistence(timeout: 15) else { throw nothing("first-chat: the Bot Chat doesn't open") }
+        pause(1.5)
+        let before = pill.frame
+        try openItsBotsPage("first-chat")
+        try goBack("first-chat") { pill.exists && !profile.exists }
+        say("TITLE first-chat | \(f(before)) then \(f(pill.frame))")
+        XCTAssertEqual(pill.frame.width, before.width, accuracy: 1, "the title has another width after Back")
+        hasNoBack("the chat after its bot's page")
+        say("FIRST DONE")
+    }
+
+    /// A Bot Chat, its bot's page, and the same Bot Chat from there: the upper one has its Back, and it leads all the way down.
+    func testTheSamePageTwiceKeepsItsBack() throws {
+        try openTheTab("twice", nil)
+        defer { app.terminate() }
+        gizmo.tap()
+        guard pill.waitForExistence(timeout: 15) else { throw nothing("twice: the Bot Chat doesn't open") }
+        pause(1.5)
+        let title = pill.label
+        guard title.contains("Bot Chat") else { throw nothing("twice: this isn't the Bot Chat: '\(title)'") }
+        hasNoBack("the Bot Chat")
+        try openItsBotsPage("twice")
+        XCTAssertNotNil(app.appBack(), "the bot's page over its chat has no Back")
+        try openItsChat("Bot Chat", "twice")
+        guard pill.label == title else { throw nothing("twice: this is another chat: '\(pill.label)'") }
+        still("twice")
+        // On its side the page is scrolled down to that row, and "Profile" at its top is out of the list.
+        let row = itsRow("Bot Chat")
+        try goBack("twice-chat") { (profile.exists || row.exists) && !pill.exists }
+        try goBack("twice-page") { pill.exists && !profile.exists }
+        hasNoBack("the Bot Chat at the bottom")
+        say("TWICE DONE")
     }
 
     /// `/new` opens over the chat it was typed in, and New Message over nothing. The next row takes the place of either.

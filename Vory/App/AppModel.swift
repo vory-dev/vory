@@ -419,6 +419,8 @@ final class AppModel {
     var companionUpdateAvailable = false
     /// Companion version found on the gateway by the last check (About shows it).
     var companionInstalledVersion: String?
+    /// Whether its last word was that it's connected. One that lies there without running, or was turned away, tells nobody anything.
+    var companionConnected = false
 
     /// Re-reads the companion's manifest on the gateway (cheap: two small file reads) and sets
     /// `companionUpdateAvailable`. Called when the app comes to the foreground.
@@ -428,6 +430,7 @@ final class AppModel {
         await probe.checkCompanion(runtime: rt)
         guard runtime === rt else { return }   // another gateway was picked meanwhile
         (companionUpdateAvailable, companionInstalledVersion) = Self.companionKnown((companionUpdateAvailable, companionInstalledVersion), after: probe)
+        if probe.companionRead { companionConnected = probe.heartbeat?.connected == true }
     }
     /// What is known of the gateway's companion after a check: what it found, or what was known before if it couldn't read the
     /// gateway. Taken for "not installed", one failed check ended the badges and had this app notify beside the Companion (#901).
@@ -1235,6 +1238,7 @@ final class AppModel {
         chatAsked = false
         shownPages.removeAll()
         visibleChat = nil
+        stillNotifies = nil
         companionUpdateAvailable = false
         companionInstalledVersion = nil
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
@@ -1250,12 +1254,45 @@ final class AppModel {
         sync.resumeAfterReset()
     }
 
+    /// The name of the gateway removed last, when it couldn't be told to stop notifying this device.
+    var stillNotifies: String?
+
     func deleteConnection(_ id: UUID) async {
+        stillNotifies = nil
+        // Its own folder, where it has said that over its connection: over HTTP it can't always name it.
+        let own = runtime?.connection.id == id ? runtime?.ownHome : nil
         if runtime?.connection.id == id {
-            if let rt = runtime { await push.removeRegistration(runtime: rt, everywhere: false) }
             await deactivate()
+            // Behind that, since a registration that was on its way can end meanwhile.
+            push.registeredAt = nil
         }
+        // It's told once it's gone from here, with the sign-in read now. So one that doesn't answer goes at once, too, and one whose
+        // connection only counts as open doesn't keep its registration without a word.
+        let closed = store.connections.first { $0.id == id }.map { GatewayRuntime(connection: $0, store: store) }
         store.delete(id: id)
+        if let closed {
+            Task {
+                #if os(iOS)
+                let time = BackgroundTime("vory.gateway.removed")
+                defer { time.end() }
+                #endif
+                let name = push.notificationsEnabled && push.deviceToken != nil ? closed.connection.name : nil
+                // The line comes after eight seconds, and the try goes on. A late "yes" takes the line away again. A late "no" says
+                // nothing new, and another removal may have taken it away since. One without a name has no line, and leaves another's.
+                let limit = Task {
+                    try await Task.sleep(for: .seconds(8))
+                    try Task.checkCancellation()
+                    stillNotifies = name ?? stillNotifies
+                }
+                let told = await push.removeRegistration(closed: closed, orElse: own)
+                limit.cancel()
+                if told, stillNotifies == name { stillNotifies = nil }
+                if !told, case .failure = await limit.result { stillNotifies = name ?? stillNotifies }
+                await closed.stop()
+                // The one in use can be the same gateway at another address, or this one added again. Its file went, too.
+                if let rt = runtime { await push.syncRegistration(runtime: rt) }
+            }
+        }
         // Home's last numbers and chats go with their gateway (`HomeCache`, #720).
         HomeCache.forget(connection: id)
         // And the chats this device kept from it.

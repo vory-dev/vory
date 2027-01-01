@@ -70,6 +70,20 @@ extension MarkdownTable {
     }
     nonisolated(unsafe) private static let plainCache: NSCache<NSString, NSString> = { let c = NSCache<NSString, NSString>(); c.countLimit = 2000; return c }()
 
+    /// Words for one line of a list, without a table's signs: "| A | B | |---|---| | 1 | 2 |" reads "A, B · 1, 2", with whatever stood before the table.
+    /// It's told by its row of dashes or, in a text that's cut off before that one, by how its first row begins. Any other text stays as it is.
+    public static func inOneLine(_ line: String) -> String {
+        guard line.contains("|") else { return line }
+        let parts = line.split(separator: "|", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        // Between two rows there's nothing but the pipes.
+        let all = parts.dropFirst().split(whereSeparator: \.isEmpty)
+        func isDashes(_ row: ArraySlice<String>) -> Bool { row.allSatisfy { $0.wholeMatch(of: /:?-*:?(?:\.{3})?/) != nil } }
+        guard let columns = all.first?.count, all.dropFirst().contains(where: isDashes) || parts.count > 3 && line.contains(/(?:^|: )\|\s/) else { return line }
+        // What a row has too many are the words behind the table.
+        let rows = all.filter { !isDashes($0) }.flatMap { [$0.prefix(columns), $0.dropFirst(columns)] }.filter { !$0.isEmpty }
+        return (parts[0].isEmpty ? "" : parts[0] + " ") + rows.map { $0.joined(separator: ", ") }.joined(separator: " · ")
+    }
+
     /// The table written back out as GitHub-flavoured markdown, for Copy as Markdown. Pipes in a
     /// cell are escaped (the parser took `\|` as a literal pipe, inside code spans too), so the
     /// text parses back to the same table here and in other markdown readers.

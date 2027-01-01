@@ -118,6 +118,18 @@ struct WorkingWords: View {
     #endif
 }
 
+/// A message on the card of a held chat, bot or group. A bot's card shows its Bot Chat as its row does.
+extension TranscriptMessage {
+    /// A bot's words without their Markdown, of which a card shows the beginning alone. A picture without a description would leave nothing: then as they are.
+    var cardWords: String { let all = text ?? "", plain = role == "assistant" ? MarkdownPlainText.from(String(all.prefix(1000))) : all; return plain.isEmpty ? all : plain }
+    /// What the row says when this is the newest one; nil for what no row shows, as the gateway's notes for the model.
+    var rowWords: String? { role == "user" || role == "assistant" ? BotChats.readable(text ?? "") : nil }
+    /// One from another bot has that bot's name in front, and isn't the person's. Its Markdown goes first: behind the name a heading's sign isn't one any more.
+    var onBotCard: TranscriptMessage {
+        role == "user" ? AgentMessage.parse(text ?? "").map { TranscriptMessage(role: "bot", text: $0.sender + ": " + TranscriptMessage(role: "assistant", text: $0.body).cardWords) } ?? self : self
+    }
+}
+
 /// The long press on a chat's row on a bot's page: its preview, and Delete. `on` false: no menu at all, not an empty one.
 struct BotRowMenu: ViewModifier {
     var on: Bool
@@ -128,7 +140,7 @@ struct BotRowMenu: ViewModifier {
 
     func body(content: Content) -> some View {
         if on {
-            content.contextMenu {
+            content.heldMenu {
                 Button(role: .destructive, action: onDelete) { Label("Delete", systemImage: "trash") }
             } preview: { SessionPreview(session: session, owner: .bot(bot)).withAppModel() }
         } else {

@@ -62,7 +62,7 @@ extension View {
         padding(edge, MessageBubbleShape.tail)
             .background(fill, in: shape)
             .contentShape(.contextMenuPreview, shape)
-            .contextMenu { menu() }
+            .heldMenu { menu() }
             .padding(edge, -MessageBubbleShape.tail)
         #else
         if wholeOnMac {

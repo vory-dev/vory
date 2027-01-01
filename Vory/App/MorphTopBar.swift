@@ -788,7 +788,7 @@ struct MorphTopBar: View {
                 if axSize {
                     pill.accessibilityShowsLargeContentViewer { Label(chat.title, systemImage: "person.text.rectangle") }
                 } else {
-                    pill.contextMenu {
+                    pill.heldMenu {
                         // A Bot Chat keeps its name.
                         if !chat.isKnownBotChat {
                             Button { model.chatRequest = .init(.rename) } label: { Label("Rename chat", systemImage: "pencil") }

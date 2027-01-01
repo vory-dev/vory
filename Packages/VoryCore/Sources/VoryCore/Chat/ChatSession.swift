@@ -312,7 +312,38 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         }
     }
     /// True from this device's own submit until its turn ends.
-    private var startedHere = false
+    private var startedHere = false { didSet { awaitsTurn = startedHere } }
+    /// True from this device's own submit until its turn begins, or nothing is left that would begin it.
+    private var awaitsTurn = false
+    /// Whether a message of this device's stood in the gateway's line at its last word.
+    private var isInLine = false
+    /// How many seconds a message can be at the gateway without its turn before a word that nothing runs counts.
+    private static let turnLimit = 10.0
+
+    /// The gateway's word on whether a turn runs in this chat. Hermes's session authority also says that none does while this device's message waits for
+    /// its turn: as it takes the message (gateway/session_authority.py `_admitted`), and at the end of the turn before, which can come once a queued
+    /// message has set out (gateway/session_settlement_recovery.py `publish_terminal`). The message's turn is about to begin then, and whoever follows
+    /// the chat would take that for its end: voice mode wouldn't read the reply aloud. If the turn doesn't begin in time, nothing runs after all. A queue
+    /// that's held, or behind a lost message, starts nothing: there the word counts at once, and nothing is waited for any more.
+    private func gatewaySays(running: Bool, in notice: JSONValue) {
+        isInLine = (notice["pending"]?.arrayValue ?? []).contains { $0["status"]?.stringValue == "queued" && sentInputIDs.contains($0["input_id"]?.stringValue ?? "") }
+        if running || notice["queue_held"]?.boolValue == true || LostMessage(in: notice) != nil { awaitsTurn = false }
+        guard runtime.sessionAuthority, awaitsTurn, isRunning else { isRunning = running; return }
+        let number = messagesSent, clock = reattachClock
+        Task { [weak self] in
+            var due = Date.distantPast
+            // Once more while a snapshot's rows are made, as the snapshot says whether a turn runs. And when the app itself slept through the time:
+            // whether the connection is still there is known only some seconds after that.
+            while clock.now() > due || self?.isBuildingSnapshot == true {
+                due = clock.now().addingTimeInterval(Self.turnLimit + 2)
+                try? await clock.sleep(Self.turnLimit)
+            }
+            guard let self, awaitsTurn, isRunning, number == messagesSent else { return }
+            isRunning = false
+            // What was written meanwhile goes behind it. Without a connection the chat is read again first.
+            if troubleSince == nil { drainQueue() }
+        }
+    }
     /// A turn's first event arrived for a prompt this device did not send: its snapshot is
     /// being fetched (once).
     private var adoptingTurn = false
@@ -321,6 +352,8 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     private static let turnOpeners: Set<String> = ["message.start", "reasoning.delta", "thinking.delta", "tool.start"]
     /// Events that mean the bot is doing something again.
     private static let turnMovers: Set<String> = ["message.delta", "reasoning.delta", "thinking.delta", "tool.start", "tool.complete"]
+    /// Events that come only from a turn that has begun, for when its first one was missed.
+    private static let turnSigns = turnMovers.union(["message.start", "message.interim", "tool.generating", "approval.request", "clarify.request"])
 
     /// The gateway sends a chat's events to every device that has it open, but the events
     /// carry the reply, not the prompt. When a turn starts that this device did not ask for,
@@ -1879,6 +1912,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         // A message sent here since is a turn the snapshot cannot know about yet.
         let sentSince = startedHere && added.contains { if case .user = $0.kind { return true }; return false }
         isRunning = (r["running"]?.boolValue ?? info?.running ?? false) || sentSince
+        if !sentSince { awaitsTurn = false }
         if let inflight = r["inflight"], !inflight.isNull {
             let user = inflight["user"]?.stringValue ?? ""
             let lastUser = items.last(where: { if case .user = $0.kind { return true }; return false })
@@ -4240,11 +4274,18 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     ]
 
     public func handle(event ev: GatewayEvent) {
+        // An end with nothing running can be that of this device's message, taken out of a line that's held. The next turn is somebody else's then.
+        if ev.type == "message.complete", !isRunning, !awaitsTurn, !isInLine { startedHere = false }
+        // The end of a message that waited: taken back, gone into a reply that ran, or a background job's result that gave way to a newer one. A
+        // reply's own end always has a status. It ends nothing here but the wait of this device's own message, whose turn hasn't begun and which the
+        // gateway's line doesn't have any more (#1026).
+        if ev.type == "message.complete", ev.payload["outcome"] != nil, ev.payload["status"] == nil, !awaitsTurn || isInLine || ev.payload["outcome"]?.stringValue == "steered" { return }
         // A snapshot is being made: this comes after it (see `apply(snapshot:)`).
         if snapshotsBuilding > 0 { heldEvents.append((ev, Date())); return }
         let p = ev.payload
         if !startedHere, !isRunning, !adoptingTurn, !isResuming, Self.turnOpeners.contains(ev.type) { adoptTurnStartedElsewhere() }
         if ev.type == "message.complete" || ev.type == "error" { startedHere = false }
+        if Self.turnSigns.contains(ev.type) { awaitsTurn = false }
         if Self.turnMovers.contains(ev.type) { checkApprovalsIfTurnMovedOn() }
         switch ev.type {
         case "message.start":
@@ -4317,7 +4358,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             // revision), so they're merged; the old wire's are the whole projection, taken as they are (#666).
             if let i = try? p.decode(SessionLiveInfo.self) {
                 info = runtime.sessionAuthority ? SessionLiveInfo.merging(info, i) : i
-                if let t = i.title, !t.isEmpty { title = t }; if let r = i.running { isRunning = r }
+                if let t = i.title, !t.isEmpty { title = t }; if let r = i.running { gatewaySays(running: r, in: p) }
                 if let u = i.usage, (u.contextMax ?? 0) > 0 { usage = u }
             }
             if runtime.sessionAuthority {

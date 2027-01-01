@@ -163,6 +163,8 @@ public final class ConnectionStore {
 
     public func saveSecrets(_ secrets: GatewaySecrets, for id: UUID) {
         guard id != GatewayConnection.demoID, !keepsNothing, !isUnreadable else { return }
+        // One that was removed meanwhile gets nothing back: a sign-in can be renewed at that moment.
+        guard connections.contains(where: { $0.id == id }) else { return }
         guard (try? Keychain.setCodable(secrets, account: secretsAccount(id))) != nil else { return }
         if let i = connections.firstIndex(where: { $0.id == id }) {
             connections[i].hasAccessHeaders = secrets.access.isConfigured

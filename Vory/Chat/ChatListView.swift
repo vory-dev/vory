@@ -36,6 +36,7 @@ struct ChatRoute: Hashable, Codable {
 struct ChatListView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.windowGeometry) private var windowGeometry
+    @Environment(\.dynamicTypeSize) private var typeSize
     #if os(iOS)
     /// The closed Duo (#693, #697): single-surface list background and flat Scheduled break while the vertical
     /// side strip sits beside the list.
@@ -455,10 +456,10 @@ struct ChatListView: View {
                 // Siri's and a Shortcut's go to the selected bot, whatever the list shows.
                 if let ask = model.takeNewChat(gatewayUp: asked.gatewayUp) { openFreshChat(with: ask.profile ?? runtime?.selectedProfile) }
             }
-            .alert("Delete group chat?", isPresented: Binding(get: { pendingRoomDelete != nil }, set: { if !$0 { pendingRoomDelete = nil } })) {
+            .alert("Delete group chat?", isPresented: Binding(get: { pendingRoomDelete != nil }, set: { if !$0 { pendingRoomDelete = nil } }), presenting: pendingRoomDelete) { _ in
                 Button("Delete", role: .destructive) { if let r = pendingRoomDelete, roomsAreTheirs { Task { await deleteRoom(r) } } }
                 Button("Cancel", role: .cancel) {}
-            } message: { Text("This disbands the group on the gateway. Its messages stay in the gateway's log.") }
+            } message: { room in Text("This deletes “\(room.name)” on the gateway. Its messages stay in the gateway's log.") }
             .alert(asked?.deleteQuestion ?? "", isPresented: $pendingDeleteMany) {
                 Button("Delete", role: .destructive) { deleteSelected() }
                 Button("Cancel", role: .cancel) {}
@@ -1884,7 +1885,7 @@ struct ChatListView: View {
                 // In Select mode a long press or a swipe does nothing: the row's menu and swipes are
                 // the list's, and opened while selecting they acted on the one row (a tester read the
                 // selection as not taking, #408).
-                .contextMenu {
+                .heldMenu {
                     if !selecting {
                     Button { open(route) } label: { Label("Open", systemImage: "bubble.left") }
                     if pinsKept {
@@ -1960,7 +1961,7 @@ struct ChatListView: View {
                     }
                     if aiSummaries, let events = roomLogs[room.roomId] { summarizer.refreshRoom(room, events: events) }
                 }
-                .contextMenu {
+                .heldMenu {
                     if !selecting {
                     Button { open(RoomRoute(room: room, initialText: nil)) } label: { Label("Open", systemImage: "bubble.left") }
                     Button { prefs.setArchived(room, !archived) } label: { Label(archived ? "Unarchive" : "Archive", systemImage: "archivebox") }
@@ -1968,7 +1969,7 @@ struct ChatListView: View {
                     Button(role: .destructive) { if roomsAreTheirs { pendingRoomDelete = room } } label: { Label("Delete", systemImage: "trash") }
                     }
                 } preview: {
-                    RoomPreview(room: room, runtime: runtime).withAppModel()
+                    RoomPreview(room: room, runtime: runtime, most: RoomPreview.most(in: windowGeometry.bounds.height, at: typeSize)).withAppModel()
                 }
                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                     if !selecting { Button(role: .destructive) { if roomsAreTheirs { pendingRoomDelete = room } } label: { Label("Delete", systemImage: "trash") } }
@@ -2229,6 +2230,8 @@ struct SessionPreview: View {
     var runtime: GatewayRuntime?
     /// Whose chat it is. Not known, it has no face, and nobody is asked for its messages.
     var owner: RowOwner
+    /// On a held bot's card, what the bot's row says, if only that it has no words: the newest message here is that one, of `most` at most. Nil on a chat's card.
+    var newest: String?, most = 3
     private var bot: String? { owner.bot }
     @State private var messages: [TranscriptMessage] = []
     @State private var loaded = false
@@ -2239,18 +2242,21 @@ struct SessionPreview: View {
                 if let bot { BotAvatar(profile: bot, size: 24) }
                 Text(session.displayTitle).font(.headline).lineLimit(1)
                 Spacer(minLength: 0)
+                // A bot's time stands here, so that its card is lower.
+                if newest != nil, let d = session.lastDate { Text(BotsEntry.short(d)).font(.subheadline).foregroundStyle(.secondary).fixedSize() }
             }
             if messages.isEmpty {
                 if let p = session.preview, !p.isEmpty {
                     Text(p).font(.subheadline).foregroundStyle(.secondary).lineLimit(6)
                 }
-                if !loaded { ProgressView().controlSize(.small).frame(maxWidth: .infinity) }
+                if !loaded, runtime != nil { ProgressView().controlSize(.small).frame(maxWidth: .infinity) }
             } else {
                 VStack(spacing: 6) {
-                    ForEach(Array(messages.enumerated()), id: \.offset) { _, m in
+                    ForEach(Array(messages.enumerated()), id: \.offset) { i, m in
                         HStack {
                             if m.role == "user" { Spacer(minLength: 40) }
-                            Text(m.text ?? "").font(.footnote).lineLimit(4)
+                            // A bot's menu is long: only the newest message has its room there. Fixed, or a card a fraction too low drops a whole line.
+                            Text(m.cardWords).font(.footnote).lineLimit(newest == nil || i == messages.count - 1 ? 4 : 1).fixedSize(horizontal: false, vertical: newest != nil)
                                 .padding(.horizontal, 10).padding(.vertical, 6)
                                 .foregroundStyle(m.role == "user" ? .white : .primary)
                                 .background(m.role == "user" ? Color.vory : Color(.systemGray5), in: .rect(cornerRadius: 12))
@@ -2259,26 +2265,37 @@ struct SessionPreview: View {
                     }
                 }
             }
-            HStack(spacing: 10) {
-                if let n = session.messageCount { Label("\(n) messages", systemImage: "text.bubble") }
-                if let m = session.model, !m.isEmpty { Label(m.split(separator: "/").last.map(String.init) ?? m, systemImage: "cpu").lineLimit(1) }
-                if let d = session.lastDate { Text(d, format: .relative(presentation: .named)) }
+            if newest == nil {
+                HStack(spacing: 10) {
+                    if let n = session.messageCount { Label(n == 1 ? "1 message" : "\(n) messages", systemImage: "text.bubble") }
+                    if let m = session.model, !m.isEmpty { Label(m.split(separator: "/").last.map(String.init) ?? m, systemImage: "cpu").lineLimit(1) }
+                    if let d = session.lastDate { Text(d, format: .relative(presentation: .named)) }
+                }
+                .font(.caption).foregroundStyle(.tertiary)
             }
-            .font(.caption).foregroundStyle(.tertiary)
         }
         .padding(16)
         .frame(width: 340, alignment: .leading)
         .task {
             defer { loaded = true }
             if let cached = runtime.flatMap({ TranscriptCache.load(connection: $0.connection.id, storedID: session.id) }), !cached.isEmpty {
-                messages = Array(cached.filter { ($0.role == "user" || $0.role == "assistant") && !($0.text ?? "").isEmpty }.suffix(6)); return
+                // The copy can be older than what the row says; then the gateway is asked. The row has a message's first words alone, and two can begin alike,
+                // so its time counts too. A minute is for clocks that differ. A Bot Chat that's open here writes its copy as a turn ends, and a long reply
+                // has the time it began at: there the words are enough.
+                let end = newest == nil ? nil : cached.last { $0.rowWords != nil }, isLater = (session.lastActive ?? 0) > (end?.timestamp ?? 0) + 60
+                if newest == nil || newest == end?.rowWords && (!isLater || bot.flatMap({ runtime?.botsKept.heardChat(of: $0) }) != nil) { messages = last(cached); return }
             }
             guard owner != .unknown, let runtime, let r: JSONValue = try? await runtime.api.get("/api/sessions/\(session.id)/messages",
                                                                              query: [URLQueryItem(name: "order", value: "latest"), URLQueryItem(name: "limit", value: "12")],
                                                                              profile: bot) else { return }
             let all = TranscriptItem.withPromotedAnswers((r["messages"]?.arrayValue ?? []).compactMap { try? $0.decode(TranscriptMessage.self) })
-            messages = Array(all.filter { ($0.role == "user" || $0.role == "assistant") && !($0.text ?? "").isEmpty }.suffix(6))
+            messages = last(all)
         }
+    }
+
+    private func last(_ all: [TranscriptMessage]) -> [TranscriptMessage] {
+        newest == nil ? Array(all.filter { ($0.role == "user" || $0.role == "assistant") && !($0.text ?? "").isEmpty }.suffix(6))
+            : all.lazy.reversed().filter { $0.rowWords != nil }.prefix(most).reversed().map(\.onBotCard)
     }
 }
 
@@ -2286,7 +2303,15 @@ struct SessionPreview: View {
 struct RoomPreview: View {
     var room: Room
     var runtime: GatewayRuntime
-    @State private var events: [RoomEvent] = []
+    var most = 5
+    @State var events: [RoomEvent] = []
+
+    /// How many messages of three lines have room over the longest menu, a pinned group's with five items. At the usual text size five need 751 points: a card
+    /// of 459, a menu of 252 and 40 around them, and one less saves 70. Larger text needs more of each. A Mac's window has no height here.
+    static func most(in height: CGFloat, at size: DynamicTypeSize) -> Int {
+        let (rest, each): (CGFloat, CGFloat) = size > .large ? (456, 83) : (402, 70)
+        return height > 0 ? min(5, max(2, Int((height - rest) / each))) : 5
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -2299,11 +2324,11 @@ struct RoomPreview: View {
             }
             Text(room.members.compactMap { $0.displayName ?? $0.handle ?? $0.profile }.joined(separator: ", ")).font(.caption).foregroundStyle(.secondary)
             VStack(spacing: 6) {
-                ForEach(events.suffix(5)) { ev in
+                ForEach(events.suffix(most)) { ev in
                     let user = ev.kind == "message.user"
                     HStack {
                         if user { Spacer(minLength: 40) }
-                        Text(ev.payload["text"]?.stringValue ?? "").font(.footnote).lineLimit(3)
+                        Text(TranscriptMessage(role: user ? "user" : "assistant", text: ev.payload["text"]?.stringValue).cardWords).font(.footnote).lineLimit(3)
                             .padding(.horizontal, 10).padding(.vertical, 6)
                             .foregroundStyle(user ? .white : .primary)
                             .background(user ? Color.vory : Color(.systemGray5), in: .rect(cornerRadius: 12))

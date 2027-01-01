@@ -1326,7 +1326,7 @@ struct DuoChatPrincipalHeader: View {
         }
         .buttonStyle(.plain)
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-        .contextMenu {
+        .heldMenu {
             if renames { Button(action: onRename) { Label("Rename chat", systemImage: "pencil") } }
             Button(action: onProfile) { Label("Bot info", systemImage: "person.text.rectangle") }
         }
